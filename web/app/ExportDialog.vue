@@ -11,7 +11,7 @@ const props = defineProps<{
   revision: bigint;
   includePrefixCidr: boolean;
 }>();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: []; refreshed: [revision: bigint] }>();
 const columns = ref([...props.columns]);
 const includeTitle = ref(props.includePrefixCidr);
 const spreadsheet = ref(true);
@@ -32,6 +32,7 @@ watch([columns, spreadsheet, includeTitle], invalidate, { flush: 'sync' });
 onBeforeUnmount(invalidate);
 
 async function prepare(refresh: boolean) {
+  if (!refresh && prepared.value) return;
   invalidate();
   const request = new AbortController();
   active = request;
@@ -48,6 +49,7 @@ async function prepare(refresh: boolean) {
     if (result.oneofKind !== 'download') throw Error('Export unavailable.');
     prepared.value = result.download;
     expected.value = result.download.revision;
+    if (refresh) emit('refreshed', result.download.revision);
   } catch (failure) {
     if (active === request && !request.signal.aborted) error.value = String(failure);
   } finally {

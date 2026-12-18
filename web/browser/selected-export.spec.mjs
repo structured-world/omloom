@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { withFieldHost } from './field-host.mjs';
 import { workspaceClient } from './workspace-client.mjs';
 
-test('refresh selected preview after an independent inventory change', async ({ page }) => {
+for (const width of [1440, 390]) test(`refresh selected preview after an independent inventory change at ${width}px`, async ({ page }) => {
   // An explicit refresh must obtain current bytes even when the list is stale.
   await withFieldHost(async url => {
     const { m, rpc } = await workspaceClient(url);
@@ -11,7 +11,18 @@ test('refresh selected preview after an independent inventory change', async ({ 
       kind: m.AssetKind.DEVICE,
       changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Before change' } }],
     }) })).mutation.targets[0];
+    if (width === 390) {
+      for (let index = 0; index < 25; index++) await rpc({ oneofKind: 'write', write: m.Write.create({
+        kind: m.AssetKind.DEVICE,
+        changes: [{ name: 'name', value: { oneofKind: 'text', text: `A filler ${index}` } }],
+      }) });
+    }
+    await page.setViewportSize({ width, height: 900 });
     await page.goto(url);
+    if (width === 390) {
+      await page.getByRole('button', { name: 'Select', exact: true }).click();
+      await page.getByRole('button', { name: 'Next page →', exact: true }).click();
+    }
     await page.getByRole('checkbox', { name: 'Select Before change', exact: true }).check();
     await page.getByRole('button', { name: 'Fields and preview', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Fields and preview' });
@@ -27,6 +38,49 @@ test('refresh selected preview after an independent inventory change', async ({ 
     await expect(dialog.getByRole('alert')).toHaveCount(0);
     await dialog.getByRole('button', { name: 'Preview CSV', exact: true }).click();
     await expect(dialog.getByLabel('CSV preview')).toContainText('After change');
+    await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Download selected (1)', exact: true })).toBeDisabled();
+    await page.getByRole('button', { name: 'Refresh selection', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Download selected (1)', exact: true })).toBeEnabled();
+    if (width === 390) await page.getByRole('button', { name: 'Next page →', exact: true }).click();
+    await expect(page.getByRole('checkbox', { name: 'Select After change', exact: true })).toBeChecked();
+    const refreshed = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Download selected (1)', exact: true }).click();
+    expect(await readFile(await (await refreshed).path(), 'utf8')).toContain('After change');
+  });
+});
+
+test('plain preview keeps prepared bytes after inventory changes', async ({ page }) => {
+  // Only an explicit refresh or changed settings may replace prepared bytes.
+  await withFieldHost(async url => {
+    const { m, rpc } = await workspaceClient(url);
+    const target = (await rpc({ oneofKind: 'write', write: m.Write.create({
+      kind: m.AssetKind.DEVICE,
+      changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Original name' } }],
+    }) })).mutation.targets[0];
+    await page.goto(url);
+    await page.getByRole('checkbox', { name: 'Select Original name', exact: true }).check();
+    await page.getByRole('button', { name: 'Fields and preview', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Fields and preview' });
+    await dialog.getByRole('button', { name: 'Preview CSV', exact: true }).click();
+    await expect(dialog.getByLabel('CSV preview')).toContainText('Original name');
+    const original = await dialog.getByLabel('CSV preview').textContent();
+    await rpc({ oneofKind: 'write', write: m.Write.create({
+      target, expected: 1n, kind: m.AssetKind.DEVICE,
+      changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Updated name' } }],
+    }) });
+    let reruns = 0;
+    page.on('request', request => {
+      if (request.url().endsWith('/omloom.workspace.v1.Workspace/Call')) reruns++;
+    });
+    await dialog.getByRole('button', { name: 'Preview CSV', exact: true }).click();
+    await expect(dialog.getByLabel('CSV preview')).toHaveText(original.trimEnd());
+    const download = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: 'Download CSV', exact: true }).click();
+    expect(await readFile(await (await download).path(), 'utf8')).toBe(original);
+    expect(reruns).toBe(0);
+    await dialog.getByRole('button', { name: 'Refresh preview', exact: true }).click();
+    await expect(dialog.getByLabel('CSV preview')).toContainText('Updated name');
   });
 });
 

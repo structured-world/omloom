@@ -83,12 +83,14 @@ async function toggleActions(){
 type SelectedMember = { target: AssetRef; title: string };
 const members = ref<SelectedMember[]>([]);
 const selectionRevision = ref<bigint>();
+const latestExportRevision = ref(0n);
+let refreshSelectionOnLoad: SelectedMember[] | undefined;
 const selected = computed({
   get: () => members.value.map(member => key(member.target)),
   set: (keys: string[]) => {
     const remaining = members.value.filter(member => keys.includes(key(member.target)));
     const added = keys.filter(id => !remaining.some(member => key(member.target) === id));
-    if (added.length && remaining.length && selectionRevision.value !== page.value.revision) {
+    if (added.length && remaining.length && selectionStale.value) {
       error.value = 'Inventory changed. Clear the selection or refresh its revision before adding resources.';
       return;
     }
@@ -102,7 +104,10 @@ const selected = computed({
   },
 });
 const search = ref('');
-const selectionStale = computed(() => members.value.length > 0 && selectionRevision.value !== page.value.revision);
+const selectionStale = computed(() => members.value.length > 0 && (selectionRevision.value !== page.value.revision || page.value.revision < latestExportRevision.value));
+function observeExportRevision(revision: bigint) {
+  if (revision > latestExportRevision.value) latestExportRevision.value = revision;
+}
 const exportColumns = computed(() => query.value.columns.length ? [...query.value.columns] : ['name']);
 const exportPrefixCidr = computed(() => [model.View.OVERVIEW, model.View.NETWORK].includes(query.value.view) && query.value.includeContext);
 const exportOptions = computed(() => [
@@ -412,6 +417,8 @@ let detailRefresh: Promise<void> = Promise.resolve();
 let inventoryRequest: AbortController | undefined;
 const topologyFailed = ref(false);
 async function load() {
+  const refreshingMembers = refreshSelectionOnLoad;
+  refreshSelectionOnLoad = undefined;
   inventoryRequest?.abort();
   inventoryRequest = new AbortController();
   const signal = inventoryRequest.signal;
@@ -441,6 +448,9 @@ async function load() {
     if (turn !== generation) return;
     if (result.oneofKind !== 'page') throw Error('Unexpected inventory response');
     page.value = result.page;
+    if (refreshingMembers === members.value && page.value.revision >= latestExportRevision.value) {
+      selectionRevision.value = page.value.revision;
+    }
     if (topology.value) topologyPage.value = result.page;
     if (!target) { detail.value = undefined; networkCursor.value = undefined; }
     const prepared = await call({ oneofKind: 'prepare', prepare: model.Prepare.create({ view: query.value.view }) }, working.value).catch(e=>{ if(turn===generation) error.value=String(e); return undefined; });
@@ -600,6 +610,15 @@ async function reloadSelection() {
   if (route.query[cursor] !== undefined) await change({ cursor: undefined });
   else await load();
 }
+async function refreshSelection() {
+  if (page.value.revision >= latestExportRevision.value) {
+    selectionRevision.value = page.value.revision;
+    return;
+  }
+  // An expired cursor must be discarded before accepting a current list revision.
+  refreshSelectionOnLoad = members.value;
+  await reloadSelection();
+}
 function refreshInventory() {
   refreshNetworkNavigation();
   return load();
@@ -654,6 +673,7 @@ async function exportCsv(exact: boolean) {
     const result = await call({ oneofKind: 'export', export: { selection, spreadsheet: true } }, undefined, request.signal);
     if (request.signal.aborted || exportRequest !== request) return;
     if (result.oneofKind !== 'download') throw Error('Export unavailable.');
+    observeExportRevision(result.download.revision);
     downloadCsv(result.download.csv);
     if (result.download.incomplete) notice.value = 'CSV downloaded. Some requested values are absent or unavailable.';
   } catch (e) { if (!request.signal.aborted) error.value = String(e); }
@@ -787,7 +807,7 @@ onMounted(async () => {
 <button :disabled="loading || exportBusy" @click="exportSettings = true">Fields and preview</button>
 <small>Spreadsheet CSV · Identity, incarnation, kind and {{ exportColumns.length }} fields<span v-if="exportPrefixCidr && exportColumns.includes('name') && !exportColumns.includes('cidr')"> · Prefix CIDR</span></small>
 <details class="selected-members"><summary>Inspect selection ({{ selected.length }})</summary><ul><li v-for="member in members" :key="key(member.target)"><span>{{ member.title }} <small>{{ member.target.assetId.slice(-8) }}</small></span><button :aria-label="'Remove ' + member.title + ' ' + member.target.assetId.slice(-8)" @click="selected = selected.filter(id => id !== key(member.target))">Remove</button></li></ul></details>
-<p v-if="selectionStale" role="status">Inventory changed since selection. Refresh the selection before downloading.<button :disabled="loading" @click="selectionRevision = page.revision">Refresh selection</button></p>
+<p v-if="selectionStale" role="status">Inventory changed since selection. Refresh the selection before downloading.<button :disabled="loading" @click="refreshSelection">Refresh selection</button></p>
 <button :disabled="loading || selectionStale" @click="selectedScope">Use selected as scope</button><button v-if="selectedDevices" :disabled="loading" @click="reviewSelectedFacts">Check selected devices</button><button v-if="comparable" :disabled="loading" @click="compareIdentity">Compare identity</button><button v-if="segmentable" :disabled="loading" @click="recordSegment(selectedItems)">Record shared segment</button><button v-if="identity?.writable && allSelectedVisible" :disabled="loading" @click="editor = 'bulk'">Review bulk change</button><button @click="selected = []">Clear selection</button></div>
 <div v-if="page.items.length" class="phone-list-tools"><button class="select-mode" :aria-pressed="selectMode||selected.length>0" @click="toggleSelection">{{ selectMode||selected.length ? 'Cancel selection' : 'Select' }}</button><label class="check select-page"><input type="checkbox" aria-label="Select phone page" :disabled="loading" :checked="page.items.every(i => selected.includes(key(i.target)))" @change="togglePageSelection(($event.target as HTMLInputElement).checked)">Select page</label><label>Sort<select aria-label="Sort resources" :value="`${query.sort}:${query.descending ? 'desc' : 'asc'}`" @change="change({ sort: ($event.target as HTMLSelectElement).value.split(':')[0], desc: ($event.target as HTMLSelectElement).value.endsWith(':desc') ? '1' : undefined })"><option value="name:asc">Name A–Z</option><option value="name:desc">Name Z–A</option><option value="kind:asc">Resource kind</option></select></label></div>
 <div class="table-scroll"><table :class="{ 'has-name': query.columns.includes('name') }"><thead><tr><th class="select-col"><input aria-label="Select visible page" type="checkbox" :disabled="loading" :checked="!!page.items.length && page.items.every(i => selected.includes(key(i.target)))" @change="togglePageSelection(($event.target as HTMLInputElement).checked)"></th><th><button @click="change({ sort: 'kind', desc: query.sort === 'kind' && !query.descending ? '1' : undefined })">Resource kind <span v-if="query.sort === 'kind'">{{ query.descending ? '↓' : '↑' }}</span></button></th><th v-for="c in columnLabels" :key="c.id"><button v-if="c.id === 'name'" @click="change({ sort: 'name', desc: query.sort === 'name' && !query.descending ? '1' : undefined })">{{ c.name }} <span v-if="query.sort === 'name'">{{ query.descending ? '↓' : '↑' }}</span></button><span v-else>{{ c.name }}</span></th><th>Identity</th></tr></thead><tbody><template v-for="(group, groupIndex) in rowGroups" :key="groupIndex"><tr v-if="grouping && group.title" class="context-group"><td :colspan="columnLabels.length + 3"><button v-if="group.owner" :aria-label="`Open owner ${group.title}`" @click="open(group.owner)">{{ group.title }}</button><strong v-else>{{ group.title }}</strong><small>Resources on this page</small></td></tr><tr v-for="i in group.items" :key="key(i.target)" :class="{ focused: key(i.target) === key(detail?.item?.target) }"><td><input v-model="selected" type="checkbox" :disabled="loading" :value="key(i.target)" :aria-label="`Select ${identityName(i)}`"></td><td><span class="kind-tag">{{ label(i.kind) }}</span></td><td v-for="c in columnLabels" :key="c.id" :data-label="c.name" :class="{ 'empty-field': c.id !== 'name' && !display(i.fields.find(f => f.name === c.id)) }">
@@ -847,5 +867,5 @@ onMounted(async () => {
 <AddressBinding v-if="editor === 'binding' && detail?.item" :item="detail.item" :working="enclosing" :definitions="definitions" @close="editor = ''" @saved="saved" />
 <SelectionEditor v-if="editor === 'kinds'" title="Resource kinds" :options="kindOptions" :selected="query.kinds.map(String)" :allow-empty="true" @close="editor = ''" @apply="values => { editor = ''; change({ kind: values }); }" />
 <SelectionEditor v-if="editor === 'columns'" title="Columns" :options="columnOptions" :selected="query.columns" :allow-empty="false" @close="editor = ''" @apply="values => { editor = ''; change({ columns: values.join(',') }); }" />
-<ExportDialog v-if="exportSettings && selectionRevision !== undefined" :targets="members.map(member => member.target)" :columns="exportColumns" :options="exportOptions" :revision="selectionRevision" :include-prefix-cidr="exportPrefixCidr" @close="exportSettings = false" />
+<ExportDialog v-if="exportSettings && selectionRevision !== undefined" :targets="members.map(member => member.target)" :columns="exportColumns" :options="exportOptions" :revision="selectionRevision" :include-prefix-cidr="exportPrefixCidr" @refreshed="observeExportRevision" @close="exportSettings = false" />
 </template>

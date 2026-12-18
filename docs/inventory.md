@@ -531,6 +531,9 @@ changing the saved view. The preview and repeated download use the same
 bounded response bytes until explicitly refreshed or changed. An explicit
 refresh rechecks the exact selected incarnations at the current
 revision, including their access permissions, independently of the visible list.
+If the preview discovers a newer inventory revision, refresh the selection
+before using its direct download action. This reloads the list when needed
+and keeps the selected incarnations across pages.
 Spreadsheet protection is enabled initially; machine CSV can contain
 spreadsheet formulas.
 Unavailable or absent values remain blank and are indicated as incomplete;
