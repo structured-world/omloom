@@ -174,7 +174,7 @@ fn replacement_feedback_scope_canonicalizes_root_identity_sets() -> TestResult {
     };
     assert_eq!(
         replacement.feedback.as_ref().ok_or(Error::Corrupt)?.scope,
-        format!("{:x}", reference.finalize())
+        base16ct::lower::encode_string(&reference.finalize())
     );
     let mut reversed = roots.clone();
     reversed.reverse();

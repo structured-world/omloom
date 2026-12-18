@@ -29,7 +29,7 @@ fn text(name: &str, value: impl Into<String>) -> wire::Field {
     }
 }
 fn digest(value: &str) -> String {
-    format!("{:x}", Sha256::digest(value.as_bytes()))
+    base16ct::lower::encode_string(&Sha256::digest(value.as_bytes()))
 }
 fn local(value: &str) -> bool {
     let Ok(ip) = value

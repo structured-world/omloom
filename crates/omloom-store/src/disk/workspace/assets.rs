@@ -2428,7 +2428,7 @@ pub(super) fn query_fingerprint(query: &api::Query, context: &Context) -> String
     digest.update(canonical.encode_to_vec());
     digest.update(context.actor.as_bytes());
     digest.update(format!("{:?}", context.grants).as_bytes());
-    format!("{:x}", digest.finalize())
+    base16ct::lower::encode_string(&digest.finalize())
 }
 pub(super) fn network_column(name: &str) -> bool {
     [

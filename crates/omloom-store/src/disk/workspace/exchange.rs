@@ -94,7 +94,7 @@ fn mapping_key(actor: &str, source: &str, external: &str) -> String {
         hash.update((part.len() as u64).to_be_bytes());
         hash.update(part.as_bytes());
     }
-    format!("csv-mapping/{:x}", hash.finalize())
+    format!("csv-mapping/{:x}", base16ct::HexDisplay(&hash.finalize()))
 }
 impl Store {
     pub(super) fn workspace_import(

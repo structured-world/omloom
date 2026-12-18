@@ -160,7 +160,7 @@ impl Store {
         hash.update(selector.encode_to_vec());
         hash.update(working.encode_to_vec());
         hash.update(context.actor.as_bytes());
-        let fingerprint = format!("{:x}", hash.finalize());
+        let fingerprint = base16ct::lower::encode_string(&hash.finalize());
         let offset = request
             .cursor
             .as_deref()
@@ -274,7 +274,7 @@ impl Store {
         let mut selectors = request.clone();
         selectors.cursor = None;
         fingerprint.update(selectors.encode_to_vec());
-        let fingerprint = format!("{:x}", fingerprint.finalize());
+        let fingerprint = base16ct::lower::encode_string(&fingerprint.finalize());
         let after = request
             .cursor
             .as_deref()

@@ -32,16 +32,16 @@ tonic-types = "0.14.6"
 tonic-web = "0.14.6"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "sync", "time"] }
 axum = "0.8.9"
-tower-http = { version = "0.6", features = ["fs", "limit", "set-header"] }
+tower-http = { version = "0.7", features = ["fs", "limit", "set-header"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "form"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 rustls-graviola = "0.4.0"
 webpki-roots = "1"
-coordinode-embed = { version = "0.10.1", optional = true }
-sid = { package = "structured-id", git = "https://github.com/structured-id/sid", rev = "8ee2878ef01c1ef2b0757590b02f60ed4aaee666", optional = true }
-sid-crypto = { git = "https://github.com/structured-id/sid", rev = "8ee2878ef01c1ef2b0757590b02f60ed4aaee666", default-features = false, features = ["primitives", "jwt-rustcrypto", "tls-rustcrypto"], optional = true }
-sid-plugin = { git = "https://github.com/structured-id/sid", rev = "8ee2878ef01c1ef2b0757590b02f60ed4aaee666", optional = true }
-sid-storage = { git = "https://github.com/structured-id/sid", rev = "8ee2878ef01c1ef2b0757590b02f60ed4aaee666", default-features = false, features = ["storage-coordinode"], optional = true }
+coordinode-embed = { version = "0.14", optional = true }
+sid = { package = "structured-id", git = "https://github.com/structured-id/sid", rev = "a59be600a967db86a9fb4f65f613e529132dddbd", optional = true }
+sid-crypto = { git = "https://github.com/structured-id/sid", rev = "a59be600a967db86a9fb4f65f613e529132dddbd", default-features = false, features = ["primitives", "jwt-rustcrypto", "tls-rustcrypto"], optional = true }
+sid-plugin = { git = "https://github.com/structured-id/sid", rev = "a59be600a967db86a9fb4f65f613e529132dddbd", optional = true }
+sid-storage = { git = "https://github.com/structured-id/sid", rev = "a59be600a967db86a9fb4f65f613e529132dddbd", default-features = false, features = ["storage-coordinode"], optional = true }
 
 [build-dependencies]
 tonic-prost-build = "0.14.6"

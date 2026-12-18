@@ -104,7 +104,10 @@ fn identity_key(metadata: &api::AccountMetadata) -> String {
         hash.update((value.len() as u64).to_be_bytes());
         hash.update(value);
     }
-    format!("account-identity/{:x}", hash.finalize())
+    format!(
+        "account-identity/{:x}",
+        base16ct::HexDisplay(&hash.finalize())
+    )
 }
 
 impl Store {

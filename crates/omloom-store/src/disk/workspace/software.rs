@@ -247,7 +247,10 @@ impl Tx<'_> {
                 digest.update((part.len() as u64).to_be_bytes());
                 digest.update(part);
             }
-            let claim_key = format!("runtime-instance/{:x}", digest.finalize());
+            let claim_key = format!(
+                "runtime-instance/{:x}",
+                base16ct::HexDisplay(&digest.finalize())
+            );
             let prior = self.get(&claim_key)?;
             if let Some(prior) = &prior
                 && stored_reference(prior, "asset", "incarnation")? != container
