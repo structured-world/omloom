@@ -2,6 +2,9 @@
 use super::*;
 use crate::physical::power as graph;
 
+#[cfg(test)]
+mod tests;
+
 pub(super) fn validate(
     condition: &api::PowerPathRequirement,
 ) -> Result<(Vec<AssetRef>, Vec<AssetRef>)> {
@@ -53,7 +56,17 @@ fn power_name(row: &Properties, context: &Context, asset: AssetRef, kind: i32) -
     if !context.field(asset, kind, "name", false) {
         return None;
     }
-    row.get("name").and_then(Value::as_str).map(str::to_owned)
+    // The trusted record API permits longer names than the workspace editor.
+    // Bound the display projection without changing the stored name or identity.
+    let name = row.get("name")?.as_str()?;
+    const MAX_LABEL_BYTES: usize = 512;
+    if name.len() <= MAX_LABEL_BYTES {
+        return Some(name.to_owned());
+    }
+    Some(format!(
+        "{}…",
+        &name[..name.floor_char_boundary(MAX_LABEL_BYTES - '…'.len_utf8())]
+    ))
 }
 
 struct RecordedGraph {
@@ -172,11 +185,6 @@ impl RecordedGraph {
             .iter()
             .find(|&&(child, parent)| self.authorized[child] && !self.authorized[parent])
             .map(|&(child, _)| child)
-            .or_else(|| {
-                self.authorized[..self.nodes.len()]
-                    .iter()
-                    .rposition(|&authorized| authorized)
-            })
         {
             self.explain(index, response)?;
         }
@@ -419,7 +427,7 @@ impl Tx<'_> {
             let mut rows = self.power_upstream(keys, budget.edges + 1)?;
             if rows.len() > budget.edges {
                 budget.edges = 0;
-                return recorded.unknown(core::Reason::Incomplete, response);
+                return Ok(core::Decision::unknown(core::Reason::Incomplete));
             }
             budget.edges -= rows.len();
             rows.sort_by(|a, b| {
@@ -441,7 +449,8 @@ impl Tx<'_> {
                     cut_boundary = Some(child);
                 }
                 let Some(parent) = recorded.insert(to, budget) else {
-                    return recorded.unknown(core::Reason::Incomplete, response);
+                    recorded.explain(child, response)?;
+                    return Ok(core::Decision::unknown(core::Reason::Incomplete));
                 };
                 recorded.edges.push((child, parent));
             }

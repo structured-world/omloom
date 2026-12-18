@@ -1835,7 +1835,8 @@ message RequirementResult {
 message PowerPathResource {
   // Exact authorized current identity. The name below grants no other access.
   omloom.v1.AssetRef target = 1;
-  // Permitted accepted name, absent when unknown or undisclosable.
+  // Permitted display label from the accepted name, shortened only when it
+  // exceeds 512 UTF-8 bytes. Absent when unknown or undisclosable.
   optional string name = 2;
 }
 message PowerPathWitness {

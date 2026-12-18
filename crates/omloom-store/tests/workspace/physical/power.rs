@@ -497,6 +497,55 @@ fn power_cycle_explains_the_permitted_chain() -> TestResult {
     Ok(())
 }
 
+// The trusted record API admits longer names than the workspace editor. Their
+// projection must retain exact identities without consuming the reply budget.
+#[test]
+fn power_witness_bounds_trusted_record_labels() -> TestResult {
+    use prost::Message;
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let a = create(&store, &actor, K::PowerFeed, "Input A")?;
+    let b = create(&store, &actor, K::PowerFeed, "Input B")?;
+    let shared = create(&store, &actor, K::PowerFeed, "Shared input")?;
+    let mut asset = store.asset(AssetRef::try_from(&shared)?)?;
+    let original = "界".repeat(1300);
+    let name = asset
+        .intended
+        .iter_mut()
+        .filter_map(|field| field.field.as_mut())
+        .find(|field| field.name == "name")
+        .ok_or(Error::Corrupt)?;
+    name.value = Some(wire::field::Value::Text(original.clone()));
+    let revision = asset.revision;
+    let bytes = wire::Record {
+        body: Some(wire::record::Body::Asset(asset)),
+    }
+    .encode_to_vec();
+    let record = omloom_contracts::decode(
+        &bytes,
+        omloom_contracts::Limits::default(),
+        &omloom_contracts::MemoryBudget::new(16 * 1024 * 1024),
+    )?;
+    store.save_asset(&record, Some(revision), "fixture", 100)?;
+    for source in [&a, &b] {
+        supply(&store, &actor, source, &shared)?;
+    }
+    let before = store.usage()?;
+    let result = evaluate(&store, &actor, &[a, b], &[])?;
+    assert_eq!(result.state, api::RequirementState::Failed as i32);
+    for path in &result.results[0].power_paths {
+        let last = path.nodes.last().ok_or(Error::Corrupt)?;
+        assert_eq!(last.target.as_ref(), Some(&shared));
+        let label = last.name.as_deref().ok_or(Error::Corrupt)?;
+        assert!(label.len() <= 512 && label.ends_with('…'));
+        assert!(original.starts_with(label.trim_end_matches('…')));
+    }
+    assert_eq!(result.results[0].power_paths.len(), 2);
+    assert_eq!(store.usage()?, before);
+    Ok(())
+}
+
 // Two references to one asset with different incarnations cannot alias one metadata row.
 #[test]
 fn power_paths_validate_every_requested_incarnation() -> TestResult {

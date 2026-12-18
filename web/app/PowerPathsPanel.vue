@@ -14,6 +14,7 @@ const boundaries = ref<Resource[]>([]);
 const choices = ref<Resource[]>([]);
 const candidate = ref<Resource>();
 const busy = ref(false), choosing = ref(false), error = ref('');
+const choicesError = ref('');
 const result = ref<model.RequirementEvaluation>();
 const panel = ref<HTMLDetailsElement>();
 const heading = ref<HTMLElement>();
@@ -54,6 +55,7 @@ function restoreLabels(paths: model.PowerPathWitness[]) {
 function forgetLabels() {
   for (const selected of [...sources.value, ...boundaries.value]) if (selected) selected.name = undefined;
   choices.value = [];
+  choicesRequest?.abort(); choicesRequest = undefined; choosing.value = false; initialized = false;
 }
 async function check(restoreFocus = false) {
   active?.abort(); result.value = undefined; error.value = '';
@@ -80,23 +82,28 @@ async function check(restoreFocus = false) {
   finally { if (active === request) { active = undefined; busy.value = false; } }
 }
 async function initialize() {
-  if (initialized || props.plan) return;
-  initialized = true;
-  if (props.anchor?.kind === K.POWER_FEED) { sources.value[0] = fromItem(props.anchor); return; }
+  if (initialized || choicesRequest || props.plan) return;
+  choicesError.value = '';
+  if (props.anchor?.kind === K.POWER_FEED) {
+    initialized = true;
+    if (!sources.value[0]) sources.value[0] = fromItem(props.anchor);
+    return;
+  }
   const request = new AbortController(); choicesRequest = request; choosing.value = true;
   try {
     const reply = await call({ oneofKind: 'read', read: model.Read.create({ target: props.target, powerInputs: true }) }, model.WorkingContext.create({ ...props.working, expected: undefined }), request.signal);
     if (choicesRequest !== request || request.signal.aborted) return;
     if (reply.oneofKind !== 'detail' || !reply.detail.powerInputs) throw Error('Recorded input choices unavailable.');
     choices.value = reply.detail.powerInputs.inputs;
+    initialized = true;
     if (reply.detail.powerInputs.complete && choices.value.length === 2 && !sources.value.some(Boolean)) sources.value = [...choices.value];
-  } catch (failure) { if (choicesRequest === request) error.value = requestMessage(failure); }
+  } catch (failure) { if (choicesRequest === request) choicesError.value = requestMessage(failure); }
   finally { if (choicesRequest === request) { choicesRequest = undefined; choosing.value = false; } }
 }
 function reset() {
   active?.abort(); choicesRequest?.abort(); active = undefined; choicesRequest = undefined;
   sources.value = [undefined, undefined]; boundaries.value = []; choices.value = [];
-  candidate.value = undefined; initialized = false; choosing.value = false; changed();
+  candidate.value = undefined; initialized = false; choosing.value = false; choicesError.value = ''; changed();
   if (panel.value?.open) void initialize();
 }
 watch(() => key(props.target) + props.working.roots.map(key).join('|'), reset);
@@ -104,10 +111,10 @@ onBeforeUnmount(() => { active?.abort(); choicesRequest?.abort(); active = undef
 onMounted(() => {
   const expression = props.restore?.nodes[0]?.expression;
   if (expression?.oneofKind !== 'powerPaths') return;
-  initialized = true;
   sources.value = expression.powerPaths.sources.map(target => ({ target }));
   boundaries.value = expression.powerPaths.boundaries.map(target => ({ target }));
   if (panel.value) panel.value.open = true;
+  void initialize();
   void check(true);
 });
 const explanation = computed(() => {
@@ -154,6 +161,7 @@ function chooseBoundaries() {
       </details></section>
       <button type="button" :disabled="busy || sources.some(item => !item?.target)" @click="check()">{{ plan ? 'Use power path postcondition' : 'Check power path separation' }}</button>
     </fieldset>
+    <p v-if="choicesError" role="alert">{{ choicesError }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <section v-if="result" aria-label="Power path result" aria-live="polite">
       <h4 ref="heading" tabindex="-1">{{ result.state === S.SATISFIED ? 'Recorded paths are separate up to these boundaries' : shared ? `Both inputs depend on ${sharedName}` : 'Power path separation is not established' }}</h4>

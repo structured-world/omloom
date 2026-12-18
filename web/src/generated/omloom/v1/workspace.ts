@@ -4356,7 +4356,8 @@ export interface PowerPathResource {
      */
     target?: AssetRef;
     /**
-     * Permitted accepted name, absent when unknown or undisclosable.
+     * Permitted display label from the accepted name, shortened only when it
+     * exceeds 512 UTF-8 bytes. Absent when unknown or undisclosable.
      *
      * @generated from protobuf field: optional string name = 2
      */

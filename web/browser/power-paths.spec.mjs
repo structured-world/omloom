@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { withFieldHost } from './field-host.mjs';
 import { workspaceClient } from './workspace-client.mjs';
 
-test('recorded inputs are offered and an obsolete power response cannot replace another inspector', async ({ page }) => {
+for (const scenario of ['retry', 'scoped', 'restore']) test(`recorded power comparison: ${scenario}`, async ({ page }) => {
   // The actual server returns a result for the prior anchor; navigation must discard it.
   await withFieldHost(async url => {
     const { m, rpc } = await workspaceClient(url);
@@ -21,16 +21,51 @@ test('recorded inputs are offered and an obsolete power response cannot replace 
     const route = target => `${url}/#/?view=2&asset=${target.assetId}&incarnation=${target.incarnation}`;
     await page.goto(route(rack));
     const panel = page.getByRole('group', { name: 'Recorded power paths', exact: true });
+    let failedInputRead = false;
+    const failFirstInputRead = async route => {
+      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if (!failedInputRead && request.command.oneofKind === 'read' && request.command.read.powerInputs) {
+        failedInputRead = true;
+        await route.abort('failed');
+      } else await route.continue();
+    };
+    const toggle = panel.getByText('Compare recorded power paths', { exact: true });
+    if (scenario === 'retry') {
+      await page.route('**/omloom.workspace.v1.Workspace/Call', failFirstInputRead);
+      await toggle.click();
+      await expect(panel.getByRole('alert')).toBeVisible();
+      await toggle.click();
+      await page.unroute('**/omloom.workspace.v1.Workspace/Call', failFirstInputRead);
+    }
     await panel.getByText('Compare recorded power paths', { exact: true }).click();
     const initial = panel.getByRole('region', { name: 'Input feed 1', exact: true });
     await expect(initial.getByRole('button', { name: 'PSU connector one', exact: true })).toBeVisible();
     await expect(initial.getByRole('button', { name: 'PSU connector two', exact: true })).toBeVisible();
     await expect(panel.getByRole('button', { name: 'Check power path separation', exact: true })).toBeDisabled();
-    await page.goto(route(device));
+    if (scenario === 'retry') {
+      await expect(panel.getByRole('alert')).toHaveCount(0);
+      return;
+    }
+    await page.goto(scenario === 'scoped' ? `${route(device)}&scope=${rack.assetId}&scopeInc=${rack.incarnation}` : route(device));
     await panel.getByText('Compare recorded power paths', { exact: true }).click();
     await expect(panel.getByRole('button', { name: 'Check power path separation', exact: true })).toBeEnabled();
     await expect(panel.getByText('PSU connector one', { exact: true })).toBeVisible();
     await expect(panel.getByText('PSU connector two', { exact: true })).toBeVisible();
+    await panel.getByRole('button', { name: 'Check power path separation', exact: true }).click();
+    const result = panel.getByRole('region', { name: 'Power path result', exact: true });
+    await expect(result.getByRole('heading', { name: 'Both inputs depend on Shared supply', exact: true })).toBeVisible();
+    await result.getByRole('button', { name: 'Shared supply Shared dependency', exact: true }).first().click();
+    await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name: 'Shared supply', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Close resource details', exact: true }).click();
+    await expect(result.getByRole('heading', { name: 'Both inputs depend on Shared supply', exact: true })).toBeFocused();
+    await panel.getByRole('button', { name: 'Change input A', exact: true }).click();
+    await expect(initial.getByRole('button', { name: 'PSU connector one', exact: true })).toBeVisible();
+    await expect(initial.getByRole('button', { name: 'PSU connector two', exact: true })).toBeVisible();
+    await initial.getByRole('button', { name: 'PSU connector one', exact: true }).click();
+    // Choose the distinct second input explicitly, independent of the stored ordering.
+    await panel.getByRole('button', { name: 'Change input B', exact: true }).click();
+    await panel.getByRole('region', { name: 'Input feed 2', exact: true }).getByRole('button', { name: 'PSU connector two', exact: true }).click();
+    if (scenario === 'restore') return;
     const ready = Promise.withResolvers();
     const release = Promise.withResolvers();
     const delivered = Promise.withResolvers();
