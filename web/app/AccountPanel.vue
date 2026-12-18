@@ -13,6 +13,7 @@ const metadata=ref(model.AccountMetadata.create());
 const search=ref('');const matches=ref<model.Item[]>([]);const chosen=ref<model.Item>();const role=ref(model.AccountLinkKind.MANAGED_RESOURCE);
 const target=ref('');const change=ref('');const field=ref('description');const value=ref('');const deadline=ref('');
 const selectedRequest=ref<model.OwnerRequestState>(); const outcome=ref(EffectOutcome.UNSPECIFIED);
+const refreshRequired=ref(false);
 let ownerRequestChanged = false;
 const outcomes=[EffectOutcome.UNKNOWN,EffectOutcome.CONFIRMED,EffectOutcome.CONFIRMED_NO_EFFECT];
 const draftRequest=ref<model.OwnerRequest>();
@@ -36,9 +37,14 @@ function related(target:AssetRef|undefined){return state.value?.related.find(i=>
 function name(target:AssetRef|undefined){const item=related(target);return display(item?.fields.find(f=>f.name==='name')) || target?.assetId || '';}
 async function load(cursor?:string){
   const result=await call({oneofKind:'externalAccount',externalAccount:model.ExternalAccount.create({target:props.item.target,requestsCursor:cursor})},working());
-  if(result.oneofKind!=='externalAccount')throw Error('Unexpected account response');state.value=result.externalAccount;
+  if(result.oneofKind!=='externalAccount')throw Error('Unexpected account response');state.value=result.externalAccount;refreshRequired.value=false;
 }
-onMounted(()=>load().catch(e=>error.value=String(e)));
+onMounted(()=>refreshAccount());
+async function refreshAccount(cursor?:string){
+  if(busy.value)return;
+  busy.value=true;error.value='';
+  try{await load(cursor);}catch(e){error.value=String(e);}finally{busy.value=false;}
+}
 function editMetadata(){metadata.value=state.value?.metadata ? model.AccountMetadata.create(state.value.metadata) : model.AccountMetadata.create();editor.value='metadata';error.value='';}
 function locatorValue(field:'sender'|'recoveryRoute', text:string) {
   metadata.value[field]=text||undefined;
@@ -62,8 +68,8 @@ async function find(){
   catch(e){error.value=String(e);}finally{busy.value=false;}
 }
 function newRequest(){editor.value='request';draftRequest.value=undefined;error.value='';target.value='';change.value='';value.value='';deadline.value='';}
-function propertiesRecovered(){ownerRequestChanged=true;load().catch(e=>error.value=String(e));}
-function propertiesSaved(result:model.OwnerRequestState){editor.value='';selectedRequest.value=result;propertiesRecovered();}
+function requestChanged(){ownerRequestChanged=true;refreshRequired.value=true;}
+function propertiesSaved(result:model.OwnerRequestState){editor.value='';selectedRequest.value=result;requestChanged();void refreshAccount();}
 function refreshAfterRequest(){if(ownerRequestChanged){ownerRequestChanged=false;emit('changed');}}
 function closeProperties(){editor.value='';refreshAfterRequest();}
 function closeOwnerRequest(){selectedRequest.value=undefined;refreshAfterRequest();}
@@ -79,7 +85,7 @@ async function requestChange(){
     }
     const result=await call({oneofKind:'ownerRequest',ownerRequest:draftRequest.value},working());
     if(result.oneofKind!=='ownerRequest')throw Error('Unexpected owner request response');
-    selectedRequest.value=result.ownerRequest;editor.value='';ownerRequestChanged=true;await load();
+    selectedRequest.value=result.ownerRequest;editor.value='';requestChanged();await load();
   }catch(e){error.value=String(e);}finally{busy.value=false;}
 }
 async function openRequest(operationId:string){
@@ -88,10 +94,11 @@ async function openRequest(operationId:string){
   catch(e){error.value=String(e);}finally{busy.value=false;}
 }
 async function transition(action:model.OwnerRequestAction){
+  if(busy.value||refreshRequired.value)return;
   error.value='';busy.value=true;
   try{
     const result=await call({oneofKind:'ownerRequest',ownerRequest:model.OwnerRequest.create({action,account:props.item.target,accountRevision:state.value?.item?.revision,operationId:selectedRequest.value?.operation?.operationId,expected:selectedRequest.value?.operation?.revision,reportedOutcome:action===model.OwnerRequestAction.REPORT?outcome.value:EffectOutcome.UNSPECIFIED})},working());
-    if(result.oneofKind!=='ownerRequest')throw Error('Unexpected owner request response');selectedRequest.value=result.ownerRequest;ownerRequestChanged=true;await load();
+    if(result.oneofKind!=='ownerRequest')throw Error('Unexpected owner request response');selectedRequest.value=result.ownerRequest;requestChanged();await load();
   }catch(e){error.value=String(e);}finally{busy.value=false;}
 }
 function linkName(kind:model.AccountLinkKind){return model.AccountLinkKind[kind]?.toLowerCase().replaceAll('_',' ');}
@@ -103,10 +110,10 @@ function linkName(kind:model.AccountLinkKind){return model.AccountLinkKind[kind]
 <p v-else class="hint">Provider delegation capability is unknown.</p>
 <p v-if="state.metadata?.recoveryRoute">Provider recovery / transfer route: {{state.metadata.recoveryRoute}}</p>
 <p v-if="!canMetadata&&metadataFields.some(f=>state?.writable.includes(f))" class="hint">Replacing metadata requires permission to read and edit every metadata field. Bindings are edited separately.</p>
-<div class="actions"><button v-if="canMetadata" @click="editMetadata">Edit account metadata</button><button v-if="state.writable.includes('account.bindings')" @click="editor='binding';matches=[];chosen=undefined;search='';error=''">Bind selected resource</button><button v-if="can(model.AccountCapability.SHARE_REFERENCE)" @click="emit('share')">Share account view</button><template v-if="can(model.AccountCapability.REQUEST_CHANGE)&&state.metadata?.delegation===model.AccountDelegation.OWNER_ONLY&&managed.length"><button @click="editor='properties'">Request owner action</button><button @click="newRequest">Other manual owner action</button></template></div>
+<div class="actions"><button v-if="canMetadata" @click="editMetadata">Edit account metadata</button><button v-if="state.writable.includes('account.bindings')" @click="editor='binding';matches=[];chosen=undefined;search='';error=''">Bind selected resource</button><button v-if="can(model.AccountCapability.SHARE_REFERENCE)" @click="emit('share')">Share account view</button><template v-if="can(model.AccountCapability.REQUEST_CHANGE)&&state.metadata?.delegation===model.AccountDelegation.OWNER_ONLY&&managed.length"><button :disabled="busy" @click="editor='properties'">Request owner action</button><button :disabled="busy" @click="newRequest">Other manual owner action</button></template></div>
 <h4>Selected bindings</h4><p v-if="!state.links.length" class="hint">No bindings are visible in this context. This does not prove the account has no other resources.</p><ul><li v-for="link in state.links" :key="link.kind+'/'+key(link.target)">{{linkName(link.kind)}}: <button v-if="link.target" @click="emit('open',link.target)">{{name(link.target)}}</button><button v-if="state.writable.includes('account.bindings')" :disabled="busy" @click="reviewBinding(link,true)">Remove binding</button></li></ul>
 <details><summary>Independent capabilities</summary><p class="hint">These are separate host decisions. This inventory card neither fetches credentials nor enables provider or vault effects.</p><dl><template v-for="cap in capabilities" :key="cap.id"><dt>{{cap.label}}</dt><dd>{{can(cap.id)?'Authorized in this context':'Not authorized in this context'}}</dd></template></dl></details>
-<h4>Owner requests</h4><p class="hint">An unavailable owner leaves the request unresolved. Owner reports require independent provider verification.</p><ul><li v-for="request in state.requests" :key="request.operationId"><button @click="openRequest(request.operationId)">{{name(request.target)}} · {{request.state===OperationState.BLOCKED?'Waiting for owner action':request.state===OperationState.NEEDS_ATTENTION?'Needs independent verification':'Current request'}}</button></li></ul><button v-if="state.requestsNext" @click="load(state.requestsNext).catch(e=>error=String(e))">Next requests</button>
+<h4>Owner requests</h4><p class="hint">An unavailable owner leaves the request unresolved. Owner reports require independent provider verification.</p><ul><li v-for="request in state.requests" :key="request.operationId"><button :disabled="busy" @click="openRequest(request.operationId)">{{name(request.target)}} · {{request.state===OperationState.BLOCKED?'Waiting for owner action':request.state===OperationState.NEEDS_ATTENTION?'Needs independent verification':'Current request'}}</button></li></ul><button v-if="state.requestsNext" :disabled="busy" @click="refreshAccount(state.requestsNext)">Next requests</button>
 </template></section>
 <Dialog v-if="editor==='metadata'" title="Account metadata" @close="editor=''">
   <p v-if="error" role="alert">{{error}}</p><p class="hint">Record only this selected account. Do not enter passwords, tokens or recovery answers.</p>
@@ -140,7 +147,7 @@ function linkName(kind:model.AccountLinkKind){return model.AccountLinkKind[kind]
   <p class="hint">Only this selected pair is changed. Each endpoint still requires current permission. Ownership and access grants are unchanged.</p>
   <div class="actions"><button @click="editor=bindingReview.removing?'':'binding'">Back</button><button class="primary" :disabled="busy" @click="applyBinding">{{bindingReview.removing?'Confirm removal':'Save binding'}}</button></div>
 </Dialog>
-<OwnerRequestEditor v-if="editor==='properties'" :account="item.target" :working="working()" :actor="actor" :definitions="definitions" @close="closeProperties" @saved="propertiesSaved" @recovered="propertiesRecovered" />
+<OwnerRequestEditor v-if="editor==='properties'" :account="item.target" :working="working()" :actor="actor" :definitions="definitions" @close="closeProperties" @saved="propertiesSaved" @recovered="requestChanged" />
 <Dialog v-if="editor==='request'" title="Other manual owner action" @close="editor=''">
   <p v-if="error" role="alert">{{error}}</p>
   <form @submit.prevent="requestChange">
@@ -157,16 +164,17 @@ function linkName(kind:model.AccountLinkKind){return model.AccountLinkKind[kind]
 </Dialog>
 <Dialog v-if="selectedRequest" title="Owner action request" @close="closeOwnerRequest">
   <p v-if="error" role="alert">{{error}}</p><p>{{selectedRequest.change==='change-properties'?'Requested property change':selectedRequest.change}} · {{name(selectedRequest.operation?.target)}}</p>
+  <button v-if="refreshRequired&&!busy" type="button" @click="refreshAccount()">Refresh account</button>
   <dl><template v-for="argument in selectedRequest.arguments" :key="argument.name"><dt>{{definitions.find(definition=>definition.id===argument.name)?.name ?? (argument.name==='dns_name'?'DNS name':argument.name)}}</dt><dd>{{display(argument)}}</dd></template></dl>
   <p>Target basis: {{selectedRequest.operation?.inventoryRevision.toString()}}</p>
   <p>Valid until {{ new Date(Number(selectedRequest.expiresAtMs)).toLocaleString() }}</p>
   <p v-if="!selectedRequest.argumentsComplete" class="hint">Some proposed fields are not disclosable. This projection cannot approve the full change.</p>
   <p v-if="selectedRequest.ownerReported" class="callout">Owner-reported result. Independent provider verification is still required.</p>
   <p v-else>{{selectedRequest.approved?'Approved; waiting for the account owner.':'Waiting for independent approval.'}}</p>
-  <button v-if="!selectedRequest.approved&&selectedRequest.argumentsComplete&&can(model.AccountCapability.APPROVE_CHANGE)" :disabled="busy" @click="transition(model.OwnerRequestAction.APPROVE)">Approve requested change</button>
+  <button v-if="!selectedRequest.approved&&selectedRequest.argumentsComplete&&can(model.AccountCapability.APPROVE_CHANGE)" :disabled="busy||refreshRequired" @click="transition(model.OwnerRequestAction.APPROVE)">Approve requested change</button>
   <form v-if="selectedRequest.approved&&selectedRequest.argumentsComplete&&can(model.AccountCapability.EXECUTE_CHANGE)" @submit.prevent="transition(model.OwnerRequestAction.REPORT)">
     <label for="owner-reported-outcome">Owner-reported outcome</label><select id="owner-reported-outcome" v-model.number="outcome" required><option :value="EffectOutcome.UNSPECIFIED" disabled>Select outcome explicitly</option><option v-for="option in outcomes" :key="option" :value="option">{{EffectOutcome[option]?.toLowerCase().replaceAll('_',' ')}}</option></select>
-    <button :disabled="busy||outcome===EffectOutcome.UNSPECIFIED">Record owner report</button>
+    <button :disabled="busy||refreshRequired||outcome===EffectOutcome.UNSPECIFIED">Record owner report</button>
   </form>
 </Dialog>
 </template>

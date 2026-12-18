@@ -74,6 +74,44 @@ for (const width of [1440, 390]) test(`typed owner request recovers a lost creat
   });
 });
 
+test('owner approval waits for a successful account refresh', async ({ page }) => {
+  // An accepted create advances the inventory revision before the account refresh arrives.
+  await withFieldHost(async url => {
+    const { m, account } = await fixture(url);
+    await page.goto(`${url}/#/?asset=${account.assetId}&incarnation=${account.incarnation}`);
+    await page.getByRole('button', { name: 'Request owner action', exact: true }).click();
+    const editor = page.getByRole('dialog', { name: 'Request account owner action' });
+    await editor.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
+    await editor.getByLabel('TTL requested value', { exact: true }).fill('0');
+    await editor.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
+    let created = false, interrupted = false, release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const delay = async route => {
+      const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if (command.oneofKind === 'ownerRequest' && command.ownerRequest.action === m.OwnerRequestAction.CREATE) created = true;
+      if (created && !interrupted && command.oneofKind === 'externalAccount') {
+        interrupted = true;
+        await gate;
+        await route.abort('failed');
+      } else await route.continue();
+    };
+    await page.route('**/omloom.workspace.v1.Workspace/Call', delay);
+    try {
+      await editor.getByRole('button', { name: 'Save request', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Owner action request' });
+      const approve = dialog.getByRole('button', { name: 'Approve requested change', exact: true });
+      await expect(approve).toBeDisabled();
+      release();
+      await expect(dialog.getByRole('alert')).toBeVisible();
+      await expect(approve).toBeDisabled();
+      await dialog.getByRole('button', { name: 'Refresh account', exact: true }).click();
+      await expect(approve).toBeEnabled();
+      await approve.click();
+      await expect(dialog.getByText('Approved; waiting for the account owner.', { exact: true })).toBeVisible();
+    } finally { release(); await page.unrouteAll({ behavior: 'wait' }); }
+  });
+});
+
 test('a late original create preserves the differently reviewed draft', async ({ page }) => {
   // The missing outcome becomes accepted just before the revised create.
   await withFieldHost(async url => {
