@@ -1686,6 +1686,9 @@ test('recorded power paths use explicit boundaries and expose a visible shared U
         await correction.getByLabel('Measurement or specification source',{exact:true}).fill('Checked the input sources');
         await correction.getByText('Recorded power sources',{exact:true}).click();
         await correction.getByLabel('All upstream power dependencies of this resource are recorded',{exact:true}).check();
+        // A prior physical save leaves the same notice visible across detail navigation.
+        await page.getByRole('button',{name:'Dismiss notice',exact:true}).click();
+        await expect(page.locator('p.notice[role="status"]')).toBeHidden();
         await correction.getByRole('button',{name:'Save physical facts',exact:true}).click();
         await expect(page.locator('p.notice[role="status"]')).toHaveText('Physical facts saved.×');
         await page.getByRole('button',{name:'Close resource details',exact:true}).click();
