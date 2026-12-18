@@ -17,6 +17,17 @@ pub(super) fn prefix_title_context(query: &api::Query) -> bool {
         && !query.columns.iter().any(|field| field == "cidr")
 }
 
+pub(super) fn selected_export_query(selection: &api::ExportSelection) -> api::Query {
+    let mut query = api::Query {
+        columns: selection.columns.clone(),
+        limit: MAX_PAGE as u32,
+        include_context: selection.include_prefix_cidr,
+        ..Default::default()
+    };
+    query.include_context = prefix_title_context(&query);
+    query
+}
+
 #[derive(Default)]
 struct RelationPage {
     relations: Vec<wire::Relation>,
@@ -523,13 +534,12 @@ impl Store {
         if targets.len() != selection.targets.len() {
             return Err(Error::Invalid);
         }
-        let query = api::Query {
-            columns: selection.columns.clone(),
-            limit: MAX_PAGE as u32,
-            ..Default::default()
-        };
+        let query = selected_export_query(selection);
         let page = self.query_inventory(context, query, Some(&targets))?;
-        if page.revision != selection.expected {
+        if selection
+            .expected
+            .is_some_and(|expected| page.revision != expected)
+        {
             return Err(Error::Expired);
         }
         if page.total != targets.len() as u64 {
@@ -1507,7 +1517,16 @@ impl Store {
                 fields,
             });
         }
-        let mut contexts = if query.include_context {
+        let mut contexts = if query.include_context && exact.is_some() {
+            // Exact exports need only the prefix title, not containment or workload context.
+            items
+                .iter()
+                .map(|item| api::ItemContext {
+                    target: item.target.clone(),
+                    ..Default::default()
+                })
+                .collect()
+        } else if query.include_context {
             let mut hints = tx.item_contexts(context, &rows, &query)?;
             tx.workload_ownership(context, &rows, &mut hints)?;
             hints

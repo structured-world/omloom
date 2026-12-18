@@ -1625,6 +1625,23 @@ fn prefix_title_context_preserves_thirty_two_selected_fields() -> TestResult {
             ),
             Some(cidr)
         );
+        let R::Download(exact) = call(
+            &store,
+            &actor,
+            C::Export(api::Export {
+                selection: Some(api::export::Selection::Selected(api::ExportSelection {
+                    targets: vec![page.items[0].target.clone().ok_or("prefix target")?],
+                    columns: query.columns.clone(),
+                    expected: Some(before.revision),
+                    include_prefix_cidr: true,
+                })),
+                ..Default::default()
+            }),
+        )?
+        else {
+            panic!("selected CSV export")
+        };
+        assert_eq!(exact, download);
     }
     let mut oversized = query;
     oversized.columns.push("cidr".into());

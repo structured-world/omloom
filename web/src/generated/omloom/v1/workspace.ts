@@ -3914,11 +3914,19 @@ export interface ExportSelection {
      */
     columns: string[];
     /**
-     * Inventory revision on which the whole selection was reviewed.
+     * Inventory revision on which the whole selection was reviewed. Omit only
+     * when explicitly requesting a fresh snapshot of these same incarnations.
      *
-     * @generated from protobuf field: uint64 expected = 3
+     * @generated from protobuf field: optional uint64 expected = 3
      */
-    expected: bigint;
+    expected?: bigint;
+    /**
+     * Include the authorized prefix CIDR title alongside name, independently of
+     * the field column limit, when exporting an overview or network list.
+     *
+     * @generated from protobuf field: bool include_prefix_cidr = 4
+     */
+    includePrefixCidr: boolean;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.Download
@@ -9727,7 +9735,8 @@ class ExportSelection$Type extends MessageType<ExportSelection> {
         super("omloom.workspace.v1.ExportSelection", [
             { no: 1, name: "targets", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => AssetRef },
             { no: 2, name: "columns", kind: "scalar", repeat: 2 /*RepeatType.UNPACKED*/, T: 9 /*ScalarType.STRING*/ },
-            { no: 3, name: "expected", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ }
+            { no: 3, name: "expected", kind: "scalar", opt: true, T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 4, name: "include_prefix_cidr", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
         ]);
     }
 }

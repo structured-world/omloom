@@ -44,7 +44,8 @@ fn selected_csv_is_exact_revision_bound_and_read_only() -> TestResult {
             selection: Some(api::export::Selection::Selected(api::ExportSelection {
                 targets,
                 columns: vec!["name".into(), "description".into()],
-                expected,
+                expected: Some(expected),
+                include_prefix_cidr: false,
             })),
         })
     };
@@ -108,10 +109,28 @@ fn selected_csv_is_exact_revision_bound_and_read_only() -> TestResult {
         Err(Error::Invalid)
     ));
     assert!(matches!(
-        call(&store, &actor, request(chosen, revision - 1)),
+        call(&store, &actor, request(chosen.clone(), revision - 1)),
         Err(Error::Expired)
     ));
     assert_eq!(store.usage()?, before);
+    create(&store, &actor, K::Device, "unrelated new resource")?;
+    let updated = store.usage()?;
+    let fresh = Command::Export(api::Export {
+        spreadsheet: true,
+        selection: Some(api::export::Selection::Selected(api::ExportSelection {
+            targets: chosen,
+            columns: vec!["name".into(), "description".into()],
+            expected: None,
+            include_prefix_cidr: false,
+        })),
+    });
+    let Reply::Download(refreshed) = call(&store, &actor, fresh.clone())? else {
+        panic!("refreshed download");
+    };
+    assert_eq!(refreshed.revision, updated.revision);
+    assert_eq!(refreshed.csv, download.csv);
+    assert!(matches!(call(&store, &limited, fresh), Err(Error::Denied)));
+    assert_eq!(store.usage()?, updated);
     Ok(())
 }
 

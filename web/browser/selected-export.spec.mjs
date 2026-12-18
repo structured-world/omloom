@@ -3,6 +3,33 @@ import { readFile } from 'node:fs/promises';
 import { withFieldHost } from './field-host.mjs';
 import { workspaceClient } from './workspace-client.mjs';
 
+test('refresh selected preview after an independent inventory change', async ({ page }) => {
+  // An explicit refresh must obtain current bytes even when the list is stale.
+  await withFieldHost(async url => {
+    const { m, rpc } = await workspaceClient(url);
+    const target = (await rpc({ oneofKind: 'write', write: m.Write.create({
+      kind: m.AssetKind.DEVICE,
+      changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Before change' } }],
+    }) })).mutation.targets[0];
+    await page.goto(url);
+    await page.getByRole('checkbox', { name: 'Select Before change', exact: true }).check();
+    await page.getByRole('button', { name: 'Fields and preview', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Fields and preview' });
+    await rpc({ oneofKind: 'write', write: m.Write.create({
+      target, expected: 1n, kind: m.AssetKind.DEVICE,
+      changes: [{ name: 'name', value: { oneofKind: 'text', text: 'After change' } }],
+    }) });
+    await dialog.getByRole('button', { name: 'Preview CSV', exact: true }).click();
+    await expect(dialog.getByRole('alert')).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Download CSV', exact: true })).toBeDisabled();
+    await dialog.getByRole('button', { name: 'Refresh preview', exact: true }).click();
+    await expect(dialog.getByLabel('CSV preview')).toContainText('After change');
+    await expect(dialog.getByRole('alert')).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Preview CSV', exact: true }).click();
+    await expect(dialog.getByLabel('CSV preview')).toContainText('After change');
+  });
+});
+
 for (const width of [1440, 390]) test(`exact selected export across pages at ${width}px`, async ({ page }) => {
   // Two equal names and a third resource on the next page must retain their
   // identities; preview and repeated download must reuse the prepared file.

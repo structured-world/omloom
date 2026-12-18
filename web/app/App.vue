@@ -103,12 +103,8 @@ const selected = computed({
 });
 const search = ref('');
 const selectionStale = computed(() => members.value.length > 0 && selectionRevision.value !== page.value.revision);
-const exportColumns = computed(() => {
-  const columns = query.value.columns.length ? [...query.value.columns] : ['name'];
-  if ([model.View.OVERVIEW, model.View.NETWORK].includes(query.value.view) && query.value.includeContext
-      && columns.includes('name') && !columns.includes('cidr') && columns.length < 32) columns.push('cidr');
-  return columns;
-});
+const exportColumns = computed(() => query.value.columns.length ? [...query.value.columns] : ['name']);
+const exportPrefixCidr = computed(() => [model.View.OVERVIEW, model.View.NETWORK].includes(query.value.view) && query.value.includeContext);
 const exportOptions = computed(() => [
   ...columnOptions.value,
   ...exportColumns.value.filter(id => !columnOptions.value.some(option => option.id === id))
@@ -653,7 +649,7 @@ async function exportCsv(exact: boolean) {
   exportBusy.value = true;
   try {
     const selection: model.Export['selection'] = exact
-      ? { oneofKind: 'selected', selected: model.ExportSelection.create({ targets: members.value.map(member => member.target), columns: exportColumns.value, expected: selectionRevision.value }) }
+      ? { oneofKind: 'selected', selected: model.ExportSelection.create({ targets: members.value.map(member => member.target), columns: exportColumns.value, expected: selectionRevision.value, includePrefixCidr: exportPrefixCidr.value }) }
       : { oneofKind: 'query', query: model.Query.create(query.value) };
     const result = await call({ oneofKind: 'export', export: { selection, spreadsheet: true } }, undefined, request.signal);
     if (request.signal.aborted || exportRequest !== request) return;
@@ -789,7 +785,7 @@ onMounted(async () => {
 <div v-if="selected.length" class="selection"><span>{{ selected.length }} selected</span>
 <button class="primary" :disabled="loading || exportBusy || selectionStale" @click="exportCsv(true)">Download selected ({{ selected.length }})</button>
 <button :disabled="loading || exportBusy" @click="exportSettings = true">Fields and preview</button>
-<small>Spreadsheet CSV · Identity, incarnation, kind and {{ exportColumns.length }} fields</small>
+<small>Spreadsheet CSV · Identity, incarnation, kind and {{ exportColumns.length }} fields<span v-if="exportPrefixCidr && exportColumns.includes('name') && !exportColumns.includes('cidr')"> · Prefix CIDR</span></small>
 <details class="selected-members"><summary>Inspect selection ({{ selected.length }})</summary><ul><li v-for="member in members" :key="key(member.target)"><span>{{ member.title }} <small>{{ member.target.assetId.slice(-8) }}</small></span><button :aria-label="'Remove ' + member.title + ' ' + member.target.assetId.slice(-8)" @click="selected = selected.filter(id => id !== key(member.target))">Remove</button></li></ul></details>
 <p v-if="selectionStale" role="status">Inventory changed since selection. Refresh the selection before downloading.<button :disabled="loading" @click="selectionRevision = page.revision">Refresh selection</button></p>
 <button :disabled="loading || selectionStale" @click="selectedScope">Use selected as scope</button><button v-if="selectedDevices" :disabled="loading" @click="reviewSelectedFacts">Check selected devices</button><button v-if="comparable" :disabled="loading" @click="compareIdentity">Compare identity</button><button v-if="segmentable" :disabled="loading" @click="recordSegment(selectedItems)">Record shared segment</button><button v-if="identity?.writable && allSelectedVisible" :disabled="loading" @click="editor = 'bulk'">Review bulk change</button><button @click="selected = []">Clear selection</button></div>
@@ -851,5 +847,5 @@ onMounted(async () => {
 <AddressBinding v-if="editor === 'binding' && detail?.item" :item="detail.item" :working="enclosing" :definitions="definitions" @close="editor = ''" @saved="saved" />
 <SelectionEditor v-if="editor === 'kinds'" title="Resource kinds" :options="kindOptions" :selected="query.kinds.map(String)" :allow-empty="true" @close="editor = ''" @apply="values => { editor = ''; change({ kind: values }); }" />
 <SelectionEditor v-if="editor === 'columns'" title="Columns" :options="columnOptions" :selected="query.columns" :allow-empty="false" @close="editor = ''" @apply="values => { editor = ''; change({ columns: values.join(',') }); }" />
-<ExportDialog v-if="exportSettings && selectionRevision !== undefined" :targets="members.map(member => member.target)" :columns="exportColumns" :options="exportOptions" :revision="selectionRevision" :current-revision="page.revision" @close="exportSettings = false" />
+<ExportDialog v-if="exportSettings && selectionRevision !== undefined" :targets="members.map(member => member.target)" :columns="exportColumns" :options="exportOptions" :revision="selectionRevision" :include-prefix-cidr="exportPrefixCidr" @close="exportSettings = false" />
 </template>

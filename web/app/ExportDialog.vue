@@ -9,10 +9,11 @@ const props = defineProps<{
   columns: string[];
   options: { id: string; name: string }[];
   revision: bigint;
-  currentRevision: bigint;
+  includePrefixCidr: boolean;
 }>();
 const emit = defineEmits<{ close: [] }>();
 const columns = ref([...props.columns]);
+const includeTitle = ref(props.includePrefixCidr);
 const spreadsheet = ref(true);
 const expected = ref(props.revision);
 const prepared = ref<model.Download>();
@@ -27,25 +28,26 @@ function invalidate() {
   busy.value = false;
   error.value = '';
 }
-watch([columns, spreadsheet], invalidate, { flush: 'sync' });
+watch([columns, spreadsheet, includeTitle], invalidate, { flush: 'sync' });
 onBeforeUnmount(invalidate);
 
 async function prepare(refresh: boolean) {
   invalidate();
-  if (refresh) expected.value = props.currentRevision;
   const request = new AbortController();
   active = request;
   busy.value = true;
   try {
     const result = await call({ oneofKind: 'export', export: {
       selection: { oneofKind: 'selected', selected: {
-        targets: props.targets, columns: [...columns.value], expected: expected.value,
+        targets: props.targets, columns: [...columns.value], expected: refresh ? undefined : expected.value,
+        includePrefixCidr: includeTitle.value,
       }},
       spreadsheet: spreadsheet.value,
     }}, undefined, request.signal);
     if (active !== request || request.signal.aborted) return;
     if (result.oneofKind !== 'download') throw Error('Export unavailable.');
     prepared.value = result.download;
+    expected.value = result.download.revision;
   } catch (failure) {
     if (active === request && !request.signal.aborted) error.value = String(failure);
   } finally {
@@ -63,6 +65,9 @@ async function prepare(refresh: boolean) {
         {{ field.name }}
       </label>
     </fieldset>
+    <label v-if="includePrefixCidr && columns.includes('name') && !columns.includes('cidr')" class="check">
+      <input v-model="includeTitle" type="checkbox"> Include prefix CIDR with Name
+    </label>
     <label class="check"><input v-model="spreadsheet" type="checkbox"> Protect spreadsheet formulas</label>
     <p v-if="!spreadsheet" class="hint">Machine CSV may contain executable formulas if opened in a spreadsheet.</p>
     <p v-if="error" role="alert">{{ error }}</p>

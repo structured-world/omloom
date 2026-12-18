@@ -1626,8 +1626,12 @@ message ExportSelection {
   repeated omloom.v1.AssetRef targets = 1;
   // Exportable fields selected by the user; omission uses the name column.
   repeated string columns = 2;
-  // Inventory revision on which the whole selection was reviewed.
-  uint64 expected = 3;
+  // Inventory revision on which the whole selection was reviewed. Omit only
+  // when explicitly requesting a fresh snapshot of these same incarnations.
+  optional uint64 expected = 3;
+  // Include the authorized prefix CIDR title alongside name, independently of
+  // the field column limit, when exporting an overview or network list.
+  bool include_prefix_cidr = 4;
 }
 message Download {
   // Server-produced bounded UTF-8 CSV from authorized current projections.

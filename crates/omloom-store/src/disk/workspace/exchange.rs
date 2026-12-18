@@ -455,26 +455,26 @@ impl Store {
     ) -> Result<api::Reply> {
         let mut selection = export.selection.ok_or(Error::Invalid)?;
         use api::export::Selection;
-        let mut columns = match &mut selection {
+        let (mut columns, prefix_context) = match &mut selection {
             Selection::Query(query) => {
                 query.cursor = None;
                 if let Some(network) = &mut query.network {
                     network.include_topology = false;
                 }
                 query.limit = MAX_PAGE as u32;
-                let mut columns = query.columns.clone();
-                if columns.is_empty() {
-                    columns.push("name".into());
-                }
-                if assets::prefix_title_context(query) {
-                    columns.push("cidr".into());
-                }
-                columns
+                (query.columns.clone(), assets::prefix_title_context(query))
             }
-            Selection::Selected(selected) => selected.columns.clone(),
+            Selection::Selected(selected) => {
+                let query = assets::selected_export_query(selected);
+                let prefix_context = assets::prefix_title_context(&query);
+                (query.columns, prefix_context)
+            }
         };
         if columns.is_empty() {
             columns.push("name".into());
+        }
+        if prefix_context {
+            columns.push("cidr".into());
         }
         let mut writer = csv::Writer::from_writer(CsvOutput(Vec::with_capacity(MAX_CSV)));
         let mut headers = vec![

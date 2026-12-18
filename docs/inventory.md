@@ -521,13 +521,18 @@ across pages of the same query. Changing the query clears that selection.
 **Download selected** exports those exact resources and the current export
 columns, with identity, incarnation and kind. **Export matching results** is
 the independent list-wide action. Neither expands the selection to descendants.
+The selected export includes the visible prefix CIDR title alongside name,
+even with 32 selected fields. Preview settings can omit that title.
 The server refuses a stale revision, an unavailable selected member or an
 oversized file without returning a partial download.
 
 **Fields and preview** allows a different set of columns or machine CSV without
 changing the saved view. The preview and repeated download use the same
-bounded response bytes until explicitly refreshed or changed. Spreadsheet
-protection is enabled initially; machine CSV can contain spreadsheet formulas.
+bounded response bytes until explicitly refreshed or changed. An explicit
+refresh rechecks the exact selected incarnations at the current
+revision, including their access permissions, independently of the visible list.
+Spreadsheet protection is enabled initially; machine CSV can contain
+spreadsheet formulas.
 Unavailable or absent values remain blank and are indicated as incomplete;
 an explicitly cleared value retains its clear marker. No export job or file
 is stored on the server.
