@@ -1227,6 +1227,13 @@ export interface Read {
      * @generated from protobuf field: optional string accepted_field = 4
      */
     acceptedField?: string;
+    /**
+     * Request only the permitted recorded power inputs for the selected resource
+     * or its recorded rack occupants. Cannot accompany field selection or a continuation.
+     *
+     * @generated from protobuf field: bool power_inputs = 5
+     */
+    powerInputs: boolean;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.Detail
@@ -1315,6 +1322,12 @@ export interface Detail {
      * @generated from protobuf field: repeated omloom.workspace.v1.HostIdentityObservation identity = 13
      */
     identity: HostIdentityObservation[];
+    /**
+     * Present for a requested power input projection, in the same read snapshot.
+     *
+     * @generated from protobuf field: optional omloom.workspace.v1.PowerInputChoices power_inputs = 14
+     */
+    powerInputs?: PowerInputChoices;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.AddressObservation
@@ -4324,6 +4337,68 @@ export interface RequirementResult {
      * @generated from protobuf field: bool field_writable = 9
      */
     fieldWritable: boolean;
+    /**
+     * Bounded witness paths from the same authorized power predicate evaluation.
+     * Absent for other predicates or when no permitted segment can be disclosed.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.PowerPathWitness power_paths = 10
+     */
+    powerPaths: PowerPathWitness[];
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.PowerPathResource
+ */
+export interface PowerPathResource {
+    /**
+     * Exact authorized current identity. The name below grants no other access.
+     *
+     * @generated from protobuf field: omloom.v1.AssetRef target = 1
+     */
+    target?: AssetRef;
+    /**
+     * Permitted display label from the accepted name, shortened only when it
+     * exceeds 512 UTF-8 bytes. Absent when unknown or undisclosable.
+     *
+     * @generated from protobuf field: optional string name = 2
+     */
+    name?: string;
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.PowerPathWitness
+ */
+export interface PowerPathWitness {
+    /**
+     * Index of the selected input in PowerPathRequirement.sources.
+     *
+     * @generated from protobuf field: uint32 source = 1
+     */
+    source: number;
+    /**
+     * One ordered permitted chain, starting at that input. At most 128 nodes;
+     * this example is not an enumeration of every upstream branch.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.PowerPathResource nodes = 2
+     */
+    nodes: PowerPathResource[];
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.PowerInputChoices
+ */
+export interface PowerInputChoices {
+    /**
+     * Exact permitted configured direct inputs, or inputs of recorded rack
+     * occupants, bounded to eight choices.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.PowerPathResource inputs = 1
+     */
+    inputs: PowerPathResource[];
+    /**
+     * True only when the current recorded source list is complete, all inputs
+     * are permitted and the projection fits the choice bound.
+     *
+     * @generated from protobuf field: bool complete = 2
+     */
+    complete: boolean;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.RequirementEvaluation
@@ -8521,7 +8596,8 @@ class Read$Type extends MessageType<Read> {
             { no: 1, name: "target", kind: "message", T: () => AssetRef },
             { no: 2, name: "relations_cursor", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
             { no: 3, name: "network_cursor", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
-            { no: 4, name: "accepted_field", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
+            { no: 4, name: "accepted_field", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 5, name: "power_inputs", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
         ]);
     }
 }
@@ -8545,7 +8621,8 @@ class Detail$Type extends MessageType<Detail> {
             { no: 10, name: "current_addresses", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => InterfaceAddressView },
             { no: 11, name: "relations_next", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
             { no: 12, name: "network_next", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
-            { no: 13, name: "identity", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => HostIdentityObservation }
+            { no: 13, name: "identity", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => HostIdentityObservation },
+            { no: 14, name: "power_inputs", kind: "message", T: () => PowerInputChoices }
         ]);
     }
 }
@@ -9939,7 +10016,8 @@ class RequirementResult$Type extends MessageType<RequirementResult> {
             { no: 6, name: "field", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
             { no: 7, name: "resolutions", kind: "enum", repeat: 1 /*RepeatType.PACKED*/, T: () => ["omloom.workspace.v1.RequirementResolution", RequirementResolution, "REQUIREMENT_RESOLUTION_"] },
             { no: 8, name: "evidence", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => RequirementEvidence },
-            { no: 9, name: "field_writable", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+            { no: 9, name: "field_writable", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 10, name: "power_paths", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => PowerPathWitness }
         ]);
     }
 }
@@ -9947,6 +10025,45 @@ class RequirementResult$Type extends MessageType<RequirementResult> {
  * @generated MessageType for protobuf message omloom.workspace.v1.RequirementResult
  */
 export const RequirementResult = new RequirementResult$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class PowerPathResource$Type extends MessageType<PowerPathResource> {
+    constructor() {
+        super("omloom.workspace.v1.PowerPathResource", [
+            { no: 1, name: "target", kind: "message", T: () => AssetRef },
+            { no: 2, name: "name", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.PowerPathResource
+ */
+export const PowerPathResource = new PowerPathResource$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class PowerPathWitness$Type extends MessageType<PowerPathWitness> {
+    constructor() {
+        super("omloom.workspace.v1.PowerPathWitness", [
+            { no: 1, name: "source", kind: "scalar", T: 13 /*ScalarType.UINT32*/ },
+            { no: 2, name: "nodes", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => PowerPathResource }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.PowerPathWitness
+ */
+export const PowerPathWitness = new PowerPathWitness$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class PowerInputChoices$Type extends MessageType<PowerInputChoices> {
+    constructor() {
+        super("omloom.workspace.v1.PowerInputChoices", [
+            { no: 1, name: "inputs", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => PowerPathResource },
+            { no: 2, name: "complete", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.PowerInputChoices
+ */
+export const PowerInputChoices = new PowerInputChoices$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class RequirementEvaluation$Type extends MessageType<RequirementEvaluation> {
     constructor() {

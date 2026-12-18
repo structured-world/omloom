@@ -131,3 +131,32 @@ fn graph_limits_are_checked_before_work() {
         Err(Invalid::Limit)
     );
 }
+
+// Witnesses use actual directed edges through a reconverging branch, and do not enumerate cycles.
+#[test]
+fn witness_chains_keep_input_roles_and_exact_shared_identity() -> Result<(), Invalid> {
+    let graph = Graph {
+        complete: &[true; 6],
+        edges: &[(0, 2), (0, 3), (3, 5), (1, 4), (4, 5), (5, 3)],
+        sources: &[0, 1],
+        boundaries: &[],
+    };
+    let shared = graph.evaluate()?.subject.ok_or(Invalid::Reversed)?;
+    let [Some(a), Some(b)] = graph.witnesses(shared)? else {
+        return Err(Invalid::Empty);
+    };
+    assert_eq!(a.source, 0);
+    assert_eq!(b.source, 1);
+    assert_eq!(a.nodes().collect::<alloc::vec::Vec<_>>(), [0, 3, 5]);
+    assert_eq!(b.nodes().collect::<alloc::vec::Vec<_>>(), [1, 4, 5]);
+    let graph = Graph {
+        sources: &[0, 0],
+        ..graph
+    };
+    let [Some(a), Some(b)] = graph.witnesses(0)? else {
+        return Err(Invalid::Empty);
+    };
+    assert_eq!(a.nodes().collect::<alloc::vec::Vec<_>>(), [0]);
+    assert_eq!(b.nodes().collect::<alloc::vec::Vec<_>>(), [0]);
+    Ok(())
+}

@@ -1,16 +1,26 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { ref, watch, onMounted } from 'vue';
 import { call, model, requestMessage, AssetKind, type AssetRef } from './api';
 import { millimetres, micrometres, nonnegativeMicrometres, signedMicrometres } from './physical-units';
 import MatingEditor from './MatingEditor.vue';
 import {railGrid} from './rack-grid';
-const props = defineProps<{target: AssetRef; kind:number; working: model.WorkingContext}>();
+const props = defineProps<{target: AssetRef; kind:number; working: model.WorkingContext; reveal?: boolean}>();
 const emit = defineEmits<{saved: [];equipment:[]}>();
 const current = ref<model.PhysicalDefinition>();
 const revision = ref<bigint>();
 const busy = ref(false);
 const error = ref('');
 const opened = ref(false);
+const panel = ref<HTMLDetailsElement>();
+function reveal() {
+  if (props.reveal && panel.value) {
+    panel.value.open = true;
+    panel.value.querySelector('summary')?.focus();
+    void load();
+  }
+}
+onMounted(reveal);
+watch(() => props.reveal, reveal);
 const basis = ref('');
 const width = ref('');
 const height = ref('');
@@ -117,7 +127,7 @@ async function save() {
 }
 </script>
 <template>
-<details class="physical-facts" @toggle="($event.target as HTMLDetailsElement).open && load()">
+<details ref="panel" class="physical-facts" @toggle="($event.target as HTMLDetailsElement).open && load()">
 <summary>{{kind===AssetKind.POWER_FEED?'Power source coverage':'Usable enclosure space and physical constraints'}}</summary>
 <template v-if="[AssetKind.DEVICE,AssetKind.PHYSICAL_COMPONENT].includes(kind)"><p>Equipment dimensions and mass belong to its equipment facts, including their source and uncertainty. Usable interior space is a separate measurement.</p><button type="button" @click="emit('equipment')">Edit equipment facts</button></template>
 <p v-if="busy" role="status">Loading physical facts…</p>

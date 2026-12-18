@@ -173,3 +173,14 @@ dialog input[type=checkbox] { min-height: 16px; }
 .selected-members li { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .selected-members li span { overflow-wrap: anywhere; }
 .export-preview { max-height: 18rem; overflow: auto; white-space: pre; }
+.power-paths { margin-block: 1rem; min-width: 0; }
+.power-paths fieldset { border: 0; padding: 0; }
+.power-paths section { margin-block: .75rem; min-width: 0; }
+.power-paths button { min-height: 44px; max-width: 100%; }
+.power-paths li { overflow-wrap: anywhere; }
+.power-witnesses { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.power-witnesses ol { list-style: none; padding: 0; margin: 0; }
+.power-witnesses li + li { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
+.power-witnesses button { width: 100%; text-align: left; display: flex; flex-direction: column; }
+.power-witnesses .shared-dependency { border: 2px solid currentColor; }
+@media (max-width: 700px) { .power-paths button { width: 100%; } .power-witnesses { grid-template-columns: minmax(0, 1fr); } }

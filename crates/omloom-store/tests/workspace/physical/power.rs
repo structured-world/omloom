@@ -23,10 +23,47 @@ fn hidden_shared_power_upstream_is_restricted_without_target_disclosure() -> Tes
         let result = evaluate(&store, &limited, &sources, &boundaries)?;
         assert_eq!(result.reason, api::RequirementReason::Restricted as i32);
         assert!(result.results.iter().all(|v| v.target.is_none()));
+        assert!(
+            result
+                .results
+                .iter()
+                .flat_map(|v| &v.power_paths)
+                .flat_map(|path| &path.nodes)
+                .all(|node| node.target.as_ref() != Some(&hidden)
+                    && node.name.as_deref() != Some("Hidden shared upstream"))
+        );
     }
     let allowed = evaluate(&store, &actor, &sources, &[])?;
     assert_eq!(allowed.state, api::RequirementState::Failed as i32);
     assert_eq!(allowed.results[0].target.as_ref(), Some(&hidden));
+    assert_eq!(allowed.results[0].power_paths.len(), 2);
+    for (index, path) in allowed.results[0].power_paths.iter().enumerate() {
+        assert_eq!(path.source as usize, index);
+        assert_eq!(path.nodes[0].target.as_ref(), Some(&sources[index]));
+        assert_eq!(path.nodes[1].target.as_ref(), Some(&hidden));
+    }
+    assert_eq!(store.usage()?, before);
+    let visible = create(&store, &actor, K::PowerFeed, "Visible shared source")?;
+    for source in &sources {
+        supply(&store, &actor, source, &visible)?;
+    }
+    limited.grants[0].scope = Scope::Targets(vec![
+        AssetRef::try_from(&sources[0])?,
+        AssetRef::try_from(&sources[1])?,
+        AssetRef::try_from(&visible)?,
+    ]);
+    let before = store.usage()?;
+    let counterexample = evaluate(&store, &limited, &sources, &[])?;
+    assert_eq!(counterexample.state, api::RequirementState::Failed as i32);
+    assert_eq!(counterexample.results[0].target.as_ref(), Some(&visible));
+    assert_eq!(counterexample.results[0].power_paths.len(), 2);
+    assert!(
+        counterexample.results[0]
+            .power_paths
+            .iter()
+            .flat_map(|path| &path.nodes)
+            .all(|node| node.target.as_ref() != Some(&hidden))
+    );
     assert_eq!(store.usage()?, before);
     Ok(())
 }
@@ -201,13 +238,22 @@ fn feed_paths_follow_existing_hardware_and_input_ports() -> TestResult {
     let actor = operator();
     let a = create(&store, &actor, K::PowerFeed, "Rack feed A")?;
     let b = create(&store, &actor, K::PowerFeed, "Rack feed B")?;
+    let pdu_a = create(&store, &actor, K::PowerFeed, "PDU A")?;
+    let pdu_b = create(&store, &actor, K::PowerFeed, "PDU B")?;
     let ups = create(&store, &actor, K::Device, "One physical UPS")?;
     let inlet = create(&store, &actor, K::Port, "UPS input")?;
     let utility = create(&store, &actor, K::PowerFeed, "Selected utility boundary")?;
-    for resource in [&a, &b, &ups, &inlet, &utility] {
+    for resource in [&a, &b, &pdu_a, &pdu_b, &ups, &inlet, &utility] {
         survey(&store, &actor, resource)?;
     }
-    for (from, to) in [(&a, &ups), (&b, &ups), (&ups, &inlet), (&inlet, &utility)] {
+    for (from, to) in [
+        (&a, &pdu_a),
+        (&b, &pdu_b),
+        (&pdu_a, &ups),
+        (&pdu_b, &ups),
+        (&ups, &inlet),
+        (&inlet, &utility),
+    ] {
         supply(&store, &actor, from, to)?;
     }
     let sources = [a.clone(), b.clone()];
@@ -218,6 +264,8 @@ fn feed_paths_follow_existing_hardware_and_input_ports() -> TestResult {
     limited.grants[0].scope = Scope::Targets(vec![
         AssetRef::try_from(&a)?,
         AssetRef::try_from(&b)?,
+        AssetRef::try_from(&pdu_a)?,
+        AssetRef::try_from(&pdu_b)?,
         AssetRef::try_from(&ups)?,
     ]);
     let result = evaluate(&store, &limited, &sources, &[utility])?;
@@ -226,13 +274,275 @@ fn feed_paths_follow_existing_hardware_and_input_ports() -> TestResult {
         api::RequirementState::Failed as i32,
         "A visible shared UPS is a complete counterexample without reading its private upstream network"
     );
-    assert_eq!(result.results[0].target, Some(ups));
+    assert_eq!(result.results[0].target.as_ref(), Some(&ups));
+    let paths = &result.results[0].power_paths;
+    assert_eq!(paths.len(), 2);
+    for (index, pdu) in [&pdu_a, &pdu_b].into_iter().enumerate() {
+        assert_eq!(
+            paths[index]
+                .nodes
+                .iter()
+                .filter_map(|node| node.target.as_ref())
+                .collect::<Vec<_>>(),
+            [&sources[index], pdu, &ups]
+        );
+        assert_eq!(
+            paths[index].nodes[2].name.as_deref(),
+            Some("One physical UPS")
+        );
+    }
+    let mut hidden_names = limited.clone();
+    hidden_names.grants[0].read = Fields::Selected(vec!["relations".into(), "physical".into()]);
+    let no_names = evaluate(&store, &hidden_names, &sources, &[])?;
+    assert_eq!(no_names.state, api::RequirementState::Failed as i32);
+    assert!(
+        no_names.results[0]
+            .power_paths
+            .iter()
+            .flat_map(|path| &path.nodes)
+            .all(|node| node.name.is_none())
+    );
     let partial = evaluate(&store, &limited, &sources, &[])?;
     assert_eq!(
         partial.state,
         api::RequirementState::Failed as i32,
         "A known shared UPS needs no invented terminal source to establish the counterexample"
     );
+    Ok(())
+}
+
+// Only exact, fully disclosed direct bindings qualify an automatic pair. Rack choices are contextual inputs.
+#[test]
+fn recorded_power_input_choices_are_bounded_and_authorized() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let rack = create(&store, &actor, K::Rack, "Rack")?;
+    let device = create(&store, &actor, K::Device, "Server")?;
+    let a = create(&store, &actor, K::Port, "Input A")?;
+    let b = create(&store, &actor, K::Port, "Input B")?;
+    for port in [&a, &b] {
+        supply(&store, &actor, &device, port)?;
+    }
+    call(
+        &store,
+        &actor,
+        Command::Relation(api::Relationship {
+            relation: Some(wire::Relation {
+                from: Some(device.clone()),
+                to: Some(rack.clone()),
+                kind: wire::RelationKind::InstalledIn as i32,
+                ..Default::default()
+            }),
+            remove: false,
+        }),
+    )?;
+    store.set_diagnostic_query_check(|db, statement| {
+        if statement.contains("to_incarnation:r.to_incarnation")
+            || statement.contains(
+                "RETURN {asset:d.asset,incarnation:d.incarnation,kind:d.kind,adoption:d.adoption}",
+            )
+            || statement.contains("adoption:n.adoption,name:n.name")
+        {
+            let plan = db
+                .explain_plan(statement, None)
+                .expect("bounded power input plan")
+                .explain();
+            assert!(
+                plan.contains("IndexScan(") && plan.contains("ON omloom_key(key)"),
+                "{plan}"
+            );
+            assert!(!plan.contains("NodeScan("), "{plan}");
+        }
+    });
+    let inputs =
+        |actor: &Context, anchor: &wire::AssetRef| -> Result<api::PowerInputChoices, Error> {
+            let Reply::Detail(detail) = call(
+                &store,
+                actor,
+                Command::Read(api::Read {
+                    target: Some(anchor.clone()),
+                    power_inputs: true,
+                    ..Default::default()
+                }),
+            )?
+            else {
+                return Err(Error::Corrupt);
+            };
+            detail.power_inputs.ok_or(Error::Corrupt)
+        };
+    assert!(!inputs(&actor, &device)?.complete);
+    survey(&store, &actor, &device)?;
+    let before = store.usage()?;
+    let pair = inputs(&actor, &device)?;
+    assert!(pair.complete);
+    assert_eq!(pair.inputs.len(), 2);
+    assert!(
+        pair.inputs
+            .iter()
+            .any(|entry| entry.target.as_ref() == Some(&a))
+    );
+    assert!(
+        pair.inputs
+            .iter()
+            .any(|entry| entry.target.as_ref() == Some(&b))
+    );
+    let rack_inputs = inputs(&actor, &rack)?;
+    assert!(!rack_inputs.complete);
+    assert_eq!(rack_inputs.inputs.len(), 2);
+    let mut restricted = actor.clone();
+    restricted.grants[0].scope =
+        Scope::Targets(vec![AssetRef::try_from(&device)?, AssetRef::try_from(&a)?]);
+    let partial = inputs(&restricted, &device)?;
+    assert!(!partial.complete);
+    assert_eq!(partial.inputs.len(), 1);
+    assert_eq!(partial.inputs[0].target.as_ref(), Some(&a));
+    assert_eq!(store.usage()?, before);
+    Ok(())
+}
+
+// Exhausting the discovery allowance in one predicate does not restore it for a sibling predicate.
+#[test]
+fn power_requirements_share_the_discovered_node_budget() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let a = create(&store, &actor, K::PowerFeed, "Large fanout")?;
+    let b = create(&store, &actor, K::PowerFeed, "Other input")?;
+    let c = create(&store, &actor, K::PowerFeed, "Separate C")?;
+    let d = create(&store, &actor, K::PowerFeed, "Separate D")?;
+    for index in 0..127 {
+        let parent = create(&store, &actor, K::PowerFeed, &format!("Upstream {index}"))?;
+        supply(&store, &actor, &a, &parent)?;
+    }
+    for source in [&c, &d] {
+        survey(&store, &actor, source)?;
+    }
+    let before = store.usage()?;
+    let predicate = |sources, boundaries| api::RequirementNode {
+        expression: Some(api::requirement_node::Expression::PowerPaths(
+            api::PowerPathRequirement {
+                sources,
+                boundaries,
+            },
+        )),
+    };
+    let Reply::RequirementEvaluation(result) = call(
+        &store,
+        &actor,
+        Command::EvaluateRequirements(api::EvaluateRequirements {
+            anchor: Some(a.clone()),
+            root: 2,
+            cursor: None,
+            nodes: vec![
+                predicate(vec![a, b], vec![]),
+                predicate(vec![c.clone(), d.clone()], vec![c, d]),
+                api::RequirementNode {
+                    expression: Some(api::requirement_node::Expression::Group(
+                        api::RequirementGroup {
+                            kind: api::RequirementGroupKind::All as i32,
+                            members: vec![0, 1],
+                            minimum: 0,
+                        },
+                    )),
+                },
+            ],
+        }),
+    )?
+    else {
+        panic!("requirement evaluation");
+    };
+    for node in &result.results[..2] {
+        assert_eq!(node.reason, api::RequirementReason::Incomplete as i32);
+    }
+    assert!(result.results[1].power_paths.is_empty());
+    assert_eq!(store.usage()?, before);
+    Ok(())
+}
+
+// Cyclic paths explain the reachable cycle boundary with its permitted Unicode name.
+#[test]
+fn power_cycle_explains_the_permitted_chain() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let a = create(&store, &actor, K::PowerFeed, "Input A")?;
+    let b = create(&store, &actor, K::PowerFeed, "Input B")?;
+    let long_name = "界".repeat(53);
+    let first = create(&store, &actor, K::PowerFeed, &long_name)?;
+    let second = create(&store, &actor, K::PowerFeed, "Cycle return")?;
+    for source in [&a, &b, &first, &second] {
+        survey(&store, &actor, source)?;
+    }
+    for (from, to) in [(&a, &first), (&first, &second), (&second, &first)] {
+        supply(&store, &actor, from, to)?;
+    }
+    let before = store.usage()?;
+    let result = evaluate(&store, &actor, &[a.clone(), b.clone()], &[b])?;
+    assert_eq!(result.state, api::RequirementState::Unknown as i32);
+    assert_eq!(result.reason, api::RequirementReason::Cycle as i32);
+    let finding = &result.results[0];
+    assert_eq!(finding.target.as_ref(), Some(&first));
+    let path = &finding.power_paths[0];
+    assert_eq!(
+        path.nodes
+            .iter()
+            .filter_map(|node| node.target.as_ref())
+            .collect::<Vec<_>>(),
+        [&a, &first]
+    );
+    let label = path.nodes[1].name.as_deref().ok_or(Error::Corrupt)?;
+    assert_eq!(label, long_name);
+    assert_eq!(store.usage()?, before);
+    Ok(())
+}
+
+// The trusted record API admits longer names than the workspace editor. Their
+// projection must retain exact identities without consuming the reply budget.
+#[test]
+fn power_witness_bounds_trusted_record_labels() -> TestResult {
+    use prost::Message;
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let a = create(&store, &actor, K::PowerFeed, "Input A")?;
+    let b = create(&store, &actor, K::PowerFeed, "Input B")?;
+    let shared = create(&store, &actor, K::PowerFeed, "Shared input")?;
+    let mut asset = store.asset(AssetRef::try_from(&shared)?)?;
+    let original = "界".repeat(1300);
+    let name = asset
+        .intended
+        .iter_mut()
+        .filter_map(|field| field.field.as_mut())
+        .find(|field| field.name == "name")
+        .ok_or(Error::Corrupt)?;
+    name.value = Some(wire::field::Value::Text(original.clone()));
+    let revision = asset.revision;
+    let bytes = wire::Record {
+        body: Some(wire::record::Body::Asset(asset)),
+    }
+    .encode_to_vec();
+    let record = omloom_contracts::decode(
+        &bytes,
+        omloom_contracts::Limits::default(),
+        &omloom_contracts::MemoryBudget::new(16 * 1024 * 1024),
+    )?;
+    store.save_asset(&record, Some(revision), "fixture", 100)?;
+    for source in [&a, &b] {
+        supply(&store, &actor, source, &shared)?;
+    }
+    let before = store.usage()?;
+    let result = evaluate(&store, &actor, &[a, b], &[])?;
+    assert_eq!(result.state, api::RequirementState::Failed as i32);
+    for path in &result.results[0].power_paths {
+        let last = path.nodes.last().ok_or(Error::Corrupt)?;
+        assert_eq!(last.target.as_ref(), Some(&shared));
+        let label = last.name.as_deref().ok_or(Error::Corrupt)?;
+        assert!(label.len() <= 512 && label.ends_with('…'));
+        assert!(original.starts_with(label.trim_end_matches('…')));
+    }
+    assert_eq!(result.results[0].power_paths.len(), 2);
+    assert_eq!(store.usage()?, before);
     Ok(())
 }
 

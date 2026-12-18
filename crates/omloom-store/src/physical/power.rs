@@ -17,11 +17,92 @@ pub struct Assessment {
     pub decision: Decision,
     pub subject: Option<usize>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WitnessPath {
+    pub source: usize,
+    nodes: [u8; MAX_NODES],
+    len: usize,
+}
+impl WitnessPath {
+    pub fn nodes(&self) -> impl Iterator<Item = usize> + '_ {
+        self.nodes[..self.len]
+            .iter()
+            .rev()
+            .map(|&node| usize::from(node))
+    }
+}
 fn assessment(decision: Decision, subject: Option<usize>) -> Assessment {
     Assessment { decision, subject }
 }
 
 impl Graph<'_> {
+    /// Reconstruct at most two simple chains to a proven or uncertain subject.
+    /// The same bounded authorized adjacency is used; no paths are enumerated.
+    pub fn witnesses(&self, subject: usize) -> Result<[Option<WitnessPath>; 2], Invalid> {
+        let n = self.complete.len();
+        if n > MAX_NODES || self.edges.len() > MAX_EDGES || self.sources.len() > MAX_SOURCES {
+            return Err(Invalid::Limit);
+        }
+        if subject >= n
+            || self.sources.iter().any(|&i| i >= n)
+            || self.edges.iter().any(|&(a, b)| a >= n || b >= n)
+        {
+            return Err(Invalid::Reversed);
+        }
+        let mut heads = [MAX_EDGES; MAX_NODES];
+        let mut next = [MAX_EDGES; MAX_EDGES];
+        for (index, &(child, _)) in self.edges.iter().enumerate().rev() {
+            next[index] = heads[child];
+            heads[child] = index;
+        }
+        let mut paths = [None; 2];
+        let mut count = 0;
+        for (role, &source) in self.sources.iter().enumerate() {
+            let mut predecessors = [MAX_NODES; MAX_NODES];
+            let mut queue = [0usize; MAX_NODES];
+            predecessors[source] = source;
+            queue[0] = source;
+            let mut read = 0;
+            let mut len = 1;
+            while read < len && predecessors[subject] == MAX_NODES {
+                let child = queue[read];
+                read += 1;
+                let mut edge = heads[child];
+                while edge != MAX_EDGES {
+                    let parent = self.edges[edge].1;
+                    if predecessors[parent] == MAX_NODES {
+                        predecessors[parent] = child;
+                        queue[len] = parent;
+                        len += 1;
+                    }
+                    edge = next[edge];
+                }
+            }
+            if predecessors[subject] == MAX_NODES {
+                continue;
+            }
+            let mut path = WitnessPath {
+                source: role,
+                nodes: [0; MAX_NODES],
+                len: 0,
+            };
+            let mut node = subject;
+            loop {
+                path.nodes[path.len] = node as u8;
+                path.len += 1;
+                if node == source {
+                    break;
+                }
+                node = predecessors[node];
+            }
+            paths[count] = Some(path);
+            count += 1;
+            if count == paths.len() {
+                break;
+            }
+        }
+        Ok(paths)
+    }
     /// Missing paths, cycles and unqualified source lists never establish a pass.
     /// The fixed scratch and bounded passes require no allocation or recursion.
     pub fn evaluate(&self) -> Result<Assessment, Invalid> {
@@ -106,7 +187,18 @@ impl Graph<'_> {
         }
         for &source in self.sources {
             if !valid[source] {
-                return Ok(assessment(Decision::unknown(Reason::Cycle), Some(source)));
+                let mut seen = [false; MAX_NODES];
+                let mut node = source;
+                while !seen[node] {
+                    seen[node] = true;
+                    node = self
+                        .edges
+                        .iter()
+                        .find(|&&(child, parent)| child == node && !valid[parent])
+                        .ok_or(Invalid::Reversed)?
+                        .1;
+                }
+                return Ok(assessment(Decision::unknown(Reason::Cycle), Some(node)));
             }
         }
         Ok(assessment(Decision::PASS, None))

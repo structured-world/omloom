@@ -1642,23 +1642,55 @@ test('recorded power paths use explicit boundaries and expose a visible shared U
         }
         const panel=page.locator('details.power-paths');
         await panel.getByText('Compare recorded power paths',{exact:true}).click();
+        await expect(panel.getByRole('region',{name:'Input feed 1',exact:true})).toContainText(feeds[1].name);
+        await panel.getByRole('button',{name:'Change input A',exact:true}).click();
         async function choose(scope,name){await scope.getByRole('combobox').fill(name);await scope.getByRole('option',{name:`Use power: ${name}`,exact:true}).click();}
         for(let i=0;i<feeds.length;i++)await choose(panel.getByRole('region',{name:`Input feed ${i+1}`,exact:true}),feeds[i].name);
         const boundary=panel.getByRole('region',{name:'Terminal power boundaries',exact:true});
+        await panel.getByText('Where the check ends',{exact:true}).click();
         for(const feed of feeds){await choose(boundary,feed.name);await boundary.getByRole('button',{name:'Add terminal boundary',exact:true}).click();}
         await panel.getByRole('button',{name:'Check power path separation',exact:true}).click();
         const result=panel.getByRole('region',{name:'Power path result',exact:true});
-        await expect(result.getByRole('heading',{name:'Recorded paths are disjoint within the selected boundaries',exact:true})).toBeVisible();
+        await expect(result.getByRole('heading',{name:'Recorded paths are separate up to these boundaries',exact:true})).toBeVisible();
         for(const feed of feeds)await client.rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from:feed.target,to:ups,kind:m.RelationKind.POWERED_BY}})});
         await panel.getByRole('button',{name:'Check power path separation',exact:true}).click();
-        await expect(result.locator('p').first()).toHaveText(/^scope mismatch · Inventory revision [1-9]\d*$/);
+        await expect(result.locator('p').first()).toHaveText(/^A terminal boundary is missing or cuts a recorded upstream dependency\. · Inventory revision [1-9]\d*$/);
         for(let i=0;i<feeds.length;i++)await boundary.getByRole('button',{name:'Remove boundary',exact:true}).first().click();
         await panel.getByRole('button',{name:'Check power path separation',exact:true}).click();
-        await expect(result.getByRole('heading',{name:'Recorded paths share a dependency',exact:true})).toBeVisible();
+        await expect(result.getByRole('heading',{name:`Both inputs depend on Shared UPS ${width}`,exact:true})).toBeVisible();
+        for(const [index,role] of ['A','B'].entries()) {
+          const path=result.getByRole('region',{name:`Input ${role} path`,exact:true});
+          await expect(path.getByRole('listitem')).toHaveCount(2);
+          await expect(path.getByRole('listitem').first()).toContainText(feeds[index].name);
+          await expect(path.getByRole('listitem').last()).toContainText(`Shared UPS ${width}`);
+        }
         expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
         if(width===390)await page.screenshot({path:testInfo.outputPath('power-paths-phone.png'),fullPage:true});
-        await result.getByRole('link',{name:'Inspect the shared or unqualified resource',exact:true}).click();
+        const shared=result.getByRole('button',{name:`Shared UPS ${width} Shared dependency`,exact:true}).first();
+        await shared.focus();
+        await page.keyboard.press('Enter');
         await expect(page.getByRole('region',{name:'Resource details',exact:true}).getByRole('heading',{name:`Shared UPS ${width}`,exact:true})).toBeVisible();
+        await page.getByRole('button',{name:'Close resource details',exact:true}).click();
+        await expect(result.getByRole('heading',{name:`Both inputs depend on Shared UPS ${width}`,exact:true})).toBeFocused();
+        const unknownName=`Incomplete feed ${width}`;
+        await client.rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.POWER_FEED,changes:[{name:'name',value:{oneofKind:'text',text:unknownName}}]})});
+        await panel.getByRole('button',{name:'Change input B',exact:true}).click();
+        await choose(panel.getByRole('region',{name:'Input feed 2',exact:true}),unknownName);
+        await panel.getByRole('button',{name:'Check power path separation',exact:true}).click();
+        await expect(result.getByRole('heading',{name:'Power path separation is not established',exact:true})).toBeVisible();
+        await expect(result.getByText('Further evidence is unknown',{exact:true})).toBeVisible();
+        await result.getByRole('button',{name:'Correct recorded facts',exact:true}).click();
+        await expect(page.getByRole('region',{name:'Resource details',exact:true}).getByRole('heading',{name:unknownName,exact:true})).toBeVisible();
+        const correction=page.locator('details.physical-facts');
+        await expect(correction).toHaveAttribute('open','');
+        await correction.getByLabel('Measurement or specification source',{exact:true}).fill('Checked the input sources');
+        await correction.getByText('Recorded power sources',{exact:true}).click();
+        await correction.getByLabel('All upstream power dependencies of this resource are recorded',{exact:true}).check();
+        await correction.getByRole('button',{name:'Save physical facts',exact:true}).click();
+        await expect(page.locator('p.notice[role="status"]')).toHaveText('Physical facts saved.×');
+        await page.getByRole('button',{name:'Close resource details',exact:true}).click();
+        await expect(result.locator('p').first()).toHaveText(/^A terminal boundary is missing or cuts a recorded upstream dependency\. · Inventory revision [1-9]\d*$/);
+        await expect(result.getByRole('heading',{name:'Power path separation is not established',exact:true})).toBeFocused();
       }finally{await page.close();}
     }
   }finally{await server.stop();await rm(dir,{recursive:true,force:true});}

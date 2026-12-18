@@ -585,6 +585,9 @@ message Read {
   // values remain unknown. No relations, imports or observations are loaded.
   // Cannot accompany either continuation; omission retains ordinary detail.
   optional string accepted_field = 4;
+  // Request only the permitted recorded power inputs for the selected resource
+  // or its recorded rack occupants. Cannot accompany field selection or a continuation.
+  bool power_inputs = 5;
 }
 message Detail {
   // Current visible inventory fields and edit revision.
@@ -618,6 +621,8 @@ message Detail {
   // Current selected layer-specific identity claims, filtered by identity_evidence
   // field rights. Equality does not establish authenticated identity or access.
   repeated HostIdentityObservation identity = 13;
+  // Present for a requested power input projection, in the same read snapshot.
+  optional PowerInputChoices power_inputs = 14;
 }
 
 message AddressObservation {
@@ -1823,6 +1828,31 @@ message RequirementResult {
   // Server reports the current write grant for this disclosed accepted field,
   // even when the condition is satisfied. A proposed value still needs admission.
   bool field_writable = 9;
+  // Bounded witness paths from the same authorized power predicate evaluation.
+  // Absent for other predicates or when no permitted segment can be disclosed.
+  repeated PowerPathWitness power_paths = 10;
+}
+message PowerPathResource {
+  // Exact authorized current identity. The name below grants no other access.
+  omloom.v1.AssetRef target = 1;
+  // Permitted display label from the accepted name, shortened only when it
+  // exceeds 512 UTF-8 bytes. Absent when unknown or undisclosable.
+  optional string name = 2;
+}
+message PowerPathWitness {
+  // Index of the selected input in PowerPathRequirement.sources.
+  uint32 source = 1;
+  // One ordered permitted chain, starting at that input. At most 128 nodes;
+  // this example is not an enumeration of every upstream branch.
+  repeated PowerPathResource nodes = 2;
+}
+message PowerInputChoices {
+  // Exact permitted configured direct inputs, or inputs of recorded rack
+  // occupants, bounded to eight choices.
+  repeated PowerPathResource inputs = 1;
+  // True only when the current recorded source list is complete, all inputs
+  // are permitted and the projection fits the choice bound.
+  bool complete = 2;
 }
 message RequirementEvaluation {
   // Current consistent inventory basis. Evaluations are transient and are not saved.

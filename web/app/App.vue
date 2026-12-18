@@ -64,6 +64,18 @@ let listQuery = '';
 let listFocus: HTMLElement | undefined;
 let listSelection: { members: SelectedMember[]; revision?: bigint } = { members: [] };
 let returnQuery: LocationQuery | undefined;
+const powerReview = ref<{ query: model.EvaluateRequirements; roots: string }>();
+const powerCorrection = ref<string>();
+function rememberPower(query?: model.EvaluateRequirements) {
+  if (query) powerReview.value = { query, roots: working.value.roots.map(key).join('|') };
+  else if (key(powerReview.value?.query.anchor) === key(detail.value?.item?.target)) powerReview.value = undefined;
+}
+const restoredPower = computed(() => key(powerReview.value?.query.anchor) === key(detail.value?.item?.target)
+  && powerReview.value?.roots === working.value.roots.map(key).join('|') ? powerReview.value?.query : undefined);
+async function inspectPower(target: AssetRef, correct: boolean) {
+  if (correct) powerCorrection.value = key(target);
+  await openTargetInOwnScope(target);
+}
 const detailHeading = ref<HTMLElement>();
 const moreActions = ref(false);
 const moreButton = ref<HTMLButtonElement>();
@@ -473,7 +485,7 @@ async function metadata() {
 }
 async function read(target: AssetRef, relationsCursor?: string, networkCursor?: string) {
   const working = model.WorkingContext.create({ roots: query.value.roots, focus: query.value.view === model.View.NETWORK ? undefined : target });
-  const result = await call({ oneofKind: 'read', read: { target, relationsCursor, networkCursor } }, working);
+  const result = await call({ oneofKind: 'read', read: model.Read.create({ target, relationsCursor, networkCursor }) }, working);
   if (result.oneofKind !== 'detail') throw Error('Unexpected resource response');
   return result.detail;
 }
@@ -530,7 +542,7 @@ async function open(target: AssetRef | undefined, selection: LocationQuery = rou
   if (detail.value?.item?.target && key(detail.value.item.target) !== key(target)) trail.push(JSON.stringify({ ...parent, trail: undefined }));
   await router.push({ path: '/', query: { ...selection, origin: selection.asset ? selection.origin : JSON.stringify({...selection,origin:undefined}), localSearch: undefined, localKind: undefined, localFilter: undefined, localCursor: undefined, trail: trail.length ? trail : undefined, asset: target.assetId, incarnation: target.incarnation } });
 }
-async function openMembershipTarget(target: AssetRef) {
+async function openTargetInOwnScope(target: AssetRef) {
   const selection: LocationQuery = { ...route.query, scope: [target.assetId], scopeInc: [target.incarnation] };
   delete selection.search; delete selection.kind; delete selection.filter; delete selection.cursor;
   await open(target, selection, route.query);
@@ -731,6 +743,9 @@ watch([() => route.query.saved, () => query.value.view === model.View.NETWORK, l
   }
 }, { immediate: true });
 watch(() => route.fullPath, () => { viewIntent++; }, { flush: 'sync' });
+watch(() => route.fullPath, () => {
+  if (powerCorrection.value !== key(route.query.asset && route.query.incarnation ? { assetId: String(route.query.asset), incarnation: String(route.query.incarnation) } : undefined)) powerCorrection.value = undefined;
+});
 watch(() => route.fullPath, load);
 watch(() => query.value.view === model.View.NETWORK, network => {
   if (network) void loadSites();
@@ -829,13 +844,13 @@ onMounted(async () => {
 <section v-if="[K.DEVICE,K.VIRTUAL_MACHINE,K.SOFTWARE_INSTALLATION,K.INTERFACE].includes(detail.item.kind)" aria-label="Identity candidates"><button :disabled="findingCandidates" @click="findIdentityCandidates">Find possible duplicates in enclosing selection</button><p v-if="findingCandidates" role="status">Checking indexed source claims…</p><template v-if="identityCandidates"><p v-if="!identityCandidates.length">No comparable candidates are available in this selection. Missing evidence does not prove that there are no duplicates.</p><ul><li v-for="candidate in identityCandidates" :key="key(candidate.target)">{{ label(candidate.kind) }} · {{ display(candidate.fields.find(v=>v.name==='name')) }} <button @click="compareCandidate(candidate)">Compare with candidate</button></li></ul></template></section>
 <button v-if="detail.item.kind === K.VIRTUAL_MACHINE && identity?.writable && detail.item.target" @click="placementVm=detail.item.target">Change hypervisor after migration</button>
 <HostIdentityEvidence :observations="detail.identity" />
-<SegmentPanel v-if="detail.item.target && !loading && [K.VIRTUAL_MACHINE,K.L2_DOMAIN].includes(detail.item.kind)" :key="'segments/'+key(detail.item.target)+'/'+detail.item.revision" :item="detail.item" :working="working" :recordable="actions.recordSegment" @open="openMembershipTarget" @edit="recordSegment" />
+<SegmentPanel v-if="detail.item.target && !loading && [K.VIRTUAL_MACHINE,K.L2_DOMAIN].includes(detail.item.kind)" :key="'segments/'+key(detail.item.target)+'/'+detail.item.revision" :item="detail.item" :working="working" :recordable="actions.recordSegment" @open="openTargetInOwnScope" @edit="recordSegment" />
 <p v-if="detailStale" role="status">Showing the previous resource read. Refresh before relying on these details.</p>
 <RequirementsPanel v-if="detail.item.target&&[K.DEVICE,K.PROVIDER_ACCOUNT].includes(detail.item.kind)" :key="key(detail.item.target)" :target="detail.item.target" :kind="detail.item.kind" :revision="detail.item.revision" :refreshing="detailLoading" :working="working" :view="query.view" :refresh="saved" @review="reviewFindings" />
-<PhysicalFacts v-if="detail.item.target&&!loading&&[K.SITE,K.RACK,K.DEVICE,K.PORT,K.CABLE,K.LOCATION,K.PHYSICAL_COMPONENT,K.PHYSICAL_POSITION,K.POWER_FEED].includes(detail.item.kind)" :key="key(detail.item.target)+'/'+detail.item.revision" :target="detail.item.target" :kind="detail.item.kind" :working="working" @equipment="edit" @saved="notice='Physical facts saved.'; load()" />
-<PowerPathsPanel v-if="detail.item.target&&!loading&&[K.RACK,K.DEVICE,K.POWER_FEED].includes(detail.item.kind)" :key="'power/'+key(detail.item.target)+'/'+detail.item.revision" :target="detail.item.target" :working="working"/>
+<PhysicalFacts v-if="detail.item.target&&!loading&&[K.SITE,K.RACK,K.DEVICE,K.PORT,K.CABLE,K.LOCATION,K.PHYSICAL_COMPONENT,K.PHYSICAL_POSITION,K.POWER_FEED].includes(detail.item.kind)" :key="key(detail.item.target)+'/'+detail.item.revision" :target="detail.item.target" :kind="detail.item.kind" :working="working" :reveal="powerCorrection === key(detail.item.target)" @equipment="edit" @saved="notice='Physical facts saved.'; load()" />
+<PowerPathsPanel v-if="detail.item.target&&!loading&&[K.RACK,K.DEVICE,K.PORT,K.PHYSICAL_COMPONENT,K.POWER_FEED].includes(detail.item.kind)" :key="'power/'+key(detail.item.target)+'/'+detail.item.revision" :target="detail.item.target" :anchor="detail.item" :working="working" :restore="restoredPower" @remember="rememberPower" @inspect="inspectPower" />
 <!-- Keep drafts mounted across navigation. Planning explicitly enters the enclosing selection, preserving its roots rather than the card focus. -->
-<PhysicalPlanner v-if="detail.item.target&&[K.SITE,K.LOCATION,K.RACK,K.PHYSICAL_POSITION,K.CABLE].includes(detail.item.kind)" :key="'plan/'+key(detail.item.target)" :target="detail.item.target" :kind="detail.item.kind" :working="enclosing" :definitions="definitions" :inactive="loading" @changed="load" @open="openMembershipTarget" />
+<PhysicalPlanner v-if="detail.item.target&&[K.SITE,K.LOCATION,K.RACK,K.PHYSICAL_POSITION,K.CABLE].includes(detail.item.kind)" :key="'plan/'+key(detail.item.target)" :target="detail.item.target" :kind="detail.item.kind" :working="enclosing" :definitions="definitions" :inactive="loading" @changed="load" @open="openTargetInOwnScope" />
 <PhysicalPositions v-if="detail.item.target&&!loading&&[K.RACK,K.DEVICE,K.PORT,K.PHYSICAL_COMPONENT].includes(detail.item.kind)" :key="'positions/'+key(detail.item.target)" :target="detail.item.target" :working="working" @open="open" @changed="notice='Physical position saved.'; load()" />
 <ResponsibilityPanel v-if="detail.item&&!loading" :key="key(detail.item.target)+'/'+detail.item.revision" :item="detail.item" :working="working" @changed="saved()" @open="open" />
 <CableEnds v-if="detail.item.target&&detail.item.kind===K.CABLE" :key="'ends/'+key(detail.item.target)" :target="detail.item.target" :working="working" :inactive="loading" @changed="notice='Cable-end definition saved.';load()" />

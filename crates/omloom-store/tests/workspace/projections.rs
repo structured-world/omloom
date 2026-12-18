@@ -614,6 +614,7 @@ fn dense_container_opens_without_enumerating_its_children() -> TestResult {
                         relations_cursor: Some(cursor),
                         network_cursor: None,
                         accepted_field: None,
+                        power_inputs: false,
                     })),
                 },
                 100,
