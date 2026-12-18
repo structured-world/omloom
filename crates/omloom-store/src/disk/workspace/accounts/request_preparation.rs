@@ -133,7 +133,31 @@ impl Store {
             (Some(account), Some(target)) => {
                 let kind = result.target.as_ref().ok_or(Error::Corrupt)?.kind;
                 tx.require_request_binding(context, account, target, kind)?;
-                result.fields = tx.request_fields(context, target, kind)?;
+                let fingerprint = assets::query_fingerprint(
+                    &api::Query {
+                        roots: vec![target_wire(account), target_wire(target)],
+                        ..Default::default()
+                    },
+                    context,
+                );
+                let prefix = format!(
+                    "{}:{}:{}:",
+                    result.revision, context.authority_revision, fingerprint
+                );
+                let offset = match request.fields_cursor.as_deref() {
+                    None => 0,
+                    Some(cursor) if cursor.len() <= 256 => cursor
+                        .strip_prefix(&prefix)
+                        .and_then(|offset| offset.parse::<usize>().ok())
+                        .filter(|offset| *offset > 0 && *offset <= MAX_DEFINITIONS)
+                        .ok_or(Error::Expired)?,
+                    Some(_) => return Err(Error::Invalid),
+                };
+                let (fields, more) = tx.request_fields(context, target, kind, offset)?;
+                result.fields = fields;
+                if more {
+                    result.fields_next = Some(format!("{prefix}{}", offset + result.fields.len()));
+                }
                 let keys = result
                     .fields
                     .iter()
@@ -152,10 +176,19 @@ impl Store {
                     schema.current = current.remove(&schema.key);
                 }
             }
-            _ => result.choices = tx.request_binding_choices(context, account, target)?,
+            _ => {
+                if request.fields_cursor.is_some() {
+                    return Err(Error::Invalid);
+                }
+                result.choices = tx.request_binding_choices(context, account, target)?;
+            }
+        }
+        let response = reply(api::reply::Result::OwnerRequestPreparation(result));
+        if response.encoded_len() > MAX_REPLY_BYTES {
+            return Err(Error::Limit);
         }
         tx.commit()?;
-        Ok(reply(api::reply::Result::OwnerRequestPreparation(result)))
+        Ok(response)
     }
 }
 
@@ -229,20 +262,33 @@ impl Tx<'_> {
         context: &Context,
         target: AssetRef,
         kind: i32,
-    ) -> Result<Vec<api::OwnerRequestField>> {
+        mut skip: usize,
+    ) -> Result<(Vec<api::OwnerRequestField>, bool)> {
         let allowed = |name: &str| {
             context.field(target, kind, name, false) && context.field(target, kind, name, true)
         };
         let mut fields = Vec::new();
+        // A page of 32 fields with at most 64 choices of 160 bytes and a
+        // 2048-byte accepted value fits the transport frame with endpoint labels.
         if kind == wire::AssetKind::Domain as i32 && allowed("dns_name") {
-            fields.push(api::OwnerRequestField {
-                key: "dns_name".into(),
-                label: "DNS name".into(),
-                r#type: api::FieldType::Text as i32,
-                ..Default::default()
-            });
+            if skip > 0 {
+                skip -= 1;
+            } else {
+                fields.push(api::OwnerRequestField {
+                    key: "dns_name".into(),
+                    label: "DNS name".into(),
+                    r#type: api::FieldType::Text as i32,
+                    ..Default::default()
+                });
+            }
         }
-        for row in self.workspace_rows("definitions", MAX_DEFINITIONS)? {
+        let mut definitions = self.workspace_rows("definitions", MAX_DEFINITIONS)?;
+        definitions.sort_by(|left, right| {
+            left.get("key")
+                .and_then(Value::as_str)
+                .cmp(&right.get("key").and_then(Value::as_str))
+        });
+        for row in definitions {
             let key = row
                 .get("key")
                 .and_then(Value::as_str)
@@ -251,17 +297,35 @@ impl Tx<'_> {
             if !allowed(key) {
                 continue;
             }
-            let definition = definitions::definition(&row)?;
-            if !definition.retired && definition.kinds.contains(&kind) {
-                fields.push(api::OwnerRequestField {
-                    key: definition.id,
-                    label: definition.name,
-                    r#type: definition.r#type,
-                    choices: definition.choices,
-                    current: None,
-                });
+            let Some(Value::Array(kinds)) = row.get("kinds") else {
+                return Err(Error::Corrupt);
+            };
+            if flag(&row, "retired")?
+                || !kinds
+                    .iter()
+                    .any(|value| value.as_int() == Some(i64::from(kind)))
+            {
+                continue;
             }
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            if fields.len() == MAX_FIELDS {
+                return Ok((fields, true));
+            }
+            let definition = definitions::definition(&row)?;
+            fields.push(api::OwnerRequestField {
+                key: definition.id,
+                label: definition.name,
+                r#type: definition.r#type,
+                choices: definition.choices,
+                current: None,
+            });
         }
-        Ok(fields)
+        if skip != 0 {
+            return Err(Error::Expired);
+        }
+        Ok((fields, false))
     }
 }

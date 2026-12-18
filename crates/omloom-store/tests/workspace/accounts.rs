@@ -401,6 +401,124 @@ fn contextual_owner_request_prepares_and_recovers_typed_properties() -> TestResu
     Ok(())
 }
 
+// Every admitted property and its permitted current value must remain accessible
+// when the combined schema and values exceed a single transport frame.
+#[test]
+fn owner_preparation_bounds_combined_schema_and_values() -> TestResult {
+    use prost::Message;
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let (domain, account) = setup(&store)?;
+    let mut values = Vec::new();
+    for index in 0..102 {
+        let choice = index < 42;
+        let Reply::Definitions(created) = call(
+            &store,
+            &actor,
+            Command::Definition(api::Definition {
+                name: format!("Property {index}"),
+                r#type: if choice {
+                    api::FieldType::Choice
+                } else {
+                    api::FieldType::Text
+                } as i32,
+                kinds: vec![K::Domain as i32],
+                choices: if choice {
+                    (0..64)
+                        .map(|n| format!("{n:03}{}", "x".repeat(157)))
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            }),
+        )?
+        else {
+            return Err("definition".into());
+        };
+        if !choice {
+            values.push(text_field(&created.items[0].id, &"x".repeat(2048)));
+        }
+    }
+    for (revision, batch) in (1..).zip(values.chunks(32)) {
+        call(
+            &store,
+            &actor,
+            Command::Write(api::Write {
+                target: Some(domain.clone()),
+                expected: Some(revision),
+                kind: K::Domain as i32,
+                changes: batch.to_vec(),
+                ..Default::default()
+            }),
+        )?;
+    }
+    let mut request = api::OwnerRequest {
+        action: api::OwnerRequestAction::Prepare as i32,
+        account: Some(account),
+        target: Some(domain),
+        ..Default::default()
+    };
+    let before = store.usage()?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut current = 0;
+    let mut first_cursor = None;
+    loop {
+        let result = store.workspace(
+            &actor,
+            api::Request {
+                command: Some(Command::OwnerRequest(request.clone())),
+                working: Some(api::WorkingContext::default()),
+            },
+            100,
+        )?;
+        assert!(
+            result.encoded_len() <= omloom_store::workspace::MAX_REPLY_BYTES,
+            "{} bytes",
+            result.encoded_len()
+        );
+        let Some(Reply::OwnerRequestPreparation(page)) = result.result else {
+            return Err("preparation page".into());
+        };
+        assert_eq!(page.revision, before.revision);
+        for field in page.fields {
+            assert!(seen.insert(field.key));
+            if field.current.is_some() {
+                current += 1;
+            }
+        }
+        if first_cursor.is_none() {
+            first_cursor = page.fields_next.clone();
+        }
+        request.fields_cursor = page.fields_next;
+        if request.fields_cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen.len(), 103);
+    assert_eq!(current, values.len());
+    assert_eq!(store.usage()?, before);
+    request.fields_cursor = first_cursor;
+    assert!(request.fields_cursor.is_some());
+    let mut stale_authority = actor.clone();
+    stale_authority.authority_revision += 1;
+    assert!(matches!(
+        call(
+            &store,
+            &stale_authority,
+            Command::OwnerRequest(request.clone())
+        ),
+        Err(Error::Expired)
+    ));
+    create(&store, &actor, K::Domain, "Changed page basis")?;
+    assert!(matches!(
+        call(&store, &actor, Command::OwnerRequest(request)),
+        Err(Error::Expired)
+    ));
+    Ok(())
+}
+
 // The durable owner-action namespace must not reduce the advertised 64-byte token range.
 #[test]
 fn owner_request_accepts_the_full_action_token_range() -> TestResult {

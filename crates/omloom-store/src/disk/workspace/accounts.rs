@@ -313,6 +313,9 @@ impl Store {
         if action == Action::Prepare {
             return self.prepare_owner_request(context, request, working);
         }
+        if request.fields_cursor.is_some() {
+            return Err(Error::Invalid);
+        }
         let property_create =
             action == Action::Create && request.change == request_preparation::PROPERTY_CHANGE;
         let mut tx = self.begin()?;
@@ -577,6 +580,8 @@ impl Store {
             approved: operation.get("approved") == Some(&Value::Bool(true)),
             owner_reported: operation.get("owner_reported") == Some(&Value::Bool(true)),
             arguments_complete,
+            account_revision: number(&operation, "account_revision")?,
+            expires_at_ms: number(&operation, "expires")?,
         };
         Ok(reply(api::reply::Result::OwnerRequest(result)))
     }

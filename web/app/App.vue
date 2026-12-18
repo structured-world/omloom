@@ -745,8 +745,8 @@ watch([() => route.query.saved, () => query.value.view === model.View.NETWORK, l
   }
 }, { immediate: true });
 watch(() => route.fullPath, () => { viewIntent++; }, { flush: 'sync' });
+watch([() => route.query.asset, () => route.query.incarnation, () => query.value.roots.map(key).join('|'), () => key(query.value.focus), () => query.value.view, () => route.query.saved], () => { ownerRequestContext.value = undefined; });
 watch(() => route.fullPath, () => {
-  ownerRequestContext.value = undefined;
   if (powerCorrection.value !== key(route.query.asset && route.query.incarnation ? { assetId: String(route.query.asset), incarnation: String(route.query.incarnation) } : undefined)) powerCorrection.value = undefined;
 });
 watch(() => route.fullPath, load);
@@ -860,7 +860,7 @@ onMounted(async () => {
 <PhysicalOffers v-if="detail.item.target&&[K.RACK,K.PHYSICAL_POSITION,K.DEVICE].includes(detail.item.kind)" :key="'offers/'+key(detail.item.target)" :target="detail.item.target" :working="working" :inactive="loading" @changed="load"/>
 <AccountPanel v-if="detail.item?.kind===K.PROVIDER_ACCOUNT&&!loading&&identity" :key="key(detail.item.target)+'/'+detail.item.revision" :item="detail.item" :working="working" :actor="identity.name" :definitions="definitions" @changed="saved()" @open="open" @share="editor='view'" />
 <button v-if="detail.item.target&&detail.item.kind!==K.PROVIDER_ACCOUNT&&identity?.writable" @click="ownerRequestContext={target:detail.item.target}">Request account owner action</button>
-<OwnerRequestEditor v-if="ownerRequestContext&&identity" v-bind="ownerRequestContext" :working="working" :actor="identity.name" :definitions="definitions" @close="ownerRequestContext=undefined" />
+<OwnerRequestEditor v-if="ownerRequestContext&&identity" v-bind="ownerRequestContext" :working="working" :actor="identity.name" :definitions="definitions" @close="ownerRequestContext=undefined" @saved="saved()" @recovered="saved()" />
 <p v-if="detail.networkNext || networkCursor" class="hint">Showing one bounded evidence page. Observation counts and filters apply to this page.</p>
 <HostNetwork v-for="evidence in detail.hostNetwork" :key="evidence.sourceId" :evidence="evidence" @open="open" />
 <div v-if="detail.networkNext || networkCursor" class="actions"><button v-if="networkCursor" :disabled="networkLoading" @click="networkEvidence()">First evidence page</button><button v-if="detail.networkNext" :disabled="networkLoading" @click="networkEvidence(detail.networkNext)">Next evidence page</button></div>

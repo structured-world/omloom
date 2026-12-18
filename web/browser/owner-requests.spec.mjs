@@ -3,7 +3,7 @@ import { withFieldHost } from './field-host.mjs';
 import { workspaceClient } from './workspace-client.mjs';
 
 async function fixture(url) {
-  const { m, rpc } = await workspaceClient(url);
+  const { m, rpc, revision } = await workspaceClient(url);
   async function create(kind, name) {
     return (await rpc({ oneofKind: 'write', write: m.Write.create({ kind, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }] }) })).mutation.targets[0];
   }
@@ -15,13 +15,13 @@ async function fixture(url) {
   await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account, expected: 1n,
     metadata: { issuer: 'registrar.example', subject: 'selected-owner', kind: m.ExternalAccountKind.ADMINISTRATION, delegation: m.AccountDelegation.OWNER_ONLY },
     add: [{ kind: m.AccountLinkKind.MANAGED_RESOURCE, target }] }) });
-  return { m, rpc, target, account };
+  return { m, rpc, target, account, revision };
 }
 
 for (const width of [1440, 390]) test(`typed owner request recovers a lost create at ${width}px`, async ({ page }) => {
   // The actual server commits before the response is lost. No second request or inventory edit is allowed.
   await withFieldHost(async url => {
-    const { m, rpc, target, account } = await fixture(url);
+    const { m, rpc, target, account, revision } = await fixture(url);
     const initial = (await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item;
     const anchor = width === 1440 ? account : target;
     await page.setViewportSize({ width, height: 900 });
@@ -69,7 +69,42 @@ for (const width of [1440, 390]) test(`typed owner request recovers a lost creat
     expect(saved.arguments.find(field => field.value.oneofKind === 'integer').value.integer).toBe(0n);
     expect(saved.arguments.find(field => field.value.oneofKind === 'flag').value.flag).toBe(false);
     expect(saved.operation.state).toBe(m.OperationState.BLOCKED);
+    await expect(page.getByText(`Current accepted state · revision ${await revision()}`, { exact: true })).toHaveCount(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+});
+
+test('a late original create preserves the differently reviewed draft', async ({ page }) => {
+  // The missing outcome becomes accepted just before the revised create.
+  await withFieldHost(async url => {
+    const { m, rpc, target, account } = await fixture(url);
+    await page.goto(`${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
+    await page.getByRole('button', { name: 'Request account owner action', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Request account owner action' });
+    await dialog.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
+    await dialog.getByLabel('TTL requested value', { exact: true }).fill('0');
+    await dialog.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
+    let original;
+    const race = async route => {
+      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if (request.command.oneofKind === 'ownerRequest' && request.command.ownerRequest.action === m.OwnerRequestAction.CREATE) {
+        if (!original) { original = route.request().postDataBuffer(); await route.abort('failed'); return; }
+        await route.fetch({ postData: original });
+      }
+      await route.continue();
+    };
+    await page.route('**/omloom.workspace.v1.Workspace/Call', race);
+    await dialog.getByRole('button', { name: 'Save request', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Review current values for this request' }).click();
+    await dialog.getByLabel('TTL requested value', { exact: true }).fill('1');
+    await dialog.getByRole('button', { name: 'Save request', exact: true }).click();
+    await expect(dialog.getByRole('status')).toContainText('Earlier request recovered');
+    await dialog.getByRole('button', { name: 'Continue editing' }).click();
+    await expect(dialog.getByLabel('TTL requested value', { exact: true })).toHaveValue('1');
+    const saved = (await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount;
+    expect(saved.requests).toHaveLength(1);
+    const operation = (await rpc({ oneofKind: 'ownerRequest', ownerRequest: m.OwnerRequest.create({ action: m.OwnerRequestAction.READ, account, operationId: saved.requests[0].operationId }) })).ownerRequest;
+    expect(operation.arguments[0].value.integer).toBe(0n);
   });
 });
 
@@ -123,6 +158,25 @@ test('invalid property preserves the draft and a missing attempt resumes with th
     const state = (await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount;
     expect(state.requests).toHaveLength(1);
     expect((await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item).toEqual(initial);
+    await dialog.getByRole('button', { name: 'Return to resource' }).click();
+    const { revision } = await workspaceClient(url);
+    await expect(page.getByText(`Current accepted state · revision ${await revision()}`, { exact: true })).toHaveCount(1);
+  });
+});
+
+test('preparation retains selectable properties across bounded pages', async ({ page }) => {
+  // The actual browser consumes every continuation at the same inventory revision.
+  await withFieldHost(async url => {
+    const { m, rpc, target } = await fixture(url);
+    for (let index = 0; index < 32; index++) {
+      await rpc({ oneofKind: 'definition', definition: m.Definition.create({ name: `Extended property ${index}`, kinds: [m.AssetKind.DOMAIN] }) });
+    }
+    await page.goto(`${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
+    await page.getByRole('button', { name: 'Request account owner action', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Request account owner action' });
+    await expect(dialog.getByRole('heading', { name: 'Extended property 31', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('heading', { name: 'DNS name', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('heading', { level: 4 })).toHaveCount(36);
   });
 });
 

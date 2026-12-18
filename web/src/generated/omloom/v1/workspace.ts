@@ -874,6 +874,12 @@ export interface OwnerRequest {
      * @generated from protobuf field: omloom.v1.EffectOutcome reported_outcome = 12
      */
     reportedOutcome: EffectOutcome;
+    /**
+     * Preparation-only continuation bound to the same account, target, inventory and authority revision.
+     *
+     * @generated from protobuf field: optional string fields_cursor = 13
+     */
+    fieldsCursor?: string;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.OwnerRequestField
@@ -944,6 +950,12 @@ export interface OwnerRequestPreparation {
      * @generated from protobuf field: repeated omloom.workspace.v1.OwnerRequestField fields = 5
      */
     fields: OwnerRequestField[];
+    /**
+     * Continuation for additional permitted properties of the same selected pair.
+     *
+     * @generated from protobuf field: optional string fields_next = 6
+     */
+    fieldsNext?: string;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.OwnerRequestState
@@ -986,6 +998,18 @@ export interface OwnerRequestState {
      * @generated from protobuf field: bool arguments_complete = 6
      */
     argumentsComplete: boolean;
+    /**
+     * Account revision at the admission of this exact saved request.
+     *
+     * @generated from protobuf field: uint64 account_revision = 7
+     */
+    accountRevision: bigint;
+    /**
+     * Admitted request validity in Unix milliseconds; not a provider completion deadline.
+     *
+     * @generated from protobuf field: uint64 expires_at_ms = 8
+     */
+    expiresAtMs: bigint;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.Creation
@@ -8531,7 +8555,8 @@ class OwnerRequest$Type extends MessageType<OwnerRequest> {
             { no: 9, name: "expires_at_ms", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
             { no: 10, name: "operation_id", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
             { no: 11, name: "expected", kind: "scalar", opt: true, T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
-            { no: 12, name: "reported_outcome", kind: "enum", T: () => ["omloom.v1.EffectOutcome", EffectOutcome, "EFFECT_OUTCOME_"] }
+            { no: 12, name: "reported_outcome", kind: "enum", T: () => ["omloom.v1.EffectOutcome", EffectOutcome, "EFFECT_OUTCOME_"] },
+            { no: 13, name: "fields_cursor", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
         ]);
     }
 }
@@ -8563,7 +8588,8 @@ class OwnerRequestPreparation$Type extends MessageType<OwnerRequestPreparation> 
             { no: 2, name: "account", kind: "message", T: () => Item },
             { no: 3, name: "target", kind: "message", T: () => Item },
             { no: 4, name: "choices", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => Item },
-            { no: 5, name: "fields", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => OwnerRequestField }
+            { no: 5, name: "fields", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => OwnerRequestField },
+            { no: 6, name: "fields_next", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
         ]);
     }
 }
@@ -8580,7 +8606,9 @@ class OwnerRequestState$Type extends MessageType<OwnerRequestState> {
             { no: 3, name: "change", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
             { no: 4, name: "approved", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
             { no: 5, name: "owner_reported", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
-            { no: 6, name: "arguments_complete", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+            { no: 6, name: "arguments_complete", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 7, name: "account_revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 8, name: "expires_at_ms", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ }
         ]);
     }
 }

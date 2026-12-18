@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, reactive, ref } from 'vue';
 import Dialog from './Dialog.vue';
+import { Field as WireField } from '../src/generated/omloom/v1/contracts';
 import { call, display, input, key, model, requestMessage, typedField, type AssetRef, type Field } from './api';
 
 const props = defineProps<{ account?: AssetRef; target?: AssetRef; working: model.WorkingContext; actor: string; definitions: model.Definition[] }>();
-const emit = defineEmits<{ close: []; saved: [result: model.OwnerRequestState] }>();
+const emit = defineEmits<{ close: []; saved: [result: model.OwnerRequestState]; recovered: [result: model.OwnerRequestState] }>();
 const account = ref(props.account), target = ref(props.target);
 const preparation = ref<model.OwnerRequestPreparation>();
 const proposed = reactive<Record<string, { mode: 'preserve' | 'set' | 'clear'; value: string }>>({});
@@ -12,6 +13,7 @@ const deadline = ref('');
 const error = ref(''), busy = ref(false), uncertain = ref(false);
 const reviewUnconfirmed = ref(false), attemptMissing = ref(false);
 const result = ref<model.OwnerRequestState>();
+const earlierResult = ref(false);
 let generation = 0;
 let active = true;
 let draft: model.OwnerRequest | undefined;
@@ -78,11 +80,18 @@ async function clearAttempt() {
 }
 async function finish(saved: model.OwnerRequestState) {
   if (!saved.operation || key(saved.operation.target) !== key(target.value)) throw Error('The saved request belongs to a different resource.');
+  // A reused attempt can resolve to the original accepted payload after a newer
+  // review. Compare the complete reviewed intent before claiming it was saved.
+  earlierResult.value = !!draft && !(saved.argumentsComplete && saved.change === draft.change
+    && saved.expiresAtMs === draft.expiresAtMs && saved.accountRevision === draft.accountRevision
+    && saved.operation.inventoryRevision === draft.targetRevision && saved.arguments.length === draft.arguments.length
+    && draft.arguments.every(field => saved.arguments.some(argument => WireField.equals(field, argument))));
   result.value = saved;
   try { await clearAttempt(); }
-  catch (failure) { error.value = `Request saved. ${requestMessage(failure)}`; }
+  catch (failure) { error.value = `Could not clear the previous request reference. ${requestMessage(failure)}`; }
   if (!active) return;
-  emit('saved', saved);
+  if (earlierResult.value) emit('recovered', saved);
+  else emit('saved', saved);
 }
 async function lookup() {
   if (!attempt.value || !account.value) return;
@@ -104,10 +113,21 @@ async function prepare() {
   busy.value = true;
   error.value = '';
   try {
-    const reply = await command({ action: model.OwnerRequestAction.PREPARE, account: account.value, target: target.value }, model.WorkingContext.create({ ...props.working, expected: undefined }));
+    const context = model.WorkingContext.create({ ...props.working, expected: undefined });
+    const selection = { action: model.OwnerRequestAction.PREPARE, account: account.value, target: target.value };
+    const reply = await command(selection, context);
     if (!active || turn !== generation) return;
     if (reply.oneofKind !== 'ownerRequestPreparation') throw Error('Request preparation unavailable.');
     const next = reply.ownerRequestPreparation;
+    // At most 128 company definitions and the built-in DNS field, 32 per page.
+    for (let pages = 1; next.fieldsNext; pages++) {
+      if (pages >= 5) throw Error('The property continuation exceeds the supported definition count.');
+      const continuation = await command({ ...selection, fieldsCursor: next.fieldsNext }, context);
+      if (!active || turn !== generation) return;
+      if (continuation.oneofKind !== 'ownerRequestPreparation' || continuation.ownerRequestPreparation.revision !== next.revision) throw Error('The property comparison changed. Prepare it again.');
+      next.fields.push(...continuation.ownerRequestPreparation.fields);
+      next.fieldsNext = continuation.ownerRequestPreparation.fieldsNext;
+    }
     preparation.value = next;
     if (!account.value || !target.value) {
       if (next.choices.length === 1) await choose(next.choices[0]!);
@@ -184,12 +204,12 @@ async function save() {
       return { reference };
     });
     if (!claim || !active) return;
-    if (claim.previous) { attempt.value = claim.previous; await lookup(); return; }
-    attempt.value = claim.reference;
+    attempt.value = claim.previous ?? claim.reference;
     draft = model.OwnerRequest.create({ action: model.OwnerRequestAction.CREATE, account: account.value, target: target.value,
       targetRevision: preparation.value.target?.revision, accountRevision: preparation.value.account?.revision,
       change: 'change-properties', arguments: arguments_, retryKey: attempt.value.retryKey, expiresAtMs: BigInt(expiresAt) });
     originalBasis = pair();
+    if (claim.previous) { await lookup(); return; }
     await send();
   } catch (failure) { error.value = requestMessage(failure); }
   finally { busy.value = false; }
@@ -209,16 +229,24 @@ async function reviewPrevious() {
   uncertain.value = false;
   await prepare();
 }
+async function continueEditing() {
+  result.value = undefined;
+  earlierResult.value = false;
+  await prepare();
+}
 </script>
 
 <template>
 <Dialog class="owner-request-editor" title="Request account owner action" :dismissible="!busy" @close="emit('close')">
   <p v-if="error" role="alert">{{ error }}</p>
   <template v-if="result">
-    <p role="status">Request saved. {{ result.ownerReported ? 'Needs independent verification.' : result.approved ? 'Waiting for the account owner.' : 'Waiting for independent approval.' }}</p>
+    <p v-if="earlierResult" role="status">Earlier request recovered. Your reviewed changes have not been confirmed.</p>
+    <p v-else role="status">Request saved. {{ result.ownerReported ? 'Needs independent verification.' : result.approved ? 'Waiting for the account owner.' : 'Waiting for independent approval.' }}</p>
     <dl><template v-for="argument in result.arguments" :key="argument.name"><dt>{{ propertyLabel(argument.name) }}</dt><dd>{{ display(argument) }}</dd></template></dl>
     <p v-if="!result.argumentsComplete" class="hint">Some requested properties are outside your current read permissions.</p>
-    <button class="primary" @click="emit('close')">Return to resource</button>
+    <p>Valid until {{ new Date(Number(result.expiresAtMs)).toLocaleString() }}</p>
+    <button v-if="earlierResult" class="primary" :disabled="busy" @click="continueEditing">Continue editing</button>
+    <button class="primary" :disabled="busy" @click="emit('close')">Return to resource</button>
   </template>
   <template v-else-if="uncertain">
     <p role="status">Checking the previous owner request.</p>

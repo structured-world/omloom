@@ -339,6 +339,11 @@ response is lost, and uses the caller-bound lookup after reload or retry. A
 changed binding, schema or permission requires reviewing current inputs. Other
 manual action profiles remain available independently.
 
+Large property comparisons use revision-bound continuations for their schemas
+and current values. Recovering an earlier accepted request with different
+arguments or validity shows that request separately and preserves the reviewed
+draft for another explicit decision.
+
 An unavailable owner leaves the request unresolved. An attributable owner report
 retains explicit effect knowledge but remains **Needs independent verification**,
 never provider-verified success. The ordinary executor cannot claim these owner
