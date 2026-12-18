@@ -1,6 +1,21 @@
 use super::*;
 
 impl Tx<'_> {
+    pub(super) fn operation_for_attempt(
+        &self,
+        caller: &str,
+        retry_key: &str,
+    ) -> Result<OperationId> {
+        bounded(caller)?;
+        bounded(retry_key)?;
+        let saved = self
+            .get(&checkpoint(caller, retry_key))?
+            .ok_or(Error::Missing)?;
+        string(&saved, "operation")?
+            .parse()
+            .map_err(|_| Error::Corrupt)
+    }
+
     pub(super) fn require_no_pending_operations(&self, target: AssetRef) -> Result<()> {
         let pending=self.query("MATCH (n:OmRow) WHERE n.parent='operations' AND n.class=$class AND n.asset=$asset AND n.incarnation=$incarnation RETURN properties(n) AS p LIMIT 1",params([("class",int(Class::Pending as u64)?),("asset",text(target.asset.to_string())),("incarnation",text(target.incarnation.to_string()))]))?;
         if !pending.is_empty() {
@@ -65,12 +80,12 @@ fn digest(plan: &Plan<'_>, target: &Properties, owner_request: bool) -> Result<[
     }
     Ok(hash.finalize().into())
 }
-fn checkpoint(plan: &Plan<'_>) -> String {
+fn checkpoint(caller: &str, retry_key: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(b"omloom/retry/v1");
-    hash.update((plan.caller.len() as u64).to_be_bytes());
-    hash.update(plan.caller);
-    hash.update(plan.retry_key);
+    hash.update((caller.len() as u64).to_be_bytes());
+    hash.update(caller);
+    hash.update(retry_key);
     format!("retry/{}", hex(&hash.finalize()))
 }
 pub(super) fn state(p: &Properties) -> Result<OperationState> {
@@ -221,7 +236,7 @@ impl Tx<'_> {
         }
         let target_fields = target_props(plan.target);
         let hash = digest(plan, &target_fields, account.is_some())?;
-        let checkpoint = checkpoint(plan);
+        let checkpoint = checkpoint(plan.caller, plan.retry_key);
         if self.root.get("restored") == Some(&Value::Bool(true)) {
             return Err(Error::RecoveryRequired);
         }

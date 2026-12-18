@@ -326,6 +326,19 @@ blocked with no external effect and no executor work item. Approval remains
 separate from performance of the action. A stale target or changed controller
 basis requires a new review.
 
+Open **Request owner action** on an owner-only account, managed resource or
+the corresponding requirement result. Select a binding only when the context
+does not identify a single eligible resource/account pair. The property editor
+shows permitted recorded values and typed requested values for DNS names and
+applicable company-defined fields. Local descriptive metadata is edited in the
+ordinary resource editor. Explicit clear, zero and false are distinct choices;
+selecting the same recorded value still requests an external change whose state
+has not been verified. A single save retains the selected properties and validity
+in one durable operation. The application preserves the request reference if a
+response is lost, and uses the caller-bound lookup after reload or retry. A
+changed binding, schema or permission requires reviewing current inputs. Other
+manual action profiles remain available independently.
+
 An unavailable owner leaves the request unresolved. An attributable owner report
 retains explicit effect knowledge but remains **Needs independent verification**,
 never provider-verified success. The ordinary executor cannot claim these owner

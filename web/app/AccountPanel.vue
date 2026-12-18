@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, defineAsyncComponent } from 'vue';
 import Dialog from './Dialog.vue';
+import OwnerRequestEditor from './OwnerRequestEditor.vue';
 const LocatorInput=defineAsyncComponent(()=>import('./LocatorInput.vue'));
 import { call,model,AssetKind,OperationState,EffectOutcome,display,key,text,type AssetRef } from './api';
-const props=defineProps<{item:model.Item;working:model.WorkingContext}>();
+const props=defineProps<{item:model.Item;working:model.WorkingContext;actor:string;definitions:model.Definition[]}>();
 const emit=defineEmits<{changed:[];open:[target:AssetRef];share:[]}>();
 const state=ref<model.ExternalAccountState>(); const error=ref(''); const busy=ref(false);
-const editor=ref<''|'metadata'|'binding'|'binding-review'|'request'>('');
+const editor=ref<''|'metadata'|'binding'|'binding-review'|'request'|'properties'>('');
 const bindingReview=ref<{link:model.AccountLink;removing:boolean}>();
 const metadata=ref(model.AccountMetadata.create());
 const search=ref('');const matches=ref<model.Item[]>([]);const chosen=ref<model.Item>();const role=ref(model.AccountLinkKind.MANAGED_RESOURCE);
@@ -60,6 +61,7 @@ async function find(){
   catch(e){error.value=String(e);}finally{busy.value=false;}
 }
 function newRequest(){editor.value='request';draftRequest.value=undefined;error.value='';target.value='';change.value='';value.value='';deadline.value='';}
+function propertiesSaved(result:model.OwnerRequestState){editor.value='';selectedRequest.value=result;load().catch(e=>error.value=String(e));}
 async function requestChange(){
   error.value='';busy.value=true;
   try{
@@ -96,7 +98,7 @@ function linkName(kind:model.AccountLinkKind){return model.AccountLinkKind[kind]
 <p v-else class="hint">Provider delegation capability is unknown.</p>
 <p v-if="state.metadata?.recoveryRoute">Provider recovery / transfer route: {{state.metadata.recoveryRoute}}</p>
 <p v-if="!canMetadata&&metadataFields.some(f=>state?.writable.includes(f))" class="hint">Replacing metadata requires permission to read and edit every metadata field. Bindings are edited separately.</p>
-<div class="actions"><button v-if="canMetadata" @click="editMetadata">Edit account metadata</button><button v-if="state.writable.includes('account.bindings')" @click="editor='binding';matches=[];chosen=undefined;search='';error=''">Bind selected resource</button><button v-if="can(model.AccountCapability.SHARE_REFERENCE)" @click="emit('share')">Share account view</button><button v-if="can(model.AccountCapability.REQUEST_CHANGE)&&state.metadata?.delegation===model.AccountDelegation.OWNER_ONLY&&managed.length" @click="newRequest">Request owner action</button></div>
+<div class="actions"><button v-if="canMetadata" @click="editMetadata">Edit account metadata</button><button v-if="state.writable.includes('account.bindings')" @click="editor='binding';matches=[];chosen=undefined;search='';error=''">Bind selected resource</button><button v-if="can(model.AccountCapability.SHARE_REFERENCE)" @click="emit('share')">Share account view</button><template v-if="can(model.AccountCapability.REQUEST_CHANGE)&&state.metadata?.delegation===model.AccountDelegation.OWNER_ONLY&&managed.length"><button @click="editor='properties'">Request owner action</button><button @click="newRequest">Other manual owner action</button></template></div>
 <h4>Selected bindings</h4><p v-if="!state.links.length" class="hint">No bindings are visible in this context. This does not prove the account has no other resources.</p><ul><li v-for="link in state.links" :key="link.kind+'/'+key(link.target)">{{linkName(link.kind)}}: <button v-if="link.target" @click="emit('open',link.target)">{{name(link.target)}}</button><button v-if="state.writable.includes('account.bindings')" :disabled="busy" @click="reviewBinding(link,true)">Remove binding</button></li></ul>
 <details><summary>Independent capabilities</summary><p class="hint">These are separate host decisions. This inventory card neither fetches credentials nor enables provider or vault effects.</p><dl><template v-for="cap in capabilities" :key="cap.id"><dt>{{cap.label}}</dt><dd>{{can(cap.id)?'Authorized in this context':'Not authorized in this context'}}</dd></template></dl></details>
 <h4>Owner requests</h4><p class="hint">An unavailable owner leaves the request unresolved. Owner reports require independent provider verification.</p><ul><li v-for="request in state.requests" :key="request.operationId"><button @click="openRequest(request.operationId)">{{name(request.target)}} · {{request.state===OperationState.BLOCKED?'Waiting for owner action':request.state===OperationState.NEEDS_ATTENTION?'Needs independent verification':'Current request'}}</button></li></ul><button v-if="state.requestsNext" @click="load(state.requestsNext).catch(e=>error=String(e))">Next requests</button>
@@ -133,7 +135,8 @@ function linkName(kind:model.AccountLinkKind){return model.AccountLinkKind[kind]
   <p class="hint">Only this selected pair is changed. Each endpoint still requires current permission. Ownership and access grants are unchanged.</p>
   <div class="actions"><button @click="editor=bindingReview.removing?'':'binding'">Back</button><button class="primary" :disabled="busy" @click="applyBinding">{{bindingReview.removing?'Confirm removal':'Save binding'}}</button></div>
 </Dialog>
-<Dialog v-if="editor==='request'" title="Request account owner action" @close="editor=''">
+<OwnerRequestEditor v-if="editor==='properties'" :account="item.target" :working="working()" :actor="actor" :definitions="definitions" @close="editor=''" @saved="propertiesSaved" />
+<Dialog v-if="editor==='request'" title="Other manual owner action" @close="editor=''">
   <p v-if="error" role="alert">{{error}}</p>
   <form @submit.prevent="requestChange">
     <fieldset :disabled="!!draftRequest"><legend>Exact proposed change</legend>
@@ -148,8 +151,8 @@ function linkName(kind:model.AccountLinkKind){return model.AccountLinkKind[kind]
   </form>
 </Dialog>
 <Dialog v-if="selectedRequest" title="Owner action request" @close="selectedRequest=undefined">
-  <p v-if="error" role="alert">{{error}}</p><p>{{selectedRequest.change}} · {{name(selectedRequest.operation?.target)}}</p>
-  <dl><template v-for="argument in selectedRequest.arguments" :key="argument.name"><dt>{{argument.name}}</dt><dd>{{display(argument)}}</dd></template></dl>
+  <p v-if="error" role="alert">{{error}}</p><p>{{selectedRequest.change==='change-properties'?'Requested property change':selectedRequest.change}} · {{name(selectedRequest.operation?.target)}}</p>
+  <dl><template v-for="argument in selectedRequest.arguments" :key="argument.name"><dt>{{definitions.find(definition=>definition.id===argument.name)?.name ?? (argument.name==='dns_name'?'DNS name':argument.name)}}</dt><dd>{{display(argument)}}</dd></template></dl>
   <p>Target basis: {{selectedRequest.operation?.inventoryRevision.toString()}}</p>
   <p v-if="!selectedRequest.argumentsComplete" class="hint">Some proposed fields are not disclosable. This projection cannot approve the full change.</p>
   <p v-if="selectedRequest.ownerReported" class="callout">Owner-reported result. Independent provider verification is still required.</p>

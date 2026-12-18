@@ -807,12 +807,14 @@ export interface OwnerRequest {
     action: OwnerRequestAction;
     /**
      * Selected account used for the change, checked independently from its resource.
+     * May be omitted when preparing from a managed resource.
      *
      * @generated from protobuf field: omloom.v1.AssetRef account = 2
      */
     account?: AssetRef;
     /**
-     * Exact existing resource. Required for creation; subsequent calls use the saved operation.
+     * Exact existing resource. Required for creation; preparation may start from either endpoint.
+     * Subsequent operation calls use the saved operation.
      *
      * @generated from protobuf field: optional omloom.v1.AssetRef target = 3
      */
@@ -842,7 +844,7 @@ export interface OwnerRequest {
      */
     arguments: Field[];
     /**
-     * Caller-selected idempotency key for creation, max 256 bytes.
+     * Caller-selected idempotency key for creation or outcome lookup, max 256 bytes.
      *
      * @generated from protobuf field: string retry_key = 8
      */
@@ -854,7 +856,7 @@ export interface OwnerRequest {
      */
     expiresAtMs: bigint;
     /**
-     * Existing durable operation UUID, required except at creation.
+     * Existing durable operation UUID, required for read, approval and report.
      *
      * @generated from protobuf field: optional string operation_id = 10
      */
@@ -872,6 +874,76 @@ export interface OwnerRequest {
      * @generated from protobuf field: omloom.v1.EffectOutcome reported_outcome = 12
      */
     reportedOutcome: EffectOutcome;
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.OwnerRequestField
+ */
+export interface OwnerRequestField {
+    /**
+     * Built-in property key or stable company definition UUID.
+     *
+     * @generated from protobuf field: string key = 1
+     */
+    key: string;
+    /**
+     * Current permitted user-facing field name.
+     *
+     * @generated from protobuf field: string label = 2
+     */
+    label: string;
+    /**
+     * Current property type selected by the server's schema.
+     *
+     * @generated from protobuf field: omloom.workspace.v1.FieldType type = 3
+     */
+    type: FieldType;
+    /**
+     * Permitted values when the current property is a choice.
+     *
+     * @generated from protobuf field: repeated string choices = 4
+     */
+    choices: string[];
+    /**
+     * Accepted value at the preparation revision. Absent means no accepted value is recorded.
+     *
+     * @generated from protobuf field: optional omloom.v1.Field current = 5
+     */
+    current?: Field;
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.OwnerRequestPreparation
+ */
+export interface OwnerRequestPreparation {
+    /**
+     * Application revision for the comparison and subsequent atomic create.
+     *
+     * @generated from protobuf field: uint64 revision = 1
+     */
+    revision: bigint;
+    /**
+     * Selected permitted account, if known.
+     *
+     * @generated from protobuf field: optional omloom.workspace.v1.Item account = 2
+     */
+    account?: Item;
+    /**
+     * Selected permitted managed resource, if known.
+     *
+     * @generated from protobuf field: optional omloom.workspace.v1.Item target = 3
+     */
+    target?: Item;
+    /**
+     * Eligible choices for the missing endpoint; empty once both endpoints are selected.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.Item choices = 4
+     */
+    choices: Item[];
+    /**
+     * Bounded permitted property schemas and current values for the exact selected pair.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.OwnerRequestField fields = 5
+     */
+    fields: OwnerRequestField[];
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.OwnerRequestState
@@ -7045,6 +7117,14 @@ export interface Reply {
          */
         hostSourceOptions: HostSourceOptions;
     } | {
+        oneofKind: "ownerRequestPreparation";
+        /**
+         * Transient owner request inputs; no operation or inventory mutation.
+         *
+         * @generated from protobuf field: omloom.workspace.v1.OwnerRequestPreparation owner_request_preparation = 28
+         */
+        ownerRequestPreparation: OwnerRequestPreparation;
+    } | {
         oneofKind: undefined;
     };
 }
@@ -7435,7 +7515,19 @@ export enum OwnerRequestAction {
     /**
      * @generated from protobuf enum value: OWNER_REQUEST_ACTION_REPORT = 4;
      */
-    REPORT = 4
+    REPORT = 4,
+    /**
+     * Read the outcome of an earlier create by the authenticated caller's retry key.
+     *
+     * @generated from protobuf enum value: OWNER_REQUEST_ACTION_LOOKUP = 5;
+     */
+    LOOKUP = 5,
+    /**
+     * Read eligible bindings or the permitted typed property comparison without admitting work.
+     *
+     * @generated from protobuf enum value: OWNER_REQUEST_ACTION_PREPARE = 6;
+     */
+    PREPARE = 6
 }
 /**
  * @generated from protobuf enum omloom.workspace.v1.AddressStability
@@ -8447,6 +8539,38 @@ class OwnerRequest$Type extends MessageType<OwnerRequest> {
  * @generated MessageType for protobuf message omloom.workspace.v1.OwnerRequest
  */
 export const OwnerRequest = new OwnerRequest$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class OwnerRequestField$Type extends MessageType<OwnerRequestField> {
+    constructor() {
+        super("omloom.workspace.v1.OwnerRequestField", [
+            { no: 1, name: "key", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 2, name: "label", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 3, name: "type", kind: "enum", T: () => ["omloom.workspace.v1.FieldType", FieldType, "FIELD_TYPE_"] },
+            { no: 4, name: "choices", kind: "scalar", repeat: 2 /*RepeatType.UNPACKED*/, T: 9 /*ScalarType.STRING*/ },
+            { no: 5, name: "current", kind: "message", T: () => Field }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.OwnerRequestField
+ */
+export const OwnerRequestField = new OwnerRequestField$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class OwnerRequestPreparation$Type extends MessageType<OwnerRequestPreparation> {
+    constructor() {
+        super("omloom.workspace.v1.OwnerRequestPreparation", [
+            { no: 1, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 2, name: "account", kind: "message", T: () => Item },
+            { no: 3, name: "target", kind: "message", T: () => Item },
+            { no: 4, name: "choices", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => Item },
+            { no: 5, name: "fields", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => OwnerRequestField }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.OwnerRequestPreparation
+ */
+export const OwnerRequestPreparation = new OwnerRequestPreparation$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class OwnerRequestState$Type extends MessageType<OwnerRequestState> {
     constructor() {
@@ -11013,7 +11137,8 @@ class Reply$Type extends MessageType<Reply> {
             { no: 24, name: "address_review", kind: "message", oneof: "result", T: () => AddressReview },
             { no: 25, name: "segment_review", kind: "message", oneof: "result", T: () => SegmentReview },
             { no: 26, name: "segment_membership_page", kind: "message", oneof: "result", T: () => SegmentMembershipPage },
-            { no: 27, name: "host_source_options", kind: "message", oneof: "result", T: () => HostSourceOptions }
+            { no: 27, name: "host_source_options", kind: "message", oneof: "result", T: () => HostSourceOptions },
+            { no: 28, name: "owner_request_preparation", kind: "message", oneof: "result", T: () => OwnerRequestPreparation }
         ]);
     }
 }

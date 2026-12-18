@@ -1,0 +1,159 @@
+import { test, expect } from '@playwright/test';
+import { withFieldHost } from './field-host.mjs';
+import { workspaceClient } from './workspace-client.mjs';
+
+async function fixture(url) {
+  const { m, rpc } = await workspaceClient(url);
+  async function create(kind, name) {
+    return (await rpc({ oneofKind: 'write', write: m.Write.create({ kind, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }] }) })).mutation.targets[0];
+  }
+  const target = await create(m.AssetKind.DOMAIN, 'Managed domain');
+  const account = await create(m.AssetKind.PROVIDER_ACCOUNT, 'Personal registrar');
+  for (const [name, type] of [['TTL', m.FieldType.INTEGER], ['Enabled', m.FieldType.BOOLEAN], ['Alias', m.FieldType.TEXT]]) {
+    await rpc({ oneofKind: 'definition', definition: m.Definition.create({ name, type, kinds: [m.AssetKind.DOMAIN] }) });
+  }
+  await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account, expected: 1n,
+    metadata: { issuer: 'registrar.example', subject: 'selected-owner', kind: m.ExternalAccountKind.ADMINISTRATION, delegation: m.AccountDelegation.OWNER_ONLY },
+    add: [{ kind: m.AccountLinkKind.MANAGED_RESOURCE, target }] }) });
+  return { m, rpc, target, account };
+}
+
+for (const width of [1440, 390]) test(`typed owner request recovers a lost create at ${width}px`, async ({ page }) => {
+  // The actual server commits before the response is lost. No second request or inventory edit is allowed.
+  await withFieldHost(async url => {
+    const { m, rpc, target, account } = await fixture(url);
+    const initial = (await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item;
+    const anchor = width === 1440 ? account : target;
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`${url}/#/?asset=${anchor.assetId}&incarnation=${anchor.incarnation}`);
+    await page.getByRole('button', { name: width === 1440 ? 'Request owner action' : 'Request account owner action', exact: true }).press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Request account owner action' });
+    await expect(dialog.getByText('Recorded in Omloom: Unknown').first()).toBeVisible();
+    await dialog.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
+    await dialog.getByLabel('TTL requested value', { exact: true }).fill('0');
+    await dialog.getByRole('combobox', { name: 'Enabled change', exact: true }).selectOption('set');
+    await dialog.getByRole('combobox', { name: 'Enabled requested value', exact: true }).selectOption('false');
+    await dialog.getByRole('combobox', { name: 'Alias change', exact: true }).selectOption('clear');
+    await dialog.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
+    let creates = 0;
+    const lose = async route => {
+      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if (request.command.oneofKind === 'ownerRequest') {
+        const action = request.command.ownerRequest.action;
+        if (action === m.OwnerRequestAction.CREATE) { creates++; await route.fetch(); await route.abort('failed'); return; }
+        if (action === m.OwnerRequestAction.LOOKUP && width === 390) { await route.abort('failed'); return; }
+      }
+      await route.continue();
+    };
+    await page.route('**/omloom.workspace.v1.Workspace/Call', lose);
+    await dialog.getByRole('button', { name: 'Save request', exact: true }).click();
+    if (width === 390) {
+      await expect(dialog.getByRole('button', { name: 'Check saved request' })).toBeVisible();
+      await expect(dialog.getByRole('alert')).toContainText('previous save is unconfirmed');
+      await page.unroute('**/omloom.workspace.v1.Workspace/Call', lose);
+      await page.reload();
+      await page.getByRole('button', { name: 'Request account owner action', exact: true }).click();
+      await expect(dialog.getByRole('status')).toContainText('Request saved');
+      await dialog.getByRole('button', { name: 'Return to resource' }).click();
+    } else {
+      await expect(page.getByRole('dialog', { name: 'Owner action request' })).toBeVisible();
+      await page.unroute('**/omloom.workspace.v1.Workspace/Call', lose);
+      await page.getByRole('dialog').getByRole('button', { name: 'Close dialog' }).click();
+    }
+    expect(creates).toBe(1);
+    expect((await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item).toEqual(initial);
+    const state = (await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount;
+    expect(state.requests).toHaveLength(1);
+    const saved = (await rpc({ oneofKind: 'ownerRequest', ownerRequest: m.OwnerRequest.create({ action: m.OwnerRequestAction.READ, account, operationId: state.requests[0].operationId }) })).ownerRequest;
+    expect(saved.arguments.map(field => field.value.oneofKind).sort()).toEqual(['clear', 'flag', 'integer']);
+    expect(saved.arguments.find(field => field.value.oneofKind === 'integer').value.integer).toBe(0n);
+    expect(saved.arguments.find(field => field.value.oneofKind === 'flag').value.flag).toBe(false);
+    expect(saved.operation.state).toBe(m.OperationState.BLOCKED);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+});
+
+test('invalid property preserves the draft and a missing attempt resumes with the same key', async ({ page }) => {
+  // A definite validation rejection never creates an operation. A disconnected
+  // attempt is recovered using the original reference even when its draft was lost.
+  await withFieldHost(async url => {
+    const { m, rpc, target, account } = await fixture(url);
+    await rpc({ oneofKind: 'write', write: m.Write.create({ target, expected: 1n, kind: m.AssetKind.DOMAIN,
+      changes: [{ name: 'dns_name', value: { oneofKind: 'text', text: 'example.test' } }] }) }, target);
+    const initial = (await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item;
+    await page.goto(`${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
+    const entry = page.getByRole('button', { name: 'Request account owner action', exact: true });
+    await entry.click();
+    const dialog = page.getByRole('dialog', { name: 'Request account owner action' });
+    await expect(dialog.getByText('Recorded in Omloom: example.test', { exact: true })).toBeVisible();
+    async function fill(dns) {
+      await dialog.getByRole('combobox', { name: 'DNS name change', exact: true }).selectOption('set');
+      await dialog.getByLabel('DNS name requested value', { exact: true }).fill(dns);
+      await dialog.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
+      await dialog.getByLabel('TTL requested value', { exact: true }).fill('0');
+      await dialog.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
+    }
+    await fill('invalid name');
+    await dialog.getByRole('button', { name: 'Save request', exact: true }).click();
+    await expect(dialog.getByRole('alert')).toContainText('Review the current fields');
+    await expect(dialog.getByLabel('DNS name requested value', { exact: true })).toHaveValue('invalid name');
+    await expect(dialog.getByLabel('TTL requested value', { exact: true })).toHaveValue('0');
+    expect((await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount.requests).toHaveLength(0);
+    await dialog.getByLabel('DNS name requested value', { exact: true }).fill('example.test');
+    const attempts = [];
+    const disconnect = async route => {
+      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if (request.command.oneofKind === 'ownerRequest' && request.command.ownerRequest.action === m.OwnerRequestAction.CREATE) {
+        attempts.push(request.command.ownerRequest.retryKey);
+        if (attempts.length === 1) { await route.abort('failed'); return; }
+      }
+      await route.continue();
+    };
+    await page.route('**/omloom.workspace.v1.Workspace/Call', disconnect);
+    await dialog.getByRole('button', { name: 'Save request', exact: true }).click();
+    await expect(dialog.getByRole('button', { name: 'Review current values for this request' })).toBeVisible();
+    await page.reload();
+    await entry.click();
+    await dialog.getByRole('button', { name: 'Review current values for this request' }).click();
+    await fill('example.test');
+    await dialog.getByRole('button', { name: 'Save request', exact: true }).press('Enter');
+    await expect(dialog.getByRole('status')).toContainText('Request saved');
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]).toBe(attempts[0]);
+    const state = (await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount;
+    expect(state.requests).toHaveLength(1);
+    expect((await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item).toEqual(initial);
+  });
+});
+
+test('a late owner preparation cannot reopen a departed resource context', async ({ page }) => {
+  // Delay the real authorized response, change the selected resource and release it.
+  await withFieldHost(async url => {
+    const { m, rpc, target } = await fixture(url);
+    const other = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DOMAIN, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Unbound domain' } }] }) })).mutation.targets[0];
+    let responseReady, release;
+    const ready = new Promise(resolve => { responseReady = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    const delay = async route => {
+      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if (request.command.oneofKind === 'ownerRequest' && request.command.ownerRequest.action === m.OwnerRequestAction.PREPARE && request.command.ownerRequest.target?.assetId === target.assetId) {
+        const response = await route.fetch();
+        responseReady();
+        await gate;
+        await route.fulfill({ response });
+      } else await route.continue();
+    };
+    await page.route('**/omloom.workspace.v1.Workspace/Call', delay);
+    try {
+      await page.goto(`${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
+      await page.getByRole('button', { name: 'Request account owner action', exact: true }).click();
+      await ready;
+      await page.evaluate(item => { location.hash = `/?asset=${item.assetId}&incarnation=${item.incarnation}`; }, other);
+      await expect(page.getByRole('heading', { name: 'Unbound domain', exact: true })).toBeVisible();
+      release();
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await page.getByRole('button', { name: 'Request account owner action', exact: true }).click();
+      await expect(page.getByRole('dialog').getByText('No eligible binding is available.', { exact: true })).toBeVisible();
+    } finally { release(); await page.unroute('**/omloom.workspace.v1.Workspace/Call', delay); }
+  });
+});
