@@ -1137,10 +1137,21 @@ not automatically evidence of the new result.
 Recorded power-path separation is another condition in that same evaluator.
 Select two feeds and, when known, their terminal boundaries. A visible shared
 UPS is a counterexample without needing to read its private upstream supplies.
+The comparison displays two authorized witness chains to the same dependency,
+including a shared-node label on each chain. Opening from a feed selects that
+feed, and a complete disclosed pair of recorded device inputs can be preselected.
+Rack input choices come from the recorded installed devices. Choose the exact
+inputs when the pair is ambiguous.
 A positive result requires explicitly complete source lists through the selected
 boundaries. Missing boundaries allow counterexamples only; an early boundary
 cannot hide known dependencies. Record current source-list coverage in physical
 facts and use ordinary Powered by relationships for the actual topology.
+Unknown results identify a permitted segment and its missing qualification where
+available. Restricted evidence does not expose a concealed endpoint or its name.
+A representative successful path is a summary; the evaluator checks all required
+branches against the shared 128-node and 256-edge allowance. Inspect a permitted
+node or correct incomplete physical facts, then return to the same selected
+comparison to recheck the current revision. No path is persisted by the check.
 These checks do not certify live power, electrical safety or surviving capacity.
 The same condition can be saved as a physical step's postcondition.
 

@@ -22,7 +22,7 @@ const source = computed(() => anchorFrom.value ? props.target : chosen.value?.ta
 const target = computed(() => anchorFrom.value ? chosen.value?.target : props.target);
 const relationLabel = (value: RelationKind) => RelationKind[value]!.replace('RELATION_KIND_', '').toLowerCase().replaceAll('_', ' ');
 onMounted(async () => { try {
-  const reply = await call({ oneofKind: 'read', read: { target: props.target } }, model.WorkingContext.create({ roots: bounds.value, focus: props.target }));
+  const reply = await call({ oneofKind: 'read', read: model.Read.create({ target: props.target }) }, model.WorkingContext.create({ roots: bounds.value, focus: props.target }));
   if (reply.oneofKind !== 'detail') throw Error('Resource context is unavailable'); anchor.value = reply.detail.item;
 } catch (e) { error.value = String(e); } });
 async function load(cursor?: string) {
@@ -38,7 +38,7 @@ function select() { chosen.value = items.value.find(i => key(i.target) === desti
 async function connections(cursor?: string) {
   busy.value = true; error.value = '';
   try {
-    const reply = await call({ oneofKind: 'read', read: { target: props.target, relationsCursor: cursor } }, model.WorkingContext.create({ roots: bounds.value }));
+    const reply = await call({ oneofKind: 'read', read: model.Read.create({ target: props.target, relationsCursor: cursor }) }, model.WorkingContext.create({ roots: bounds.value }));
     if (reply.oneofKind !== 'detail') throw Error('Connections are unavailable'); existing.value = reply.detail; step.value = 'connections';
     connectionPage.value = cursor;
   } catch (e) { error.value = String(e); } finally { busy.value = false; }

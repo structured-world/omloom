@@ -104,6 +104,7 @@ fn large_network_evidence_remains_readable_within_reply_budget() -> TestResult {
                 relations_cursor: Some("unused".into()),
                 network_cursor: Some(first_cursor.clone()),
                 accepted_field: None,
+                power_inputs: false,
             })
         ),
         Err(Error::Invalid)

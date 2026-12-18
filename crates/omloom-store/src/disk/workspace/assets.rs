@@ -1610,6 +1610,13 @@ impl Store {
         {
             return Err(Error::Invalid);
         }
+        if read.power_inputs
+            && (read.accepted_field.is_some()
+                || read.network_cursor.is_some()
+                || read.relations_cursor.is_some())
+        {
+            return Err(Error::Invalid);
+        }
         let tx = self.begin()?;
         let selection = tx.selection(context, working, false)?;
         selection.contains(target, &tx)?;
@@ -1635,6 +1642,17 @@ impl Store {
         }
         let row = tx.visible_asset(context, target)?;
         let kind = number(&row, "kind")? as i32;
+        if read.power_inputs {
+            let detail = api::Detail {
+                power_inputs: Some(tx.power_inputs(context, target, kind)?),
+                ..Default::default()
+            };
+            tx.commit()?;
+            if self.usage()?.revision != basis {
+                return Err(Error::Expired);
+            }
+            return Ok(detail);
+        }
         if let Some(name) = read.accepted_field.as_deref() {
             if name.is_empty() || name.len() > 64 || kind != wire::AssetKind::Device as i32 {
                 return Err(Error::Invalid);
@@ -1770,6 +1788,7 @@ impl Store {
             current_addresses,
             relations_next,
             network_next: None,
+            power_inputs: None,
             identity: if read.relations_cursor.is_none() {
                 tx.host_identity(context, target, asset.kind)?
             } else {

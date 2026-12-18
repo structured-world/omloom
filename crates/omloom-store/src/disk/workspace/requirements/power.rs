@@ -39,7 +39,261 @@ impl Budget {
     }
 }
 
+fn eligible(kind: i32) -> bool {
+    matches!(
+        wire::AssetKind::try_from(kind),
+        Ok(wire::AssetKind::Device
+            | wire::AssetKind::PhysicalComponent
+            | wire::AssetKind::Port
+            | wire::AssetKind::PowerFeed)
+    )
+}
+
+fn power_name(row: &Properties, context: &Context, asset: AssetRef, kind: i32) -> Option<String> {
+    if !context.field(asset, kind, "name", false) {
+        return None;
+    }
+    row.get("name").and_then(Value::as_str).map(str::to_owned)
+}
+
+struct RecordedGraph {
+    nodes: Vec<AssetRef>,
+    indices: BTreeMap<AssetRef, usize>,
+    names: Vec<Option<String>>,
+    roles: Vec<usize>,
+    complete: [bool; graph::MAX_NODES],
+    writable: [bool; graph::MAX_NODES],
+    edges: Vec<(usize, usize)>,
+    authorized: [bool; graph::MAX_NODES],
+}
+impl RecordedGraph {
+    fn new(budget: &Budget) -> Self {
+        Self {
+            nodes: Vec::with_capacity(budget.nodes),
+            indices: BTreeMap::new(),
+            names: Vec::with_capacity(budget.nodes),
+            roles: Vec::with_capacity(graph::MAX_SOURCES),
+            complete: [false; graph::MAX_NODES],
+            writable: [false; graph::MAX_NODES],
+            edges: Vec::with_capacity(budget.edges),
+            authorized: [false; graph::MAX_NODES],
+        }
+    }
+    fn insert(&mut self, resource: AssetRef, budget: &mut Budget) -> Option<usize> {
+        if let Some(&index) = self.indices.get(&resource) {
+            return Some(index);
+        }
+        if budget.nodes == 0 {
+            return None;
+        }
+        budget.nodes -= 1;
+        let index = self.nodes.len();
+        self.nodes.push(resource);
+        self.names.push(None);
+        self.indices.insert(resource, index);
+        Some(index)
+    }
+    fn graph<'a>(&'a self, boundaries: &'a [usize]) -> graph::Graph<'a> {
+        graph::Graph {
+            complete: &self.complete[..self.nodes.len()],
+            edges: &self.edges,
+            sources: &self.roles,
+            boundaries,
+        }
+    }
+    fn resource(&self, index: usize) -> api::PowerPathResource {
+        api::PowerPathResource {
+            target: Some(target_wire(self.nodes[index])),
+            name: self.names[index].clone(),
+        }
+    }
+    fn project_path(&self, path: graph::WitnessPath) -> api::PowerPathWitness {
+        api::PowerPathWitness {
+            source: path.source as u32,
+            nodes: path.nodes().map(|index| self.resource(index)).collect(),
+        }
+    }
+    fn authorized_edges(&self) -> Vec<(usize, usize)> {
+        self.edges
+            .iter()
+            .copied()
+            .filter(|&(child, parent)| self.authorized[child] && self.authorized[parent])
+            .collect()
+    }
+    fn sources_authorized(&self) -> bool {
+        self.roles.iter().all(|&role| self.authorized[role])
+    }
+    fn visible_counterexample(
+        &self,
+        response: &mut api::RequirementResult,
+    ) -> Result<Option<core::Decision>> {
+        if !self.sources_authorized() {
+            return Ok(None);
+        }
+        let edges = self.authorized_edges();
+        let visible = graph::Graph {
+            edges: &edges,
+            ..self.graph(&[])
+        };
+        let assessment = visible.evaluate().map_err(|_| Error::Corrupt)?;
+        if assessment.decision.state == core::State::Failed {
+            return self.assessment(assessment, response).map(Some);
+        }
+        Ok(None)
+    }
+    fn explain(&self, subject: usize, response: &mut api::RequirementResult) -> Result<()> {
+        // Never project a newly discovered endpoint before its authorization succeeds.
+        if !self.sources_authorized() || !self.authorized[subject] {
+            return Ok(());
+        }
+        let edges = self.authorized_edges();
+        let authorized = graph::Graph {
+            edges: &edges,
+            ..self.graph(&[])
+        };
+        for path in authorized
+            .witnesses(subject)
+            .map_err(|_| Error::Corrupt)?
+            .into_iter()
+            .flatten()
+        {
+            response.power_paths.push(self.project_path(path));
+        }
+        Ok(())
+    }
+    fn unknown(
+        &self,
+        reason: core::Reason,
+        response: &mut api::RequirementResult,
+    ) -> Result<core::Decision> {
+        // Only a previously permitted segment can be shown at an undisclosable or unfinished frontier.
+        if let Some(index) = self
+            .edges
+            .iter()
+            .find(|&&(child, parent)| self.authorized[child] && !self.authorized[parent])
+            .map(|&(child, _)| child)
+            .or_else(|| {
+                self.authorized[..self.nodes.len()]
+                    .iter()
+                    .rposition(|&authorized| authorized)
+            })
+        {
+            self.explain(index, response)?;
+        }
+        Ok(core::Decision::unknown(reason))
+    }
+    fn assessment(
+        &self,
+        assessment: graph::Assessment,
+        response: &mut api::RequirementResult,
+    ) -> Result<core::Decision> {
+        if let Some(index) = assessment.subject {
+            response.target = Some(target_wire(self.nodes[index]));
+            response.field = Some("physical".into());
+            response.field_writable = self.writable[index];
+            if assessment.decision.reason == core::Reason::Missing {
+                response
+                    .resolutions
+                    .push(api::RequirementResolution::ReviewSource as i32);
+            }
+            self.explain(index, response)?;
+        }
+        Ok(assessment.decision)
+    }
+}
+
 impl Tx<'_> {
+    fn power_upstream(&self, keys: Vec<Value>, limit: usize) -> Result<Vec<Properties>> {
+        self.query("UNWIND $keys AS key MATCH (a:OmRow {key:key})-[:OmRelationFrom]->(r:OmRow) WHERE r.parent='relations' AND r.kind=$kind AND r.incarnation=a.incarnation RETURN {asset:r.asset,incarnation:r.incarnation,to_asset:r.to_asset,to_incarnation:r.to_incarnation} AS p LIMIT $limit", params([("keys",Value::Array(keys)),("kind",int(wire::RelationKind::PoweredBy as u64)?),("limit",int(limit as u64)?)]))
+    }
+    pub(in crate::disk::workspace) fn power_inputs(
+        &self,
+        context: &Context,
+        anchor: AssetRef,
+        kind: i32,
+    ) -> Result<api::PowerInputChoices> {
+        let mut choices = api::PowerInputChoices::default();
+        if !context.field(anchor, kind, "relations", false)
+            || !context.field(anchor, kind, "physical", false)
+        {
+            return Ok(choices);
+        }
+        let mut subjects = vec![text(asset_key(anchor))];
+        let rack = kind == wire::AssetKind::Rack as i32;
+        if rack {
+            // A rack has no direct supply assertion. Offer inputs of explicitly installed devices, without inferring an A/B pair.
+            subjects.clear();
+            let installed = self.query("MATCH (a:OmRow {key:$rack})<-[:OmRelationTo]-(r:OmRow)<-[:OmRelationFrom]-(d:OmRow) WHERE r.parent='relations' AND r.kind=$kind AND r.to_incarnation=a.incarnation AND r.incarnation=d.incarnation RETURN {asset:d.asset,incarnation:d.incarnation,kind:d.kind,adoption:d.adoption} AS p LIMIT 64", params([("rack",text(asset_key(anchor))),("kind",int(wire::RelationKind::InstalledIn as u64)?)]))?;
+            for row in installed {
+                let asset = target(&row)?;
+                let kind = number(&row, "kind")? as i32;
+                if eligible(kind)
+                    && number(&row, "adoption")? == wire::Adoption::Adopted as u64
+                    && context.readable(asset, kind)
+                    && context.field(asset, kind, "relations", false)
+                    && context.field(asset, kind, "physical", false)
+                {
+                    subjects.push(text(asset_key(asset)));
+                }
+            }
+        } else if eligible(kind) {
+            let key = format!("physical/{}", network::identity(anchor));
+            choices.complete = self
+                .get(&key)?
+                .is_some_and(|row| matches!(row.get("approved"), Some(Value::Bool(true))));
+        } else {
+            return Ok(choices);
+        }
+        let target_limit = graph::MAX_NODES - subjects.len() - usize::from(rack);
+        let edge_limit = if rack {
+            graph::MAX_EDGES - 64
+        } else {
+            graph::MAX_EDGES
+        };
+        let mut targets = BTreeSet::new();
+        let rows = self.power_upstream(subjects, edge_limit + 1)?;
+        if rows.len() > edge_limit {
+            choices.complete = false;
+        }
+        for row in rows.into_iter().take(edge_limit) {
+            if targets.len() == target_limit {
+                choices.complete = false;
+                break;
+            }
+            targets.insert(upstream_target(&row)?);
+        }
+        if targets.len() > graph::MAX_SOURCES {
+            choices.complete = false;
+        }
+        let keys = targets
+            .iter()
+            .map(|&target| text(asset_key(target)))
+            .collect();
+        let rows = self.query("UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption,name:n.name} AS p LIMIT 128", params([("keys",Value::Array(keys))]))?;
+        for row in rows {
+            let asset = target(&row)?;
+            let kind = number(&row, "kind")? as i32;
+            if !targets.contains(&asset)
+                || !eligible(kind)
+                || number(&row, "adoption")? != wire::Adoption::Adopted as u64
+                || !context.readable(asset, kind)
+                || !context.field(asset, kind, "physical", false)
+                || !context.field(asset, kind, "relations", false)
+            {
+                continue;
+            }
+            if choices.inputs.len() == graph::MAX_SOURCES {
+                break;
+            }
+            let name = power_name(&row, context, asset, kind);
+            choices.inputs.push(api::PowerPathResource {
+                target: Some(target_wire(asset)),
+                name,
+            });
+        }
+        choices.complete &= choices.inputs.len() == targets.len();
+        Ok(choices)
+    }
     pub(super) fn requirement_power_paths(
         &self,
         context: &Context,
@@ -47,60 +301,39 @@ impl Tx<'_> {
         budget: &mut Budget,
         response: &mut api::RequirementResult,
     ) -> Result<core::Decision> {
-        let unknown = core::Decision::unknown;
         let (sources, boundaries) = validate(condition)?;
-        let capacity = budget.nodes;
-        let mut nodes = Vec::with_capacity(capacity);
-        let mut indices = BTreeMap::new();
-        let mut roles = Vec::with_capacity(sources.len());
+        let mut recorded = RecordedGraph::new(budget);
         for source in sources {
-            let index = match indices.get(&source) {
-                Some(&index) => index,
-                None => {
-                    if nodes.len() == capacity {
-                        return Ok(unknown(core::Reason::Incomplete));
-                    }
-                    let index = nodes.len();
-                    nodes.push(source);
-                    indices.insert(source, index);
-                    index
-                }
+            let Some(index) = recorded.insert(source, budget) else {
+                return recorded.unknown(core::Reason::Incomplete, response);
             };
-            roles.push(index);
+            recorded.roles.push(index);
         }
-        let mut complete = [false; graph::MAX_NODES];
-        let mut edges = Vec::with_capacity(budget.edges);
         let mut start = 0;
-        let mut cut_boundary = false;
-        while start < nodes.len() {
-            let end = nodes.len();
+        let mut cut_boundary = None;
+        while start < recorded.nodes.len() {
+            let end = recorded.nodes.len();
             let width = end - start;
-            if width > budget.nodes {
-                return Ok(unknown(core::Reason::Incomplete));
-            }
-            budget.nodes -= width;
-            let keys = nodes[start..end]
+            let keys = recorded.nodes[start..end]
                 .iter()
                 .map(|&n| text(asset_key(n)))
                 .collect();
             let rows = self.query(
-                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption} AS p LIMIT 128",
+                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption,name:n.name} AS p LIMIT 128",
                 params([("keys", Value::Array(keys))]),
             )?;
-            if rows.len() != width {
-                return Ok(unknown(core::Reason::Restricted));
-            }
+            let mut restricted = rows.len() != width;
+            let mut unsupported = false;
             let mut seen = [false; graph::MAX_NODES];
             for row in rows {
                 let asset = target(&row)?;
-                let Some(&index) = indices.get(&asset) else {
-                    return Ok(unknown(core::Reason::Restricted));
+                let Some(&index) = recorded.indices.get(&asset) else {
+                    restricted = true;
+                    continue;
                 };
-                if index < start || index >= end {
-                    return Err(Error::Corrupt);
-                }
-                if seen[index] {
-                    return Ok(unknown(core::Reason::Restricted));
+                if index < start || index >= end || seen[index] {
+                    restricted = true;
+                    continue;
                 }
                 seen[index] = true;
                 let kind = i32::try_from(number(&row, "kind")?).map_err(|_| Error::Corrupt)?;
@@ -109,46 +342,59 @@ impl Tx<'_> {
                     || !context.field(asset, kind, "relations", false)
                     || number(&row, "adoption")? != wire::Adoption::Adopted as u64
                 {
-                    return Ok(unknown(core::Reason::Restricted));
+                    restricted = true;
+                    continue;
                 }
-                if !matches!(
-                    wire::AssetKind::try_from(kind),
-                    Ok(wire::AssetKind::Device
-                        | wire::AssetKind::PhysicalComponent
-                        | wire::AssetKind::Port
-                        | wire::AssetKind::PowerFeed)
-                ) {
-                    return Ok(unknown(core::Reason::Unsupported));
+                if !eligible(kind) {
+                    unsupported = true;
+                    continue;
                 }
+                recorded.names[index] = power_name(&row, context, asset, kind);
+                recorded.writable[index] = context.field(asset, kind, "physical", true);
+                recorded.authorized[index] = true;
             }
-            for present in &seen[start..end] {
-                if !present {
-                    return Ok(unknown(core::Reason::Restricted));
+            restricted |= seen[start..end].iter().any(|&present| !present);
+            if restricted || unsupported {
+                // A proof entirely inside the permitted graph remains valid even when another branch is hidden.
+                if cut_boundary.is_none()
+                    && let Some(decision) = recorded.visible_counterexample(response)?
+                {
+                    return Ok(decision);
                 }
+                return recorded.unknown(
+                    if restricted {
+                        core::Reason::Restricted
+                    } else {
+                        core::Reason::Unsupported
+                    },
+                    response,
+                );
             }
             // A terminal boundary may not conceal known upstream equipment.
             // Authorize its direct targets, then stop without traversing further.
-            if cut_boundary {
-                return Ok(unknown(core::Reason::ScopeMismatch));
+            if let Some(index) = cut_boundary {
+                return recorded.assessment(
+                    graph::Assessment {
+                        decision: core::Decision::unknown(core::Reason::ScopeMismatch),
+                        subject: Some(index),
+                    },
+                    response,
+                );
             }
             let terminals: Vec<_> = boundaries
                 .iter()
-                .filter_map(|b| indices.get(b).copied())
+                .filter_map(|b| recorded.indices.get(b).copied())
                 .collect();
             // All nodes through end, including newly discovered parents, are authorized above.
             // A visible counterexample needs no traversal of its private upstream network.
-            let partial = graph::Graph {
-                complete: &complete[..nodes.len()],
-                edges: &edges,
-                sources: &roles,
-                boundaries: &terminals,
-            }
-            .evaluate()
-            .map_err(|_| Error::Corrupt)?;
+            let partial = recorded
+                .graph(&terminals)
+                .evaluate()
+                .map_err(|_| Error::Corrupt)?;
             if partial.decision.state == core::State::Failed {
-                return Ok(power_assessment(partial, &nodes, response));
+                return recorded.assessment(partial, response);
             }
-            let keys = nodes[start..end]
+            let keys = recorded.nodes[start..end]
                 .iter()
                 .map(|&n| text(format!("physical/{}", network::identity(n))))
                 .collect();
@@ -157,86 +403,97 @@ impl Tx<'_> {
                 params([("keys", Value::Array(keys))]),
             )? {
                 let asset = target(&row)?;
-                let &index = indices.get(&asset).ok_or(Error::Corrupt)?;
-                complete[index] = match row.get("approved") {
+                let &index = recorded.indices.get(&asset).ok_or(Error::Corrupt)?;
+                recorded.complete[index] = match row.get("approved") {
                     None | Some(Value::Null) => false,
                     Some(Value::Bool(v)) => *v,
                     _ => return Err(Error::Corrupt),
                 };
             }
-            let keys = nodes[start..end]
+            let keys = recorded.nodes[start..end]
                 .iter()
                 .map(|&n| text(asset_key(n)))
                 .collect();
-            let rows = self.query("UNWIND $keys AS key MATCH (a:OmRow {key:key})-[:OmRelationFrom]->(r:OmRow) WHERE r.parent='relations' AND r.kind=$kind AND r.incarnation=a.incarnation RETURN {asset:r.asset,incarnation:r.incarnation,to_asset:r.to_asset,to_incarnation:r.to_incarnation} AS p LIMIT $limit", params([("keys",Value::Array(keys)),("kind",int(wire::RelationKind::PoweredBy as u64)?),("limit",int((budget.edges+1) as u64)?)]))?;
+            // The one-row sentinel also verifies that a terminal has no upstream
+            // edge when the accepted graph has used its full edge allowance.
+            let mut rows = self.power_upstream(keys, budget.edges + 1)?;
             if rows.len() > budget.edges {
-                return Ok(unknown(core::Reason::Incomplete));
+                budget.edges = 0;
+                return recorded.unknown(core::Reason::Incomplete, response);
             }
             budget.edges -= rows.len();
+            rows.sort_by(|a, b| {
+                let compare = |field: &str| {
+                    a.get(field)
+                        .and_then(Value::as_str)
+                        .cmp(&b.get(field).and_then(Value::as_str))
+                };
+                compare("asset")
+                    .then_with(|| compare("incarnation"))
+                    .then_with(|| compare("to_asset"))
+                    .then_with(|| compare("to_incarnation"))
+            });
             for row in rows {
-                let read = |a: &str, i: &str| -> Result<AssetRef> {
-                    Ok(AssetRef {
-                        asset: string(&row, a)?.parse().map_err(|_| Error::Corrupt)?,
-                        incarnation: string(&row, i)?.parse().map_err(|_| Error::Corrupt)?,
-                    })
-                };
                 let from = target(&row)?;
-                let to = read("to_asset", "to_incarnation")?;
-                let &child = indices.get(&from).ok_or(Error::Corrupt)?;
+                let to = upstream_target(&row)?;
+                let &child = recorded.indices.get(&from).ok_or(Error::Corrupt)?;
                 if boundaries.contains(&from) {
-                    cut_boundary = true;
+                    cut_boundary = Some(child);
                 }
-                let parent = match indices.get(&to) {
-                    Some(&index) => index,
-                    None => {
-                        if nodes.len() == capacity {
-                            return Ok(unknown(core::Reason::Incomplete));
-                        }
-                        let index = nodes.len();
-                        nodes.push(to);
-                        indices.insert(to, index);
-                        index
-                    }
+                let Some(parent) = recorded.insert(to, budget) else {
+                    return recorded.unknown(core::Reason::Incomplete, response);
                 };
-                edges.push((child, parent));
+                recorded.edges.push((child, parent));
             }
             start = end;
         }
-        if cut_boundary {
-            return Ok(unknown(core::Reason::ScopeMismatch));
+        if let Some(index) = cut_boundary {
+            return recorded.assessment(
+                graph::Assessment {
+                    decision: core::Decision::unknown(core::Reason::ScopeMismatch),
+                    subject: Some(index),
+                },
+                response,
+            );
         }
         let terminals: Vec<_> = boundaries
             .iter()
-            .filter_map(|b| indices.get(b).copied())
+            .filter_map(|b| recorded.indices.get(b).copied())
             .collect();
-        if terminals.is_empty() {
-            return Ok(unknown(core::Reason::ScopeMismatch));
+        let assessment = recorded
+            .graph(&terminals)
+            .evaluate()
+            .map_err(|_| Error::Corrupt)?;
+        if assessment.decision.state == core::State::Satisfied {
+            for &terminal in &terminals {
+                for path in recorded
+                    .graph(&terminals)
+                    .witnesses(terminal)
+                    .map_err(|_| Error::Corrupt)?
+                    .into_iter()
+                    .flatten()
+                {
+                    if !response
+                        .power_paths
+                        .iter()
+                        .any(|previous| previous.source == path.source as u32)
+                    {
+                        response.power_paths.push(recorded.project_path(path));
+                    }
+                }
+            }
+            response.power_paths.sort_by_key(|path| path.source);
         }
-        let assessment = graph::Graph {
-            complete: &complete[..nodes.len()],
-            edges: &edges,
-            sources: &roles,
-            boundaries: &terminals,
-        }
-        .evaluate()
-        .map_err(|_| Error::Corrupt)?;
-        Ok(power_assessment(assessment, &nodes, response))
+        recorded.assessment(assessment, response)
     }
 }
-fn power_assessment(
-    assessment: graph::Assessment,
-    nodes: &[AssetRef],
-    response: &mut api::RequirementResult,
-) -> core::Decision {
-    if let Some(index) = assessment.subject {
-        let resource = nodes[index];
-        response.target = Some(target_wire(resource));
-        response.field = Some("physical".into());
-        if assessment.decision.reason == core::Reason::Missing {
-            response
-                .resolutions
-                .push(api::RequirementResolution::ReviewSource as i32);
-        }
-    }
-    assessment.decision
+fn upstream_target(row: &Properties) -> Result<AssetRef> {
+    Ok(AssetRef {
+        asset: string(row, "to_asset")?
+            .parse()
+            .map_err(|_| Error::Corrupt)?,
+        incarnation: string(row, "to_incarnation")?
+            .parse()
+            .map_err(|_| Error::Corrupt)?,
+    })
 }
