@@ -108,7 +108,7 @@ test('phone selection has an explicit mode and releases its column when cancelle
     await page.setViewportSize({width:390,height:844});await page.goto(url);
     const checkbox=page.locator('tbody input[type=checkbox]').first();await expect(checkbox).toBeHidden();
     await page.getByRole('button',{name:'Select',exact:true}).click();await expect(checkbox).toBeVisible();await checkbox.check();
-    await expect(page.getByText('1 selected on this page',{exact:false})).toBeVisible();
+    await expect(page.getByText('1 selected',{exact:true})).toBeVisible();
     await page.getByRole('button',{name:'Cancel selection',exact:true}).click();await expect(checkbox).toBeHidden();
     await page.setViewportSize({width:820,height:1000});await expect(checkbox).toBeVisible();await expect(checkbox).toHaveCSS('opacity','1');
     await page.setViewportSize({width:1440,height:900});await page.mouse.move(0,0);await expect(checkbox).toHaveCSS('opacity','0');

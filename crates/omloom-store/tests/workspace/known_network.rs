@@ -1595,7 +1595,7 @@ fn prefix_title_context_preserves_thirty_two_selected_fields() -> TestResult {
             &store,
             &actor,
             C::Export(api::Export {
-                query: Some(query.clone()),
+                selection: Some(api::export::Selection::Query(Box::new(query.clone()))),
                 ..Default::default()
             }),
         )?

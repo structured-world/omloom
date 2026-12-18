@@ -274,7 +274,7 @@ fn equipment_csv_roundtrip_preserves_uncertainty_and_scalar_values() -> TestResu
         &store,
         &actor,
         Command::Export(api::Export {
-            query: Some(q),
+            selection: Some(api::export::Selection::Query(Box::new(q))),
             spreadsheet: false,
         }),
     )?

@@ -19,6 +19,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .extern_path(".omloom.v1", "crate::wire")
         .boxed(".omloom.workspace.v1.Network.parent")
         .boxed(".omloom.workspace.v1.Query.network")
+        .boxed(".omloom.workspace.v1.Export.selection.query")
         .boxed(".omloom.workspace.v1.SavedView.query")
         .boxed(".omloom.workspace.v1.Address.allocation")
         .boxed(".omloom.workspace.v1.Address.interface")

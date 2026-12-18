@@ -453,18 +453,28 @@ impl Store {
         context: &Context,
         export: api::Export,
     ) -> Result<api::Reply> {
-        let mut query = export.query.ok_or(Error::Invalid)?;
-        query.cursor = None;
-        if let Some(network) = &mut query.network {
-            network.include_topology = false;
-        }
-        query.limit = MAX_PAGE as u32;
-        let mut columns = query.columns.clone();
+        let mut selection = export.selection.ok_or(Error::Invalid)?;
+        use api::export::Selection;
+        let mut columns = match &mut selection {
+            Selection::Query(query) => {
+                query.cursor = None;
+                if let Some(network) = &mut query.network {
+                    network.include_topology = false;
+                }
+                query.limit = MAX_PAGE as u32;
+                let mut columns = query.columns.clone();
+                if columns.is_empty() {
+                    columns.push("name".into());
+                }
+                if assets::prefix_title_context(query) {
+                    columns.push("cidr".into());
+                }
+                columns
+            }
+            Selection::Selected(selected) => selected.columns.clone(),
+        };
         if columns.is_empty() {
             columns.push("name".into());
-        }
-        if assets::prefix_title_context(&query) {
-            columns.push("cidr".into());
         }
         let mut writer = csv::Writer::from_writer(CsvOutput(Vec::with_capacity(MAX_CSV)));
         let mut headers = vec![
@@ -476,8 +486,14 @@ impl Store {
         writer.write_record(&headers).map_err(csv_write_error)?;
         let mut basis = None;
         let mut emitted = 0usize;
+        let mut incomplete = false;
         loop {
-            let page = self.workspace_query(context, query.clone())?;
+            let page = match &selection {
+                Selection::Query(query) => self.workspace_query(context, query.as_ref().clone())?,
+                Selection::Selected(selected) => {
+                    self.workspace_selected_export(context, selected)?
+                }
+            };
             if basis.is_some_and(|revision| revision != page.revision) {
                 return Err(Error::Expired);
             }
@@ -515,9 +531,15 @@ impl Store {
                         }
                         None if name == "cidr" => match prefix_cidr {
                             Some(cidr) => cidr.to_owned(),
-                            None => String::new(),
+                            None => {
+                                incomplete = true;
+                                String::new()
+                            }
                         },
-                        None => String::new(),
+                        None => {
+                            incomplete = true;
+                            String::new()
+                        }
                         Some(field::Value::Clear(EXPLICIT_CLEAR)) => "<clear>".into(),
                         // OWASP CSV Injection: protect literal text, including control
                         // and full-width prefixes. Typed numbers cannot contain formulas.
@@ -541,9 +563,10 @@ impl Store {
                 }
                 writer.write_record(row).map_err(csv_write_error)?;
             }
-            match page.next {
-                Some(cursor) => query.cursor = Some(cursor),
-                None => break,
+            match (&mut selection, page.next) {
+                (Selection::Query(query), Some(cursor)) => query.cursor = Some(cursor),
+                (_, None) => break,
+                (Selection::Selected(_), Some(_)) => return Err(Error::Limit),
             }
         }
         let bytes = writer.into_inner().map_err(|_| Error::Limit)?.0;
@@ -553,6 +576,7 @@ impl Store {
         Ok(reply(api::reply::Result::Download(api::Download {
             csv: String::from_utf8(bytes).map_err(|_| Error::Corrupt)?,
             revision: basis.ok_or(Error::Corrupt)?,
+            incomplete,
         })))
     }
 }

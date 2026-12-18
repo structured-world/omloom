@@ -1,6 +1,120 @@
 use super::*;
 use api::{reply::Result as Reply, request::Command};
 
+// Exact selected export never includes other rows or descendants, and refuses
+// stale selections and inaccessible members without returning a partial file.
+#[test]
+fn selected_csv_is_exact_revision_bound_and_read_only() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let first = create(&store, &actor, K::Device, "duplicate")?;
+    let ignored = create(&store, &actor, K::Device, "duplicate")?;
+    let second = create(&store, &actor, K::Device, "duplicate")?;
+    let third = create(&store, &actor, K::Device, "=SUM(1,2) µ")?;
+    call(
+        &store,
+        &actor,
+        Command::Write(api::Write {
+            target: Some(first.clone()),
+            expected: Some(1),
+            kind: K::Device as i32,
+            changes: vec![text_field("description", "restricted detail")],
+            ..Default::default()
+        }),
+    )?;
+    store.set_diagnostic_query_check(|db, statement| {
+        if statement.contains("selected_ref") {
+            let plan = db
+                .explain_plan(statement, None)
+                .expect("exact export plan")
+                .explain();
+            assert!(
+                plan.contains("IndexScan(a:OmRow ON omloom_key(key))"),
+                "{plan}"
+            );
+            assert!(!plan.contains("NodeScan(a:OmRow"), "{plan}");
+        }
+    });
+    let before = store.usage()?;
+    let revision = before.revision;
+    let request = |targets, expected| {
+        Command::Export(api::Export {
+            spreadsheet: true,
+            selection: Some(api::export::Selection::Selected(api::ExportSelection {
+                targets,
+                columns: vec!["name".into(), "description".into()],
+                expected,
+            })),
+        })
+    };
+    let chosen = vec![first.clone(), second.clone(), third.clone()];
+    let Reply::Download(download) = call(&store, &actor, request(chosen.clone(), revision))? else {
+        panic!("expected download");
+    };
+    assert_eq!(download.revision, revision);
+    assert!(download.incomplete);
+    let mut csv = csv::Reader::from_reader(download.csv.as_bytes());
+    assert_eq!(
+        csv.headers()?.iter().collect::<Vec<_>>(),
+        ["asset_id", "incarnation", "kind", "name", "description"]
+    );
+    let records = csv.records().collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(records.len(), 3);
+    for selected in &chosen {
+        assert!(
+            records
+                .iter()
+                .any(|row| row[0] == selected.asset_id && row[1] == selected.incarnation)
+        );
+    }
+    assert!(!records.iter().any(|row| row[0] == ignored.asset_id));
+    assert!(records.iter().any(|row| &row[3] == "'=SUM(1,2) µ"));
+    let mut field_limited = actor.clone();
+    field_limited.grants[0].read = Fields::Selected(vec!["name".into()]);
+    let Reply::Download(redacted) =
+        call(&store, &field_limited, request(chosen.clone(), revision))?
+    else {
+        panic!("redacted download");
+    };
+    assert!(redacted.incomplete);
+    assert!(!redacted.csv.contains("restricted detail"));
+    let mut limited = actor.clone();
+    limited.grants[0].scope = Scope::Targets(vec![AssetRef::try_from(&first)?]);
+    assert!(matches!(
+        call(&store, &limited, request(chosen.clone(), revision)),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        call(&store, &actor, request(vec![], revision)),
+        Err(Error::Invalid)
+    ));
+    let mut replaced = second.clone();
+    replaced.incarnation = ignored.incarnation;
+    assert!(matches!(
+        call(&store, &actor, request(vec![replaced], revision)),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        call(&store, &actor, request(vec![first.clone(); 101], revision)),
+        Err(Error::Limit)
+    ));
+    assert!(matches!(
+        call(
+            &store,
+            &actor,
+            request(vec![first.clone(), first], revision)
+        ),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        call(&store, &actor, request(chosen, revision - 1)),
+        Err(Error::Expired)
+    ));
+    assert_eq!(store.usage()?, before);
+    Ok(())
+}
+
 // Built-in local VLAN facts retain their integer meaning through CSV preview and acceptance.
 #[test]
 fn csv_address_vlan_tag_remains_typed() -> TestResult {
@@ -163,7 +277,7 @@ fn csv_preserves_numbers_and_neutralizes_text_prefixes() -> TestResult {
             &store,
             &actor,
             Command::Export(api::Export {
-                query: Some(query),
+                selection: Some(api::export::Selection::Query(Box::new(query))),
                 spreadsheet,
             }),
         )?

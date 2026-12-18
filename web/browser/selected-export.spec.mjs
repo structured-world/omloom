@@ -1,0 +1,117 @@
+import { test, expect } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+import { withFieldHost } from './field-host.mjs';
+import { workspaceClient } from './workspace-client.mjs';
+
+for (const width of [1440, 390]) test(`exact selected export across pages at ${width}px`, async ({ page }) => {
+  // Two equal names and a third resource on the next page must retain their
+  // identities; preview and repeated download must reuse the prepared file.
+  await withFieldHost(async url => {
+    const { m, rpc } = await workspaceClient(url);
+    async function create(name) {
+      return (await rpc({ oneofKind: 'write', write: m.Write.create({
+        kind: m.AssetKind.DEVICE,
+        changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }],
+      }) })).mutation.targets[0];
+    }
+    const first = await create('A duplicate');
+    const second = await create('A duplicate');
+    for (let index = 0; index < 24; index++) await create(`Middle ${String(index).padStart(2, '0')}`);
+    const last = await create('Z selected');
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(url);
+    await expect(page.getByText('27 resources', { exact: false })).toBeVisible();
+    if (width === 390) await page.getByRole('button', { name: 'Select', exact: true }).click();
+    const duplicates = page.getByRole('checkbox', { name: /^Select A duplicate/ });
+    await expect(duplicates).toHaveCount(2);
+    await duplicates.nth(0).check();
+    await duplicates.nth(1).check();
+    await page.getByRole('button', { name: 'Next page →', exact: true }).click();
+    await page.getByRole('checkbox', { name: /^Select Z selected/ }).check();
+    await expect(page.getByText('3 selected', { exact: true })).toBeVisible();
+    await page.getByText('Inspect selection (3)', { exact: true }).click();
+    await expect(page.getByRole('button', { name: /^Remove A duplicate/ })).toHaveCount(2);
+    const direct = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Download selected (3)', exact: true }).click();
+    const csv = await readFile(await (await direct).path(), 'utf8');
+    for (const target of [first, second, last]) expect(csv).toContain(`${target.assetId},${target.incarnation},`);
+    expect(csv).not.toContain('Middle ');
+    expect(csv.trimEnd().split('\n')).toHaveLength(4);
+    const settings = page.getByRole('button', { name: 'Fields and preview', exact: true });
+    await settings.click();
+    const dialog = page.getByRole('dialog', { name: 'Fields and preview' });
+    await dialog.getByRole('button', { name: 'Preview CSV', exact: true }).click();
+    await expect(dialog.getByText(/^Prepared 3 resources/)).toBeVisible();
+    const preview = await dialog.getByLabel('CSV preview').textContent();
+    expect(preview).toBe(csv);
+    let reruns = 0;
+    page.on('request', request => {
+      if (request.url().endsWith('/omloom.workspace.v1.Workspace/Call')) reruns++;
+    });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const event = page.waitForEvent('download');
+      await dialog.getByRole('button', { name: 'Download CSV', exact: true }).click();
+      expect(await readFile(await (await event).path(), 'utf8')).toBe(preview);
+    }
+    expect(reruns).toBe(0);
+    await dialog.getByRole('checkbox', { name: 'Description', exact: true }).uncheck();
+    await expect(dialog.getByRole('button', { name: 'Download CSV', exact: true })).toBeDisabled();
+    await dialog.getByRole('button', { name: 'Preview CSV', exact: true }).click();
+    await expect(dialog.getByLabel('CSV preview')).toBeVisible();
+    expect((await dialog.getByLabel('CSV preview').textContent()).split('\n')[0]).not.toContain('description');
+    await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(settings).toBeFocused();
+    await page.getByRole('button', { name: 'First page', exact: true }).click();
+    await expect(page.getByRole('checkbox', { name: /^Select A duplicate/ }).nth(0)).toBeChecked();
+    await expect(page.getByRole('checkbox', { name: /^Select A duplicate/ }).nth(1)).toBeChecked();
+    await page.getByRole('button', { name: 'Use selected as scope', exact: true }).click();
+    await expect(page.getByRole('button', { name: /^Download selected/ })).toHaveCount(0);
+    await page.goto(url);
+    await expect(page.getByText('27 resources', { exact: false })).toBeVisible();
+    if (width === 390) {
+      await page.getByRole('button', { name: 'Select', exact: true }).click();
+    }
+    await page.getByRole('checkbox', { name: /^Select A duplicate/ }).nth(0).check();
+    await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
+    await expect(page.getByRole('button', { name: /^Download selected/ })).toHaveCount(0);
+  });
+});
+
+test('a late selected export cannot download after its selection is cleared', async ({ page }) => {
+  // The actual server prepares the bytes, but a delayed response must not
+  // download once the user removes the selection that authorized the request.
+  await withFieldHost(async url => {
+    const { m, rpc } = await workspaceClient(url);
+    await rpc({ oneofKind: 'write', write: m.Write.create({
+      kind: m.AssetKind.DEVICE,
+      changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Selected device' } }],
+    }) });
+    await page.goto(url);
+    await page.getByRole('checkbox', { name: /^Select Selected device/ }).check();
+    let responseReady, release, completed;
+    const ready = new Promise(resolve => { responseReady = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    const done = new Promise(resolve => { completed = resolve; });
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if (request.command.oneofKind !== 'export') return route.continue();
+      const response = await route.fetch();
+      responseReady();
+      await gate;
+      try { await route.fulfill({ response }); }
+      catch (error) {
+        if (!route.request().failure()) throw error;
+      } finally { completed(); }
+    });
+    let downloads = 0;
+    page.on('download', () => downloads++);
+    await page.getByRole('button', { name: 'Download selected (1)', exact: true }).click();
+    await ready;
+    await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
+    release();
+    await done;
+    await expect(page.getByRole('button', { name: /^Download selected/ })).toHaveCount(0);
+    expect(downloads).toBe(0);
+  });
+});

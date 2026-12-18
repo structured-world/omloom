@@ -452,7 +452,7 @@ fn csv_export_overflow_reports_limit() -> TestResult {
         &store,
         &actor,
         api::request::Command::Export(api::Export {
-            query: Some(q),
+            selection: Some(api::export::Selection::Query(Box::new(q))),
             spreadsheet: true,
         }),
     );

@@ -574,7 +574,7 @@ test('inventory CSV exports retain the visible unnamed prefix CIDR', async ({ br
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
           if (width < 600 && await page.getByRole('button', { name: 'More', exact: true }).getAttribute('aria-expanded') !== 'true') await page.getByRole('button', { name: 'More', exact: true }).click();
           const pending = page.waitForEvent('download');
-          await page.getByRole('button', { name: 'Export CSV', exact: true }).click();
+          await page.getByRole('button', { name: 'Export matching results', exact: true }).click();
           const csv = await readFile(await (await pending).path(), 'utf8');
           expect(csv.split('\n')[0].split(',')).toContain('cidr');
           for (const column of columns) expect(csv.split('\n')[0].split(',')).toContain(column);
@@ -2471,7 +2471,7 @@ test('partial equipment is created and refined on desktop and phone without chan
       await page.screenshot({path:`test-results/equipment-${width}.png`,fullPage:true});
       const hash=new URL(page.url()).hash;const params=new URLSearchParams(hash.slice(hash.indexOf('?')+1));
       const {m,rpc}=await workspaceClient(server.url);
-      const exported=await rpc({oneofKind:'export',export:m.Export.create({query:{roots:[{assetId:params.get('asset'),incarnation:params.get('incarnation')}],columns:['model'],limit:25},spreadsheet:false})});
+      const exported=await rpc({oneofKind:'export',export:m.Export.create({selection:{oneofKind:'query',query:m.Query.create({roots:[{assetId:params.get('asset'),incarnation:params.get('incarnation')}],columns:['model'],limit:25})},spreadsheet:false})});
       const cell=exported.download.csv.match(/equipment\/claim\/v1:[a-f0-9]+/)?.[0];expect(cell).toBeDefined();
       await page.goto(server.url);if(width<600)await page.getByRole('button',{name:'More',exact:true}).tap();
       await page.getByRole('button',{name:'Import CSV',exact:true}).click();dialog=page.getByRole('dialog',{name:'Import inventory',exact:true});
@@ -5168,7 +5168,7 @@ test('phone inventory opens a dedicated detail and returns to the same search', 
     await expect(page.getByRole('button', { name: 'Field router', exact: true })).toBeVisible();
     await page.getByLabel('Sort resources', { exact: true }).selectOption('name:desc');
     await page.getByLabel('Select phone page', { exact: true }).check();
-    await expect(page.getByText('5 selected on this page', { exact: false })).toBeVisible();
+    await expect(page.getByText('5 selected', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
     await page.screenshot({ path: 'test-results/phone-inventory-list.png', fullPage: true });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
