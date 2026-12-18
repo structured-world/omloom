@@ -145,7 +145,7 @@ fn party_lookup(facet: Facet, issuer: &str, subject: &str) -> String {
         hash.update((value.len() as u64).to_be_bytes());
         hash.update(value);
     }
-    format!("{:x}", hash.finalize())
+    base16ct::lower::encode_string(&hash.finalize())
 }
 pub(super) fn bounded_value(value: &str, max: usize, required: bool) -> Result<()> {
     if value.len() > max

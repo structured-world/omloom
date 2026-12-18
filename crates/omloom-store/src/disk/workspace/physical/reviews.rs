@@ -62,7 +62,7 @@ fn scope(context: &Context, working: &api::WorkingContext) -> Result<String> {
             .map_err(|_| Error::Corrupt)?;
         hash.update(encoded.as_slice());
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(base16ct::lower::encode_string(&hash.finalize()))
 }
 fn parent(scope: &str) -> String {
     format!("replacement-quality/{scope}")
@@ -157,7 +157,7 @@ impl Tx<'_> {
         };
         Ok((
             api::PhysicalReplacementHypothesis {
-                basis: format!("{:x}", hash.finalize()),
+                basis: base16ct::lower::encode_string(&hash.finalize()),
                 rule: 1,
                 strength,
                 explanation: explanation.into(),

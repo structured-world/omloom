@@ -7,7 +7,7 @@ pub(super) const MAX_FACTS: usize = 2048;
 pub(super) const MAX_BYTES: usize = 256 * 1024;
 
 pub(super) fn digest(value: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(value))
+    base16ct::lower::encode_string(&Sha256::digest(value))
 }
 pub(super) fn source_key(parent: &str, source: &str) -> String {
     format!("source/{}", digest(format!("{parent}/{source}").as_bytes()))

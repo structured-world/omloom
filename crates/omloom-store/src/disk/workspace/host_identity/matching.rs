@@ -58,7 +58,11 @@ pub(in crate::disk) fn descriptor(field: &wire::Field) -> Option<String> {
         }
         _ => return None,
     }
-    Some(format!("descriptor/{}/{:x}", field.name, digest.finalize()))
+    Some(format!(
+        "descriptor/{}/{:x}",
+        field.name,
+        base16ct::HexDisplay(&digest.finalize())
+    ))
 }
 
 pub(in crate::disk) fn upgrade(store: &Store) -> Result<()> {
@@ -159,7 +163,7 @@ impl Store {
             },
             context,
         ));
-        let fingerprint = format!("{:x}", hash.finalize());
+        let fingerprint = base16ct::lower::encode_string(&hash.finalize());
         let revision = number(&tx.root, "revision")?;
         let after = match &cursor {
             Some(cursor) => {

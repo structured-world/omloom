@@ -297,7 +297,7 @@ fn semantic_keys(nodes: &[api::RequirementNode]) -> Result<Vec<String>> {
         .map(|(i, node)| {
             // Invalid cyclic graphs remain explainable but never acquire a successful result.
             let digest = digests[i].unwrap_or_else(|| Sha256::digest(node.encode_to_vec()).into());
-            format!("{:x}", sha2::digest::Output::<Sha256>::from(digest))
+            base16ct::lower::encode_string(&digest)
         })
         .collect())
 }

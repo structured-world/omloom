@@ -38,7 +38,7 @@ pub(super) fn page(
         }
         evidence.push(sources);
     }
-    let basis = format!("{:x}", hash.finalize());
+    let basis = base16ct::lower::encode_string(&hash.finalize());
     let offset = if let Some(cursor) = cursor {
         if cursor.len() > 70 {
             return Err(Error::Invalid);

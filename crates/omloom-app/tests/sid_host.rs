@@ -16,7 +16,9 @@ async fn open(
         db,
         policy(),
         InstallationSettings {
-            issuer: "https://inventory.example.com".parse()?,
+            issuer_selection: sid::IssuerSelection::ProvisionAtRoot {
+                issuer: "https://inventory.example.com".parse()?,
+            },
             master_key: master_key.to_owned(),
             crypto: Arc::new(sid_crypto::RustCryptoPrimitives::new()),
             cache: Arc::new(InMemoryCacheBackend::new()),
