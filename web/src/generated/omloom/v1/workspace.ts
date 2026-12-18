@@ -3869,17 +3869,64 @@ export interface Member {
  */
 export interface Export {
     /**
-     * Explicit currently permitted query and requested columns to export.
-     *
-     * @generated from protobuf field: omloom.workspace.v1.Query query = 1
+     * @generated from protobuf oneof: selection
      */
-    query?: Query;
+    selection: {
+        oneofKind: "query";
+        /**
+         * Export matching results of this currently permitted query.
+         *
+         * @generated from protobuf field: omloom.workspace.v1.Query query = 1
+         */
+        query: Query;
+    } | {
+        oneofKind: "selected";
+        /**
+         * Export only the specified current resource incarnations.
+         *
+         * @generated from protobuf field: omloom.workspace.v1.ExportSelection selected = 3
+         */
+        selected: ExportSelection;
+    } | {
+        oneofKind: undefined;
+    };
     /**
      * True selects spreadsheet-safe CSV; false requests lossless machine CSV.
      *
      * @generated from protobuf field: bool spreadsheet = 2
      */
     spreadsheet: boolean;
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.ExportSelection
+ */
+export interface ExportSelection {
+    /**
+     * Exact user-selected incarnations, nonempty and at most 100 unique resources.
+     *
+     * @generated from protobuf field: repeated omloom.v1.AssetRef targets = 1
+     */
+    targets: AssetRef[];
+    /**
+     * Exportable fields selected by the user; omission uses the name column.
+     *
+     * @generated from protobuf field: repeated string columns = 2
+     */
+    columns: string[];
+    /**
+     * Inventory revision on which the whole selection was reviewed. Omit only
+     * when explicitly requesting a fresh snapshot of these same incarnations.
+     *
+     * @generated from protobuf field: optional uint64 expected = 3
+     */
+    expected?: bigint;
+    /**
+     * Include the authorized prefix CIDR title alongside name, independently of
+     * the field column limit, when exporting an overview or network list.
+     *
+     * @generated from protobuf field: bool include_prefix_cidr = 4
+     */
+    includePrefixCidr: boolean;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.Download
@@ -3897,6 +3944,12 @@ export interface Download {
      * @generated from protobuf field: uint64 revision = 2
      */
     revision: bigint;
+    /**
+     * Some requested cells are unavailable or absent; no hidden value is identified.
+     *
+     * @generated from protobuf field: bool incomplete = 3
+     */
+    incomplete: boolean;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.Identity
@@ -9666,7 +9719,8 @@ export const Member = new Member$Type();
 class Export$Type extends MessageType<Export> {
     constructor() {
         super("omloom.workspace.v1.Export", [
-            { no: 1, name: "query", kind: "message", T: () => Query },
+            { no: 1, name: "query", kind: "message", oneof: "selection", T: () => Query },
+            { no: 3, name: "selected", kind: "message", oneof: "selection", T: () => ExportSelection },
             { no: 2, name: "spreadsheet", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
         ]);
     }
@@ -9676,11 +9730,27 @@ class Export$Type extends MessageType<Export> {
  */
 export const Export = new Export$Type();
 // @generated message type with reflection information, may provide speed optimized methods
+class ExportSelection$Type extends MessageType<ExportSelection> {
+    constructor() {
+        super("omloom.workspace.v1.ExportSelection", [
+            { no: 1, name: "targets", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => AssetRef },
+            { no: 2, name: "columns", kind: "scalar", repeat: 2 /*RepeatType.UNPACKED*/, T: 9 /*ScalarType.STRING*/ },
+            { no: 3, name: "expected", kind: "scalar", opt: true, T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 4, name: "include_prefix_cidr", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.ExportSelection
+ */
+export const ExportSelection = new ExportSelection$Type();
+// @generated message type with reflection information, may provide speed optimized methods
 class Download$Type extends MessageType<Download> {
     constructor() {
         super("omloom.workspace.v1.Download", [
             { no: 1, name: "csv", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
-            { no: 2, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ }
+            { no: 2, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 3, name: "incomplete", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
         ]);
     }
 }

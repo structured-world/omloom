@@ -516,6 +516,30 @@ independently of the 32 requested field columns. Raw item fields remain limited
 to the requested projection. Context-aware CSV export includes that CIDR column
 without replacing an optional name or dropping selected fields.
 
+The inventory list keeps up to 100 explicitly selected resource incarnations
+across pages of the same query. Changing the query clears that selection.
+**Download selected** exports those exact resources and the current export
+columns, with identity, incarnation and kind. **Export matching results** is
+the independent list-wide action. Neither expands the selection to descendants.
+The selected export includes the visible prefix CIDR title alongside name,
+even with 32 selected fields. Preview settings can omit that title.
+The server refuses a stale revision, an unavailable selected member or an
+oversized file without returning a partial download.
+
+**Fields and preview** allows a different set of columns or machine CSV without
+changing the saved view. The preview and repeated download use the same
+bounded response bytes until explicitly refreshed or changed. An explicit
+refresh rechecks the exact selected incarnations at the current
+revision, including their access permissions, independently of the visible list.
+If the preview discovers a newer inventory revision, refresh the selection
+before using its direct download action. This reloads the list when needed
+and keeps the selected incarnations across pages.
+Spreadsheet protection is enabled initially; machine CSV can contain
+spreadsheet formulas.
+Unavailable or absent values remain blank and are indicated as incomplete;
+an explicitly cleared value retains its clear marker. No export job or file
+is stored on the server.
+
 Creation and import acceptance use the reviewed application revision. Repeating
 the same request at that revision recovers its bounded outcome while retained;
 expired outcomes do not permit an old revision to create the resources again.

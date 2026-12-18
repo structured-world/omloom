@@ -17,6 +17,17 @@ pub(super) fn prefix_title_context(query: &api::Query) -> bool {
         && !query.columns.iter().any(|field| field == "cidr")
 }
 
+pub(super) fn selected_export_query(selection: &api::ExportSelection) -> api::Query {
+    let mut query = api::Query {
+        columns: selection.columns.clone(),
+        limit: MAX_PAGE as u32,
+        include_context: selection.include_prefix_cidr,
+        ..Default::default()
+    };
+    query.include_context = prefix_title_context(&query);
+    query
+}
+
 #[derive(Default)]
 struct RelationPage {
     relations: Vec<wire::Relation>,
@@ -499,7 +510,57 @@ impl Store {
     pub(super) fn workspace_query(
         &self,
         context: &Context,
+        query: api::Query,
+    ) -> Result<api::Page> {
+        self.query_inventory(context, query, None)
+    }
+
+    pub(super) fn workspace_selected_export(
+        &self,
+        context: &Context,
+        selection: &api::ExportSelection,
+    ) -> Result<api::Page> {
+        if selection.targets.is_empty() {
+            return Err(Error::Invalid);
+        }
+        if selection.targets.len() > MAX_PAGE {
+            return Err(Error::Limit);
+        }
+        let targets = selection
+            .targets
+            .iter()
+            .map(|target| parse_target(Some(target)))
+            .collect::<Result<BTreeSet<_>>>()?;
+        if targets.len() != selection.targets.len() {
+            return Err(Error::Invalid);
+        }
+        let query = selected_export_query(selection);
+        let page = self.query_inventory(context, query, Some(&targets))?;
+        if selection
+            .expected
+            .is_some_and(|expected| page.revision != expected)
+        {
+            return Err(Error::Expired);
+        }
+        if page.total != targets.len() as u64 {
+            return Err(Error::Denied);
+        }
+        if page.items.len() != targets.len() {
+            return Err(Error::Limit);
+        }
+        for item in &page.items {
+            if !targets.contains(&parse_target(item.target.as_ref())?) {
+                return Err(Error::Denied);
+            }
+        }
+        Ok(page)
+    }
+
+    fn query_inventory(
+        &self,
+        context: &Context,
         mut query: api::Query,
+        exact: Option<&BTreeSet<AssetRef>>,
     ) -> Result<api::Page> {
         if query.search.len() > MAX_QUERY
             || query.roots.len() > 128
@@ -587,7 +648,28 @@ impl Store {
                 Value::Int(wire::Adoption::Adopted as i32 as i64)
             )
         ));
-        let mut entry = "MATCH (a:OmRow {parent:'assets'})".to_owned();
+        let mut entry = match exact {
+            Some(targets) => {
+                let keys = parameter(
+                    &mut values,
+                    Value::Array(
+                        targets
+                            .iter()
+                            .map(|target| {
+                                Value::Map(props([
+                                    ("key", text(asset_key(*target))),
+                                    ("incarnation", text(target.incarnation.to_string())),
+                                ]))
+                            })
+                            .collect(),
+                    ),
+                );
+                format!(
+                    "UNWIND {keys} AS selected_ref MATCH (a:OmRow {{key:selected_ref.key}}) WHERE a.incarnation=selected_ref.incarnation"
+                )
+            }
+            None => "MATCH (a:OmRow {parent:'assets'})".to_owned(),
+        };
         let mut prefix_membership_entry = false;
         let mut prefix_entries = None;
         let mut bindings = vec!["a".to_owned()];
@@ -1435,7 +1517,16 @@ impl Store {
                 fields,
             });
         }
-        let mut contexts = if query.include_context {
+        let mut contexts = if query.include_context && exact.is_some() {
+            // Exact exports need only the prefix title, not containment or workload context.
+            items
+                .iter()
+                .map(|item| api::ItemContext {
+                    target: item.target.clone(),
+                    ..Default::default()
+                })
+                .collect()
+        } else if query.include_context {
             let mut hints = tx.item_contexts(context, &rows, &query)?;
             tx.workload_ownership(context, &rows, &mut hints)?;
             hints

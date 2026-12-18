@@ -551,7 +551,7 @@ test('phone local resources identify unnamed prefixes by CIDR', async ({ page })
   } finally { await server.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
-test('inventory CSV exports retain the visible unnamed prefix CIDR', async ({ browser }) => {
+for (const width of [1440, 390]) test(`inventory CSV exports retain the visible unnamed prefix CIDR at ${width}px`, async ({ browser }) => {
   // Export must use the displayed projection rather than silently dropping its fallback identity.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-prefix-export-')); const server = await host(dir);
   try {
@@ -562,26 +562,46 @@ test('inventory CSV exports retain the visible unnamed prefix CIDR', async ({ br
       const result = await rpc({ oneofKind: 'definition', definition: m.Definition.create({ name: `Selected field ${index}`, type: m.FieldType.TEXT, kinds: [m.AssetKind.PREFIX] }) });
       columns.push(result.definitions.items[0].id);
     }
-    for (const width of [1440, 390]) {
-      const page = await browser.newPage({ viewport: { width, height: 900 } });
-      try {
-        for (const view of [m.View.OVERVIEW, m.View.NETWORK]) {
-          await page.goto(`${server.url}/#/?view=${view}&kind=${m.AssetKind.PREFIX}&columns=${encodeURIComponent(columns.join(','))}`);
-          const name = view === m.View.NETWORK ? '192.0.2.0/24, prefix' : '192.0.2.0/24';
-          const resource = page.getByRole('button', { name, exact: true });
-          await expect(resource).toBeVisible();
-          await expect(resource).toHaveAttribute('title', '192.0.2.0/24');
-          expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-          if (width < 600 && await page.getByRole('button', { name: 'More', exact: true }).getAttribute('aria-expanded') !== 'true') await page.getByRole('button', { name: 'More', exact: true }).click();
-          const pending = page.waitForEvent('download');
-          await page.getByRole('button', { name: 'Export CSV', exact: true }).click();
-          const csv = await readFile(await (await pending).path(), 'utf8');
-          expect(csv.split('\n')[0].split(',')).toContain('cidr');
-          for (const column of columns) expect(csv.split('\n')[0].split(',')).toContain(column);
-          expect(csv).toContain('192.0.2.0/24');
-        }
-      } finally { await page.close(); }
-    }
+    const page = await browser.newPage({ viewport: { width, height: 900 } });
+    try {
+      for (const view of [m.View.OVERVIEW, m.View.NETWORK]) {
+        await page.goto(`${server.url}/#/?view=${view}&kind=${m.AssetKind.PREFIX}&columns=${encodeURIComponent(columns.join(','))}`);
+        const name = view === m.View.NETWORK ? '192.0.2.0/24, prefix' : '192.0.2.0/24';
+        const resource = page.getByRole('button', { name, exact: true });
+        await expect(resource).toBeVisible();
+        await expect(resource).toHaveAttribute('title', '192.0.2.0/24');
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        if (width < 600 && await page.getByRole('button', { name: 'More', exact: true }).getAttribute('aria-expanded') !== 'true') await page.getByRole('button', { name: 'More', exact: true }).click();
+        const pending = page.waitForEvent('download');
+        await page.getByRole('button', { name: 'Export matching results', exact: true }).click();
+        const csv = await readFile(await (await pending).path(), 'utf8');
+        expect(csv.split('\n')[0].split(',')).toContain('cidr');
+        for (const column of columns) expect(csv.split('\n')[0].split(',')).toContain(column);
+        expect(csv).toContain('192.0.2.0/24');
+        if (width < 600 && await page.getByRole('button', { name: 'More', exact: true }).getAttribute('aria-expanded') === 'true') await page.getByRole('button', { name: 'More', exact: true }).click();
+        if (view === m.View.NETWORK) await page.getByRole('button', { name: 'Table', exact: true }).click();
+        await expect(page.getByText('1 resources', { exact: true })).toBeVisible();
+        if (width < 600) await page.getByRole('button', { name: 'Select', exact: true }).click();
+        await page.getByRole('checkbox', { name: /^Select 192\.0\.2\.0\/24/ }).check();
+        await expect(page.getByText('1 selected', { exact: true })).toBeVisible();
+        const selected = page.waitForEvent('download');
+        await page.getByRole('button', { name: 'Download selected (1)', exact: true }).click();
+        expect(await readFile(await (await selected).path(), 'utf8')).toBe(csv);
+        await page.getByRole('button', { name: 'Fields and preview', exact: true }).click();
+        const dialog = page.getByRole('dialog', { name: 'Fields and preview' });
+        const title = dialog.getByRole('checkbox', { name: 'Include prefix CIDR with Name' });
+        await expect(title).toBeChecked();
+        await dialog.getByRole('button', { name: 'Preview CSV', exact: true }).click();
+        await expect(dialog.getByLabel('CSV preview')).toHaveText(csv.trimEnd());
+        await title.uncheck();
+        await expect(dialog.getByRole('button', { name: 'Download CSV', exact: true })).toBeDisabled();
+        await dialog.getByRole('button', { name: 'Preview CSV', exact: true }).click();
+        await expect(dialog.getByLabel('CSV preview')).toBeVisible();
+        expect((await dialog.getByLabel('CSV preview').textContent()).split('\n')[0].split(',')).not.toContain('cidr');
+        await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
+        if (width < 600) await page.getByRole('button', { name: 'Cancel selection', exact: true }).click();
+      }
+    } finally { await page.close(); }
   } finally { await server.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -2471,7 +2491,7 @@ test('partial equipment is created and refined on desktop and phone without chan
       await page.screenshot({path:`test-results/equipment-${width}.png`,fullPage:true});
       const hash=new URL(page.url()).hash;const params=new URLSearchParams(hash.slice(hash.indexOf('?')+1));
       const {m,rpc}=await workspaceClient(server.url);
-      const exported=await rpc({oneofKind:'export',export:m.Export.create({query:{roots:[{assetId:params.get('asset'),incarnation:params.get('incarnation')}],columns:['model'],limit:25},spreadsheet:false})});
+      const exported=await rpc({oneofKind:'export',export:m.Export.create({selection:{oneofKind:'query',query:m.Query.create({roots:[{assetId:params.get('asset'),incarnation:params.get('incarnation')}],columns:['model'],limit:25})},spreadsheet:false})});
       const cell=exported.download.csv.match(/equipment\/claim\/v1:[a-f0-9]+/)?.[0];expect(cell).toBeDefined();
       await page.goto(server.url);if(width<600)await page.getByRole('button',{name:'More',exact:true}).tap();
       await page.getByRole('button',{name:'Import CSV',exact:true}).click();dialog=page.getByRole('dialog',{name:'Import inventory',exact:true});
@@ -5168,7 +5188,7 @@ test('phone inventory opens a dedicated detail and returns to the same search', 
     await expect(page.getByRole('button', { name: 'Field router', exact: true })).toBeVisible();
     await page.getByLabel('Sort resources', { exact: true }).selectOption('name:desc');
     await page.getByLabel('Select phone page', { exact: true }).check();
-    await expect(page.getByText('5 selected on this page', { exact: false })).toBeVisible();
+    await expect(page.getByText('5 selected', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
     await page.screenshot({ path: 'test-results/phone-inventory-list.png', fullPage: true });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

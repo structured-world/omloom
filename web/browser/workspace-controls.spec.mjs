@@ -9,7 +9,7 @@ test('Escape returns tablet actions focus to More',async({page})=>{
     await page.setViewportSize({width:820,height:1000});await page.goto(url);
     const more=page.getByRole('button',{name:'More',exact:true});
     await more.click();
-    await page.getByRole('button',{name:'Export CSV',exact:true}).focus();
+    await page.getByRole('button',{name:'Export matching results',exact:true}).focus();
     await page.keyboard.press('Escape');
     await expect(more).toHaveAttribute('aria-expanded','false');
     await expect(more).toBeFocused();
@@ -25,7 +25,7 @@ for(const width of [390,820])test(`opening More enters its keyboard actions at $
     await more.focus();await page.keyboard.press('Enter');
     const first=page.getByRole('button',{name:'3D scene',exact:true});
     await expect(first).toBeFocused();
-    const next=page.getByRole('button',{name:width===390?'Refresh inventory':'Export CSV',exact:true});
+    const next=page.getByRole('button',{name:width===390?'Refresh inventory':'Export matching results',exact:true});
     await expect(next).toBeEnabled();
     await page.keyboard.press('Tab');
     await expect(next).toBeFocused();
