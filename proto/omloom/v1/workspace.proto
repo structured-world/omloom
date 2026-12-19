@@ -454,8 +454,9 @@ message OwnerRequest {
   // Explicit owner assertion of effect knowledge. Unknown remains unknown;
   // confirmed is an assertion, never independent provider verification.
   omloom.v1.EffectOutcome reported_outcome = 12;
-  // Preparation-only continuation bound to the same account, target, inventory and authority revision.
-  optional string fields_cursor = 13;
+  // Preparation-only continuation for endpoint choices or fields, bound to the
+  // same selection, inventory and authority revision.
+  optional string preparation_cursor = 13;
 }
 message OwnerRequestField {
   // Built-in property key or stable company definition UUID.
@@ -480,8 +481,8 @@ message OwnerRequestPreparation {
   repeated Item choices = 4;
   // Bounded permitted property schemas and current values for the exact selected pair.
   repeated OwnerRequestField fields = 5;
-  // Continuation for additional permitted properties of the same selected pair.
-  optional string fields_next = 6;
+  // Continuation for additional permitted endpoint choices or properties.
+  optional string next = 6;
 }
 message OwnerRequestState {
   // Existing durable operation projection; a report remains pending verification.

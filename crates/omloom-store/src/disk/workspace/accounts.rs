@@ -313,7 +313,7 @@ impl Store {
         if action == Action::Prepare {
             return self.prepare_owner_request(context, request, working);
         }
-        if request.fields_cursor.is_some() {
+        if request.preparation_cursor.is_some() {
             return Err(Error::Invalid);
         }
         let property_create =

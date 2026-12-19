@@ -875,11 +875,12 @@ export interface OwnerRequest {
      */
     reportedOutcome: EffectOutcome;
     /**
-     * Preparation-only continuation bound to the same account, target, inventory and authority revision.
+     * Preparation-only continuation for endpoint choices or fields, bound to the
+     * same selection, inventory and authority revision.
      *
-     * @generated from protobuf field: optional string fields_cursor = 13
+     * @generated from protobuf field: optional string preparation_cursor = 13
      */
-    fieldsCursor?: string;
+    preparationCursor?: string;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.OwnerRequestField
@@ -951,11 +952,11 @@ export interface OwnerRequestPreparation {
      */
     fields: OwnerRequestField[];
     /**
-     * Continuation for additional permitted properties of the same selected pair.
+     * Continuation for additional permitted endpoint choices or properties.
      *
-     * @generated from protobuf field: optional string fields_next = 6
+     * @generated from protobuf field: optional string next = 6
      */
-    fieldsNext?: string;
+    next?: string;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.OwnerRequestState
@@ -8556,7 +8557,7 @@ class OwnerRequest$Type extends MessageType<OwnerRequest> {
             { no: 10, name: "operation_id", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
             { no: 11, name: "expected", kind: "scalar", opt: true, T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
             { no: 12, name: "reported_outcome", kind: "enum", T: () => ["omloom.v1.EffectOutcome", EffectOutcome, "EFFECT_OUTCOME_"] },
-            { no: 13, name: "fields_cursor", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
+            { no: 13, name: "preparation_cursor", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
         ]);
     }
 }
@@ -8589,7 +8590,7 @@ class OwnerRequestPreparation$Type extends MessageType<OwnerRequestPreparation> 
             { no: 3, name: "target", kind: "message", T: () => Item },
             { no: 4, name: "choices", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => Item },
             { no: 5, name: "fields", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => OwnerRequestField },
-            { no: 6, name: "fields_next", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
+            { no: 6, name: "next", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
         ]);
     }
 }

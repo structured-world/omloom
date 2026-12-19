@@ -144,7 +144,7 @@ impl Store {
                     "{}:{}:{}:",
                     result.revision, context.authority_revision, fingerprint
                 );
-                let offset = match request.fields_cursor.as_deref() {
+                let offset = match request.preparation_cursor.as_deref() {
                     None => 0,
                     Some(cursor) if cursor.len() <= 256 => cursor
                         .strip_prefix(&prefix)
@@ -156,7 +156,7 @@ impl Store {
                 let (fields, more) = tx.request_fields(context, target, kind, offset)?;
                 result.fields = fields;
                 if more {
-                    result.fields_next = Some(format!("{prefix}{}", offset + result.fields.len()));
+                    result.next = Some(format!("{prefix}{}", offset + result.fields.len()));
                 }
                 let keys = result
                     .fields
@@ -177,10 +177,41 @@ impl Store {
                 }
             }
             _ => {
-                if request.fields_cursor.is_some() {
-                    return Err(Error::Invalid);
+                let fingerprint = assets::query_fingerprint(
+                    &api::Query {
+                        roots: vec![target_wire(anchor)],
+                        ..Default::default()
+                    },
+                    context,
+                );
+                let direction = if account.is_some() {
+                    "resources"
+                } else {
+                    "accounts"
+                };
+                let prefix = format!(
+                    "{}:{}:{}:{direction}:",
+                    result.revision, context.authority_revision, fingerprint
+                );
+                let after = match request.preparation_cursor.as_deref() {
+                    None => "",
+                    Some(cursor) if cursor.len() <= 256 => cursor
+                        .strip_prefix(&prefix)
+                        .filter(|key| {
+                            key.strip_prefix("asset/").is_some_and(|id| {
+                                id.parse::<omloom_contracts::ids::AssetId>().is_ok()
+                            })
+                        })
+                        .ok_or(Error::Expired)?,
+                    Some(_) => return Err(Error::Invalid),
+                };
+                let (choices, more) =
+                    tx.request_binding_choices(context, account, target, after)?;
+                if more {
+                    let last = parse_target(choices.last().and_then(|item| item.target.as_ref()))?;
+                    result.next = Some(format!("{prefix}{}", asset_key(last)));
                 }
-                result.choices = tx.request_binding_choices(context, account, target)?;
+                result.choices = choices;
             }
         }
         let response = reply(api::reply::Result::OwnerRequestPreparation(result));
@@ -217,10 +248,12 @@ impl Tx<'_> {
         context: &Context,
         account: Option<AssetRef>,
         target: Option<AssetRef>,
-    ) -> Result<Vec<api::Item>> {
+        after: &str,
+    ) -> Result<(Vec<api::Item>, bool)> {
         let mut values = HashMap::from([
             ("kind".into(), int(LinkKind::ManagedResource as u64)?),
             ("adopted".into(), int(wire::Adoption::Adopted as u64)?),
+            ("after".into(), text(after)),
         ]);
         let binding =
             assets::visible_clause_for(context, Some("account.bindings"), &mut values, "a");
@@ -230,7 +263,7 @@ impl Tx<'_> {
         let query = if let Some(account) = account {
             values.insert("anchor".into(), text(asset_key(account)));
             format!(
-                "MATCH (l:OmRow {{parent:$anchor}}) MATCH (a:OmRow {{key:'asset/'+l.asset}}) WHERE l.link_kind=$kind AND l.incarnation=a.incarnation AND a.adoption=$adopted AND {binding} AND {readable} AND {writable} RETURN properties(a) AS p LIMIT 33"
+                "MATCH (l:OmRow {{parent:$anchor}}) MATCH (a:OmRow {{key:'asset/'+l.asset}}) WHERE l.link_kind=$kind AND l.incarnation=a.incarnation AND a.adoption=$adopted AND a.key>$after AND {binding} AND {readable} AND {writable} RETURN properties(a) AS p ORDER BY a.key LIMIT 33"
             )
         } else {
             let target = target.ok_or(Error::Invalid)?;
@@ -247,14 +280,17 @@ impl Tx<'_> {
             let delegation =
                 assets::visible_clause_for(context, Some("delegation"), &mut values, "a");
             format!(
-                "MATCH (l:OmRow {{asset:$asset}}) MATCH (a:OmRow {{key:l.parent}}) MATCH (m:OmRow {{key:a.key+'/account'}}) WHERE l.link_kind=$kind AND l.incarnation=$incarnation AND a.kind=$account_kind AND a.adoption=$adopted AND m.delegation=$owner_only AND {binding} AND {readable} AND {writable} AND {delegation} RETURN properties(a) AS p LIMIT 33"
+                "MATCH (l:OmRow {{asset:$asset}}) MATCH (a:OmRow {{key:l.parent}}) MATCH (m:OmRow {{key:a.key+'/account'}}) WHERE l.link_kind=$kind AND l.incarnation=$incarnation AND a.kind=$account_kind AND a.adoption=$adopted AND m.delegation=$owner_only AND a.key>$after AND {binding} AND {readable} AND {writable} AND {delegation} RETURN properties(a) AS p ORDER BY a.key LIMIT 33"
             )
         };
         let rows = self.query(&query, Some(values))?;
-        if rows.len() > MAX_FIELDS {
-            return Err(Error::Limit);
-        }
-        rows.iter().map(|row| endpoint(context, row)).collect()
+        let more = rows.len() > MAX_FIELDS;
+        let choices = rows
+            .iter()
+            .take(MAX_FIELDS)
+            .map(|row| endpoint(context, row))
+            .collect::<Result<Vec<_>>>()?;
+        Ok((choices, more))
     }
 
     fn request_fields(

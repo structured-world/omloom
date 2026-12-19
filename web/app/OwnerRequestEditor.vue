@@ -8,6 +8,7 @@ const props = defineProps<{ account?: AssetRef; target?: AssetRef; working: mode
 const emit = defineEmits<{ close: []; saved: [result: model.OwnerRequestState]; recovered: [result: model.OwnerRequestState] }>();
 const account = ref(props.account), target = ref(props.target);
 const preparation = ref<model.OwnerRequestPreparation>();
+const choiceCursor = ref<string>();
 const proposed = reactive<Record<string, { mode: 'preserve' | 'set' | 'clear'; value: string }>>({});
 const deadline = ref('');
 const error = ref(''), busy = ref(false), uncertain = ref(false);
@@ -111,29 +112,30 @@ async function lookup() {
     error.value = `${requestMessage(failure)} The previous save is unconfirmed. Check its result again before creating another request for this resource.`;
   }
 }
-async function prepare() {
+async function prepare(cursor?: string) {
   const turn = ++generation;
   busy.value = true;
   error.value = '';
   try {
     const context = model.WorkingContext.create({ ...props.working, expected: undefined });
     const selection = { action: model.OwnerRequestAction.PREPARE, account: account.value, target: target.value };
-    const reply = await command(selection, context);
+    const reply = await command({ ...selection, preparationCursor: cursor }, context);
     if (!active || turn !== generation) return;
     if (reply.oneofKind !== 'ownerRequestPreparation') throw Error('Request preparation unavailable.');
     const next = reply.ownerRequestPreparation;
     // At most 128 company definitions and the built-in DNS field, 32 per page.
-    for (let pages = 1; next.fieldsNext; pages++) {
+    for (let pages = 1; account.value && target.value && next.next; pages++) {
       if (pages >= 5) throw Error('The property continuation exceeds the supported definition count.');
-      const continuation = await command({ ...selection, fieldsCursor: next.fieldsNext }, context);
+      const continuation = await command({ ...selection, preparationCursor: next.next }, context);
       if (!active || turn !== generation) return;
       if (continuation.oneofKind !== 'ownerRequestPreparation' || continuation.ownerRequestPreparation.revision !== next.revision) throw Error('The property comparison changed. Prepare it again.');
       next.fields.push(...continuation.ownerRequestPreparation.fields);
-      next.fieldsNext = continuation.ownerRequestPreparation.fieldsNext;
+      next.next = continuation.ownerRequestPreparation.next;
     }
     preparation.value = next;
+    choiceCursor.value = cursor;
     if (!account.value || !target.value) {
-      if (next.choices.length === 1) await choose(next.choices[0]!);
+      if (!cursor && !next.next && next.choices.length === 1) await choose(next.choices[0]!);
       return;
     }
     const available = new Set(next.fields.map(field => field.key));
@@ -174,6 +176,7 @@ function resetSelection() {
   earlierResult.value = false;
   for (const name of Object.keys(proposed)) delete proposed[name];
   preparation.value = undefined;
+  choiceCursor.value = undefined;
 }
 async function editChoice() {
   resetSelection();
@@ -283,6 +286,8 @@ async function continueEditing() {
       <h3>{{ account ? 'Choose managed resource' : 'Choose account' }}</h3>
       <p v-if="!preparation.choices.length">No eligible binding is available.</p>
       <ul><li v-for="item in preparation.choices" :key="key(item.target)"><button :disabled="busy" @click="choose(item)">{{ caption(item) }}</button></li></ul>
+      <button v-if="choiceCursor" :disabled="busy" @click="prepare()">First choices</button>
+      <button v-if="preparation.next" :disabled="busy" @click="prepare(preparation.next)">Next choices</button>
     </template>
     <form v-else @submit.prevent="save">
       <p class="hint">Recorded values are inventory facts. The owner must make and independently verify the external change.</p>
@@ -309,7 +314,7 @@ async function continueEditing() {
     </form>
   </template>
   <p v-else-if="busy" role="status">Loading permitted request inputs…</p>
-  <template v-else><button @click="prepare">Retry preparation</button><button v-if="account&&target&&!(props.account&&props.target)" @click="editChoice">Change {{ props.account ? 'resource' : 'account' }}</button></template>
+  <template v-else><button @click="prepare()">Retry preparation</button><button v-if="account&&target&&!(props.account&&props.target)" @click="editChoice">Change {{ props.account ? 'resource' : 'account' }}</button></template>
   <template v-if="!result && !uncertain && pending.length">
     <h3>Unconfirmed requests</h3>
     <button v-for="previous in pending" :key="previous.retryKey" :disabled="busy" @click="selectPending(previous)">Check unconfirmed request</button>

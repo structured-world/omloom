@@ -401,6 +401,90 @@ fn contextual_owner_request_prepares_and_recovers_typed_properties() -> TestResu
     Ok(())
 }
 
+// Every eligible account remains available through bounded preparation pages.
+#[test]
+fn owner_preparation_paginates_eligible_bindings() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let (domain, first) = setup(&store)?;
+    let mut expected = std::collections::BTreeSet::from([first.asset_id]);
+    for index in 0..32 {
+        let account = create(
+            &store,
+            &actor,
+            K::ProviderAccount,
+            &format!("Registrar {index}"),
+        )?;
+        let mut details = metadata(api::ExternalAccountKind::Administration);
+        details.subject = account.asset_id.clone();
+        account_call(
+            &store,
+            &actor,
+            api::ExternalAccount {
+                target: Some(account.clone()),
+                expected: Some(1),
+                metadata: Some(details),
+                add: vec![api::AccountLink {
+                    kind: api::AccountLinkKind::ManagedResource as i32,
+                    target: Some(domain.clone()),
+                }],
+                ..Default::default()
+            },
+        )?;
+        expected.insert(account.asset_id);
+    }
+    let before = store.usage()?;
+    let mut request = api::OwnerRequest {
+        action: api::OwnerRequestAction::Prepare as i32,
+        target: Some(domain),
+        ..Default::default()
+    };
+    let Reply::OwnerRequestPreparation(first) =
+        call(&store, &actor, Command::OwnerRequest(request.clone()))?
+    else {
+        return Err("first choices page".into());
+    };
+    assert_eq!(first.choices.len(), 32);
+    request.preparation_cursor = first.next;
+    assert!(request.preparation_cursor.is_some());
+    let Reply::OwnerRequestPreparation(last) =
+        call(&store, &actor, Command::OwnerRequest(request.clone()))?
+    else {
+        return Err("last choices page".into());
+    };
+    assert_eq!(last.choices.len(), 1);
+    assert!(last.next.is_none());
+    let actual = first
+        .choices
+        .into_iter()
+        .chain(last.choices)
+        .map(|item| {
+            item.target
+                .ok_or(Error::Corrupt)
+                .map(|target| target.asset_id)
+        })
+        .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+    assert_eq!(actual, expected);
+    assert_eq!(store.usage()?, before);
+    let mut changed_authority = actor.clone();
+    changed_authority.authority_revision += 1;
+    assert!(matches!(
+        call(
+            &store,
+            &changed_authority,
+            Command::OwnerRequest(request.clone())
+        ),
+        Err(Error::Expired)
+    ));
+    create(&store, &actor, K::Domain, "Changed choices basis")?;
+    assert!(matches!(
+        call(&store, &actor, Command::OwnerRequest(request)),
+        Err(Error::Expired)
+    ));
+    Ok(())
+}
+
 // Every admitted property and its permitted current value must remain accessible
 // when the combined schema and values exceed a single transport frame.
 #[test]
@@ -489,18 +573,18 @@ fn owner_preparation_bounds_combined_schema_and_values() -> TestResult {
             }
         }
         if first_cursor.is_none() {
-            first_cursor = page.fields_next.clone();
+            first_cursor = page.next.clone();
         }
-        request.fields_cursor = page.fields_next;
-        if request.fields_cursor.is_none() {
+        request.preparation_cursor = page.next;
+        if request.preparation_cursor.is_none() {
             break;
         }
     }
     assert_eq!(seen.len(), 103);
     assert_eq!(current, values.len());
     assert_eq!(store.usage()?, before);
-    request.fields_cursor = first_cursor;
-    assert!(request.fields_cursor.is_some());
+    request.preparation_cursor = first_cursor;
+    assert!(request.preparation_cursor.is_some());
     let mut stale_authority = actor.clone();
     stale_authority.authority_revision += 1;
     assert!(matches!(

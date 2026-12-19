@@ -286,6 +286,7 @@ test('switching pending resources cannot retry a previous resource draft', async
       await second.route('**/omloom.workspace.v1.Workspace/Call', disconnected);
       for (const resource of [target, other]) {
         await second.goto(`${url}/#/?asset=${resource.assetId}&incarnation=${resource.incarnation}`);
+        await expect(second.getByRole('region', { name: 'Resource details', exact: true }).getByText(resource.assetId, { exact: true })).toBeVisible();
         await second.getByRole('button', { name: 'Request account owner action', exact: true }).click();
         const editor = second.getByRole('dialog', { name: 'Request account owner action' });
         await fill(editor);
@@ -368,6 +369,28 @@ test('invalid property preserves the draft and a missing attempt resumes with th
     await dialog.getByRole('button', { name: 'Return to resource' }).click();
     const { revision } = await workspaceClient(url);
     await expect(page.getByText(`Current accepted state · revision ${await revision()}`, { exact: true })).toHaveCount(1);
+  });
+});
+
+test('owner preparation pages eligible account choices on demand', async ({ page }) => {
+  // A resource can have more eligible account bindings than fit in one page.
+  await withFieldHost(async url => {
+    const { m, rpc, target } = await fixture(url);
+    for (let index = 0; index < 32; index++) {
+      const account = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.PROVIDER_ACCOUNT, changes: [{ name: 'name', value: { oneofKind: 'text', text: `Registrar ${index}` } }] }) })).mutation.targets[0];
+      await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account, expected: 1n,
+        metadata: { issuer: 'registrar.example', subject: account.assetId, kind: m.ExternalAccountKind.ADMINISTRATION, delegation: m.AccountDelegation.OWNER_ONLY },
+        add: [{ kind: m.AccountLinkKind.MANAGED_RESOURCE, target }] }) });
+    }
+    await page.goto(`${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
+    await page.getByRole('button', { name: 'Request account owner action', exact: true }).click();
+    const editor = page.getByRole('dialog', { name: 'Request account owner action' });
+    const choices = editor.getByRole('listitem');
+    await expect(choices).toHaveCount(32);
+    await editor.getByRole('button', { name: 'Next choices', exact: true }).click();
+    await expect(choices).toHaveCount(1);
+    await choices.getByRole('button').click();
+    await expect(editor.getByRole('heading', { name: 'TTL', exact: true })).toBeVisible();
   });
 });
 
