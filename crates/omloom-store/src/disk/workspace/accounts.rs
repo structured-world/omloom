@@ -1,6 +1,8 @@
 use super::*;
 use api::{AccountCapability as Capability, AccountLinkKind as LinkKind};
 
+mod request_preparation;
+
 const METADATA_FIELDS: [&str; 8] = [
     "issuer",
     "subject",
@@ -308,10 +310,43 @@ impl Store {
         if action == Action::Unspecified {
             return Err(Error::Invalid);
         }
-        let account = parse_target(request.account.as_ref())?;
+        if action == Action::Prepare {
+            return self.prepare_owner_request(context, request, working);
+        }
+        if request.preparation_cursor.is_some() {
+            return Err(Error::Invalid);
+        }
+        let property_create =
+            action == Action::Create && request.change == request_preparation::PROPERTY_CHANGE;
         let mut tx = self.begin()?;
-        tx.selection(context, working, action != Action::Read)?
-            .contains(account, &tx)?;
+        let result =
+            Self::owner_request_transaction(&mut tx, context, request, working, now, action)
+                .map_err(|error| {
+                    if property_create {
+                        Error::Rejected(Box::new(error))
+                    } else {
+                        error
+                    }
+                })?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    fn owner_request_transaction(
+        tx: &mut Tx<'_>,
+        context: &Context,
+        request: api::OwnerRequest,
+        working: &api::WorkingContext,
+        now: u64,
+        action: api::OwnerRequestAction,
+    ) -> Result<api::Reply> {
+        use api::OwnerRequestAction as Action;
+        let writing = matches!(action, Action::Create | Action::Approve | Action::Report);
+        let property_create =
+            action == Action::Create && request.change == request_preparation::PROPERTY_CHANGE;
+        let account = parse_target(request.account.as_ref())?;
+        tx.selection(context, working, writing)?
+            .contains(account, tx)?;
         let account_row = tx.visible_asset(context, account)?;
         if number(&account_row, "kind")? != wire::AssetKind::ProviderAccount as u64 {
             return Err(Error::Invalid);
@@ -319,7 +354,7 @@ impl Store {
         if !permitted(context, account, "account.requests", false) {
             return Err(Error::Denied);
         }
-        if action != Action::Read
+        if writing
             && (request.account_revision != Some(number(&account_row, "revision")?)
                 || working.expected != Some(number(&tx.root, "revision")?))
         {
@@ -341,6 +376,19 @@ impl Store {
             if !context.field(target, target_kind, "account.request", true) {
                 return Err(Error::Denied);
             }
+            responsibility::bounded_value(&request.change, 64, true)?;
+            if !token(&request.change) || request.arguments.len() > MAX_FIELDS {
+                return Err(Error::Invalid);
+            }
+            if property_create {
+                request_preparation::validate_property_permissions(
+                    context,
+                    account,
+                    target,
+                    target_kind,
+                    &request.arguments,
+                )?;
+            }
             let binding = tx
                 .get(&link_key(account, LinkKind::ManagedResource, target))?
                 .ok_or(Error::Missing)?;
@@ -350,10 +398,6 @@ impl Store {
             let metadata = tx.get(&account_key(account))?.ok_or(Error::Incomplete)?;
             if number(&metadata, "delegation")? != api::AccountDelegation::OwnerOnly as u64 {
                 return Err(Error::Incomplete);
-            }
-            responsibility::bounded_value(&request.change, 64, true)?;
-            if !token(&request.change) || request.arguments.len() > 32 {
-                return Err(Error::Invalid);
             }
             for argument in &request.arguments {
                 if !context.field(target, target_kind, &argument.name, true) {
@@ -376,6 +420,20 @@ impl Store {
                 now,
                 Some((account, number(&account_row, "revision")?)),
             )?
+        } else if action == Action::Lookup {
+            if request.operation_id.is_some()
+                || request.target.is_some()
+                || request.target_revision.is_some()
+                || request.account_revision.is_some()
+                || request.expected.is_some()
+                || request.reported_outcome != wire::EffectOutcome::Unspecified as i32
+                || !request.change.is_empty()
+                || !request.arguments.is_empty()
+                || request.expires_at_ms != 0
+            {
+                return Err(Error::Invalid);
+            }
+            tx.operation_for_attempt(&context.actor, &request.retry_key)?
         } else {
             if request.target.is_some()
                 || request.target_revision.is_some()
@@ -408,12 +466,18 @@ impl Store {
         ) {
             return Err(Error::Denied);
         }
-        let saved = tx.operation(id)?;
         let target_kind = number(&target_row, "kind")? as i32;
-        let arguments_complete = saved
-            .arguments
-            .iter()
-            .all(|field| context.field(target, target_kind, &field.name, false));
+        let mut arguments = Vec::new();
+        let mut arguments_complete = true;
+        for row in tx.workspace_rows(&key, MAX_FIELDS)? {
+            if let Some(name) = row.get("field").and_then(Value::as_str) {
+                if context.field(target, target_kind, name, false) {
+                    arguments.push(inventory::read_field(&row)?);
+                } else {
+                    arguments_complete = false;
+                }
+            }
+        }
         if !arguments_complete && matches!(action, Action::Approve | Action::Report) {
             return Err(Error::Denied);
         }
@@ -494,34 +558,31 @@ impl Store {
         {
             return Err(Error::Invalid);
         }
-        let saved = tx.operation(id)?;
-        let arguments = saved
-            .arguments
-            .into_iter()
-            .filter(|field| context.field(target, target_kind, &field.name, false))
-            .collect();
         let result = api::OwnerRequestState {
             operation: Some(wire::Operation {
                 operation_id: id.to_string(),
-                target: Some(target_wire(saved.target)),
-                inventory_revision: saved.inventory_revision,
-                plan_digest: saved.plan_digest.to_vec(),
-                state: saved.state as i32,
-                outcome: saved.outcome as i32,
-                provider_task_id: saved.provider_task,
-                revision: saved.revision,
+                target: Some(target_wire(target)),
+                inventory_revision: number(&operation, "inventory_revision")?,
+                plan_digest: stored_digest(&operation)?.to_vec(),
+                state: operations::state(&operation)? as i32,
+                outcome: number(&operation, "outcome")? as i32,
+                provider_task_id: operation
+                    .get("provider_task")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                revision: number(&operation, "revision")?,
             }),
             arguments,
-            change: saved
-                .action
+            change: string(&operation, "action")?
                 .strip_prefix("owner.")
                 .ok_or(Error::Corrupt)?
                 .to_owned(),
             approved: operation.get("approved") == Some(&Value::Bool(true)),
             owner_reported: operation.get("owner_reported") == Some(&Value::Bool(true)),
             arguments_complete,
+            account_revision: number(&operation, "account_revision")?,
+            expires_at_ms: number(&operation, "expires")?,
         };
-        tx.commit()?;
         Ok(reply(api::reply::Result::OwnerRequest(result)))
     }
 }

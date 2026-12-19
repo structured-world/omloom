@@ -420,6 +420,24 @@ pub(super) fn visible_clause_for(
         wire::AssetKind::AddressReference as i32
     )
 }
+pub(super) fn writable_clause_for(
+    context: &Context,
+    field: &str,
+    values: &mut HashMap<String, Value>,
+    alias: &str,
+) -> String {
+    let clauses: Vec<_> = context
+        .grants
+        .iter()
+        .filter(|grant| grant.writable && grant.write.contains(field))
+        .map(|grant| scope_clause(&grant.scope, values, alias))
+        .collect();
+    if clauses.is_empty() {
+        "false".into()
+    } else {
+        format!("({})", clauses.join(" OR "))
+    }
+}
 fn visible_clause_raw(
     context: &Context,
     field: Option<&str>,

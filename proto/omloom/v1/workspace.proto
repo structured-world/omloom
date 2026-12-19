@@ -421,13 +421,19 @@ enum OwnerRequestAction {
   OWNER_REQUEST_ACTION_READ = 2;
   OWNER_REQUEST_ACTION_APPROVE = 3;
   OWNER_REQUEST_ACTION_REPORT = 4;
+  // Read the outcome of an earlier create by the authenticated caller's retry key.
+  OWNER_REQUEST_ACTION_LOOKUP = 5;
+  // Read eligible bindings or the permitted typed property comparison without admitting work.
+  OWNER_REQUEST_ACTION_PREPARE = 6;
 }
 message OwnerRequest {
   // Explicit request transition; no transition dispatches an external effect.
   OwnerRequestAction action = 1;
   // Selected account used for the change, checked independently from its resource.
+  // May be omitted when preparing from a managed resource.
   omloom.v1.AssetRef account = 2;
-  // Exact existing resource. Required for creation; subsequent calls use the saved operation.
+  // Exact existing resource. Required for creation; preparation may start from either endpoint.
+  // Subsequent operation calls use the saved operation.
   optional omloom.v1.AssetRef target = 3;
   // Reviewed account revision, required at creation and every subsequent mutation.
   optional uint64 account_revision = 4;
@@ -437,17 +443,46 @@ message OwnerRequest {
   string change = 6;
   // Exact non-secret proposed arguments, bounded by the durable operation contract.
   repeated omloom.v1.Field arguments = 7;
-  // Caller-selected idempotency key for creation, max 256 bytes.
+  // Caller-selected idempotency key for creation or outcome lookup, max 256 bytes.
   string retry_key = 8;
   // User-selected request deadline in Unix milliseconds; expiration does not prove an effect.
   uint64 expires_at_ms = 9;
-  // Existing durable operation UUID, required except at creation.
+  // Existing durable operation UUID, required for read, approval and report.
   optional string operation_id = 10;
   // Reviewed operation revision, required for approval/report.
   optional uint64 expected = 11;
   // Explicit owner assertion of effect knowledge. Unknown remains unknown;
   // confirmed is an assertion, never independent provider verification.
   omloom.v1.EffectOutcome reported_outcome = 12;
+  // Preparation-only continuation for endpoint choices or fields, bound to the
+  // same selection, inventory and authority revision.
+  optional string preparation_cursor = 13;
+}
+message OwnerRequestField {
+  // Built-in property key or stable company definition UUID.
+  string key = 1;
+  // Current permitted user-facing field name.
+  string label = 2;
+  // Current property type selected by the server's schema.
+  FieldType type = 3;
+  // Permitted values when the current property is a choice.
+  repeated string choices = 4;
+  // Accepted value at the preparation revision. Absent means no accepted value is recorded.
+  optional omloom.v1.Field current = 5;
+}
+message OwnerRequestPreparation {
+  // Application revision for the comparison and subsequent atomic create.
+  uint64 revision = 1;
+  // Selected permitted account, if known.
+  optional Item account = 2;
+  // Selected permitted managed resource, if known.
+  optional Item target = 3;
+  // Eligible choices for the missing endpoint; empty once both endpoints are selected.
+  repeated Item choices = 4;
+  // Bounded permitted property schemas and current values for the exact selected pair.
+  repeated OwnerRequestField fields = 5;
+  // Continuation for additional permitted endpoint choices or properties.
+  optional string next = 6;
 }
 message OwnerRequestState {
   // Existing durable operation projection; a report remains pending verification.
@@ -463,6 +498,10 @@ message OwnerRequestState {
   // False when current field rights omit proposed arguments. Such a projection
   // cannot be approved/reported as if the complete requested change were visible.
   bool arguments_complete = 6;
+  // Account revision at the admission of this exact saved request.
+  uint64 account_revision = 7;
+  // Admitted request validity in Unix milliseconds; not a provider completion deadline.
+  uint64 expires_at_ms = 8;
 }
 message Creation {
   // Server-qualified resource kind available at this exact parent/context.
@@ -2870,5 +2909,7 @@ message Reply {
     SegmentMembershipPage segment_membership_page = 26;
     // Existing source choices for one explicit host and package.
     HostSourceOptions host_source_options = 27;
+    // Transient owner request inputs; no operation or inventory mutation.
+    OwnerRequestPreparation owner_request_preparation = 28;
   }
 }
