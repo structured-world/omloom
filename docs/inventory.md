@@ -326,8 +326,9 @@ blocked with no external effect and no executor work item. Approval remains
 separate from performance of the action. A stale target or changed controller
 basis requires a new review.
 
-Open **Request owner action** on an owner-only account, managed resource or
-the corresponding requirement result. Select a binding only when the context
+Open **Request owner action** on an owner-only account or the corresponding
+requirement result, or **Request account owner action** on a managed resource.
+Select a binding only when the context
 does not identify a single eligible resource/account pair. The property editor
 shows permitted recorded values and typed requested values for DNS names and
 applicable company-defined fields. Local descriptive metadata is edited in the

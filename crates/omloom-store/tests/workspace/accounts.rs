@@ -401,6 +401,61 @@ fn contextual_owner_request_prepares_and_recovers_typed_properties() -> TestResu
     Ok(())
 }
 
+// A selected managed resource authorizes preparation and admission of the same visible binding.
+#[test]
+fn contextual_owner_request_admits_prepared_focused_pair() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let (domain, account) = setup(&store)?;
+    let mut working = api::WorkingContext {
+        roots: vec![account.clone(), domain.clone()],
+        focus: Some(domain.clone()),
+        ..Default::default()
+    };
+    let mut request = api::OwnerRequest {
+        action: api::OwnerRequestAction::Prepare as i32,
+        account: Some(account),
+        target: Some(domain),
+        ..Default::default()
+    };
+    let Some(Reply::OwnerRequestPreparation(prepared)) = store
+        .workspace(
+            &actor,
+            api::Request {
+                working: Some(working.clone()),
+                command: Some(Command::OwnerRequest(request.clone())),
+            },
+            100,
+        )?
+        .result
+    else {
+        return Err("preparation".into());
+    };
+    working.expected = Some(prepared.revision);
+    request.action = api::OwnerRequestAction::Create as i32;
+    request.account_revision = prepared.account.map(|item| item.revision);
+    request.target_revision = prepared.target.map(|item| item.revision);
+    request.change = "change-properties".into();
+    request.arguments = vec![text_field("dns_name", "prepared.example")];
+    request.retry_key = "focused-pair".into();
+    request.expires_at_ms = 10_000;
+    assert!(matches!(
+        store
+            .workspace(
+                &actor,
+                api::Request {
+                    working: Some(working),
+                    command: Some(Command::OwnerRequest(request))
+                },
+                100
+            )?
+            .result,
+        Some(Reply::OwnerRequest(_))
+    ));
+    Ok(())
+}
+
 // Every eligible account remains available through bounded preparation pages.
 #[test]
 fn owner_preparation_paginates_eligible_bindings() -> TestResult {

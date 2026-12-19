@@ -37,7 +37,11 @@ function related(target:AssetRef|undefined){return state.value?.related.find(i=>
 function name(target:AssetRef|undefined){const item=related(target);return display(item?.fields.find(f=>f.name==='name')) || target?.assetId || '';}
 async function load(cursor?:string){
   const result=await call({oneofKind:'externalAccount',externalAccount:model.ExternalAccount.create({target:props.item.target,requestsCursor:cursor})},working());
-  if(result.oneofKind!=='externalAccount')throw Error('Unexpected account response');state.value=result.externalAccount;refreshRequired.value=false;
+  if(result.oneofKind!=='externalAccount')throw Error('Unexpected account response');state.value=result.externalAccount;
+  if(refreshRequired.value&&selectedRequest.value?.operation){
+    selectedRequest.value=await readRequest(selectedRequest.value.operation.operationId);
+  }
+  refreshRequired.value=false;
 }
 onMounted(()=>refreshAccount());
 async function refreshAccount(cursor?:string){
@@ -89,9 +93,13 @@ async function requestChange(){
     selectRequest(result.ownerRequest);editor.value='';requestChanged();await load();
   }catch(e){error.value=String(e);}finally{busy.value=false;}
 }
+async function readRequest(operationId:string){
+  const result=await call({oneofKind:'ownerRequest',ownerRequest:model.OwnerRequest.create({action:model.OwnerRequestAction.READ,account:props.item.target,operationId})},working());
+  if(result.oneofKind!=='ownerRequest')throw Error('Unexpected owner request response');return result.ownerRequest;
+}
 async function openRequest(operationId:string){
   error.value='';busy.value=true;
-  try{const result=await call({oneofKind:'ownerRequest',ownerRequest:model.OwnerRequest.create({action:model.OwnerRequestAction.READ,account:props.item.target,operationId})},working());if(result.oneofKind!=='ownerRequest')throw Error('Unexpected owner request response');selectRequest(result.ownerRequest);}
+  try{selectRequest(await readRequest(operationId));}
   catch(e){error.value=String(e);}finally{busy.value=false;}
 }
 async function transition(action:model.OwnerRequestAction){
@@ -163,7 +171,7 @@ function linkName(kind:model.AccountLinkKind){return model.AccountLinkKind[kind]
     <button class="primary" :disabled="busy">{{draftRequest?'Retry same request':'Save owner request'}}</button>
   </form>
 </Dialog>
-<Dialog v-if="selectedRequest" title="Owner action request" @close="closeOwnerRequest">
+<Dialog v-if="selectedRequest" title="Owner action request" :dismissible="!busy" @close="closeOwnerRequest">
   <p v-if="error" role="alert">{{error}}</p><p>{{selectedRequest.change==='change-properties'?'Requested property change':selectedRequest.change}} · {{name(selectedRequest.operation?.target)}}</p>
   <button v-if="refreshRequired&&!busy" type="button" @click="refreshAccount()">Refresh account</button>
   <dl><template v-for="argument in selectedRequest.arguments" :key="argument.name"><dt>{{definitions.find(definition=>definition.id===argument.name)?.name ?? (argument.name==='dns_name'?'DNS name':argument.name)}}</dt><dd>{{display(argument)}}</dd></template></dl>

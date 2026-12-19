@@ -345,8 +345,20 @@ impl Store {
         let property_create =
             action == Action::Create && request.change == request_preparation::PROPERTY_CHANGE;
         let account = parse_target(request.account.as_ref())?;
-        tx.selection(context, working, writing)?
-            .contains(account, tx)?;
+        if property_create {
+            let target = parse_target(request.target.as_ref())?;
+            request_preparation::select_pair(
+                tx,
+                context,
+                working,
+                Some(account),
+                Some(target),
+                writing,
+            )?;
+        } else {
+            tx.selection(context, working, writing)?
+                .contains(account, tx)?;
+        }
         let account_row = tx.visible_asset(context, account)?;
         if number(&account_row, "kind")? != wire::AssetKind::ProviderAccount as u64 {
             return Err(Error::Invalid);

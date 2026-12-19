@@ -74,10 +74,10 @@ for (const width of [1440, 390]) test(`typed owner request recovers a lost creat
   });
 });
 
-test('owner approval waits for a successful account refresh', async ({ page }) => {
+for (const approvedElsewhere of [false, true]) test(`owner approval waits for a successful account refresh (approved elsewhere: ${approvedElsewhere})`, async ({ page }) => {
   // An accepted create advances the inventory revision before the account refresh arrives.
   await withFieldHost(async url => {
-    const { m, account } = await fixture(url);
+    const { m, account, rpc } = await fixture(url);
     await page.goto(`${url}/#/?asset=${account.assetId}&incarnation=${account.incarnation}`);
     await page.getByRole('button', { name: 'Request owner action', exact: true }).click();
     const editor = page.getByRole('dialog', { name: 'Request account owner action' });
@@ -101,12 +101,17 @@ test('owner approval waits for a successful account refresh', async ({ page }) =
       const dialog = page.getByRole('dialog', { name: 'Owner action request' });
       const approve = dialog.getByRole('button', { name: 'Approve requested change', exact: true });
       await expect(approve).toBeDisabled();
+      await expect(dialog.getByRole('button', { name: 'Close dialog' })).toBeDisabled();
       release();
       await expect(dialog.getByRole('alert')).toBeVisible();
       await expect(approve).toBeDisabled();
+      if (approvedElsewhere) {
+        const state = (await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount;
+        const operation = state.requests[0];
+        await rpc({ oneofKind: 'ownerRequest', ownerRequest: m.OwnerRequest.create({ action: m.OwnerRequestAction.APPROVE, account, accountRevision: state.item.revision, operationId: operation.operationId, expected: operation.revision }) });
+      }
       await dialog.getByRole('button', { name: 'Refresh account', exact: true }).click();
-      await expect(approve).toBeEnabled();
-      await approve.click();
+      if (!approvedElsewhere) { await expect(approve).toBeEnabled(); await approve.click(); }
       await expect(dialog.getByText('Approved; waiting for the account owner.', { exact: true })).toBeVisible();
     } finally { release(); await page.unrouteAll({ behavior: 'wait' }); }
   });
@@ -248,6 +253,10 @@ for (const commitBeforeRejection of [false, true]) test(`a late rejected submiss
         await expect(first.getByRole('status')).toContainText('Earlier request recovered');
         await first.getByRole('button', { name: 'Continue editing' }).click();
         await expect(first.getByLabel('DNS name requested value', { exact: true })).toHaveValue('invalid name');
+        await second.unrouteAll({ behavior: 'wait' });
+        await second.reload();
+        await second.getByRole('button', { name: 'Request account owner action', exact: true }).click();
+        await expect(editor.getByRole('status')).toContainText('Request saved');
         expect((await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount.requests).toHaveLength(1);
         return;
       }
@@ -261,6 +270,69 @@ for (const commitBeforeRejection of [false, true]) test(`a late rejected submiss
       await expect(editor.getByRole('status')).toContainText('Request saved');
       expect((await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount.requests).toHaveLength(1);
     } finally { release(); releaseSecond(); await page.unrouteAll({ behavior: 'wait' }); await second.unrouteAll({ behavior: 'wait' }); await second.close(); }
+  });
+});
+
+test('a completed save in another tab cannot replace the re-reviewed retry key', async ({ page, context }) => {
+  // The missing outcome is reviewed while its original submission is still in flight.
+  await withFieldHost(async url => {
+    const { m, rpc, target, account } = await fixture(url);
+    const location = `${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`;
+    const entry = async tab => {
+      await tab.goto(location);
+      await tab.getByRole('button', { name: 'Request account owner action', exact: true }).click();
+      return tab.getByRole('dialog', { name: 'Request account owner action' });
+    };
+    const validity = new Date(Date.now() + 86400000).toISOString().slice(0, 16);
+    const fill = async editor => {
+      await editor.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
+      await editor.getByLabel('TTL requested value', { exact: true }).fill('0');
+      await editor.getByLabel('Valid until', { exact: true }).fill(validity);
+    };
+    let release, started;
+    const gate = new Promise(resolve => { release = resolve; });
+    const ready = new Promise(resolve => { started = resolve; });
+    const first = await entry(page);
+    await fill(first);
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+      const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if (command.oneofKind === 'ownerRequest' && command.ownerRequest.action === m.OwnerRequestAction.CREATE) { started(); await gate; }
+      await route.continue();
+    });
+    const second = await context.newPage();
+    try {
+      await first.getByRole('button', { name: 'Save request', exact: true }).click();
+      await ready;
+      const editor = await entry(second);
+      await expect(editor.getByRole('button', { name: 'Review current values for this request' })).toBeVisible();
+      release();
+      await expect(first.getByRole('status')).toContainText('Request saved');
+      await editor.getByRole('button', { name: 'Review current values for this request' }).click();
+      await fill(editor);
+      await editor.getByRole('button', { name: 'Save request', exact: true }).click();
+      await expect(editor.getByRole('status')).toContainText('Request saved');
+      expect((await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount.requests).toHaveLength(1);
+    } finally { release(); await page.unrouteAll({ behavior: 'wait' }); await second.close(); }
+  });
+});
+
+test('out-of-range integer leaves the request ready for correction', async ({ page }) => {
+  // Local encoding errors must not be treated as ambiguous server submissions.
+  await withFieldHost(async url => {
+    const { target } = await fixture(url);
+    await page.goto(`${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
+    await page.getByRole('button', { name: 'Request account owner action', exact: true }).click();
+    const editor = page.getByRole('dialog', { name: 'Request account owner action' });
+    await editor.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
+    await editor.getByLabel('TTL requested value', { exact: true }).fill('9223372036854775808');
+    await editor.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
+    await editor.getByRole('button', { name: 'Save request', exact: true }).click();
+    await expect(editor.getByRole('alert')).toBeVisible();
+    await expect(editor.getByLabel('TTL requested value', { exact: true })).toHaveValue('9223372036854775808');
+    await expect(editor.getByRole('button', { name: 'Check saved request' })).toHaveCount(0);
+    await editor.getByLabel('TTL requested value', { exact: true }).fill('9223372036854775807');
+    await editor.getByRole('button', { name: 'Save request', exact: true }).click();
+    await expect(editor.getByRole('status')).toContainText('Request saved');
   });
 });
 
@@ -410,6 +482,97 @@ test('preparation retains selectable properties across bounded pages', async ({ 
   });
 });
 
+test('temporarily unavailable properties retain user-entered drafts', async ({ page }) => {
+  // Only current permitted fields can be submitted after schema changes.
+  await withFieldHost(async url => {
+    const { m, rpc, target } = await fixture(url);
+    const definitions = (await rpc({ oneofKind: 'definitions', definitions: {} })).definitions.items;
+    const ttl = definitions.find(field => field.name === 'TTL');
+    await page.goto(`${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
+    await page.getByRole('button', { name: 'Request account owner action', exact: true }).click();
+    const editor = page.getByRole('dialog', { name: 'Request account owner action' });
+    await editor.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
+    await editor.getByLabel('TTL requested value', { exact: true }).fill('123');
+    await editor.getByRole('combobox', { name: 'DNS name change', exact: true }).selectOption('set');
+    await editor.getByLabel('DNS name requested value', { exact: true }).fill('example.test');
+    await editor.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
+    const retired = (await rpc({ oneofKind: 'definition', definition: m.Definition.create({ ...ttl, retired: true }) })).definitions.items[0];
+    await editor.getByRole('button', { name: 'Save request', exact: true }).click();
+    await expect(editor.getByRole('alert')).toContainText('Review the current fields');
+    await expect(editor.getByText('1 requested change is currently unavailable.', { exact: true })).toBeVisible();
+    await expect(editor.getByLabel('TTL requested value', { exact: true })).toHaveCount(0);
+    await rpc({ oneofKind: 'definition', definition: m.Definition.create({ ...retired, retired: false }) });
+    await editor.getByRole('button', { name: 'Save request', exact: true }).click();
+    await expect(editor.getByLabel('TTL requested value', { exact: true })).toHaveValue('123');
+  });
+});
+
+test('owner action cannot open the departing card while detail is loading', async ({ page }) => {
+  // Hash navigation leaves the previous card visible until the new detail arrives.
+  await withFieldHost(async url => {
+    const { m, rpc, target } = await fixture(url);
+    const other = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DOMAIN, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Unbound domain' } }] }) })).mutation.targets[0];
+    await page.goto(`${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
+    const entry = page.getByRole('button', { name: 'Request account owner action', exact: true });
+    await expect(entry).toBeEnabled();
+    let release, started;
+    const gate = new Promise(resolve => { release = resolve; });
+    const ready = new Promise(resolve => { started = resolve; });
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+      const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if (command.oneofKind === 'read' && command.read.target?.assetId === other.assetId) { started(); await gate; }
+      await route.continue();
+    });
+    try {
+      await page.evaluate(item => { location.hash = `/?asset=${item.assetId}&incarnation=${item.incarnation}`; }, other);
+      await ready;
+      await expect(entry).toBeDisabled();
+      release();
+      await expect(page.getByRole('heading', { name: 'Unbound domain', exact: true })).toBeVisible();
+      await entry.click();
+      await expect(page.getByRole('dialog').getByText('No eligible binding is available.', { exact: true })).toBeVisible();
+    } finally { release(); await page.unrouteAll({ behavior: 'wait' }); }
+  });
+});
+
+test('saving an owner request does not override subsequent navigation', async ({ page }) => {
+  // Delay metadata refresh after the real request has committed.
+  await withFieldHost(async url => {
+    const { m, rpc, target } = await fixture(url);
+    const other = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DOMAIN, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Unbound domain' } }] }) })).mutation.targets[0];
+    await page.goto(`${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
+    await page.getByRole('button', { name: 'Request account owner action', exact: true }).click();
+    const editor = page.getByRole('dialog', { name: 'Request account owner action' });
+    await editor.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
+    await editor.getByLabel('TTL requested value', { exact: true }).fill('0');
+    await editor.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
+    let release, started, created = false;
+    const gate = new Promise(resolve => { release = resolve; });
+    const ready = new Promise(resolve => { started = resolve; });
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+      const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if (command.oneofKind === 'ownerRequest' && command.ownerRequest.action === m.OwnerRequestAction.CREATE) created = true;
+      if (created && command.oneofKind === 'definitions') { started(); await gate; }
+      await route.continue();
+    });
+    try {
+      await editor.getByRole('button', { name: 'Save request', exact: true }).click();
+      await ready;
+      await page.evaluate(item => { location.hash = `/?asset=${item.assetId}&incarnation=${item.incarnation}`; }, other);
+      await expect(page.getByRole('heading', { name: 'Unbound domain', exact: true })).toBeVisible();
+      const finished = page.waitForEvent('requestfinished', { predicate: request => {
+        const body = request.postDataBuffer();
+        return !!body && request.url().endsWith('/omloom.workspace.v1.Workspace/Call') && m.Request.fromBinary(body.subarray(5)).command.oneofKind === 'definitions';
+      } });
+      release();
+      await finished;
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await expect(page.getByRole('heading', { name: 'Unbound domain', exact: true })).toBeVisible();
+      expect(new URL(page.url()).hash).toContain(other.assetId);
+    } finally { release(); await page.unrouteAll({ behavior: 'wait' }); }
+  });
+});
+
 test('a late owner preparation cannot reopen a departed resource context', async ({ page }) => {
   // Delay the real authorized response, change the selected resource and release it.
   await withFieldHost(async url => {
@@ -434,7 +597,15 @@ test('a late owner preparation cannot reopen a departed resource context', async
       await ready;
       await page.evaluate(item => { location.hash = `/?asset=${item.assetId}&incarnation=${item.incarnation}`; }, other);
       await expect(page.getByRole('heading', { name: 'Unbound domain', exact: true })).toBeVisible();
+      const completed = page.waitForEvent('requestfinished', { predicate: request => {
+        const body = request.postDataBuffer();
+        if (!body || !request.url().endsWith('/omloom.workspace.v1.Workspace/Call')) return false;
+        const { command } = m.Request.fromBinary(body.subarray(5));
+        return command.oneofKind === 'ownerRequest' && command.ownerRequest.action === m.OwnerRequestAction.PREPARE && command.ownerRequest.target?.assetId === target.assetId;
+      } });
       release();
+      await completed;
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await expect(page.getByRole('dialog')).toHaveCount(0);
       await page.getByRole('button', { name: 'Request account owner action', exact: true }).click();
       await expect(page.getByRole('dialog').getByText('No eligible binding is available.', { exact: true })).toBeVisible();

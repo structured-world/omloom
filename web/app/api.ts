@@ -71,7 +71,9 @@ export function typedField(name: string, type: FieldType, value: string, clear =
   if (clear) return { name, value: { oneofKind: 'clear', clear: NullValue.NULL_VALUE } };
   if (type === FieldType.INTEGER) {
     if (!/^-?(0|[1-9][0-9]*)$/.test(value)) throw Error('Enter an integer explicitly. Empty input is not zero.');
-    return { name, value: { oneofKind: 'integer', integer: BigInt(value) } };
+    const integer = BigInt(value);
+    if (integer < -9223372036854775808n || integer > 9223372036854775807n) throw Error('Enter an integer within the signed 64-bit range.');
+    return { name, value: { oneofKind: 'integer', integer } };
   }
   if (type === FieldType.BOOLEAN) {
     if (value !== 'true' && value !== 'false') throw Error('Select true or false explicitly.');

@@ -2,6 +2,26 @@ use super::*;
 
 pub(super) const PROPERTY_CHANGE: &str = "change-properties";
 
+pub(super) fn select_pair(
+    tx: &Tx<'_>,
+    context: &Context,
+    working: &api::WorkingContext,
+    account: Option<AssetRef>,
+    target: Option<AssetRef>,
+    writing: bool,
+) -> Result<()> {
+    let selection = tx.selection(context, working, writing)?;
+    let anchor = account.or(target).ok_or(Error::Invalid)?;
+    // A selected managed resource can introduce its explicitly bound account.
+    // The pair is still checked independently for visibility, rights and binding.
+    match selection.contains(anchor, tx) {
+        Err(Error::Denied) if account.is_some() && target.is_some() => {
+            selection.contains(target.ok_or(Error::Invalid)?, tx)
+        }
+        result => result,
+    }
+}
+
 fn endpoint(context: &Context, row: &Properties) -> Result<api::Item> {
     let target = super::super::super::target(row)?;
     let kind = number(row, "kind")? as i32;
@@ -96,15 +116,9 @@ impl Store {
             .map(|value| parse_target(Some(value)))
             .transpose()?;
         let tx = self.begin()?;
-        let selection = tx.selection(context, working, false)?;
         let anchor = account.or(target).ok_or(Error::Invalid)?;
-        // The selected binding may connect two different navigation scopes.
-        if let Err(error) = selection.contains(anchor, &tx) {
-            if !matches!(error, Error::Denied) || target.is_none() {
-                return Err(error);
-            }
-            selection.contains(target.ok_or(Error::Invalid)?, &tx)?;
-        }
+        // Preparation reads the current basis; creation echoes that revision.
+        select_pair(&tx, context, working, account, target, false)?;
         let mut result = api::OwnerRequestPreparation {
             revision: number(&tx.root, "revision")?,
             ..Default::default()

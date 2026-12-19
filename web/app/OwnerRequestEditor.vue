@@ -25,12 +25,13 @@ type Attempt = { retryKey: string; submissionId: string; expiresAt: number; acco
 const attempt = ref<Attempt>();
 const pending = ref<Attempt[]>([]);
 const matchingDrafts = computed(() => preparation.value?.fields.filter(field => proposed[field.key]?.mode !== 'preserve') ?? []);
+const unavailableDrafts = computed(() => Object.entries(proposed).filter(([name, edit]) => edit.mode !== 'preserve' && !preparation.value?.fields.some(field => field.key === name)).length);
 const pair = () => model.WorkingContext.create({ roots: [account.value, target.value].filter((value): value is AssetRef => !!value), expected: preparation.value?.revision });
 const itemName = (item: model.Item) => display(item.fields.find(field => field.name === 'name'));
 function caption(item: model.Item) {
   const name = itemName(item);
   const ambiguous = preparation.value?.choices.some(choice => key(choice.target) !== key(item.target) && itemName(choice) === name);
-  return name && !ambiguous ? name : `${name || 'Resource'} · ${item.target?.assetId}`;
+  return name && !ambiguous && !choiceCursor.value && !preparation.value?.next ? name : `${name || 'Resource'} · ${item.target?.assetId}`;
 }
 const title = (item?: model.Item) => item ? itemName(item) || item.target?.assetId : '';
 const propertyLabel = (name: string) => preparation.value?.fields.find(field => field.key === name)?.label ?? props.definitions.find(definition => definition.id === name)?.name ?? (name === 'dns_name' ? 'DNS name' : 'Requested property');
@@ -39,12 +40,16 @@ const command = (request: Partial<model.OwnerRequest>, context = pair()) => call
 onBeforeUnmount(() => { active = false; generation++; });
 onMounted(async () => {
   try {
-    for (let index = 0; index < localStorage.length; index++) {
-      const name = localStorage.key(index);
-      if (!name?.startsWith(storagePrefix)) continue;
-      const previous = JSON.parse(localStorage.getItem(name) ?? 'null') as Attempt | null;
-      if (previous && (!props.account || key(previous.account) === key(props.account)) && (!props.target || key(previous.target) === key(props.target))) pending.value.push(previous);
+    const references = new Map<string, Attempt>();
+    for (const storage of [localStorage, sessionStorage]) {
+      for (let index = 0; index < storage.length; index++) {
+        const name = storage.key(index);
+        if (!name?.startsWith(storagePrefix)) continue;
+        const previous = JSON.parse(storage.getItem(name) ?? 'null') as Attempt | null;
+        if (previous && (!props.account || key(previous.account) === key(props.account)) && (!props.target || key(previous.target) === key(props.target))) references.set(name, previous);
+      }
     }
+    pending.value = [...references.values()];
     if (pending.value.length === 1) { await selectPending(pending.value[0]!); return; }
   } catch (failure) { error.value = requestMessage(failure); return; }
   await prepare();
@@ -60,18 +65,20 @@ async function selectPending(previous: Attempt) {
   await recover();
 }
 
-function savedAttempt() {
-  const raw = localStorage.getItem(storageKey.value);
+function readAttempt(storage: Storage) {
+  const raw = storage.getItem(storageKey.value);
   if (!raw) return undefined;
   const value = JSON.parse(raw) as Attempt;
   if (typeof value.retryKey !== 'string' || typeof value.submissionId !== 'string' || !Number.isSafeInteger(value.expiresAt)) throw Error('The previous request reference is unavailable.');
   return value;
 }
+function savedAttempt() { return readAttempt(sessionStorage) ?? readAttempt(localStorage); }
 async function clearAttempt() {
   const settled = attempt.value;
   if (settled) await navigator.locks.request(storageKey.value, () => {
     // A later submission can share the operation key but still need recovery.
-    if (savedAttempt()?.submissionId === settled.submissionId) localStorage.removeItem(storageKey.value);
+    if (readAttempt(localStorage)?.submissionId === settled.submissionId) localStorage.removeItem(storageKey.value);
+    if (readAttempt(sessionStorage)?.submissionId === settled.submissionId) sessionStorage.removeItem(storageKey.value);
   });
   pending.value = pending.value.filter(value => value.retryKey !== settled?.retryKey);
   attempt.value = undefined;
@@ -139,10 +146,10 @@ async function prepare(cursor?: string) {
       return;
     }
     const available = new Set(next.fields.map(field => field.key));
-    for (const name of Object.keys(proposed)) if (!available.has(name)) delete proposed[name];
+    for (const name of Object.keys(proposed)) if (!available.has(name) && proposed[name]?.mode === 'preserve') delete proposed[name];
     for (const field of next.fields) if (!proposed[field.key]) proposed[field.key] = { mode: 'preserve', value: input(field.current) };
     const previous = attempt.value;
-    attempt.value = savedAttempt();
+    attempt.value = reviewUnconfirmed.value && previous ? previous : savedAttempt();
     if (previous?.submissionId !== attempt.value?.submissionId) originalBasis = undefined;
     if (attempt.value && !reviewUnconfirmed.value) await lookup();
   } catch (failure) {
@@ -220,10 +227,15 @@ async function save() {
     const selectedAccount = account.value, selectedTarget = target.value;
     const claim = await navigator.locks.request(storageKey.value, () => {
       if (!active) return undefined;
+      const shared = readAttempt(localStorage);
       const previous = savedAttempt();
-      if (previous && (!reviewUnconfirmed.value || previous.retryKey !== attempt.value?.retryKey)) return { previous };
-      const reference = { retryKey: previous?.retryKey ?? crypto.randomUUID(), submissionId: crypto.randomUUID(), expiresAt, account: selectedAccount, target: selectedTarget };
-      localStorage.setItem(storageKey.value, JSON.stringify(reference));
+      if (previous && !reviewUnconfirmed.value) return { previous };
+      const retryKey = reviewUnconfirmed.value ? attempt.value?.retryKey : previous?.retryKey;
+      const reference = { retryKey: retryKey ?? crypto.randomUUID(), submissionId: crypto.randomUUID(), expiresAt, account: selectedAccount, target: selectedTarget };
+      // The submitting tab retains its own reference across reload even if
+      // another tab observes the outcome and removes the shared reference.
+      sessionStorage.setItem(storageKey.value, JSON.stringify(reference));
+      if (!shared || shared.retryKey === reference.retryKey) localStorage.setItem(storageKey.value, JSON.stringify(reference));
       return { reference };
     });
     if (!claim || !active) return;
@@ -291,6 +303,7 @@ async function continueEditing() {
     </template>
     <form v-else @submit.prevent="save">
       <p class="hint">Recorded values are inventory facts. The owner must make and independently verify the external change.</p>
+      <p v-if="unavailableDrafts" class="hint">{{ unavailableDrafts }} requested {{ unavailableDrafts === 1 ? 'change is' : 'changes are' }} currently unavailable.</p>
       <p v-if="reviewUnconfirmed" role="status">The earlier request was not found. Review the current values to retry the same request reference.</p>
       <button v-if="!(props.account && props.target)" type="button" :disabled="busy" @click="editChoice">Change {{ props.account ? 'resource' : 'account' }}</button>
       <p v-if="!preparation.fields.length">No permitted requestable properties are available.</p>
