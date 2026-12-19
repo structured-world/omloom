@@ -1686,6 +1686,9 @@ test('recorded power paths use explicit boundaries and expose a visible shared U
         await correction.getByLabel('Measurement or specification source',{exact:true}).fill('Checked the input sources');
         await correction.getByText('Recorded power sources',{exact:true}).click();
         await correction.getByLabel('All upstream power dependencies of this resource are recorded',{exact:true}).check();
+        // A prior physical save leaves the same notice visible across detail navigation.
+        await page.getByRole('button',{name:'Dismiss notice',exact:true}).click();
+        await expect(page.locator('p.notice[role="status"]')).toBeHidden();
         await correction.getByRole('button',{name:'Save physical facts',exact:true}).click();
         await expect(page.locator('p.notice[role="status"]')).toHaveText('Physical facts saved.×');
         await page.getByRole('button',{name:'Close resource details',exact:true}).click();
@@ -2471,8 +2474,9 @@ test('requirements explain current and incomplete equipment on desktop and phone
         await page.getByRole('button',{name:'Check requirement',exact:true}).click();
         await expect(result.getByRole('heading',{name:'Requirement not satisfied',exact:true})).toBeVisible();
         await expect(result.getByText('owner action required',{exact:true})).toBeVisible();
-        await expect(page.getByRole('button',{name:'Request owner action',exact:true})).toHaveCount(0);
-        await expect(result.getByText(/It requires a visible managed resource\./)).toBeVisible();
+        await result.getByRole('button',{name:'Request owner action',exact:true}).click();
+        await expect(page.getByRole('dialog').getByText('No eligible binding is available.',{exact:true})).toBeVisible();
+        await page.getByRole('dialog').getByRole('button',{name:'Close dialog',exact:true}).click();
         expect(await revision()).toBe(beforeAccountRevision);
         expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
       }finally{await page.close();}
@@ -3391,7 +3395,7 @@ test('personal registrar owner requests retain exact changes without claiming pr
       await page.getByRole('button',{name:'Close resource details',exact:true}).click();
       await expect(page.getByRole('button',{name:`♧ Registrar reference ${width}`,exact:true})).toBeVisible();
       await page.getByRole('button',{name:`♧ Registrar reference ${width}`,exact:true}).click();
-      await page.getByRole('button',{name:'Request owner action',exact:true}).click();dialog=page.getByRole('dialog');
+      await page.getByRole('button',{name:'Other manual owner action',exact:true}).click();dialog=page.getByRole('dialog');
       await dialog.getByLabel('Managed resource',{exact:true}).selectOption({label:`Company domain ${width}`});
       await dialog.getByLabel('Requested action',{exact:true}).fill('set-description');await dialog.getByLabel('Proposed value',{exact:true}).fill(`Company-managed domain ${width}`);
       await dialog.getByLabel('Request deadline',{exact:true}).fill(new Date(Date.now()+86400000).toISOString().slice(0,16));

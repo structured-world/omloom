@@ -150,6 +150,535 @@ fn owner_call(
     Ok(state)
 }
 
+// A contextual request uses the exact inspected pair and typed values, while
+// recovery of its accepted operation stays caller-bound after the basis changes.
+#[test]
+fn contextual_owner_request_prepares_and_recovers_typed_properties() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let (domain, account) = setup(&store)?;
+    let mut ids = Vec::new();
+    for (name, kind) in [
+        ("TTL", api::FieldType::Integer),
+        ("Enabled", api::FieldType::Boolean),
+        ("Alias", api::FieldType::Text),
+    ] {
+        let Reply::Definitions(definitions) = call(
+            &store,
+            &actor,
+            Command::Definition(api::Definition {
+                name: name.into(),
+                r#type: kind as i32,
+                kinds: vec![K::Domain as i32],
+                ..Default::default()
+            }),
+        )?
+        else {
+            return Err("definition".into());
+        };
+        ids.push(definitions.items[0].id.clone());
+    }
+    let values = vec![
+        wire::Field {
+            name: ids[0].clone(),
+            value: Some(wire::field::Value::Integer(0)),
+        },
+        wire::Field {
+            name: ids[1].clone(),
+            value: Some(wire::field::Value::Flag(false)),
+        },
+        wire::Field {
+            name: ids[2].clone(),
+            value: Some(wire::field::Value::Clear(0)),
+        },
+    ];
+    call(
+        &store,
+        &actor,
+        Command::Write(api::Write {
+            target: Some(domain.clone()),
+            expected: Some(1),
+            kind: K::Domain as i32,
+            changes: values.clone(),
+            ..Default::default()
+        }),
+    )?;
+    let before = store.usage()?;
+    for (a, t, expected) in [
+        (Some(account.clone()), None, domain.clone()),
+        (None, Some(domain.clone()), account.clone()),
+    ] {
+        let Reply::OwnerRequestPreparation(prepared) = call(
+            &store,
+            &actor,
+            Command::OwnerRequest(api::OwnerRequest {
+                action: api::OwnerRequestAction::Prepare as i32,
+                account: a,
+                target: t,
+                ..Default::default()
+            }),
+        )?
+        else {
+            return Err("binding choices".into());
+        };
+        assert_eq!(prepared.choices.len(), 1);
+        assert_eq!(prepared.choices[0].target.as_ref(), Some(&expected));
+        assert!(prepared.fields.is_empty());
+    }
+    let prepare = api::OwnerRequest {
+        action: api::OwnerRequestAction::Prepare as i32,
+        account: Some(account.clone()),
+        target: Some(domain.clone()),
+        ..Default::default()
+    };
+    let Reply::OwnerRequestPreparation(prepared) =
+        call(&store, &actor, Command::OwnerRequest(prepare.clone()))?
+    else {
+        return Err("property preparation".into());
+    };
+    assert_eq!(prepared.fields.len(), 4);
+    assert_eq!(
+        prepared
+            .fields
+            .iter()
+            .find(|field| field.key == "dns_name")
+            .ok_or("DNS field")?
+            .current,
+        None
+    );
+    for value in &values {
+        assert_eq!(
+            prepared
+                .fields
+                .iter()
+                .find(|field| field.key == value.name)
+                .and_then(|field| field.current.as_ref()),
+            Some(value)
+        );
+    }
+    assert_eq!(store.usage()?, before);
+    let mut limited = actor.clone();
+    limited.grants[0].read = Fields::Selected(vec![
+        "name".into(),
+        "account.requests".into(),
+        "account.bindings".into(),
+        "delegation".into(),
+        ids[0].clone(),
+    ]);
+    let Reply::OwnerRequestPreparation(filtered) =
+        call(&store, &limited, Command::OwnerRequest(prepare))?
+    else {
+        return Err("filtered preparation".into());
+    };
+    assert_eq!(filtered.fields.len(), 1);
+    assert_eq!(filtered.fields[0].key, ids[0]);
+    let request = api::OwnerRequest {
+        action: api::OwnerRequestAction::Create as i32,
+        account: Some(account.clone()),
+        target: Some(domain.clone()),
+        account_revision: Some(prepared.account.ok_or("account")?.revision),
+        target_revision: Some(prepared.target.ok_or("target")?.revision),
+        change: "change-properties".into(),
+        retry_key: "typed-property-attempt".into(),
+        expires_at_ms: 10_000,
+        arguments: values,
+        ..Default::default()
+    };
+    assert!(
+        matches!(owner_call(&store, &limited, request.clone()), Err(Error::Rejected(cause)) if matches!(*cause, Error::Denied))
+    );
+    let mut invalid = request.clone();
+    invalid.arguments[1].value = Some(wire::field::Value::Text("not a boolean".into()));
+    assert!(
+        matches!(owner_call(&store, &actor, invalid), Err(Error::Rejected(cause)) if matches!(*cause, Error::Invalid))
+    );
+    let mut local = request.clone();
+    local
+        .arguments
+        .push(text_field("description", "Local notes"));
+    assert!(
+        matches!(owner_call(&store, &actor, local), Err(Error::Rejected(cause)) if matches!(*cause, Error::Denied))
+    );
+    assert_eq!(store.usage()?, before);
+    call(
+        &store,
+        &actor,
+        Command::Definition(api::Definition {
+            name: "New property".into(),
+            kinds: vec![K::Domain as i32],
+            ..Default::default()
+        }),
+    )?;
+    let before_stale = store.usage()?;
+    assert!(matches!(store.workspace(&actor, api::Request {
+        command: Some(Command::OwnerRequest(request.clone())),
+        working: Some(api::WorkingContext { expected: Some(prepared.revision), ..Default::default() }),
+    }, 100), Err(Error::Rejected(cause)) if matches!(*cause, Error::Conflict)));
+    assert_eq!(store.usage()?, before_stale);
+    let original = store.asset(AssetRef::try_from(&domain)?)?;
+    let saved = owner_call(&store, &actor, request.clone())?;
+    let operation = saved.operation.as_ref().ok_or("operation")?;
+    assert_eq!(saved.arguments.len(), 3);
+    assert_eq!(store.asset(AssetRef::try_from(&domain)?)?, original);
+    let another = create(&store, &actor, K::Domain, "example.test")?;
+    account_call(
+        &store,
+        &actor,
+        api::ExternalAccount {
+            target: Some(account.clone()),
+            expected: request.account_revision,
+            add: vec![api::AccountLink {
+                kind: api::AccountLinkKind::ManagedResource as i32,
+                target: Some(another.clone()),
+            }],
+            ..Default::default()
+        },
+    )?;
+    let Reply::OwnerRequestPreparation(choices) = call(
+        &store,
+        &actor,
+        Command::OwnerRequest(api::OwnerRequest {
+            action: api::OwnerRequestAction::Prepare as i32,
+            account: Some(account.clone()),
+            ..Default::default()
+        }),
+    )?
+    else {
+        return Err("ambiguous binding choices".into());
+    };
+    assert_eq!(choices.choices.len(), 2);
+    assert!(
+        choices
+            .choices
+            .iter()
+            .any(|item| item.target.as_ref() == Some(&domain))
+    );
+    assert!(
+        choices
+            .choices
+            .iter()
+            .any(|item| item.target.as_ref() == Some(&another))
+    );
+    let lookup = api::OwnerRequest {
+        action: api::OwnerRequestAction::Lookup as i32,
+        account: Some(account),
+        retry_key: request.retry_key.clone(),
+        ..Default::default()
+    };
+    let mut different = actor.clone();
+    different.actor = "different-caller".into();
+    assert!(matches!(
+        owner_call(&store, &different, lookup.clone()),
+        Err(Error::Missing)
+    ));
+    create(&store, &actor, K::Domain, "Unrelated revision")?;
+    let prior = store.usage()?;
+    let recovered = owner_call(&store, &actor, lookup.clone())?;
+    assert_eq!(
+        recovered
+            .operation
+            .as_ref()
+            .ok_or("recovered")?
+            .operation_id,
+        operation.operation_id
+    );
+    let redacted = owner_call(&store, &limited, lookup.clone())?;
+    assert!(!redacted.arguments_complete);
+    assert_eq!(redacted.arguments.len(), 1);
+    assert_eq!(redacted.arguments[0].name, ids[0]);
+    assert_eq!(store.usage()?, prior);
+    drop(store);
+    let store = Store::open(dir.path(), policy())?;
+    assert_eq!(
+        owner_call(&store, &actor, lookup)?
+            .operation
+            .as_ref()
+            .ok_or("reopened")?
+            .operation_id,
+        operation.operation_id
+    );
+    Ok(())
+}
+
+// A selected managed resource authorizes preparation and admission of the same visible binding.
+#[test]
+fn contextual_owner_request_admits_prepared_focused_pair() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let (domain, account) = setup(&store)?;
+    let mut working = api::WorkingContext {
+        roots: vec![account.clone(), domain.clone()],
+        focus: Some(domain.clone()),
+        ..Default::default()
+    };
+    let mut request = api::OwnerRequest {
+        action: api::OwnerRequestAction::Prepare as i32,
+        account: Some(account),
+        target: Some(domain),
+        ..Default::default()
+    };
+    let Some(Reply::OwnerRequestPreparation(prepared)) = store
+        .workspace(
+            &actor,
+            api::Request {
+                working: Some(working.clone()),
+                command: Some(Command::OwnerRequest(request.clone())),
+            },
+            100,
+        )?
+        .result
+    else {
+        return Err("preparation".into());
+    };
+    working.expected = Some(prepared.revision);
+    request.action = api::OwnerRequestAction::Create as i32;
+    request.account_revision = prepared.account.map(|item| item.revision);
+    request.target_revision = prepared.target.map(|item| item.revision);
+    request.change = "change-properties".into();
+    request.arguments = vec![text_field("dns_name", "prepared.example")];
+    request.retry_key = "focused-pair".into();
+    request.expires_at_ms = 10_000;
+    let account = request.account.clone();
+    let retry_key = request.retry_key.clone();
+    let Some(Reply::OwnerRequest(created)) = store
+        .workspace(
+            &actor,
+            api::Request {
+                working: Some(working.clone()),
+                command: Some(Command::OwnerRequest(request)),
+            },
+            100,
+        )?
+        .result
+    else {
+        return Err("created request".into());
+    };
+    let Some(Reply::OwnerRequest(recovered)) = store
+        .workspace(
+            &actor,
+            api::Request {
+                working: Some(working),
+                command: Some(Command::OwnerRequest(api::OwnerRequest {
+                    action: api::OwnerRequestAction::Lookup as i32,
+                    account,
+                    retry_key,
+                    ..Default::default()
+                })),
+            },
+            100,
+        )?
+        .result
+    else {
+        return Err("recovered request".into());
+    };
+    assert_eq!(created, recovered);
+    Ok(())
+}
+
+// Every eligible account remains available through bounded preparation pages.
+#[test]
+fn owner_preparation_paginates_eligible_bindings() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let (domain, first) = setup(&store)?;
+    let mut expected = std::collections::BTreeSet::from([first.asset_id]);
+    for index in 0..32 {
+        let account = create(
+            &store,
+            &actor,
+            K::ProviderAccount,
+            &format!("Registrar {index}"),
+        )?;
+        let mut details = metadata(api::ExternalAccountKind::Administration);
+        details.subject = account.asset_id.clone();
+        account_call(
+            &store,
+            &actor,
+            api::ExternalAccount {
+                target: Some(account.clone()),
+                expected: Some(1),
+                metadata: Some(details),
+                add: vec![api::AccountLink {
+                    kind: api::AccountLinkKind::ManagedResource as i32,
+                    target: Some(domain.clone()),
+                }],
+                ..Default::default()
+            },
+        )?;
+        expected.insert(account.asset_id);
+    }
+    let before = store.usage()?;
+    let mut request = api::OwnerRequest {
+        action: api::OwnerRequestAction::Prepare as i32,
+        target: Some(domain),
+        ..Default::default()
+    };
+    let Reply::OwnerRequestPreparation(first) =
+        call(&store, &actor, Command::OwnerRequest(request.clone()))?
+    else {
+        return Err("first choices page".into());
+    };
+    assert_eq!(first.choices.len(), 32);
+    request.preparation_cursor = first.next;
+    assert!(request.preparation_cursor.is_some());
+    let Reply::OwnerRequestPreparation(last) =
+        call(&store, &actor, Command::OwnerRequest(request.clone()))?
+    else {
+        return Err("last choices page".into());
+    };
+    assert_eq!(last.choices.len(), 1);
+    assert!(last.next.is_none());
+    let actual = first
+        .choices
+        .into_iter()
+        .chain(last.choices)
+        .map(|item| {
+            item.target
+                .ok_or(Error::Corrupt)
+                .map(|target| target.asset_id)
+        })
+        .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+    assert_eq!(actual, expected);
+    assert_eq!(store.usage()?, before);
+    let mut changed_authority = actor.clone();
+    changed_authority.authority_revision += 1;
+    assert!(matches!(
+        call(
+            &store,
+            &changed_authority,
+            Command::OwnerRequest(request.clone())
+        ),
+        Err(Error::Expired)
+    ));
+    create(&store, &actor, K::Domain, "Changed choices basis")?;
+    assert!(matches!(
+        call(&store, &actor, Command::OwnerRequest(request)),
+        Err(Error::Expired)
+    ));
+    Ok(())
+}
+
+// Every admitted property and its permitted current value must remain accessible
+// when the combined schema and values exceed a single transport frame.
+#[test]
+fn owner_preparation_bounds_combined_schema_and_values() -> TestResult {
+    use prost::Message;
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let (domain, account) = setup(&store)?;
+    let mut values = Vec::new();
+    for index in 0..102 {
+        let choice = index < 42;
+        let Reply::Definitions(created) = call(
+            &store,
+            &actor,
+            Command::Definition(api::Definition {
+                name: format!("Property {index}"),
+                r#type: if choice {
+                    api::FieldType::Choice
+                } else {
+                    api::FieldType::Text
+                } as i32,
+                kinds: vec![K::Domain as i32],
+                choices: if choice {
+                    (0..64)
+                        .map(|n| format!("{n:03}{}", "x".repeat(157)))
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            }),
+        )?
+        else {
+            return Err("definition".into());
+        };
+        if !choice {
+            values.push(text_field(&created.items[0].id, &"x".repeat(2048)));
+        }
+    }
+    for (revision, batch) in (1..).zip(values.chunks(32)) {
+        call(
+            &store,
+            &actor,
+            Command::Write(api::Write {
+                target: Some(domain.clone()),
+                expected: Some(revision),
+                kind: K::Domain as i32,
+                changes: batch.to_vec(),
+                ..Default::default()
+            }),
+        )?;
+    }
+    let mut request = api::OwnerRequest {
+        action: api::OwnerRequestAction::Prepare as i32,
+        account: Some(account),
+        target: Some(domain),
+        ..Default::default()
+    };
+    let before = store.usage()?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut current = 0;
+    let mut first_cursor = None;
+    loop {
+        let result = store.workspace(
+            &actor,
+            api::Request {
+                command: Some(Command::OwnerRequest(request.clone())),
+                working: Some(api::WorkingContext::default()),
+            },
+            100,
+        )?;
+        assert!(
+            result.encoded_len() <= omloom_store::workspace::MAX_REPLY_BYTES,
+            "{} bytes",
+            result.encoded_len()
+        );
+        let Some(Reply::OwnerRequestPreparation(page)) = result.result else {
+            return Err("preparation page".into());
+        };
+        assert_eq!(page.revision, before.revision);
+        for field in page.fields {
+            assert!(seen.insert(field.key));
+            if field.current.is_some() {
+                current += 1;
+            }
+        }
+        if first_cursor.is_none() {
+            first_cursor = page.next.clone();
+        }
+        request.preparation_cursor = page.next;
+        if request.preparation_cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen.len(), 103);
+    assert_eq!(current, values.len());
+    assert_eq!(store.usage()?, before);
+    request.preparation_cursor = first_cursor;
+    assert!(request.preparation_cursor.is_some());
+    let mut stale_authority = actor.clone();
+    stale_authority.authority_revision += 1;
+    assert!(matches!(
+        call(
+            &store,
+            &stale_authority,
+            Command::OwnerRequest(request.clone())
+        ),
+        Err(Error::Expired)
+    ));
+    create(&store, &actor, K::Domain, "Changed page basis")?;
+    assert!(matches!(
+        call(&store, &actor, Command::OwnerRequest(request)),
+        Err(Error::Expired)
+    ));
+    Ok(())
+}
+
 // The durable owner-action namespace must not reduce the advertised 64-byte token range.
 #[test]
 fn owner_request_accepts_the_full_action_token_range() -> TestResult {
