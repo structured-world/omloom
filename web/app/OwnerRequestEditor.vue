@@ -50,11 +50,12 @@ onMounted(async () => {
 });
 
 async function selectPending(previous: Attempt) {
+  resetSelection();
   account.value = previous.account;
   target.value = previous.target;
-  attempt.value = previous;
+  const current = savedAttempt();
+  attempt.value = current?.retryKey === previous.retryKey ? current : previous;
   uncertain.value = true;
-  preparation.value = undefined;
   await recover();
 }
 
@@ -73,7 +74,6 @@ async function clearAttempt() {
   });
   pending.value = pending.value.filter(value => value.retryKey !== settled?.retryKey);
   attempt.value = undefined;
-  draft = undefined;
   originalBasis = undefined;
   uncertain.value = false;
   reviewUnconfirmed.value = false;
@@ -90,6 +90,8 @@ async function finish(saved: model.OwnerRequestState) {
   result.value = saved;
   try { await clearAttempt(); }
   catch (failure) { error.value = `Could not clear the previous request reference. ${requestMessage(failure)}`; }
+  draft = undefined;
+  originalBasis = undefined;
   if (!active) return;
   if (earlierResult.value) emit('recovered', saved);
   else emit('saved', saved);
@@ -137,7 +139,9 @@ async function prepare() {
     const available = new Set(next.fields.map(field => field.key));
     for (const name of Object.keys(proposed)) if (!available.has(name)) delete proposed[name];
     for (const field of next.fields) if (!proposed[field.key]) proposed[field.key] = { mode: 'preserve', value: input(field.current) };
+    const previous = attempt.value;
     attempt.value = savedAttempt();
+    if (previous?.submissionId !== attempt.value?.submissionId) originalBasis = undefined;
     if (attempt.value && !reviewUnconfirmed.value) await lookup();
   } catch (failure) {
     if (active && turn === generation) {
@@ -152,18 +156,29 @@ async function choose(item: model.Item) {
   else target.value = item.target;
   await prepare();
 }
-async function editChoice() {
-  if (attempt.value && !pending.value.some(previous => previous.retryKey === attempt.value?.retryKey)) pending.value.push(attempt.value);
+function resetSelection() {
+  if (attempt.value) {
+    const current = attempt.value;
+    const index = pending.value.findIndex(previous => previous.retryKey === current.retryKey);
+    if (index < 0) pending.value.push(current);
+    else pending.value[index] = current;
+  }
   attempt.value = undefined;
   draft = undefined;
   originalBasis = undefined;
   uncertain.value = false;
   reviewUnconfirmed.value = false;
   attemptMissing.value = false;
-  if (props.account) target.value = undefined;
-  else account.value = undefined;
+  deadline.value = '';
+  result.value = undefined;
+  earlierResult.value = false;
   for (const name of Object.keys(proposed)) delete proposed[name];
   preparation.value = undefined;
+}
+async function editChoice() {
+  resetSelection();
+  if (props.account) target.value = undefined;
+  else account.value = undefined;
   await prepare();
 }
 async function send() {
@@ -177,8 +192,12 @@ async function send() {
     if (!active) return;
     const meta = failure instanceof Error && 'meta' in failure ? failure.meta : undefined;
     if (!uncertain.value && !reviewUnconfirmed.value && meta && typeof meta === 'object' && 'omloom-mutation-outcome' in meta && meta['omloom-mutation-outcome'] === 'not-committed') {
+      // The rejected payload still describes the user's intent if another tab
+      // accepted a different request under the same key. It is no longer retryable.
+      originalBasis = undefined;
       await clearAttempt();
       await prepare();
+      if (!attempt.value && !result.value) draft = undefined;
       error.value = `${requestMessage(failure)} Review the current fields before saving again.`;
     } else {
       uncertain.value = true;
@@ -209,8 +228,9 @@ async function save() {
     draft = model.OwnerRequest.create({ action: model.OwnerRequestAction.CREATE, account: account.value, target: target.value,
       targetRevision: preparation.value.target?.revision, accountRevision: preparation.value.account?.revision,
       change: 'change-properties', arguments: arguments_, retryKey: attempt.value.retryKey, expiresAtMs: BigInt(expiresAt) });
-    originalBasis = pair();
+    originalBasis = undefined;
     if (claim.previous) { await lookup(); return; }
+    originalBasis = pair();
     await send();
   } catch (failure) { error.value = requestMessage(failure); }
   finally { busy.value = false; }
@@ -220,7 +240,7 @@ async function recover(retry = false) {
   busy.value = true;
   error.value = '';
   try {
-    if (retry && draft && attempt.value && Date.now() < attempt.value.expiresAt) await send();
+    if (retry && draft && originalBasis && attempt.value && Date.now() < attempt.value.expiresAt) await send();
     else await lookup();
   } finally { busy.value = false; }
 }
@@ -252,7 +272,7 @@ async function continueEditing() {
   <template v-else-if="uncertain">
     <p role="status">Checking the previous owner request.</p>
     <button :disabled="busy" @click="recover()">Check saved request</button>
-    <button v-if="draft && attempt && Date.now() < attempt.expiresAt" :disabled="busy" @click="recover(true)">Retry same request</button>
+    <button v-if="draft && originalBasis && attempt && Date.now() < attempt.expiresAt" :disabled="busy" @click="recover(true)">Retry same request</button>
     <button v-if="attemptMissing" type="button" :disabled="busy" @click="reviewPrevious">Review current values for this request</button>
     <button v-if="!(props.account && props.target)" type="button" :disabled="busy" @click="editChoice">Choose another {{ props.account ? 'resource' : 'account' }}</button>
     <button type="button" :disabled="busy" @click="emit('close')">Return to resource</button>
