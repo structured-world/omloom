@@ -3,7 +3,7 @@ import {ref,computed,watch,onBeforeUnmount,nextTick} from 'vue';
 import {call,model,enumLabel,key,AssetKind,type AssetRef} from './api';
 import AssetEditor from './AssetEditor.vue';
 import RequirementQuestion from './RequirementQuestion.vue';
-const props=defineProps<{target:AssetRef;kind:AssetKind;working:model.WorkingContext;plan?:boolean;revision?:bigint;refreshing?:boolean;view?:model.View;refresh?:()=>Promise<void>}>();
+const props=defineProps<{target:AssetRef;kind:AssetKind;working:model.WorkingContext;plan?:boolean;revision?:bigint;refreshing?:boolean;ownerActionDisabled?:boolean;view?:model.View;refresh?:()=>Promise<void>}>();
 const emit=defineEmits<{configure:[query:model.EvaluateRequirements];review:[conditions:model.FieldRequirement[]];ownerRequest:[account:AssetRef]}>();
 const busy=ref(false);const error=ref('');
 const result=ref<model.RequirementEvaluation>();
@@ -106,7 +106,7 @@ async function check(condition:Omit<model.FieldRequirement,'target'>,label:strin
 <button v-if="kind===AssetKind.DEVICE&&entry.resolutions.includes(model.RequirementResolution.RECORD_FACT)" type="button" :disabled="busy||refreshing" @click="clarify(entry)">{{entry.reason===model.RequirementReason.MISMATCH?'Correct recorded fact':'Clarify this fact'}}</button>
 <p v-if="kind!==AssetKind.DEVICE&&entry.resolutions.includes(model.RequirementResolution.RECORD_FACT)">An authorized inventory edit can supply or correct this fact. Recheck after saving.</p>
 <p v-if="entry.reason===model.RequirementReason.MISMATCH&&entry.resolutions.includes(model.RequirementResolution.RECORD_FACT)">A correctly recorded shortage is not fixed by changing the record. Correct it only if the fact is wrong.</p>
-<button v-if="entry.target&&entry.resolutions.includes(model.RequirementResolution.OWNER_ACTION)" type="button" :disabled="busy||refreshing" @click="emit('ownerRequest',entry.target)">Request owner action</button>
+<button v-if="entry.target&&entry.resolutions.includes(model.RequirementResolution.OWNER_ACTION)" type="button" :disabled="busy||refreshing||ownerActionDisabled" @click="emit('ownerRequest',entry.target)">Request owner action</button>
 <ul v-if="entry.evidence.length"><li v-for="evidence in entry.evidence" :key="evidence.source">{{evidence.observedAtMs===undefined?'Accepted authority':'Observation source'}}: <span class="mono">{{evidence.source}}</span><template v-if="evidence.observedAtMs!==undefined"> · {{new Date(Number(evidence.observedAtMs)).toLocaleString()}}</template><template v-if="evidence.validUntilMs!==undefined"> · valid until {{new Date(Number(evidence.validUntilMs)).toLocaleString()}}</template></li></ul>
 </template>
 </section>

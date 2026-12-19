@@ -26,7 +26,9 @@ for (const width of [1440, 390]) test(`typed owner request recovers a lost creat
     const anchor = width === 1440 ? account : target;
     await page.setViewportSize({ width, height: 900 });
     await page.goto(`${url}/#/?asset=${anchor.assetId}&incarnation=${anchor.incarnation}`);
-    await page.getByRole('button', { name: width === 1440 ? 'Request owner action' : 'Request account owner action', exact: true }).press('Enter');
+    const requestAction = page.getByRole('button', { name: width === 1440 ? 'Request owner action' : 'Request account owner action', exact: true });
+    await expect(requestAction).toBeEnabled();
+    await requestAction.press('Enter');
     const dialog = page.getByRole('dialog', { name: 'Request account owner action' });
     await expect(dialog.getByText('Recorded in Omloom: Unknown').first()).toBeVisible();
     await dialog.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
