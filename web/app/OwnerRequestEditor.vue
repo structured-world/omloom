@@ -20,7 +20,7 @@ let draft: model.OwnerRequest | undefined;
 let originalBasis: model.WorkingContext | undefined;
 const storagePrefix = `omloom-owner-request/${encodeURIComponent(props.actor)}/`;
 const storageKey = computed(() => `${storagePrefix}${key(account.value)}/${key(target.value)}`);
-type Attempt = { retryKey: string; expiresAt: number; account: AssetRef; target: AssetRef };
+type Attempt = { retryKey: string; submissionId: string; expiresAt: number; account: AssetRef; target: AssetRef };
 const attempt = ref<Attempt>();
 const pending = ref<Attempt[]>([]);
 const matchingDrafts = computed(() => preparation.value?.fields.filter(field => proposed[field.key]?.mode !== 'preserve') ?? []);
@@ -62,15 +62,16 @@ function savedAttempt() {
   const raw = localStorage.getItem(storageKey.value);
   if (!raw) return undefined;
   const value = JSON.parse(raw) as Attempt;
-  if (typeof value.retryKey !== 'string' || !Number.isSafeInteger(value.expiresAt)) throw Error('The previous request reference is unavailable.');
+  if (typeof value.retryKey !== 'string' || typeof value.submissionId !== 'string' || !Number.isSafeInteger(value.expiresAt)) throw Error('The previous request reference is unavailable.');
   return value;
 }
 async function clearAttempt() {
-  const retryKey = attempt.value?.retryKey;
-  if (retryKey) await navigator.locks.request(storageKey.value, () => {
-    if (savedAttempt()?.retryKey === retryKey) localStorage.removeItem(storageKey.value);
+  const settled = attempt.value;
+  if (settled) await navigator.locks.request(storageKey.value, () => {
+    // A later submission can share the operation key but still need recovery.
+    if (savedAttempt()?.submissionId === settled.submissionId) localStorage.removeItem(storageKey.value);
   });
-  pending.value = pending.value.filter(value => value.retryKey !== retryKey);
+  pending.value = pending.value.filter(value => value.retryKey !== settled?.retryKey);
   attempt.value = undefined;
   draft = undefined;
   originalBasis = undefined;
@@ -199,7 +200,7 @@ async function save() {
       if (!active) return undefined;
       const previous = savedAttempt();
       if (previous && (!reviewUnconfirmed.value || previous.retryKey !== attempt.value?.retryKey)) return { previous };
-      const reference = { retryKey: previous?.retryKey ?? crypto.randomUUID(), expiresAt, account: selectedAccount, target: selectedTarget };
+      const reference = { retryKey: previous?.retryKey ?? crypto.randomUUID(), submissionId: crypto.randomUUID(), expiresAt, account: selectedAccount, target: selectedTarget };
       localStorage.setItem(storageKey.value, JSON.stringify(reference));
       return { reference };
     });

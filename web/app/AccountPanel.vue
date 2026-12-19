@@ -69,7 +69,8 @@ async function find(){
 }
 function newRequest(){editor.value='request';draftRequest.value=undefined;error.value='';target.value='';change.value='';value.value='';deadline.value='';}
 function requestChanged(){ownerRequestChanged=true;refreshRequired.value=true;}
-function propertiesSaved(result:model.OwnerRequestState){editor.value='';selectedRequest.value=result;requestChanged();void refreshAccount();}
+function selectRequest(result:model.OwnerRequestState){selectedRequest.value=result;outcome.value=EffectOutcome.UNSPECIFIED;}
+function propertiesSaved(result:model.OwnerRequestState){editor.value='';selectRequest(result);requestChanged();void refreshAccount();}
 function refreshAfterRequest(){if(ownerRequestChanged){ownerRequestChanged=false;emit('changed');}}
 function closeProperties(){editor.value='';refreshAfterRequest();}
 function closeOwnerRequest(){selectedRequest.value=undefined;refreshAfterRequest();}
@@ -85,12 +86,12 @@ async function requestChange(){
     }
     const result=await call({oneofKind:'ownerRequest',ownerRequest:draftRequest.value},working());
     if(result.oneofKind!=='ownerRequest')throw Error('Unexpected owner request response');
-    selectedRequest.value=result.ownerRequest;editor.value='';requestChanged();await load();
+    selectRequest(result.ownerRequest);editor.value='';requestChanged();await load();
   }catch(e){error.value=String(e);}finally{busy.value=false;}
 }
 async function openRequest(operationId:string){
   error.value='';busy.value=true;
-  try{const result=await call({oneofKind:'ownerRequest',ownerRequest:model.OwnerRequest.create({action:model.OwnerRequestAction.READ,account:props.item.target,operationId})},working());if(result.oneofKind!=='ownerRequest')throw Error('Unexpected owner request response');selectedRequest.value=result.ownerRequest;outcome.value=EffectOutcome.UNSPECIFIED;}
+  try{const result=await call({oneofKind:'ownerRequest',ownerRequest:model.OwnerRequest.create({action:model.OwnerRequestAction.READ,account:props.item.target,operationId})},working());if(result.oneofKind!=='ownerRequest')throw Error('Unexpected owner request response');selectRequest(result.ownerRequest);}
   catch(e){error.value=String(e);}finally{busy.value=false;}
 }
 async function transition(action:model.OwnerRequestAction){

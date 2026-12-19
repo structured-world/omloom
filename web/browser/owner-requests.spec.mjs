@@ -146,6 +146,114 @@ test('a late original create preserves the differently reviewed draft', async ({
   });
 });
 
+test('recovering another approved request resets the report outcome', async ({ page, context }) => {
+  // An outcome selected without submitting belongs only to the opened operation.
+  await withFieldHost(async url => {
+    const { m, rpc, account, target } = await fixture(url);
+    const other = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DOMAIN, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Other domain' } }] }) })).mutation.targets[0];
+    const accountState = async () => (await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount;
+    await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account, expected: (await accountState()).item.revision, add: [{ kind: m.AccountLinkKind.MANAGED_RESOURCE, target: other }] }) });
+    const approve = async operation => rpc({ oneofKind: 'ownerRequest', ownerRequest: m.OwnerRequest.create({ action: m.OwnerRequestAction.APPROVE, account, accountRevision: (await accountState()).item.revision, operationId: operation.operationId, expected: operation.revision }) });
+    const created = (await rpc({ oneofKind: 'ownerRequest', ownerRequest: m.OwnerRequest.create({ action: m.OwnerRequestAction.CREATE, account, target: other, accountRevision: (await accountState()).item.revision, targetRevision: (await rpc({ oneofKind: 'read', read: m.Read.create({ target: other }) })).detail.item.revision, change: 'set-description', arguments: [{ name: 'description', value: { oneofKind: 'text', text: 'Other change' } }], retryKey: crypto.randomUUID(), expiresAtMs: BigInt(Date.now() + 86400000) }) })).ownerRequest;
+    await approve(created.operation);
+    const second = await context.newPage();
+    try {
+      await second.goto(`${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
+      await second.getByRole('button', { name: 'Request account owner action', exact: true }).click();
+      const editor = second.getByRole('dialog', { name: 'Request account owner action' });
+      await editor.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
+      await editor.getByLabel('TTL requested value', { exact: true }).fill('0');
+      await editor.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
+      await second.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+        const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+        if (command.oneofKind === 'ownerRequest') {
+          if (command.ownerRequest.action === m.OwnerRequestAction.CREATE) { await route.fetch(); await route.abort('failed'); return; }
+          if (command.ownerRequest.action === m.OwnerRequestAction.LOOKUP) { await route.abort('failed'); return; }
+        }
+        await route.continue();
+      });
+      await editor.getByRole('button', { name: 'Save request', exact: true }).click();
+      await expect(editor.getByRole('button', { name: 'Check saved request' })).toBeVisible();
+      const recovered = (await accountState()).requests.find(operation => operation.target.assetId === target.assetId);
+      await approve(recovered);
+      await page.goto(`${url}/#/?asset=${account.assetId}&incarnation=${account.incarnation}`);
+      await page.getByRole('button', { name: 'Other domain · Waiting for owner action', exact: true }).click();
+      const report = page.getByRole('dialog', { name: 'Owner action request' });
+      await report.getByLabel('Owner-reported outcome').selectOption(String(m.EffectOutcome.CONFIRMED));
+      await report.getByRole('button', { name: 'Close dialog' }).click();
+      await page.getByRole('button', { name: 'Request owner action', exact: true }).click();
+      await expect(report.getByText('Requested property change · Managed domain', { exact: true })).toBeVisible();
+      await expect(report.getByLabel('Owner-reported outcome')).toHaveValue(String(m.EffectOutcome.UNSPECIFIED));
+      await expect(report.getByRole('button', { name: 'Record owner report' })).toBeDisabled();
+    } finally { await second.close(); }
+  });
+});
+
+test('a late rejected submission preserves another tab recovery reference', async ({ page, context }) => {
+  // Two real submissions share a retry key, but a rejection settles only its own submission.
+  await withFieldHost(async url => {
+    const { m, rpc, target, account } = await fixture(url);
+    const location = `${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`;
+    const entry = async tab => {
+      await tab.goto(location);
+      await tab.getByRole('button', { name: 'Request account owner action', exact: true }).click();
+      return tab.getByRole('dialog', { name: 'Request account owner action' });
+    };
+    const fill = async (dialog, dns) => {
+      await dialog.getByRole('combobox', { name: 'DNS name change', exact: true }).selectOption('set');
+      await dialog.getByLabel('DNS name requested value', { exact: true }).fill(dns);
+      await dialog.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
+    };
+    const first = await entry(page);
+    await fill(first, 'invalid name');
+    let release, rejectionReady;
+    const gate = new Promise(resolve => { release = resolve; });
+    const ready = new Promise(resolve => { rejectionReady = resolve; });
+    const keys = [];
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+      const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if (command.oneofKind === 'ownerRequest' && command.ownerRequest.action === m.OwnerRequestAction.CREATE) {
+        keys.push(command.ownerRequest.retryKey);
+        const response = await route.fetch();
+        expect(response.headers()['omloom-mutation-outcome']).toBe('not-committed');
+        rejectionReady(); await gate; await route.fulfill({ response });
+      } else await route.continue();
+    });
+    const second = await context.newPage();
+    let releaseSecond, secondReady;
+    const secondGate = new Promise(resolve => { releaseSecond = resolve; });
+    const secondSubmitted = new Promise(resolve => { secondReady = resolve; });
+    try {
+      await first.getByRole('button', { name: 'Save request', exact: true }).click();
+      await ready;
+      const editor = await entry(second);
+      await editor.getByRole('button', { name: 'Review current values for this request' }).click();
+      await fill(editor, 'example.test');
+      let submitted = false;
+      await second.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+        const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+        if (command.oneofKind === 'ownerRequest') {
+          if (command.ownerRequest.action === m.OwnerRequestAction.CREATE) { keys.push(command.ownerRequest.retryKey); submitted = true; secondReady(); await secondGate; await route.fetch(); await route.abort('failed'); return; }
+          if (submitted && command.ownerRequest.action === m.OwnerRequestAction.LOOKUP) { await route.abort('failed'); return; }
+        }
+        await route.continue();
+      });
+      await editor.getByRole('button', { name: 'Save request', exact: true }).click();
+      await secondSubmitted;
+      expect(keys).toHaveLength(2); expect(keys[1]).toBe(keys[0]);
+      release();
+      await expect(first.getByRole('alert')).toContainText('Review the current fields');
+      releaseSecond();
+      await expect(editor.getByRole('button', { name: 'Check saved request' })).toBeVisible();
+      await second.unrouteAll({ behavior: 'wait' });
+      await second.reload();
+      await second.getByRole('button', { name: 'Request account owner action', exact: true }).click();
+      await expect(editor.getByRole('status')).toContainText('Request saved');
+      expect((await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount.requests).toHaveLength(1);
+    } finally { release(); releaseSecond(); await page.unrouteAll({ behavior: 'wait' }); await second.unrouteAll({ behavior: 'wait' }); await second.close(); }
+  });
+});
+
 test('invalid property preserves the draft and a missing attempt resumes with the same key', async ({ page }) => {
   // A definite validation rejection never creates an operation. A disconnected
   // attempt is recovered using the original reference even when its draft was lost.
