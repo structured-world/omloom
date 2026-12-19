@@ -355,7 +355,7 @@ impl Store {
                 Some(target),
                 writing,
             )?;
-        } else {
+        } else if action != Action::Lookup {
             tx.selection(context, working, writing)?
                 .contains(account, tx)?;
         }
@@ -469,6 +469,25 @@ impl Store {
             return Err(Error::Denied);
         }
         let target = super::super::target(&operation)?;
+        if action == Action::Lookup {
+            if string(&operation, "action")?.strip_prefix("owner.")
+                == Some(request_preparation::PROPERTY_CHANGE)
+            {
+                // Recovery uses the accepted target and current disclosure rights,
+                // even if the original admission basis has changed.
+                request_preparation::select_pair(
+                    tx,
+                    context,
+                    working,
+                    Some(account),
+                    Some(target),
+                    false,
+                )?;
+            } else {
+                tx.selection(context, working, false)?
+                    .contains(account, tx)?;
+            }
+        }
         let target_row = tx.visible_asset(context, target)?;
         if !context.field(
             target,

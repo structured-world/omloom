@@ -440,19 +440,40 @@ fn contextual_owner_request_admits_prepared_focused_pair() -> TestResult {
     request.arguments = vec![text_field("dns_name", "prepared.example")];
     request.retry_key = "focused-pair".into();
     request.expires_at_ms = 10_000;
-    assert!(matches!(
-        store
-            .workspace(
-                &actor,
-                api::Request {
-                    working: Some(working),
-                    command: Some(Command::OwnerRequest(request))
-                },
-                100
-            )?
-            .result,
-        Some(Reply::OwnerRequest(_))
-    ));
+    let account = request.account.clone();
+    let retry_key = request.retry_key.clone();
+    let Some(Reply::OwnerRequest(created)) = store
+        .workspace(
+            &actor,
+            api::Request {
+                working: Some(working.clone()),
+                command: Some(Command::OwnerRequest(request)),
+            },
+            100,
+        )?
+        .result
+    else {
+        return Err("created request".into());
+    };
+    let Some(Reply::OwnerRequest(recovered)) = store
+        .workspace(
+            &actor,
+            api::Request {
+                working: Some(working),
+                command: Some(Command::OwnerRequest(api::OwnerRequest {
+                    action: api::OwnerRequestAction::Lookup as i32,
+                    account,
+                    retry_key,
+                    ..Default::default()
+                })),
+            },
+            100,
+        )?
+        .result
+    else {
+        return Err("recovered request".into());
+    };
+    assert_eq!(created, recovered);
     Ok(())
 }
 

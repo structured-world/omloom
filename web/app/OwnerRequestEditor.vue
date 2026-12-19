@@ -21,9 +21,10 @@ let draft: model.OwnerRequest | undefined;
 let originalBasis: model.WorkingContext | undefined;
 const storagePrefix = `omloom-owner-request/${encodeURIComponent(props.actor)}/`;
 const storageKey = computed(() => `${storagePrefix}${key(account.value)}/${key(target.value)}`);
-type Attempt = { retryKey: string; submissionId: string; expiresAt: number; account: AssetRef; target: AssetRef };
+type Attempt = { retryKey: string; submissionId: string; intentDigest: string; expiresAt: number; account: AssetRef; target: AssetRef };
 const attempt = ref<Attempt>();
 const pending = ref<Attempt[]>([]);
+const multiplePendingForSelection = computed(() => pending.value.filter(previous => key(previous.account) === key(account.value) && key(previous.target) === key(target.value)).length > 1);
 const matchingDrafts = computed(() => preparation.value?.fields.filter(field => proposed[field.key]?.mode !== 'preserve') ?? []);
 const unavailableDrafts = computed(() => Object.entries(proposed).filter(([name, edit]) => edit.mode !== 'preserve' && !preparation.value?.fields.some(field => field.key === name)).length);
 const pair = () => model.WorkingContext.create({ roots: [account.value, target.value].filter((value): value is AssetRef => !!value), expected: preparation.value?.revision });
@@ -37,6 +38,13 @@ const title = (item?: model.Item) => item ? itemName(item) || item.target?.asset
 const propertyLabel = (name: string) => preparation.value?.fields.find(field => field.key === name)?.label ?? props.definitions.find(definition => definition.id === name)?.name ?? (name === 'dns_name' ? 'DNS name' : 'Requested property');
 const command = (request: Partial<model.OwnerRequest>, context = pair()) => call({ oneofKind: 'ownerRequest', ownerRequest: model.OwnerRequest.create(request) }, context);
 
+async function intentDigest(intent: Pick<model.OwnerRequest, 'accountRevision' | 'targetRevision' | 'change' | 'arguments' | 'expiresAtMs'>) {
+  const arguments_ = [...intent.arguments].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  const bytes = model.OwnerRequest.toBinary(model.OwnerRequest.create({ ...intent, arguments: arguments_ }));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bytes)));
+  return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 onBeforeUnmount(() => { active = false; generation++; });
 onMounted(async () => {
   try {
@@ -46,7 +54,7 @@ onMounted(async () => {
         const name = storage.key(index);
         if (!name?.startsWith(storagePrefix)) continue;
         const previous = JSON.parse(storage.getItem(name) ?? 'null') as Attempt | null;
-        if (previous && (!props.account || key(previous.account) === key(props.account)) && (!props.target || key(previous.target) === key(props.target))) references.set(name, previous);
+        if (previous && (!props.account || key(previous.account) === key(props.account)) && (!props.target || key(previous.target) === key(props.target))) references.set(previous.retryKey, previous);
       }
     }
     pending.value = [...references.values()];
@@ -59,8 +67,8 @@ async function selectPending(previous: Attempt) {
   resetSelection();
   account.value = previous.account;
   target.value = previous.target;
-  const current = savedAttempt();
-  attempt.value = current?.retryKey === previous.retryKey ? current : previous;
+  const current = [readAttempt(sessionStorage), readAttempt(localStorage)].find(candidate => candidate?.retryKey === previous.retryKey);
+  attempt.value = current ?? previous;
   uncertain.value = true;
   await recover();
 }
@@ -69,7 +77,7 @@ function readAttempt(storage: Storage) {
   const raw = storage.getItem(storageKey.value);
   if (!raw) return undefined;
   const value = JSON.parse(raw) as Attempt;
-  if (typeof value.retryKey !== 'string' || typeof value.submissionId !== 'string' || !Number.isSafeInteger(value.expiresAt)) throw Error('The previous request reference is unavailable.');
+  if (typeof value.retryKey !== 'string' || typeof value.submissionId !== 'string' || typeof value.intentDigest !== 'string' || !Number.isSafeInteger(value.expiresAt)) throw Error('The previous request reference is unavailable.');
   return value;
 }
 function savedAttempt() { return readAttempt(sessionStorage) ?? readAttempt(localStorage); }
@@ -91,10 +99,14 @@ async function finish(saved: model.OwnerRequestState) {
   if (!saved.operation || key(saved.operation.target) !== key(target.value)) throw Error('The saved request belongs to a different resource.');
   // A reused attempt can resolve to the original accepted payload after a newer
   // review. Compare the complete reviewed intent before claiming it was saved.
-  earlierResult.value = !!draft && !(saved.argumentsComplete && saved.change === draft.change
+  earlierResult.value = draft ? !(saved.argumentsComplete && saved.change === draft.change
     && saved.expiresAtMs === draft.expiresAtMs && saved.accountRevision === draft.accountRevision
     && saved.operation.inventoryRevision === draft.targetRevision && saved.arguments.length === draft.arguments.length
-    && draft.arguments.every(field => saved.arguments.some(argument => WireField.equals(field, argument))));
+    && draft.arguments.every(field => saved.arguments.some(argument => WireField.equals(field, argument))))
+    : !!attempt.value && (!saved.argumentsComplete || attempt.value.intentDigest !== await intentDigest({
+      accountRevision: saved.accountRevision, targetRevision: saved.operation.inventoryRevision,
+      change: saved.change, arguments: saved.arguments, expiresAtMs: saved.expiresAtMs,
+    }));
   result.value = saved;
   try { await clearAttempt(); }
   catch (failure) { error.value = `Could not clear the previous request reference. ${requestMessage(failure)}`; }
@@ -149,6 +161,7 @@ async function prepare(cursor?: string) {
     for (const name of Object.keys(proposed)) if (!available.has(name) && proposed[name]?.mode === 'preserve') delete proposed[name];
     for (const field of next.fields) if (!proposed[field.key]) proposed[field.key] = { mode: 'preserve', value: input(field.current) };
     const previous = attempt.value;
+    if (!previous && multiplePendingForSelection.value) return;
     attempt.value = reviewUnconfirmed.value && previous ? previous : savedAttempt();
     if (previous?.submissionId !== attempt.value?.submissionId) originalBasis = undefined;
     if (attempt.value && !reviewUnconfirmed.value) await lookup();
@@ -216,7 +229,7 @@ async function send() {
   }
 }
 async function save() {
-  if (busy.value || !preparation.value || !account.value || !target.value || (attempt.value && !reviewUnconfirmed.value)) return;
+  if (busy.value || !preparation.value || !account.value || !target.value || (attempt.value && !reviewUnconfirmed.value) || (!attempt.value && multiplePendingForSelection.value)) return;
   busy.value = true;
   error.value = '';
   try {
@@ -225,13 +238,18 @@ async function save() {
     const arguments_: Field[] = matchingDrafts.value.map(field => typedField(field.key, field.type, proposed[field.key]!.value, proposed[field.key]!.mode === 'clear'));
     if (!arguments_.length || arguments_.length > 32) throw Error('Select one to 32 properties.');
     const selectedAccount = account.value, selectedTarget = target.value;
+    const reviewed = model.OwnerRequest.create({ action: model.OwnerRequestAction.CREATE, account: selectedAccount, target: selectedTarget,
+      targetRevision: preparation.value.target?.revision, accountRevision: preparation.value.account?.revision,
+      change: 'change-properties', arguments: arguments_, expiresAtMs: BigInt(expiresAt) });
+    const fingerprint = await intentDigest({ accountRevision: reviewed.accountRevision, targetRevision: reviewed.targetRevision,
+      change: reviewed.change, arguments: reviewed.arguments, expiresAtMs: reviewed.expiresAtMs });
     const claim = await navigator.locks.request(storageKey.value, () => {
       if (!active) return undefined;
       const shared = readAttempt(localStorage);
       const previous = savedAttempt();
       if (previous && !reviewUnconfirmed.value) return { previous };
       const retryKey = reviewUnconfirmed.value ? attempt.value?.retryKey : previous?.retryKey;
-      const reference = { retryKey: retryKey ?? crypto.randomUUID(), submissionId: crypto.randomUUID(), expiresAt, account: selectedAccount, target: selectedTarget };
+      const reference = { retryKey: retryKey ?? crypto.randomUUID(), submissionId: crypto.randomUUID(), intentDigest: fingerprint, expiresAt, account: selectedAccount, target: selectedTarget };
       // The submitting tab retains its own reference across reload even if
       // another tab observes the outcome and removes the shared reference.
       sessionStorage.setItem(storageKey.value, JSON.stringify(reference));
@@ -240,9 +258,7 @@ async function save() {
     });
     if (!claim || !active) return;
     attempt.value = claim.previous ?? claim.reference;
-    draft = model.OwnerRequest.create({ action: model.OwnerRequestAction.CREATE, account: account.value, target: target.value,
-      targetRevision: preparation.value.target?.revision, accountRevision: preparation.value.account?.revision,
-      change: 'change-properties', arguments: arguments_, retryKey: attempt.value.retryKey, expiresAtMs: BigInt(expiresAt) });
+    draft = { ...reviewed, retryKey: attempt.value.retryKey };
     originalBasis = undefined;
     if (claim.previous) { await lookup(); return; }
     originalBasis = pair();
@@ -323,7 +339,7 @@ async function continueEditing() {
         </div>
         <label>Valid until<input v-model="deadline" required type="datetime-local" /></label>
       </fieldset>
-      <button type="submit" class="primary" :disabled="busy || !matchingDrafts.length || matchingDrafts.length > 32">Save request</button>
+      <button type="submit" class="primary" :disabled="busy || (!attempt && multiplePendingForSelection) || !matchingDrafts.length || matchingDrafts.length > 32">Save request</button>
     </form>
   </template>
   <p v-else-if="busy" role="status">Loading permitted request inputs…</p>

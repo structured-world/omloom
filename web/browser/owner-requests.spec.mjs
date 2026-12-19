@@ -275,7 +275,7 @@ for (const commitBeforeRejection of [false, true]) test(`a late rejected submiss
   });
 });
 
-test('a completed save in another tab cannot replace the re-reviewed retry key', async ({ page, context }) => {
+for (const scenario of ['same draft', 'different draft', 'distinct pending keys']) test(`a completed save in another tab cannot replace the re-reviewed retry key (${scenario})`, async ({ page, context }) => {
   // The missing outcome is reviewed while its original submission is still in flight.
   await withFieldHost(async url => {
     const { m, rpc, target, account } = await fixture(url);
@@ -311,6 +311,43 @@ test('a completed save in another tab cannot replace the re-reviewed retry key',
       await expect(first.getByRole('status')).toContainText('Request saved');
       await editor.getByRole('button', { name: 'Review current values for this request' }).click();
       await fill(editor);
+      if (scenario !== 'same draft') {
+        await editor.getByLabel('TTL requested value', { exact: true }).fill('1');
+        await second.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+          const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+          if (command.oneofKind === 'ownerRequest') {
+            if (command.ownerRequest.action === m.OwnerRequestAction.CREATE) { await route.fetch(); await route.abort('failed'); return; }
+            if (command.ownerRequest.action === m.OwnerRequestAction.LOOKUP) { await route.abort('failed'); return; }
+          }
+          await route.continue();
+        });
+        await editor.getByRole('button', { name: 'Save request', exact: true }).click();
+        await expect(editor.getByRole('button', { name: 'Check saved request' })).toBeVisible();
+        await second.unrouteAll({ behavior: 'wait' });
+        if (scenario === 'distinct pending keys') {
+          const third = await context.newPage();
+          try {
+            const recovered = await entry(third);
+            await expect(recovered.getByRole('status')).toContainText(/Earlier request recovered|Request saved/);
+            await recovered.getByRole('button', { name: 'Return to resource' }).click();
+            await third.getByRole('button', { name: 'Request account owner action', exact: true }).click();
+            await fill(recovered);
+            await third.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+              const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+              if (command.oneofKind === 'ownerRequest' && command.ownerRequest.action === m.OwnerRequestAction.CREATE) await route.abort('failed');
+              else await route.continue();
+            });
+            await recovered.getByRole('button', { name: 'Save request', exact: true }).click();
+            await expect(recovered.getByRole('button', { name: 'Review current values for this request' })).toBeVisible();
+          } finally { await third.close(); }
+        }
+        await second.reload();
+        await second.getByRole('button', { name: 'Request account owner action', exact: true }).click();
+        if (scenario === 'distinct pending keys') await expect(editor.getByRole('button', { name: 'Check unconfirmed request', exact: true })).toHaveCount(2);
+        else await expect(editor.getByRole('status')).toContainText('Earlier request recovered');
+        expect((await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount.requests).toHaveLength(1);
+        return;
+      }
       await editor.getByRole('button', { name: 'Save request', exact: true }).click();
       await expect(editor.getByRole('status')).toContainText('Request saved');
       expect((await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount.requests).toHaveLength(1);
