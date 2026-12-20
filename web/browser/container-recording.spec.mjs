@@ -100,6 +100,24 @@ test('a complete runtime identity can find an existing instance without retyping
   });
 });
 
+test('a retired exact match is visible for review without becoming a current replacement', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc,create,field,workload,runtime,target} = await recordingFixture(url);
+    const historical = await create(m.AssetKind.CONTAINER,[field('name','Retired worker'),field('runtime_object_id','historical-id'),field('runtime_lifetime','historical-lifetime'),field('lifecycle','ASSET_LIFECYCLE_RETIRED')]);
+    for (const [from,to,kind] of [[workload,historical,m.RelationKind.CONTAINS],[historical,runtime,m.RelationKind.RUNS_ON]]) await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from,to,kind}})});
+    await page.goto(target);
+    await page.getByRole('button',{name:'Record new instance'}).click();
+    const dialog = page.getByRole('dialog',{name:'Record new instance'});
+    await dialog.getByLabel('Runtime object ID (optional)').fill('historical-id');
+    await dialog.getByLabel('Created at or lifetime evidence (optional)').fill('historical-lifetime');
+    await dialog.getByRole('button',{name:'Save',exact:true}).click();
+    await expect(dialog.getByText('Recorded lifecycle: retired',{exact:true})).toBeVisible();
+    await expect(dialog.getByRole('button',{name:'Open historical instance'})).toBeVisible();
+    await expect(dialog.getByRole('button',{name:'Save',exact:true})).toBeDisabled();
+    expect((await rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],limit:25})})).page.total).toBe(1n);
+  });
+});
+
 test('a definitively rejected container recording restores the draft', async ({page}) => {
   await withFieldHost(async url => {
     const {m, create, field, target} = await recordingFixture(url);

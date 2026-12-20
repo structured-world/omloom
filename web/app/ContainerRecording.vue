@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import Dialog from './Dialog.vue';
-import { call, model, key, identityName, requestMessage, text, AssetKind as K, type AssetRef } from './api';
+import { call, model, key, identityName, requestMessage, text, display, input, AssetKind as K, type AssetRef } from './api';
+import { AssetLifecycle } from '../src/generated/omloom/v1/contracts';
 
 const props = defineProps<{ anchor: model.Item; actor: string }>();
 const emit = defineEmits<{ close: []; saved: [workload: AssetRef, instance: AssetRef]; inspect: [workload: AssetRef] }>();
@@ -22,8 +23,10 @@ const lastRecorded = ref<{ workload: AssetRef; instance: AssetRef }>();
 const storageKey = `omloom-container-recording/${encodeURIComponent(props.actor)}/${key(props.anchor.target)}`;
 const title = computed(() => review.value?.old ? 'Record recreation' : 'Record new instance');
 const sameInstance = computed(() => !!review.value?.old && key(review.value.old.target) === key(review.value.existing?.target));
+const existingLifecycle = computed(() => review.value?.existing?.fields.find(field => field.name === 'lifecycle'));
+const historicalInstance = computed(() => [AssetLifecycle.RETIRED, AssetLifecycle.DISPOSED].some(value => input(existingLifecycle.value) === `ASSET_LIFECYCLE_${AssetLifecycle[value]}`));
 // A complete runtime identity can discover an existing instance before any new name is entered.
-const recordable = computed(() => !!review.value && !!workload.value && !!runtime.value && (!!existing.value || !!name.value.trim() || (!!objectId.value.trim() && !!created.value.trim())) && !sameInstance.value);
+const recordable = computed(() => !!review.value && !!workload.value && !!runtime.value && (!!existing.value || !!name.value.trim() || (!!objectId.value.trim() && !!created.value.trim())) && !sameInstance.value && !historicalInstance.value);
 let active = true;
 onBeforeUnmount(() => { active = false; });
 const fields = () => [['name', name.value], ['runtime_object_id', objectId.value], ['runtime_lifetime', created.value], ['image_digest', image.value]].filter((entry): entry is [string, string] => Boolean(entry[1])).map(([field, value]) => text(field, value));
@@ -140,6 +143,7 @@ async function save(next: boolean) {
     if (!active) return;
     if (review.value.revision !== previous) { error.value = 'Inventory changed. Review the current context and save again.'; return; }
     if (sameInstance.value) { error.value = 'This is the former instance’s runtime identity. A restart does not create a new container.'; return; }
+    if (historicalInstance.value) { error.value = 'The matching instance is recorded as retired or disposed. Correct its lifecycle if it is in use.'; return; }
     if (review.value.existing && !existing.value) { error.value = 'This runtime identity is already recorded. Review the existing instance below.'; return; }
     if (!workload.value || !runtime.value || (!existing.value && !name.value.trim())) throw Error('Select the workload and runtime and enter a name for a new instance.');
     const attempt = model.Request.create({ command: { oneofKind: 'recordContainer', recordContainer: request() }, working: context(review.value.revision) });
@@ -197,9 +201,9 @@ onMounted(async () => {
       <label>Image digest (optional)<input v-model="image" maxlength="71" @input="invalidateMatch()"></label>
       <p v-if="!objectId || !created" class="hint">Incomplete runtime identity can be recorded. A separately entered duplicate may be indistinguishable.</p>
       <label v-if="review?.retireAllowed" class="check"><input v-model="retired" type="checkbox">Record former instance as retired</label>
-      <div v-if="review?.existing"><p>Existing instance: <strong>{{ nameOf(review.existing) }}</strong> · {{ review.existing.target?.assetId.slice(-8) }}</p><label v-if="!sameInstance" class="check"><input type="checkbox" :checked="!!existing" @change="existing=($event.target as HTMLInputElement).checked?review?.existing?.target:undefined">Use this existing instance and retain its recorded fields</label></div>
+      <div v-if="review?.existing"><p>Existing instance: <strong>{{ nameOf(review.existing) }}</strong> · {{ review.existing.target?.assetId.slice(-8) }}</p><p>Recorded lifecycle: {{ display(existingLifecycle) || 'Not established' }}</p><button v-if="historicalInstance && review.existing.target" type="button" @click="emit('inspect',review.existing.target)">Open historical instance</button><label v-else-if="!sameInstance" class="check"><input type="checkbox" :checked="!!existing" @change="existing=($event.target as HTMLInputElement).checked?review?.existing?.target:undefined">Use this existing instance and retain its recorded fields</label></div>
     </fieldset>
-    <section aria-label="Recording summary"><h3>Save summary</h3><p>{{ existing ? 'Bind the reviewed existing instance' : 'Create a new instance' }} in {{ nameOf(review?.workload) }} on {{ nameOf(review?.runtime) }}. {{ retired ? 'Record the former instance as retired.' : 'Leave any former instance unchanged.' }}</p><p class="hint">Records inventory only. No container is started, stopped or removed.</p></section>
+    <section aria-label="Recording summary"><h3>Save summary</h3><p v-if="historicalInstance">Review the matching historical instance before recording a current replacement.</p><p v-else>{{ existing ? 'Bind the reviewed existing instance' : 'Create a new instance' }} in {{ nameOf(review?.workload) }} on {{ nameOf(review?.runtime) }}. {{ retired ? 'Record the former instance as retired.' : 'Leave any former instance unchanged.' }}</p><p class="hint">Records inventory only. No container is started, stopped or removed.</p></section>
     <footer><button type="button" :disabled="busy" @click="close">{{ lastRecorded?'Finish':'Cancel' }}</button><button type="button" :disabled="busy || !recordable" @click="save(true)">Record and next</button><button class="primary" :disabled="busy || !recordable">Save</button></footer>
   </template>
 </form></Dialog></template>

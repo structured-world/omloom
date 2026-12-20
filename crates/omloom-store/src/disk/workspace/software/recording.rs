@@ -25,13 +25,27 @@ impl Store {
         let expected = working.expected.ok_or(Error::Invalid)?;
         let input = request.encode_to_vec();
         let mut tx = self.begin()?;
+        let current = number(&tx.root, "revision")?;
+        let restored = tx.root.get("restored") == Some(&Value::Bool(true));
+        // A single intervening commit cannot both record and expire its outcome.
+        // For older revisions, absence and mismatch have the same externally
+        // visible result, independent of another actor's retained activity.
+        let unavailable = || {
+            if restored {
+                Error::RecoveryRequired
+            } else if current.checked_sub(expected) == Some(1) {
+                Error::AttemptNotCommitted
+            } else {
+                Error::AttemptOutcomeUnavailable
+            }
+        };
         if let Some(result) = tx
             .creation_outcome_with_mismatch(
                 context,
                 working,
                 &input,
                 Outcome::Revision("container-recording"),
-                || Error::AttemptNotCommitted,
+                unavailable,
             )
             .map_err(|error| match error {
                 // The exact outcome matched, but current authority or inventory
@@ -44,18 +58,11 @@ impl Store {
         {
             return Ok(reply(api::reply::Result::Mutation(result)));
         }
-        if tx.root.get("restored") == Some(&Value::Bool(true)) {
+        if restored {
             return Err(Error::RecoveryRequired);
         }
-        let current = number(&tx.root, "revision")?;
         if current > expected {
-            // A single intervening commit cannot both record and expire its outcome.
-            // A wider gap cannot prove that the absent result never existed.
-            return Err(if current == expected.checked_add(1).ok_or(Error::Limit)? {
-                Error::AttemptNotCommitted
-            } else {
-                Error::AttemptOutcomeUnavailable
-            });
+            return Err(unavailable());
         }
         let targets = tx
             .apply_container_recording(context, request, working, now)
@@ -249,7 +256,7 @@ impl Tx<'_> {
                 Error::Missing | Error::Denied => Error::Conflict,
                 other => other,
             };
-            let item = self
+            let mut item = self
                 .recording_endpoint(context, existing, K::Container)
                 .map_err(collision)?;
             for name in CONTAINER_IDENTITY {
@@ -271,6 +278,19 @@ impl Tx<'_> {
                 .map_err(collision)?;
             if bound_runtime.is_some() && bound_runtime != runtime {
                 return Err(Error::Conflict);
+            }
+            if let Some(row) = self.get(&format!("{}/intent/lifecycle", asset_key(existing)))? {
+                let lifecycle = inventory::read_field(&row)?;
+                // Exact identity does not make an explicitly retired or disposed
+                // instance a current replacement. Its lifecycle needs separate correction.
+                if mutation
+                    && matches!(lifecycle.value.as_ref(), Some(field::Value::Text(value)) if matches!(wire::AssetLifecycle::from_str_name(value), Some(wire::AssetLifecycle::Retired | wire::AssetLifecycle::Disposed)))
+                {
+                    return Err(Error::Conflict);
+                }
+                if context.field(existing, item.kind, "lifecycle", false) {
+                    item.fields.push(lifecycle);
+                }
             }
             Some(item)
         } else {

@@ -975,7 +975,13 @@ fn contextual_container_recording_recovers_atomic_result() -> TestResult {
     request.fields[0] = text_field("name", "Different attempt");
     assert!(matches!(
         record_command(&store, &operator(), request.clone(), base.revision),
-        Err(Error::AttemptNotCommitted)
+        Err(Error::AttemptOutcomeUnavailable)
+    ));
+    let mut other_actor = operator();
+    other_actor.actor = "other-operator".into();
+    assert!(matches!(
+        record_command(&store, &other_actor, request.clone(), base.revision),
+        Err(Error::AttemptOutcomeUnavailable)
     ));
     request.fields[0] = text_field("name", "worker");
     let Reply::ContainerRecordingReview(review) = call(
@@ -1092,6 +1098,72 @@ fn contextual_container_recording_removed_result_is_unavailable() -> TestResult 
         record_command(&store, &operator(), request, base),
         Err(Error::AttemptOutcomeUnavailable)
     ));
+    assert_eq!(store.usage()?, before);
+    Ok(())
+}
+
+// Exact identity establishes the record, not that a retired historical instance
+// is an eligible current replacement. Its lifecycle is disclosed only if readable.
+#[test]
+fn contextual_container_recording_reviews_retired_match() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let runtime = write(
+        &store,
+        None,
+        K::SoftwareInstallation,
+        &[
+            ("name", "Runtime"),
+            ("installation_kind", "INSTALLATION_KIND_CONTAINER_RUNTIME"),
+        ],
+    )?;
+    let workload = create(&store, &operator(), K::Workload, "Deployment")?;
+    let old = create(&store, &operator(), K::Container, "Former instance")?;
+    let retired = write(
+        &store,
+        None,
+        K::Container,
+        &[
+            ("name", "Historical instance"),
+            ("runtime_object_id", "retired-id"),
+            ("runtime_lifetime", "retired-lifetime"),
+            ("lifecycle", "ASSET_LIFECYCLE_RETIRED"),
+        ],
+    )?;
+    for instance in [&old, &retired] {
+        link(&store, &workload, instance, R::Contains)?;
+        link(&store, instance, &runtime, R::RunsOn)?;
+    }
+    let request = api::ContainerRecording {
+        source: Some(old.clone()),
+        workload: Some(workload),
+        runtime: Some(runtime),
+        fields: vec![
+            text_field("runtime_object_id", "retired-id"),
+            text_field("runtime_lifetime", "retired-lifetime"),
+        ],
+        retire_old: true,
+        existing: Some(retired.clone()),
+    };
+    let before = store.usage()?;
+    let Reply::ContainerRecordingReview(review) = call(
+        &store,
+        &operator(),
+        Command::PrepareContainerRecording(request.clone()),
+    )?
+    else {
+        return Err("review".into());
+    };
+    let existing = review.existing.ok_or("historical match")?;
+    assert_eq!(existing.target, Some(retired));
+    assert!(
+        existing
+            .fields
+            .contains(&text_field("lifecycle", "ASSET_LIFECYCLE_RETIRED"))
+    );
+    assert!(
+        matches!(record_command(&store,&operator(),request,before.revision),Err(Error::Rejected(cause)) if matches!(*cause,Error::Conflict))
+    );
     assert_eq!(store.usage()?, before);
     Ok(())
 }
