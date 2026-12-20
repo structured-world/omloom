@@ -322,6 +322,17 @@ impl Store {
             C::HostSources(query) => {
                 self.workspace_host_sources(context, query, working.as_ref().ok_or(Error::Invalid)?)
             }
+            C::PrepareContainerRecording(value) => self.workspace_prepare_container(
+                context,
+                value,
+                working.as_ref().ok_or(Error::Invalid)?,
+            ),
+            C::RecordContainer(value) => self.workspace_record_container(
+                context,
+                value,
+                working.as_ref().ok_or(Error::Invalid)?,
+                now,
+            ),
             C::CompareHostIdentity(value) => self.workspace_compare_host_identity(
                 context,
                 value,
