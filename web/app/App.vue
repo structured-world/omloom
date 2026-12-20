@@ -12,6 +12,7 @@ import SegmentPanel from './SegmentPanel.vue';
 import VmPlacement from './VmPlacement.vue';
 import ResponsibilityPanel from './ResponsibilityPanel.vue';
 import AccountPanel from './AccountPanel.vue';
+import OwnerRequestEditor from './OwnerRequestEditor.vue';
 import RequirementsPanel from './RequirementsPanel.vue';
 import SelectedRequirements from './SelectedRequirements.vue';
 import PhysicalFacts from './PhysicalFacts.vue';
@@ -43,6 +44,7 @@ import { downloadCsv } from './csv-download';
 import { call, model, label, display, resourceName as resourceTitle, identityName as identityTitle, key, kinds, enumLabel, AssetKind as K, RelationKind, text, isAccessFailure, type AssetRef } from './api';
 const router = useRouter(); const route = useRoute();
 const identity = ref<model.Identity>(); const definitions = ref<model.Definition[]>([]); const views = ref<model.SavedView[]>([]);
+const ownerRequestContext = ref<{account?: AssetRef; target?: AssetRef}>();
 const page = ref(model.Page.create()); const detail = ref<model.Detail>(); const loading = ref(false); const error = ref(''); const notice = ref('');
 const topologyPage = ref(model.Page.create());
 const detailStale = ref(false);
@@ -594,6 +596,8 @@ function withoutContinuation(selection: LocationQuery, origin = true): LocationQ
   return next;
 }
 async function saved(target?: AssetRef) {
+  const source = route.fullPath;
+  const turn = generation;
   loading.value = true;
   editor.value = ''; notice.value = 'Changes saved to local storage.';
   refreshNetworkNavigation();
@@ -603,6 +607,7 @@ async function saved(target?: AssetRef) {
     if (trail.length) next.trail = trail.map(value => JSON.stringify(withoutContinuation(selectionState(value))));
     if (returnQuery) returnQuery = withoutContinuation(returnQuery);
     await metadata();
+    if (source !== route.fullPath || turn !== generation) return;
     if (target && key(target) !== key(detail.value?.item?.target)) await open(target, next);
     else {
       const changed = router.resolve({ path: '/', query: next }).fullPath !== route.fullPath;
@@ -613,7 +618,7 @@ async function saved(target?: AssetRef) {
     await nextTick();
     await detailRefresh;
     await nextTick();
-  } catch (e) { error.value = String(e); loading.value = false; }
+  } catch (e) { if (source === route.fullPath && turn === generation) { error.value = String(e); loading.value = false; } }
 }
 async function reloadSelection() {
   refreshNetworkNavigation();
@@ -743,6 +748,7 @@ watch([() => route.query.saved, () => query.value.view === model.View.NETWORK, l
   }
 }, { immediate: true });
 watch(() => route.fullPath, () => { viewIntent++; }, { flush: 'sync' });
+watch([() => route.query.asset, () => route.query.incarnation, () => query.value.roots.map(key).join('|'), () => key(query.value.focus), () => query.value.view, () => route.query.saved], () => { ownerRequestContext.value = undefined; });
 watch(() => route.fullPath, () => {
   if (powerCorrection.value !== key(route.query.asset && route.query.incarnation ? { assetId: String(route.query.asset), incarnation: String(route.query.incarnation) } : undefined)) powerCorrection.value = undefined;
 });
@@ -846,7 +852,7 @@ onMounted(async () => {
 <HostIdentityEvidence :observations="detail.identity" />
 <SegmentPanel v-if="detail.item.target && !loading && [K.VIRTUAL_MACHINE,K.L2_DOMAIN].includes(detail.item.kind)" :key="'segments/'+key(detail.item.target)+'/'+detail.item.revision" :item="detail.item" :working="working" :recordable="actions.recordSegment" @open="openTargetInOwnScope" @edit="recordSegment" />
 <p v-if="detailStale" role="status">Showing the previous resource read. Refresh before relying on these details.</p>
-<RequirementsPanel v-if="detail.item.target&&[K.DEVICE,K.PROVIDER_ACCOUNT].includes(detail.item.kind)" :key="key(detail.item.target)" :target="detail.item.target" :kind="detail.item.kind" :revision="detail.item.revision" :refreshing="detailLoading" :working="working" :view="query.view" :refresh="saved" @review="reviewFindings" />
+<RequirementsPanel v-if="detail.item.target&&[K.DEVICE,K.PROVIDER_ACCOUNT].includes(detail.item.kind)" :key="key(detail.item.target)" :target="detail.item.target" :kind="detail.item.kind" :revision="detail.item.revision" :refreshing="detailLoading" :owner-action-disabled="loading||detailStale" :working="working" :view="query.view" :refresh="saved" @review="reviewFindings" @owner-request="ownerRequestContext={account:$event}" />
 <PhysicalFacts v-if="detail.item.target&&!loading&&[K.SITE,K.RACK,K.DEVICE,K.PORT,K.CABLE,K.LOCATION,K.PHYSICAL_COMPONENT,K.PHYSICAL_POSITION,K.POWER_FEED].includes(detail.item.kind)" :key="key(detail.item.target)+'/'+detail.item.revision" :target="detail.item.target" :kind="detail.item.kind" :working="working" :reveal="powerCorrection === key(detail.item.target)" @equipment="edit" @saved="notice='Physical facts saved.'; load()" />
 <PowerPathsPanel v-if="detail.item.target&&!loading&&[K.RACK,K.DEVICE,K.PORT,K.PHYSICAL_COMPONENT,K.POWER_FEED].includes(detail.item.kind)" :key="'power/'+key(detail.item.target)+'/'+detail.item.revision" :target="detail.item.target" :anchor="detail.item" :working="working" :restore="restoredPower" @remember="rememberPower" @inspect="inspectPower" />
 <!-- Keep drafts mounted across navigation. Planning explicitly enters the enclosing selection, preserving its roots rather than the card focus. -->
@@ -855,7 +861,9 @@ onMounted(async () => {
 <ResponsibilityPanel v-if="detail.item&&!loading" :key="key(detail.item.target)+'/'+detail.item.revision" :item="detail.item" :working="working" @changed="saved()" @open="open" />
 <CableEnds v-if="detail.item.target&&detail.item.kind===K.CABLE" :key="'ends/'+key(detail.item.target)" :target="detail.item.target" :working="working" :inactive="loading" @changed="notice='Cable-end definition saved.';load()" />
 <PhysicalOffers v-if="detail.item.target&&[K.RACK,K.PHYSICAL_POSITION,K.DEVICE].includes(detail.item.kind)" :key="'offers/'+key(detail.item.target)" :target="detail.item.target" :working="working" :inactive="loading" @changed="load"/>
-<AccountPanel v-if="detail.item?.kind===K.PROVIDER_ACCOUNT&&!loading" :key="key(detail.item.target)+'/'+detail.item.revision" :item="detail.item" :working="working" @changed="saved()" @open="open" @share="editor='view'" />
+<AccountPanel v-if="detail.item?.kind===K.PROVIDER_ACCOUNT&&!loading&&!detailLoading&&!detailStale&&identity" :key="key(detail.item.target)+'/'+detail.item.revision" :item="detail.item" :working="working" :actor="identity.name" :definitions="definitions" @changed="saved()" @open="open" @share="editor='view'" />
+<button v-if="detail.item.target&&detail.item.kind!==K.PROVIDER_ACCOUNT&&identity?.writable" :disabled="loading||detailLoading||detailStale" @click="ownerRequestContext={target:detail.item.target}">Request account owner action</button>
+<OwnerRequestEditor v-if="ownerRequestContext&&identity" v-bind="ownerRequestContext" :working="working" :actor="identity.name" :definitions="definitions" @close="ownerRequestContext=undefined" @saved="saved()" @recovered="saved()" />
 <p v-if="detail.networkNext || networkCursor" class="hint">Showing one bounded evidence page. Observation counts and filters apply to this page.</p>
 <HostNetwork v-for="evidence in detail.hostNetwork" :key="evidence.sourceId" :evidence="evidence" @open="open" />
 <div v-if="detail.networkNext || networkCursor" class="actions"><button v-if="networkCursor" :disabled="networkLoading" @click="networkEvidence()">First evidence page</button><button v-if="detail.networkNext" :disabled="networkLoading" @click="networkEvidence(detail.networkNext)">Next evidence page</button></div>

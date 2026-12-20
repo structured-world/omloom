@@ -1,6 +1,6 @@
 use super::*;
 
-fn definition(p: &Properties) -> Result<api::Definition> {
+pub(super) fn definition(p: &Properties) -> Result<api::Definition> {
     let mut kinds = match p.get("kinds") {
         Some(Value::Array(v)) => v
             .iter()

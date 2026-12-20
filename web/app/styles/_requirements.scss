@@ -4,6 +4,24 @@
   li { overflow-wrap: anywhere; }
 }
 
+.owner-request-editor {
+  dd, p, li { overflow-wrap: anywhere; }
+  fieldset { display: grid; gap: t.$space * 3; min-width: 0; border: 0; padding: 0; }
+  .owner-request-field {
+    display: grid; min-width: 0; gap: t.$space * 2;
+    border: 1px solid var(--line); border-radius: t.$space * 3; padding: t.$space * 3;
+    h4, p { margin: 0; }
+    label { display: grid; gap: t.$space; min-width: 0; overflow-wrap: anywhere; }
+    select, input { width: 100%; min-width: 0; box-sizing: border-box; }
+  }
+  @media (min-width: 700px) {
+    .owner-request-field {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      h4, p { grid-column: 1 / -1; }
+    }
+  }
+}
+
 .requirement-question {
   fieldset { display: grid; gap: t.$space * 3; border: 0; padding: t.$space * 3 0; }
   input, select { width: 100%; max-width: 100%; box-sizing: border-box; }
