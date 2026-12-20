@@ -975,7 +975,7 @@ fn contextual_container_recording_recovers_atomic_result() -> TestResult {
     request.fields[0] = text_field("name", "Different attempt");
     assert!(matches!(
         record_command(&store, &operator(), request.clone(), base.revision),
-        Err(Error::Rejected(cause)) if matches!(*cause, Error::Conflict)
+        Err(Error::AttemptNotCommitted)
     ));
     request.fields[0] = text_field("name", "worker");
     let Reply::ContainerRecordingReview(review) = call(
@@ -997,9 +997,24 @@ fn contextual_container_recording_recovers_atomic_result() -> TestResult {
     );
     let restored = Store::restore(restored_dir.path(), &image, policy(), image.len() as u64)?;
     assert_eq!(
-        record_command(&restored, &operator(), request, base.revision)?,
+        record_command(&restored, &operator(), request.clone(), base.revision)?,
         result
     );
+    let mut cursor = None;
+    loop {
+        let report = reopened.cleanup(2000, cursor.as_deref())?;
+        cursor = report.cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let after_cleanup = reopened.usage()?;
+    assert!(matches!(
+        record_command(&reopened, &operator(), request, base.revision),
+        Err(Error::AttemptOutcomeUnavailable)
+    ));
+    assert_eq!(reopened.usage()?, after_cleanup);
+    assert_eq!(reopened.asset(AssetRef::try_from(&new)?)?.target, Some(new));
     Ok(())
 }
 
@@ -1113,6 +1128,96 @@ fn contextual_container_recording_concurrent_identity_and_adoption() -> TestResu
         return Err("independent partial recording".into());
     };
     assert_ne!(partial.targets, another.targets);
+    Ok(())
+}
+
+// Selecting an independent runtime must not require disclosure of a previous
+// runtime; an exact candidate's incompatible hidden owner remains opaque.
+#[test]
+fn contextual_container_recording_selected_runtime_and_hidden_owner() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let old_runtime = write(
+        &store,
+        None,
+        K::SoftwareInstallation,
+        &[
+            ("name", "Hidden runtime"),
+            ("installation_kind", "INSTALLATION_KIND_CONTAINER_RUNTIME"),
+        ],
+    )?;
+    let runtime = write(
+        &store,
+        None,
+        K::SoftwareInstallation,
+        &[
+            ("name", "Selected runtime"),
+            ("installation_kind", "INSTALLATION_KIND_CONTAINER_RUNTIME"),
+        ],
+    )?;
+    let workload = create(&store, &operator(), K::Workload, "Selected deployment")?;
+    let hidden = create(&store, &operator(), K::Workload, "Hidden deployment")?;
+    link(&store, &workload, &old_runtime, R::RunsOn)?;
+    let mut actor = operator();
+    actor.grants[0].scope = Scope::Targets(vec![
+        AssetRef::try_from(&workload)?,
+        AssetRef::try_from(&runtime)?,
+    ]);
+    actor.grants.push(Grant {
+        scope: Scope::Kinds(vec![K::Container]),
+        read: Fields::All,
+        write: Fields::All,
+        writable: true,
+    });
+    let request = api::ContainerRecording {
+        source: Some(workload.clone()),
+        workload: Some(workload.clone()),
+        runtime: Some(runtime.clone()),
+        fields: vec![
+            text_field("name", "New worker"),
+            text_field("runtime_object_id", "selected-id"),
+            text_field("runtime_lifetime", "selected-lifetime"),
+        ],
+        ..Default::default()
+    };
+    let Reply::ContainerRecordingReview(review) = call(
+        &store,
+        &actor,
+        Command::PrepareContainerRecording(request.clone()),
+    )?
+    else {
+        return Err("recording review".into());
+    };
+    assert_eq!(review.runtime.unwrap().target, Some(runtime.clone()));
+    record_command(&store, &actor, request.clone(), store.usage()?.revision)?;
+    let existing = write(
+        &store,
+        None,
+        K::Container,
+        &[
+            ("name", "Existing"),
+            ("runtime_object_id", "hidden-id"),
+            ("runtime_lifetime", "hidden-lifetime"),
+        ],
+    )?;
+    link(&store, &hidden, &existing, R::Contains)?;
+    link(&store, &existing, &runtime, R::RunsOn)?;
+    let collision = api::ContainerRecording {
+        fields: vec![
+            text_field("name", "Existing"),
+            text_field("runtime_object_id", "hidden-id"),
+            text_field("runtime_lifetime", "hidden-lifetime"),
+        ],
+        ..request
+    };
+    assert!(matches!(
+        call(
+            &store,
+            &actor,
+            Command::PrepareContainerRecording(collision)
+        ),
+        Err(Error::Conflict)
+    ));
     Ok(())
 }
 

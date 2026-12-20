@@ -22,9 +22,7 @@ impl Store {
         working: &api::WorkingContext,
         now: u64,
     ) -> Result<api::Reply> {
-        if working.expected.is_none() {
-            return Err(Error::Invalid);
-        }
+        let expected = working.expected.ok_or(Error::Invalid)?;
         let input = request.encode_to_vec();
         let mut tx = self.begin()?;
         if let Some(result) = tx.creation_outcome_with_mismatch(
@@ -32,9 +30,22 @@ impl Store {
             working,
             &input,
             Outcome::Revision("container-recording"),
-            || Error::Rejected(Box::new(Error::Conflict)),
+            || Error::AttemptNotCommitted,
         )? {
             return Ok(reply(api::reply::Result::Mutation(result)));
+        }
+        if tx.root.get("restored") == Some(&Value::Bool(true)) {
+            return Err(Error::RecoveryRequired);
+        }
+        let current = number(&tx.root, "revision")?;
+        if current > expected {
+            // A single intervening commit cannot both record and expire its outcome.
+            // A wider gap cannot prove that the absent result never existed.
+            return Err(if current == expected.checked_add(1).ok_or(Error::Limit)? {
+                Error::AttemptNotCommitted
+            } else {
+                Error::AttemptOutcomeUnavailable
+            });
         }
         let targets = tx
             .apply_container_recording(context, request, working, now)
@@ -172,23 +183,18 @@ impl Tx<'_> {
             return Err(Error::Conflict);
         }
         let workload = owner.or(requested_workload);
-        let old_runtime = if old.is_some() {
-            self.container_binding(context, source, R::RunsOn, false)?
+        let runtime = if let Some(runtime) = request.runtime.as_ref() {
+            Some(parse_target(Some(runtime))?)
+        } else if old.is_some() {
+            match self.container_binding(context, source, R::RunsOn, false) {
+                Ok(Some(runtime)) => Some(runtime),
+                Ok(None) => self.recording_runtime(context, workload)?,
+                Err(Error::Missing | Error::Denied) => None,
+                Err(error) => return Err(error),
+            }
         } else {
-            None
+            self.recording_runtime(context, workload)?
         };
-        let workload_runtime = if let Some(workload) = workload {
-            self.container_binding(context, workload, R::RunsOn, false)?
-        } else {
-            None
-        };
-        let runtime = request
-            .runtime
-            .as_ref()
-            .map(|value| parse_target(Some(value)))
-            .transpose()?
-            .or(old_runtime)
-            .or(workload_runtime);
         let workload_item = workload
             .map(|target| self.recording_endpoint(context, target, K::Workload))
             .transpose()?;
@@ -229,25 +235,30 @@ impl Tx<'_> {
             if mutation && existing == source && old.is_some() {
                 return Err(Error::Conflict);
             }
+            let collision = |error| match error {
+                Error::Missing | Error::Denied => Error::Conflict,
+                other => other,
+            };
             let item = self
                 .recording_endpoint(context, existing, K::Container)
-                .map_err(|error| match error {
-                    Error::Missing | Error::Denied => Error::Conflict,
-                    other => other,
-                })?;
+                .map_err(collision)?;
             for name in CONTAINER_IDENTITY {
                 if !context.field(existing, item.kind, name, false) {
                     return Err(Error::Conflict);
                 }
             }
             if mutation {
-                selection.contains(existing, self)?;
+                selection.contains(existing, self).map_err(collision)?;
             }
-            let owner = self.container_binding(context, existing, R::Contains, true)?;
+            let owner = self
+                .container_binding(context, existing, R::Contains, true)
+                .map_err(collision)?;
             if owner.is_some() && owner != workload {
                 return Err(Error::Conflict);
             }
-            let bound_runtime = self.container_binding(context, existing, R::RunsOn, false)?;
+            let bound_runtime = self
+                .container_binding(context, existing, R::RunsOn, false)
+                .map_err(collision)?;
             if bound_runtime.is_some() && bound_runtime != runtime {
                 return Err(Error::Conflict);
             }
@@ -268,6 +279,22 @@ impl Tx<'_> {
             existing: existing_item,
             retire_allowed,
         })
+    }
+
+    fn recording_runtime(
+        &self,
+        context: &Context,
+        workload: Option<AssetRef>,
+    ) -> Result<Option<AssetRef>> {
+        let Some(workload) = workload else {
+            return Ok(None);
+        };
+        match self.container_binding(context, workload, R::RunsOn, false) {
+            Ok(runtime) => Ok(runtime),
+            // An inaccessible default is not needed to select another permitted runtime.
+            Err(Error::Missing | Error::Denied) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     fn recording_endpoint(

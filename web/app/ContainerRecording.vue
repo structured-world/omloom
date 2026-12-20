@@ -4,7 +4,7 @@ import Dialog from './Dialog.vue';
 import { call, model, key, identityName, requestMessage, text, AssetKind as K, type AssetRef } from './api';
 
 const props = defineProps<{ anchor: model.Item; actor: string }>();
-const emit = defineEmits<{ close: []; saved: [workload: AssetRef, instance: AssetRef] }>();
+const emit = defineEmits<{ close: []; saved: [workload: AssetRef, instance: AssetRef]; inspect: [workload: AssetRef] }>();
 const source = ref(props.anchor.target);
 const review = ref<model.ContainerRecordingReview>();
 const workload = ref<AssetRef>();
@@ -15,12 +15,14 @@ const retired = ref(false), busy = ref(false), error = ref(''), status = ref('')
 const choice = ref<'workload' | 'runtime'>();
 const search = ref(''), options = ref(model.Page.create());
 const pending = ref<model.Request>();
+const unavailable = ref(false);
 const nextRequested = ref(false);
 const recordedCount = ref(0);
 const lastRecorded = ref<{ workload: AssetRef; instance: AssetRef }>();
 const storageKey = `omloom-container-recording/${encodeURIComponent(props.actor)}/${key(props.anchor.target)}`;
 const title = computed(() => review.value?.old ? 'Record recreation' : 'Record new instance');
 const sameInstance = computed(() => !!review.value?.old && key(review.value.old.target) === key(review.value.existing?.target));
+const recordable = computed(() => !!review.value && !!workload.value && !!runtime.value && (!!existing.value || !!name.value.trim()) && !sameInstance.value);
 let active = true;
 onBeforeUnmount(() => { active = false; });
 const fields = () => [['name', name.value], ['runtime_object_id', objectId.value], ['runtime_lifetime', created.value], ['image_digest', image.value]].filter((entry): entry is [string, string] => Boolean(entry[1])).map(([field, value]) => text(field, value));
@@ -66,9 +68,13 @@ function restoreDraft(command: model.ContainerRecording) {
   const value = (field: string) => { const entry = command.fields.find(item => item.name === field)?.value; return entry?.oneofKind === 'text' ? entry.text : ''; };
   name.value = value('name'); objectId.value = value('runtime_object_id'); created.value = value('runtime_lifetime'); image.value = value('image_digest');
 }
-function clearAttempt(attempt: model.Request) {
-  if (localStorage.getItem(storageKey) === model.Request.toJsonString(attempt)) localStorage.removeItem(storageKey);
-  pending.value = undefined;
+async function clearAttempt(attempt: model.Request) {
+  const encoded = model.Request.toJsonString(attempt);
+  await navigator.locks.request(storageKey, () => {
+    if (localStorage.getItem(storageKey) === encoded) localStorage.removeItem(storageKey);
+    if (sessionStorage.getItem(storageKey) === encoded) sessionStorage.removeItem(storageKey);
+  });
+  pending.value = undefined; unavailable.value = false;
 }
 async function send(retry: boolean) {
   const attempt = pending.value;
@@ -79,7 +85,7 @@ async function send(retry: boolean) {
     const result = await call(attempt.command, attempt.working);
     if (result.oneofKind !== 'mutation' || !result.mutation.targets[0] || !command.workload) throw Error('Save result unavailable.');
     if (!active) return;
-    clearAttempt(attempt);
+    await clearAttempt(attempt);
     const instance = result.mutation.targets[0];
     lastRecorded.value = {workload:command.workload, instance};
     recordedCount.value++;
@@ -90,11 +96,35 @@ async function send(retry: boolean) {
     try { await prepare(); } catch (failure) { error.value = `Instance recorded. ${requestMessage(failure)}`; }
   } catch (failure) {
     const meta = failure instanceof Error && 'meta' in failure ? failure.meta : undefined;
-    if (!retry && meta && typeof meta === 'object' && 'omloom-mutation-outcome' in meta && meta['omloom-mutation-outcome'] === 'not-committed') {
-      clearAttempt(attempt);
+    const outcome = meta && typeof meta === 'object' && 'omloom-mutation-outcome' in meta ? meta['omloom-mutation-outcome'] : undefined;
+    if (!active) return;
+    if (outcome === 'attempt-not-committed' || (!retry && outcome === 'not-committed')) {
+      await clearAttempt(attempt);
+      restoreDraft(command);
+      try { await prepare(); } catch { /* The original draft remains available for correction. */ }
       error.value = `${requestMessage(failure)} Your draft is retained.`;
-    } else error.value = `Save outcome is unconfirmed. ${requestMessage(failure)}`;
+    } else {
+      unavailable.value = outcome === 'unavailable';
+      error.value = `Save outcome is unconfirmed. ${requestMessage(failure)}`;
+    }
   } finally { busy.value = false; }
+}
+function inspectWorkload() {
+  if (pending.value?.command.oneofKind === 'recordContainer' && pending.value.command.recordContainer.workload) emit('inspect', pending.value.command.recordContainer.workload);
+}
+async function recordSeparate() {
+  const attempt = pending.value;
+  if (!unavailable.value || !attempt || attempt.command.oneofKind !== 'recordContainer' || !attempt.command.recordContainer.workload) return;
+  const command = attempt.command.recordContainer;
+  busy.value = true;
+  try {
+    await clearAttempt(attempt);
+    source.value = command.workload; workload.value = command.workload; runtime.value = command.runtime;
+    name.value = ''; objectId.value = ''; created.value = ''; image.value = ''; retired.value = false; existing.value = undefined;
+    await prepare();
+    status.value = 'Recording a separate instance. The earlier result remains unavailable.'; error.value = '';
+  } catch (failure) { error.value = requestMessage(failure); }
+  finally { busy.value = false; }
 }
 function close() {
   if (!pending.value && lastRecorded.value) emit('saved', lastRecorded.value.workload, lastRecorded.value.instance);
@@ -114,9 +144,10 @@ async function save(next: boolean) {
     const attempt = model.Request.create({ command: { oneofKind: 'recordContainer', recordContainer: request() }, working: context(review.value.revision) });
     nextRequested.value = next;
     const stored = await navigator.locks.request(storageKey, () => {
-      const current = localStorage.getItem(storageKey);
-      if (current) { pending.value = model.Request.fromJsonString(current); return false; }
-      localStorage.setItem(storageKey, model.Request.toJsonString(attempt)); pending.value = attempt; return true;
+      const current = sessionStorage.getItem(storageKey) ?? localStorage.getItem(storageKey);
+      if (current) { pending.value = model.Request.fromJsonString(current); sessionStorage.setItem(storageKey,current); return false; }
+      const encoded = model.Request.toJsonString(attempt);
+      sessionStorage.setItem(storageKey,encoded); localStorage.setItem(storageKey,encoded); pending.value = attempt; return true;
     });
     if (!stored) { error.value = 'An earlier save is awaiting its result. Check it before continuing.'; return; }
     await send(false);
@@ -126,10 +157,11 @@ async function save(next: boolean) {
 }
 onMounted(async () => {
   try {
-    const raw = localStorage.getItem(storageKey);
+    const raw = sessionStorage.getItem(storageKey) ?? localStorage.getItem(storageKey);
     if (raw) {
       const attempt = model.Request.fromJsonString(raw);
       if (attempt.command.oneofKind !== 'recordContainer') throw Error('The saved recording is unavailable.');
+      sessionStorage.setItem(storageKey,raw);
       pending.value = attempt;
       restoreDraft(attempt.command.recordContainer);
       await send(true);
@@ -144,6 +176,7 @@ onMounted(async () => {
   <p v-if="status" role="status">{{ status }}</p>
   <p v-if="error" role="alert">{{ error }}</p>
   <template v-if="pending"><p role="status">Checking the original recording. A new instance will not be submitted.</p>
+    <template v-if="unavailable"><p>The earlier result is unavailable. Inspect the workload to find an already recorded instance. You can also record a separate instance if you know it is different.</p><button type="button" :disabled="busy" @click="inspectWorkload">Review current workload</button><button type="button" :disabled="busy" @click="recordSeparate">Record a separate instance</button></template>
     <footer><button type="button" :disabled="busy" @click="emit('close')">Close</button><button type="button" :disabled="busy" class="primary" @click="send(true)">Retry check</button></footer>
   </template>
   <template v-else>
@@ -166,6 +199,6 @@ onMounted(async () => {
       <div v-if="review?.existing"><p>Existing instance: <strong>{{ nameOf(review.existing) }}</strong> · {{ review.existing.target?.assetId.slice(-8) }}</p><label v-if="!sameInstance" class="check"><input type="checkbox" :checked="!!existing" @change="existing=($event.target as HTMLInputElement).checked?review?.existing?.target:undefined">Use this existing instance and retain its recorded fields</label></div>
     </fieldset>
     <section aria-label="Recording summary"><h3>Save summary</h3><p>{{ existing ? 'Bind the reviewed existing instance' : 'Create a new instance' }} in {{ nameOf(review?.workload) }} on {{ nameOf(review?.runtime) }}. {{ retired ? 'Record the former instance as retired.' : 'Leave any former instance unchanged.' }}</p><p class="hint">Records inventory only. No container is started, stopped or removed.</p></section>
-    <footer><button type="button" :disabled="busy" @click="close">{{ lastRecorded?'Finish':'Cancel' }}</button><button type="button" :disabled="busy || !workload || !runtime" @click="save(true)">Record and next</button><button class="primary" :disabled="busy || !workload || !runtime">Save</button></footer>
+    <footer><button type="button" :disabled="busy" @click="close">{{ lastRecorded?'Finish':'Cancel' }}</button><button type="button" :disabled="busy || !recordable" @click="save(true)">Record and next</button><button class="primary" :disabled="busy || !recordable">Save</button></footer>
   </template>
 </form></Dialog></template>
