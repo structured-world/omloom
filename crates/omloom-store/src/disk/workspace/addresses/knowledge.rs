@@ -44,7 +44,10 @@ fn contextual_outcome_parent(actor: &str, domain: &str, source: AssetRef) -> Str
     digest.update(domain.as_bytes());
     digest.update(network::identity(source).as_bytes());
     digest.update(actor.as_bytes());
-    format!("mutation-outcomes/{:x}", digest.finalize())
+    format!(
+        "mutation-outcomes/{}",
+        base16ct::HexDisplay(&digest.finalize())
+    )
 }
 
 pub(in crate::disk::workspace) fn normalize(request: &mut api::Address) -> Result<()> {
