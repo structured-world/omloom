@@ -894,18 +894,37 @@ fn contextual_container_recording_recovers_lost_rejection() -> TestResult {
     ));
     let fenced = store.usage()?;
     assert_eq!(fenced.revision, base.revision + 1);
-    assert_eq!(fenced.rows, base.rows);
-    assert_eq!(fenced.bytes, base.bytes);
+    let detail = Class::Detail as usize;
+    let mut expected_rows = base.rows;
+    expected_rows[detail] += 1;
+    assert_eq!(fenced.rows, expected_rows);
+    let mut expected_bytes = base.bytes;
+    expected_bytes[detail] = fenced.bytes[detail];
+    assert_eq!(fenced.bytes, expected_bytes);
+    assert!(fenced.bytes[detail] > base.bytes[detail]);
     // Even an operator who can admit the original payload cannot submit it at
     // the fenced revision. A corrected draft uses the current revision.
     request.recover_rejection = false;
     assert!(matches!(
         record_command(&store, &operator(), request.clone(), base.revision),
-        Err(Error::AttemptNotCommitted(None))
+        Err(Error::AttemptNotCommitted(Some(cause))) if matches!(*cause, Error::Denied)
     ));
+    let rejected = request.clone();
     request.fields.pop();
     let result = record_command(&store, &restricted, request.clone(), base.revision + 1)?;
     assert!(matches!(result, Reply::Mutation(_)));
+    // An intervening accepted write must not erase the known rejection.
+    let before_replay = store.usage()?;
+    assert!(
+        matches!(record_command(&store, &restricted, rejected.clone(), base.revision), Err(Error::AttemptNotCommitted(Some(cause))) if matches!(*cause, Error::Denied))
+    );
+    let mut other_actor = restricted.clone();
+    other_actor.actor = "other-operator".into();
+    assert!(matches!(
+        record_command(&store, &other_actor, rejected.clone(), base.revision),
+        Err(Error::AttemptOutcomeUnavailable)
+    ));
+    assert_eq!(store.usage()?, before_replay);
     // Losing the selected runtime's grant must not prevent abandonment by
     // somebody who still has relationship authority over the workload.
     restricted.grants[0].scope = Scope::Targets(vec![AssetRef::try_from(
@@ -918,8 +937,67 @@ fn contextual_container_recording_recovers_lost_rejection() -> TestResult {
     );
     let after = store.usage()?;
     assert_eq!(after.revision, before.revision + 1);
-    assert_eq!(after.rows, before.rows);
-    assert_eq!(after.bytes, before.bytes);
+    let mut expected_rows = before.rows;
+    expected_rows[detail] += 1;
+    assert_eq!(after.rows, expected_rows);
+    let mut cursor = None;
+    loop {
+        let report = store.cleanup(2000, cursor.as_deref())?;
+        cursor = report.cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let cleaned = store.usage()?;
+    assert!(cleaned.rows[detail] < after.rows[detail]);
+    assert!(matches!(
+        record_command(&store, &operator(), rejected, base.revision),
+        Err(Error::AttemptOutcomeUnavailable)
+    ));
+    assert_eq!(store.usage()?, cleaned);
+    Ok(())
+}
+
+// Exhausting optional outcome detail must not prevent a revision fence.
+#[test]
+fn contextual_container_recording_recovers_at_detail_limit() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut ceiling = policy();
+    ceiling.classes[Class::Detail as usize].rows = 2;
+    let store = Store::open(dir.path(), ceiling)?;
+    let runtime = write(
+        &store,
+        None,
+        K::SoftwareInstallation,
+        &[
+            ("name", "Runtime"),
+            ("installation_kind", "INSTALLATION_KIND_CONTAINER_RUNTIME"),
+        ],
+    )?;
+    let workload = create(&store, &operator(), K::Workload, "Deployment")?;
+    let mut request = api::ContainerRecording {
+        source: Some(workload.clone()),
+        workload: Some(workload),
+        runtime: Some(runtime),
+        fields: vec![text_field("name", "Worker")],
+        retire_old: true,
+        recover_rejection: true,
+        ..Default::default()
+    };
+    let base = store.usage()?;
+    assert_eq!(base.rows[Class::Detail as usize], 2);
+    assert!(
+        matches!(record_command(&store, &operator(), request.clone(), base.revision), Err(Error::AttemptNotCommitted(Some(cause))) if matches!(*cause, Error::Denied))
+    );
+    let fenced = store.usage()?;
+    assert_eq!(fenced.rows, base.rows);
+    assert_eq!(fenced.bytes, base.bytes);
+    assert_eq!(fenced.revision, base.revision + 1);
+    request.recover_rejection = false;
+    assert!(matches!(
+        record_command(&store, &operator(), request, base.revision),
+        Err(Error::AttemptNotCommitted(None))
+    ));
     Ok(())
 }
 

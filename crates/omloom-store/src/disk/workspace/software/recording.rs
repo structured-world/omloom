@@ -1,5 +1,5 @@
 use super::*;
-use crate::disk::workspace::addresses::knowledge::Outcome;
+use crate::disk::workspace::addresses::knowledge::{Outcome, creation_rejection_action};
 use wire::RelationKind as R;
 
 impl Store {
@@ -66,7 +66,7 @@ impl Store {
             if current > expected {
                 return Err(unavailable());
             }
-            if let Some(cause) = rejection {
+            if let Some((cause, action)) = rejection {
                 if current != expected {
                     return Err(Error::Conflict);
                 }
@@ -77,8 +77,27 @@ impl Store {
                     parse_target(request.workload.as_ref())?,
                     K::Workload,
                 )?;
-                // This clean transaction has rechecked the outcome and revision.
-                // Only its root CAS is committed, excluding all older attempts.
+                // Retain the bounded rejection atomically with the revision fence.
+                // A full detail budget can still close the attempt without a receipt.
+                if let Some(action) = action {
+                    match tx.save_rejected_creation_outcome(
+                        context,
+                        working,
+                        &input,
+                        action,
+                        now,
+                        Outcome::Revision("container-recording"),
+                    ) {
+                        Ok(()) => {}
+                        Err(Error::Limit) => {
+                            self.db
+                                .rollback_transaction(tx.id.take().ok_or(Error::Corrupt)?)?;
+                            rejection = Some((cause, None));
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
                 tx.changed = true;
                 tx.commit()?;
                 return Err(Error::AttemptNotCommitted(Some(Box::new(cause))));
@@ -97,26 +116,19 @@ impl Store {
             })();
             match admission {
                 Ok(targets) => return Ok(mutation(tx.commit()?, targets)),
-                Err(cause)
-                    if recover_rejection
-                        && matches!(
-                            cause,
-                            Error::Invalid
-                                | Error::Denied
-                                | Error::Conflict
-                                | Error::Missing
-                                | Error::Limit
-                                | Error::Incomplete
-                                | Error::UnsafeTransition
-                        ) =>
-                {
+                Err(cause) => {
+                    if !recover_rejection {
+                        return Err(Error::Rejected(Box::new(cause)));
+                    }
+                    let Some(action) = creation_rejection_action(&cause) else {
+                        return Err(Error::Rejected(Box::new(cause)));
+                    };
                     // Admission may have staged inventory writes before rejecting.
                     // Roll back before opening the transaction that can close the attempt.
                     self.db
                         .rollback_transaction(tx.id.take().ok_or(Error::Corrupt)?)?;
-                    rejection = Some(cause);
+                    rejection = Some((cause, Some(action)));
                 }
-                Err(cause) => return Err(Error::Rejected(Box::new(cause))),
             }
         }
     }

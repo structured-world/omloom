@@ -15,6 +15,11 @@ pub(in crate::disk::workspace) enum Outcome<'a> {
     },
 }
 
+enum CreationResult<'a> {
+    Accepted(&'a [wire::AssetRef]),
+    Rejected(&'a str),
+}
+
 impl Outcome<'_> {
     fn key(&self, working: &api::WorkingContext) -> Option<String> {
         match self {
@@ -116,6 +121,22 @@ fn fingerprint(working: &api::WorkingContext, input: &[u8], domain: &str) -> Vec
     digest.update(working.encode_to_vec());
     digest.update(input);
     digest.finalize().to_vec()
+}
+
+const CREATION_REJECTIONS: [(&str, Error); 7] = [
+    ("reject-invalid", Error::Invalid),
+    ("reject-denied", Error::Denied),
+    ("reject-conflict", Error::Conflict),
+    ("reject-missing", Error::Missing),
+    ("reject-limit", Error::Limit),
+    ("reject-incomplete", Error::Incomplete),
+    ("reject-unsafe-transition", Error::UnsafeTransition),
+];
+
+pub(in crate::disk::workspace) fn creation_rejection_action(error: &Error) -> Option<&'static str> {
+    CREATION_REJECTIONS.iter().find_map(|(action, cause)| {
+        (core::mem::discriminant(error) == core::mem::discriminant(cause)).then_some(*action)
+    })
 }
 
 impl Tx<'_> {
@@ -338,6 +359,14 @@ impl Tx<'_> {
         {
             return Err(mismatch());
         }
+        if let Some(action) = row.get("action").and_then(Value::as_str)
+            && let Some((_, cause)) = CREATION_REJECTIONS
+                .into_iter()
+                .find(|(code, _)| *code == action)
+        {
+            // A matched rejection has no resource targets to disclose.
+            return Err(Error::AttemptNotCommitted(Some(Box::new(cause))));
+        }
         let Some(Value::Array(values)) = row.get("targets") else {
             return Err(Error::Corrupt);
         };
@@ -383,6 +412,44 @@ impl Tx<'_> {
         now: u64,
         outcome: Outcome<'_>,
     ) -> Result<()> {
+        self.save_mutation_outcome(
+            context,
+            working,
+            input,
+            CreationResult::Accepted(targets),
+            now,
+            outcome,
+        )
+    }
+
+    pub(in crate::disk::workspace) fn save_rejected_creation_outcome(
+        &mut self,
+        context: &Context,
+        working: &api::WorkingContext,
+        input: &[u8],
+        action: &str,
+        now: u64,
+        outcome: Outcome<'_>,
+    ) -> Result<()> {
+        self.save_mutation_outcome(
+            context,
+            working,
+            input,
+            CreationResult::Rejected(action),
+            now,
+            outcome,
+        )
+    }
+
+    fn save_mutation_outcome(
+        &mut self,
+        context: &Context,
+        working: &api::WorkingContext,
+        input: &[u8],
+        result: CreationResult<'_>,
+        now: u64,
+        outcome: Outcome<'_>,
+    ) -> Result<()> {
         let Some(key) = outcome.key(working) else {
             return Ok(());
         };
@@ -397,16 +464,23 @@ impl Tx<'_> {
                 "digest",
                 Value::Binary(fingerprint(working, input, outcome.domain())),
             ),
-            (
-                "targets",
-                Value::Array(
-                    targets
-                        .iter()
-                        .map(|t| parse_target(Some(t)).map(|t| text(network::identity(t))))
-                        .collect::<Result<_>>()?,
-                ),
-            ),
         ]);
+        match result {
+            CreationResult::Accepted(targets) => {
+                data.insert(
+                    "targets".into(),
+                    Value::Array(
+                        targets
+                            .iter()
+                            .map(|t| parse_target(Some(t)).map(|t| text(network::identity(t))))
+                            .collect::<Result<_>>()?,
+                    ),
+                );
+            }
+            CreationResult::Rejected(action) => {
+                data.insert("action".into(), text(action));
+            }
+        }
         if matches!(outcome, Outcome::Csv(_)) {
             data.insert(
                 "revision".into(),

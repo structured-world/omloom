@@ -836,8 +836,12 @@ identity evidence remains unknown. Existing instance fields, grants and children
 are preserved. Record and next clears instance-specific input while retaining
 the workload and runtime, including after recovering an interrupted save.
 An interrupted save checks the original attempt on reopen. A rejection during
-recovery settles that attempt before restoring the editable draft. Recovery
-cannot start another create under a different revision automatically.
+recovery settles that attempt before restoring the editable draft. A retained
+rejection shares the existing bounded mutation-outcome lifetime and detail
+budget. When detail capacity is exhausted, the original revision can still be
+closed. Once evidence is unavailable, inspect the current workload before
+recording a separate instance. Recovery cannot start another create under a
+different revision automatically.
 These actions record inventory and do not execute container runtime commands.
 The Workloads category groups the current page by its permitted claimed owners.
 Owner badges filter by the exact party identity; the resulting selection can be

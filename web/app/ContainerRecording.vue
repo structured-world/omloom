@@ -98,15 +98,16 @@ async function send(retry: boolean) {
     const result = await call({ oneofKind: 'recordContainer', recordContainer: { ...command, recoverRejection: retry } }, attempt.request.working);
     if (result.oneofKind !== 'mutation' || !result.mutation.targets[0] || !command.workload) throw Error('Save result unavailable.');
     if (!active) return;
-    await clearAttempt(attempt);
     const instance = result.mutation.targets[0];
     lastRecorded.value = {workload:command.workload, instance};
-    recordedCount.value++;
-    if (!attempt.next || recordedCount.value >= 128) { emit('saved', command.workload, instance); return; }
-    status.value = 'Instance recorded. Ready for the next instance.';
+    if (!attempt.next || recordedCount.value + 1 >= 128) { await clearAttempt(attempt); emit('saved', command.workload, instance); return; }
     source.value = command.workload; workload.value = command.workload; runtime.value = command.runtime;
     name.value = ''; objectId.value = ''; created.value = ''; image.value = ''; retired.value = false; existing.value = undefined;
-    try { await prepare(); } catch (failure) { error.value = `Instance recorded. ${requestMessage(failure)}`; }
+    try { await prepare(); } catch (failure) { error.value = `Instance recorded. ${requestMessage(failure)}`; return; }
+    if (!active) return;
+    await clearAttempt(attempt);
+    recordedCount.value++;
+    status.value = 'Instance recorded. Ready for the next instance.';
   } catch (failure) {
     const meta = failure instanceof Error && 'meta' in failure ? failure.meta : undefined;
     const outcome = meta && typeof meta === 'object' && 'omloom-mutation-outcome' in meta ? meta['omloom-mutation-outcome'] : undefined;
