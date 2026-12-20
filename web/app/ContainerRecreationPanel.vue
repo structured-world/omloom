@@ -80,7 +80,7 @@ async function decide(dismiss: boolean, next = false) {
     if (current + 1 === generation) error.value = requestMessage(failure);
   } finally { if (current === generation) busy.value = false; }
 }
-watch(() => [props.working.roots.map(key).join('|'),key(props.working.focus)], () => {
+watch([() => props.working.roots.map(key).join('|'), () => key(props.working.focus)], () => {
   shown.value = false;
   clearSelection();
   page.value = undefined;
