@@ -306,11 +306,10 @@ impl Tx<'_> {
         let keys = items
             .iter()
             .flat_map(|(key, (instance, _))| {
-                fields.iter().filter_map(move |name| {
-                    context
-                        .field(*instance, K::Container as i32, name, false)
-                        .then(|| text(format!("{key}/intent/{name}")))
-                })
+                fields
+                    .iter()
+                    .filter(move |name| context.field(*instance, K::Container as i32, name, false))
+                    .map(move |name| text(format!("{key}/intent/{name}")))
             })
             .collect::<Vec<_>>();
         if !keys.is_empty() {
@@ -740,11 +739,10 @@ impl Tx<'_> {
         let keys = workloads
             .iter()
             .flat_map(|workload| {
-                names.iter().filter_map(|name| {
-                    context
-                        .field(*workload, K::Workload as i32, name, false)
-                        .then(|| text(format!("{}/intent/{name}", asset_key(*workload))))
-                })
+                names
+                    .iter()
+                    .filter(|name| context.field(*workload, K::Workload as i32, name, false))
+                    .map(|name| text(format!("{}/intent/{name}", asset_key(*workload))))
             })
             .collect::<Vec<_>>();
         if keys.is_empty() {
