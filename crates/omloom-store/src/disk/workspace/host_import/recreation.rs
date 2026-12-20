@@ -64,6 +64,36 @@ struct CandidateEvidence {
     dismiss_allowed: bool,
 }
 
+type WorkloadFields = Vec<(AssetRef, Vec<wire::Field>)>;
+
+fn matching_workloads(
+    workloads: &WorkloadFields,
+    node: &api::HostFinding,
+    compose_only: bool,
+) -> Vec<AssetRef> {
+    let compose = compose_context(&node.fields);
+    workloads
+        .iter()
+        .filter_map(|(workload, fields)| {
+            let matches_launch = match (compose, compose_context(fields)) {
+                (Some((project, service, directory)), Some((p, s, d))) => {
+                    project == p
+                        && service == s
+                        && !matches!((directory,d),(Some(a),Some(b)) if a!=b)
+                }
+                (None, None) if !compose_only => field_text(&node.fields, "name")
+                    .is_some_and(|name| field_text(fields, "name") == Some(name)),
+                _ => false,
+            };
+            if matches_launch {
+                Some(*workload)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 fn complete_docker(report: &api::HostReport) -> bool {
     report
         .coverage
@@ -182,28 +212,27 @@ impl Tx<'_> {
         &self,
         context: &Context,
         evidence: &CandidateEvidence,
-        working: &api::WorkingContext,
+        roots: &[wire::AssetRef],
+        cached: &mut Option<(AssetRef, WorkloadFields)>,
     ) -> Result<Vec<AssetRef>> {
-        let workloads = self.recreation_workloads(
-            context,
-            evidence.runtime,
-            &evidence.report.findings[0],
-            false,
-        )?;
-        self.selection(context, working, false)?;
-        let mut scope = working.clone();
-        if let Some(focus) = scope.focus.take() {
-            scope.roots = vec![focus];
+        if cached
+            .as_ref()
+            .is_none_or(|(runtime, _)| *runtime != evidence.runtime)
+        {
+            *cached = Some((
+                evidence.runtime,
+                self.runtime_workload_fields(context, evidence.runtime)?,
+            ));
         }
-        let selection = self.selection(context, &scope, false)?;
-        let mut allowed = Vec::new();
-        for workload in workloads {
-            match selection.contains(workload, self) {
-                Ok(()) => allowed.push(workload),
-                Err(Error::Denied | Error::Missing) => (),
-                Err(error) => return Err(error),
-            }
-        }
+        let (_, fields) = cached.as_ref().ok_or(Error::Corrupt)?;
+        let workloads = matching_workloads(fields, &evidence.report.findings[0], false);
+        let allowed = if roots.is_empty() || workloads.is_empty() {
+            workloads
+        } else {
+            self.owned_focuses(context, roots, &workloads)?
+                .into_iter()
+                .collect()
+        };
         if allowed.len() > 8 {
             return Err(Error::Limit);
         }
@@ -345,9 +374,10 @@ impl Tx<'_> {
         working: &api::WorkingContext,
         row: &Properties,
         now: u64,
+        cached: &mut Option<(AssetRef, WorkloadFields)>,
     ) -> Result<Option<api::ContainerRecreationCandidate>> {
         let evidence = self.recreation_evidence(context, row, now)?;
-        let workloads = self.candidate_workloads(context, &evidence, working)?;
+        let workloads = self.candidate_workloads(context, &evidence, &working.roots, cached)?;
         if workloads.is_empty() {
             return Ok(None);
         }
@@ -393,8 +423,14 @@ impl Tx<'_> {
         let row = self.get(reference)?.ok_or(Error::Expired)?;
         let evidence = self.recreation_evidence(context, &row, now)?;
         let workload = parse_target(request.workload.as_ref())?;
+        self.selection(context, working, false)?;
+        let roots = working
+            .focus
+            .as_ref()
+            .map(std::slice::from_ref)
+            .unwrap_or(&working.roots);
         if !self
-            .candidate_workloads(context, &evidence, working)?
+            .candidate_workloads(context, &evidence, roots, &mut None)?
             .contains(&workload)
         {
             return Err(Error::Denied);
@@ -494,6 +530,30 @@ impl Tx<'_> {
             .iter()
             .map(|node| (node.key.as_str(), node))
             .collect::<BTreeMap<_, _>>();
+        let mapping_keys =
+            |key: &str| mapping(importer, &request.source, &report.source_basis, key);
+        let keys = report
+            .findings
+            .iter()
+            .filter(|node| {
+                node.key.starts_with("docker/")
+                    && (node.kind == K::Container as i32
+                        || node.kind == K::SoftwareInstallation as i32)
+            })
+            .map(|node| text(mapping_keys(&node.key)))
+            .collect::<Vec<_>>();
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mapped = self
+            .query(
+                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 129",
+                params([("keys", Value::Array(keys))]),
+            )?
+            .into_iter()
+            .map(|row| Ok((string(&row, "key")?, target(&row)?)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let mut runtime_workloads = BTreeMap::new();
         let mut pairs = Vec::new();
         for instance in &report.findings {
             let Some(workload) = instance
@@ -539,31 +599,19 @@ impl Tx<'_> {
             if !selected.contains(runtime_key) || !findings.contains_key(runtime_key) {
                 continue;
             }
-            if self
-                .get(&mapping(
-                    importer,
-                    &request.source,
-                    &report.source_basis,
-                    &instance.key,
-                ))?
-                .is_some()
-            {
+            if mapped.contains_key(&mapping_keys(&instance.key)) {
                 continue;
             }
-            let Some(mapped) = self.get(&mapping(
-                importer,
-                &request.source,
-                &report.source_basis,
-                runtime_key,
-            ))?
-            else {
+            let Some(&runtime) = mapped.get(&mapping_keys(runtime_key)) else {
                 continue;
             };
-            let runtime = target(&mapped)?;
-            if self
-                .recreation_workloads(context, runtime, workload, false)?
-                .is_empty()
-            {
+            let fields = match runtime_workloads.entry(runtime) {
+                std::collections::btree_map::Entry::Occupied(value) => value.into_mut(),
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(self.runtime_workload_fields(context, runtime)?)
+                }
+            };
+            if matching_workloads(fields, workload, false).is_empty() {
                 continue;
             }
             pairs.push(FindingPair {
@@ -739,6 +787,18 @@ impl Tx<'_> {
         if compose_only && compose.is_none() {
             return Ok(Vec::new());
         }
+        Ok(matching_workloads(
+            &self.runtime_workload_fields(context, runtime)?,
+            node,
+            compose_only,
+        ))
+    }
+
+    fn runtime_workload_fields(
+        &self,
+        context: &Context,
+        runtime: AssetRef,
+    ) -> Result<WorkloadFields> {
         let runtime_row = self.visible_asset(context, runtime)?;
         if number(&runtime_row, "kind")? != K::SoftwareInstallation as u64
             || !context.field(runtime, K::SoftwareInstallation as i32, "relations", false)
@@ -786,26 +846,13 @@ impl Tx<'_> {
                 .or_default()
                 .push(inventory::read_field(&row)?);
         }
-        let mut matches = Vec::new();
+        let mut entries = Vec::new();
         for workload in workloads {
-            let Some(fields) = fields.get(&asset_key(workload)) else {
-                continue;
-            };
-            let matches_launch = match (compose, compose_context(fields)) {
-                (Some((project, service, directory)), Some((p, s, d))) => {
-                    project == p
-                        && service == s
-                        && !matches!((directory,d),(Some(a),Some(b)) if a!=b)
-                }
-                (None, None) if !compose_only => field_text(&node.fields, "name")
-                    .is_some_and(|name| field_text(fields, "name") == Some(name)),
-                _ => false,
-            };
-            if matches_launch {
-                matches.push(workload);
+            if let Some(fields) = fields.remove(&asset_key(workload)) {
+                entries.push((workload, fields));
             }
         }
-        Ok(matches)
+        Ok(entries)
     }
 }
 
@@ -871,8 +918,9 @@ impl Store {
         };
         let mut candidates = Vec::new();
         let mut next = None;
+        let mut cached = None;
         for row in rows.iter().take(128) {
-            match tx.project_recreation(context, &scope, row, now) {
+            match tx.project_recreation(context, &scope, row, now, &mut cached) {
                 Ok(Some(candidate)) => {
                     if candidates.len() == 25 {
                         let last: &api::ContainerRecreationCandidate =
@@ -923,7 +971,7 @@ impl Store {
         }
         let mut row = tx.get(&request.candidate)?.ok_or(Error::Expired)?;
         if !tx
-            .project_recreation(context, &scope, &row, now)?
+            .project_recreation(context, &scope, &row, now, &mut None)?
             .is_some_and(|candidate| candidate.dismiss_allowed)
         {
             return Err(Error::Denied);
