@@ -1,5 +1,6 @@
 use super::*;
 use api::{reply::Result as Reply, request::Command};
+use omloom_store::Class;
 use wire::RelationKind as R;
 
 // Software labels are inventory facts. A generic version policy must not become
