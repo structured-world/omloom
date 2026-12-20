@@ -4,7 +4,7 @@ import Dialog from './Dialog.vue';
 import { call, display, identityName, key, model, requestMessage, type AssetRef } from './api';
 
 const props = defineProps<{ working: model.WorkingContext }>();
-const emit = defineEmits<{ changed: []; open: [target: AssetRef] }>();
+const emit = defineEmits<{ changed: []; open: [target: AssetRef]; indicators: [targets: AssetRef[]] }>();
 const page = ref<model.ContainerRecreationPage>();
 const shown = ref(false);
 const busy = ref(false);
@@ -37,9 +37,11 @@ async function load(cursor?: string) {
     if (current !== generation) return;
     if (result.oneofKind !== 'containerRecreationPage') throw Error('Discovery review is unavailable.');
     page.value = result.containerRecreationPage;
+    if (!cursor) emit('indicators',page.value.candidates.flatMap(candidate=>candidate.associations.flatMap(value=>value.workload?.target?[value.workload.target]:[])));
   } catch (failure) {
     if (current !== generation) return;
     page.value = undefined;
+    emit('indicators',[]);
     error.value = requestMessage(failure);
   } finally { if (current === generation) busy.value = false; }
 }
@@ -82,9 +84,16 @@ watch(() => [props.working.roots.map(key).join('|'),key(props.working.focus)], (
   shown.value = false;
   clearSelection();
   page.value = undefined;
+  emit('indicators',[]);
   void load();
 }, {immediate:true});
 watch(() => props.working.expected, () => { if (!shown.value) void load(); });
+function showFor(target:AssetRef) {
+  shown.value=true;
+  const matches=page.value?.candidates.filter(candidate=>candidate.associations.some(value=>key(value.workload?.target)===key(target)))??[];
+  if(matches.length===1 && matches[0]) select(matches[0]);
+}
+defineExpose({showFor});
 </script>
 
 <template>
