@@ -22,18 +22,18 @@
     "@protobuf-ts/runtime": "2.11.1",
     "libphonenumber-js": "1.13.19",
     "three": "0.187.0",
-    "vue": "3.5.47",
-    "vue-router": "5.7.2"
+    "vue": "3.5.48",
+    "vue-router": "5.7.6"
   },
   "devDependencies": {
-    "@playwright/test": "1.66.0",
+    "@playwright/test": "1.66.1",
     "@protobuf-ts/plugin": "2.11.1",
     "@types/node": "26.6.12",
     "@types/three": "^0.187.0",
-    "@vitejs/plugin-vue": "6.1.1",
+    "@vitejs/plugin-vue": "6.1.2",
     "esbuild": "0.28.2",
-    "sass": "2.1.0",
-    "typescript": "7.0.2",
+    "sass": "2.2.0",
+    "typescript": "7.1.2",
     "typescript-vue": "npm:typescript@6.0.3",
     "vite": "8.4.4",
     "vue-tsc": "3.4.3"

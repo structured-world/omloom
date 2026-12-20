@@ -38,10 +38,10 @@ rustls = { version = "0.23", default-features = false, features = ["std", "tls12
 rustls-graviola = "0.4.0"
 webpki-roots = "1"
 coordinode-embed = { version = "0.14", optional = true }
-sid = { package = "structured-id", git = "https://github.com/structured-id/sid", rev = "a59be600a967db86a9fb4f65f613e529132dddbd", optional = true }
-sid-crypto = { git = "https://github.com/structured-id/sid", rev = "a59be600a967db86a9fb4f65f613e529132dddbd", default-features = false, features = ["primitives", "jwt-rustcrypto", "tls-rustcrypto"], optional = true }
-sid-plugin = { git = "https://github.com/structured-id/sid", rev = "a59be600a967db86a9fb4f65f613e529132dddbd", optional = true }
-sid-storage = { git = "https://github.com/structured-id/sid", rev = "a59be600a967db86a9fb4f65f613e529132dddbd", default-features = false, features = ["storage-coordinode"], optional = true }
+sid = { package = "structured-id", git = "https://github.com/structured-id/sid", rev = "45524539ff7ac9a516eadbc51c522855d24081a8", optional = true }
+sid-crypto = { git = "https://github.com/structured-id/sid", rev = "45524539ff7ac9a516eadbc51c522855d24081a8", default-features = false, features = ["primitives", "jwt-rustcrypto", "tls-rustcrypto"], optional = true }
+sid-plugin = { git = "https://github.com/structured-id/sid", rev = "45524539ff7ac9a516eadbc51c522855d24081a8", optional = true }
+sid-storage = { git = "https://github.com/structured-id/sid", rev = "45524539ff7ac9a516eadbc51c522855d24081a8", default-features = false, features = ["storage-coordinode"], optional = true }
 
 [build-dependencies]
 tonic-prost-build = "0.14.6"

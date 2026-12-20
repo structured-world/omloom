@@ -7,6 +7,10 @@ pub(in crate::disk::workspace) enum PrefixCreation {
 
 pub(in crate::disk::workspace) enum Outcome<'a> {
     Revision(&'a str),
+    Contextual {
+        domain: &'a str,
+        source: AssetRef,
+    },
     Csv(&'a str),
     Receipt {
         plan: &'a str,
@@ -18,7 +22,7 @@ pub(in crate::disk::workspace) enum Outcome<'a> {
 impl Outcome<'_> {
     fn key(&self, working: &api::WorkingContext) -> Option<String> {
         match self {
-            Self::Revision(_) | Self::Receipt { .. } => working
+            Self::Revision(_) | Self::Contextual { .. } | Self::Receipt { .. } => working
                 .expected
                 .map(|base| format!("mutation-outcome/{base}")),
             Self::Csv(id) => Some(format!("mutation-outcome/preview/{id}")),
@@ -28,10 +32,22 @@ impl Outcome<'_> {
     fn domain(&self) -> &str {
         match self {
             Self::Revision(domain) => domain,
+            Self::Contextual { domain, .. } => domain,
             Self::Csv(_) => "csv",
             Self::Receipt { .. } => "physical-receipt",
         }
     }
+}
+
+fn contextual_outcome_parent(actor: &str, domain: &str, source: AssetRef) -> String {
+    let mut digest = Sha256::new();
+    digest.update(domain.as_bytes());
+    digest.update(network::identity(source).as_bytes());
+    digest.update(actor.as_bytes());
+    format!(
+        "mutation-outcomes/{}",
+        base16ct::HexDisplay(&digest.finalize())
+    )
 }
 
 pub(in crate::disk::workspace) fn normalize(request: &mut api::Address) -> Result<()> {
@@ -351,11 +367,13 @@ impl Tx<'_> {
         }
         Ok(Some(api::Mutation {
             revision: match outcome {
-                Outcome::Revision(_) | Outcome::Receipt { .. } => working
-                    .expected
-                    .ok_or(Error::Corrupt)?
-                    .checked_add(1)
-                    .ok_or(Error::Limit)?,
+                Outcome::Revision(_) | Outcome::Contextual { .. } | Outcome::Receipt { .. } => {
+                    working
+                        .expected
+                        .ok_or(Error::Corrupt)?
+                        .checked_add(1)
+                        .ok_or(Error::Limit)?
+                }
                 Outcome::Csv(_) => number(&row, "revision")?,
             },
             targets,
@@ -386,22 +404,28 @@ impl Tx<'_> {
                 "digest",
                 Value::Binary(fingerprint(working, input, outcome.domain())),
             ),
-            (
-                "targets",
-                Value::Array(
-                    targets
-                        .iter()
-                        .map(|t| parse_target(Some(t)).map(|t| text(network::identity(t))))
-                        .collect::<Result<_>>()?,
-                ),
-            ),
         ]);
-        if matches!(outcome, Outcome::Csv(_)) {
+        data.insert(
+            "targets".into(),
+            Value::Array(
+                targets
+                    .iter()
+                    .map(|t| parse_target(Some(t)).map(|t| text(network::identity(t))))
+                    .collect::<Result<_>>()?,
+            ),
+        );
+        if matches!(outcome, Outcome::Csv(_) | Outcome::Contextual { .. }) {
             data.insert(
                 "revision".into(),
                 int(base.checked_add(1).ok_or(Error::Limit)?)?,
             );
         }
+        let parent = match &outcome {
+            Outcome::Contextual { domain, source } => {
+                contextual_outcome_parent(&context.actor, domain, *source)
+            }
+            _ => "mutation-outcomes".into(),
+        };
         if let Outcome::Receipt {
             plan,
             material,
@@ -414,8 +438,36 @@ impl Tx<'_> {
             data.insert("generation".into(), int(u64::from(unit))?);
         }
         // Expiry leaves the old creation revision or consumed preview inadmissible.
-        self.put(&key, "mutation-outcomes", Class::Detail, data)?;
+        self.put(&key, &parent, Class::Detail, data)?;
         Ok(())
+    }
+
+    pub(in crate::disk::workspace) fn recent_creation_targets(
+        &self,
+        context: &Context,
+        domain: &str,
+        source: AssetRef,
+    ) -> Result<Vec<AssetRef>> {
+        let rows = self.query(
+            "MATCH (n:OmRow {parent:$parent}) RETURN properties(n) AS p ORDER BY n.revision DESC LIMIT 25",
+            params([("parent", text(contextual_outcome_parent(&context.actor, domain, source)))]),
+        )?;
+        let mut targets = Vec::new();
+        for row in rows {
+            let Some(Value::Array(values)) = row.get("targets") else {
+                return Err(Error::Corrupt);
+            };
+            let target = network::groups::reference(
+                values
+                    .first()
+                    .and_then(Value::as_str)
+                    .ok_or(Error::Corrupt)?,
+            )?;
+            if !targets.contains(&target) {
+                targets.push(target);
+            }
+        }
+        Ok(targets)
     }
 
     pub(in crate::disk::workspace) fn set_address_prefix(

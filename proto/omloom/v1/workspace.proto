@@ -2765,6 +2765,37 @@ message PhysicalView {
   repeated PhysicalOffer offers = 12;
 }
 
+message ContainerRecording {
+  // Exact workload or former container from which the recording was opened.
+  omloom.v1.AssetRef source = 1;
+  // Reviewed deployment. Preparation may resolve this from a unique current binding.
+  optional omloom.v1.AssetRef workload = 2;
+  // Reviewed runtime installation. Preparation can resolve a unique current placement.
+  optional omloom.v1.AssetRef runtime = 3;
+  // Explicitly selected existing instance from the authorized identity review.
+  optional omloom.v1.AssetRef existing = 4;
+  // User supplied current instance facts. Omitted values remain unknown.
+  repeated omloom.v1.Field fields = 5;
+  // An explicit assertion that the former instance is retired, not an external effect.
+  bool retire_old = 6;
+}
+message ContainerRecordingReview {
+  // Current application revision used for admission of this reviewed choice.
+  uint64 revision = 1;
+  // Permitted selected deployment, absent when it cannot be determined.
+  optional Item workload = 2;
+  // Permitted selected runtime, absent when it cannot be determined.
+  optional Item runtime = 3;
+  // Former instance when the source is a container.
+  optional Item old = 4;
+  // Permitted exact runtime identity collision, requiring explicit adoption.
+  optional Item existing = 5;
+  // Whether the actor can record retirement of the former instance.
+  bool retire_allowed = 6;
+  // Current permitted instances from the actor's recent accepted recordings
+  // for the selected workload, newest first, within retained result detail.
+  repeated Item recent_recordings = 7;
+}
 message Request {
   // Explicit working selector for resource details, prepared actions and every
   // inventory mutation/import. Query/export use Query roots/focus instead.
@@ -2850,6 +2881,10 @@ message Request {
     SegmentInterfaces segment_interfaces = 39;
     // Read compatible existing host sources without retaining input or touching state.
     HostSources host_sources = 40;
+    // Resolve selected recording context and exact identity without writing inventory.
+    ContainerRecording prepare_container_recording = 41;
+    // Atomically record an actual instance and its reviewed bindings, with optional retirement.
+    ContainerRecording record_container = 42;
   }
 }
 message Reply {
@@ -2911,5 +2946,7 @@ message Reply {
     HostSourceOptions host_source_options = 27;
     // Transient owner request inputs; no operation or inventory mutation.
     OwnerRequestPreparation owner_request_preparation = 28;
+    // Current authorized recording basis; no inventory or runtime effect has occurred.
+    ContainerRecordingReview container_recording_review = 29;
   }
 }

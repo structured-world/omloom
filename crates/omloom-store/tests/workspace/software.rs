@@ -1,5 +1,6 @@
 use super::*;
 use api::{reply::Result as Reply, request::Command};
+use omloom_store::Class;
 use wire::RelationKind as R;
 
 // Software labels are inventory facts. A generic version policy must not become
@@ -822,6 +823,684 @@ fn concurrent_container_identity_admission_has_one_winner() -> TestResult {
             .filter(|r| r.is_err())
             .all(|r| matches!(r, Err(Error::Conflict)))
     );
+    Ok(())
+}
+
+fn record_command(
+    store: &Store,
+    context: &Context,
+    request: api::ContainerRecording,
+    revision: u64,
+) -> Result<Reply, Error> {
+    store
+        .workspace(
+            context,
+            api::Request {
+                command: Some(Command::RecordContainer(request)),
+                working: Some(api::WorkingContext {
+                    expected: Some(revision),
+                    ..Default::default()
+                }),
+            },
+            100,
+        )?
+        .result
+        .ok_or(Error::Corrupt)
+}
+
+// A rejected command leaves no result, fence, or inventory change. The
+// operator can correct the input without a separate recovery transaction.
+#[test]
+fn contextual_container_recording_rejection_is_atomic() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let runtime = write(
+        &store,
+        None,
+        K::SoftwareInstallation,
+        &[
+            ("name", "Runtime"),
+            ("installation_kind", "INSTALLATION_KIND_CONTAINER_RUNTIME"),
+        ],
+    )?;
+    let workload = create(&store, &operator(), K::Workload, "Deployment")?;
+    let mut request = api::ContainerRecording {
+        source: Some(workload.clone()),
+        workload: Some(workload.clone()),
+        runtime: Some(runtime),
+        fields: vec![
+            text_field("name", "Worker"),
+            text_field("image_digest", &format!("sha256:{}", "a".repeat(64))),
+        ],
+        ..Default::default()
+    };
+    let mut restricted = operator();
+    restricted.grants[0].write = Fields::Selected(vec!["name".into(), "relations".into()]);
+    let base = store.usage()?;
+    assert!(
+        matches!(record_command(&store, &restricted, request.clone(), base.revision), Err(Error::Rejected(cause)) if matches!(*cause, Error::Denied))
+    );
+    assert_eq!(store.usage()?, base);
+    let Reply::ContainerRecordingReview(review) = call(
+        &store,
+        &operator(),
+        Command::PrepareContainerRecording(request.clone()),
+    )?
+    else {
+        return Err("recording review".into());
+    };
+    assert!(review.recent_recordings.is_empty());
+    assert_eq!(store.usage()?, base);
+    request.fields.pop();
+    let result = record_command(&store, &restricted, request, base.revision)?;
+    assert!(matches!(result, Reply::Mutation(_)));
+    Ok(())
+}
+
+// Full result-detail capacity must not cause rejection to allocate space or
+// advance the installation revision.
+#[test]
+fn contextual_container_recording_rejection_at_detail_limit() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut ceiling = policy();
+    ceiling.classes[Class::Detail as usize].rows = 2;
+    let store = Store::open(dir.path(), ceiling)?;
+    let runtime = write(
+        &store,
+        None,
+        K::SoftwareInstallation,
+        &[
+            ("name", "Runtime"),
+            ("installation_kind", "INSTALLATION_KIND_CONTAINER_RUNTIME"),
+        ],
+    )?;
+    let workload = create(&store, &operator(), K::Workload, "Deployment")?;
+    let request = api::ContainerRecording {
+        source: Some(workload.clone()),
+        workload: Some(workload),
+        runtime: Some(runtime),
+        fields: vec![text_field("name", "Worker")],
+        retire_old: true,
+        ..Default::default()
+    };
+    let base = store.usage()?;
+    assert_eq!(base.rows[Class::Detail as usize], 2);
+    assert!(
+        matches!(record_command(&store, &operator(), request, base.revision), Err(Error::Rejected(cause)) if matches!(*cause, Error::Denied))
+    );
+    assert_eq!(store.usage()?, base);
+    Ok(())
+}
+
+// Recreating an instance preserves its workload, never copies children, and
+// replays the same outcome after unrelated edits, reopen and restore.
+#[test]
+fn contextual_container_recording_recovers_atomic_result() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let restored_dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let runtime = write(
+        &store,
+        None,
+        K::SoftwareInstallation,
+        &[
+            ("name", "Docker"),
+            ("installation_kind", "INSTALLATION_KIND_CONTAINER_RUNTIME"),
+        ],
+    )?;
+    let workload = create(&store, &operator(), K::Workload, "Worker")?;
+    let old = write(
+        &store,
+        None,
+        K::Container,
+        &[
+            ("name", "worker"),
+            ("runtime_object_id", "formerly"),
+            ("runtime_lifetime", "old creation"),
+        ],
+    )?;
+    link(&store, &workload, &old, R::Contains)?;
+    link(&store, &workload, &runtime, R::RunsOn)?;
+    link(&store, &old, &runtime, R::RunsOn)?;
+    let service = create(&store, &operator(), K::Service, "Old service")?;
+    link(&store, &old, &service, R::Contains)?;
+    let mut request = api::ContainerRecording {
+        source: Some(old.clone()),
+        workload: Some(workload.clone()),
+        runtime: Some(runtime.clone()),
+        fields: vec![
+            text_field("name", "worker"),
+            text_field("runtime_object_id", "new"),
+            text_field("runtime_lifetime", "new creation"),
+        ],
+        retire_old: true,
+        ..Default::default()
+    };
+    let base = store.usage()?;
+    let Reply::ContainerRecordingReview(review) = call(
+        &store,
+        &operator(),
+        Command::PrepareContainerRecording(api::ContainerRecording {
+            workload: None,
+            runtime: None,
+            ..request.clone()
+        }),
+    )?
+    else {
+        return Err("recording review".into());
+    };
+    assert_eq!(review.workload.unwrap().target, Some(workload.clone()));
+    assert_eq!(review.runtime.unwrap().target, Some(runtime.clone()));
+    assert_eq!(store.usage()?, base);
+    let restart = api::ContainerRecording {
+        fields: vec![
+            text_field("name", "worker"),
+            text_field("runtime_object_id", "formerly"),
+            text_field("runtime_lifetime", "old creation"),
+        ],
+        existing: Some(old.clone()),
+        ..request.clone()
+    };
+    assert!(
+        matches!(record_command(&store, &operator(), restart, base.revision), Err(Error::Rejected(cause)) if matches!(*cause, Error::Conflict))
+    );
+    assert_eq!(store.usage()?, base);
+    let mut restricted = operator();
+    restricted.grants[0].write = Fields::Selected(vec![
+        "name".into(),
+        "runtime_object_id".into(),
+        "runtime_lifetime".into(),
+        "relations".into(),
+    ]);
+    assert!(
+        matches!(record_command(&store, &restricted, request.clone(), base.revision), Err(Error::Rejected(cause)) if matches!(*cause, Error::Denied))
+    );
+    assert_eq!(store.usage()?, base);
+    let result = record_command(&store, &operator(), request.clone(), base.revision)?;
+    let Reply::Mutation(saved) = &result else {
+        return Err("mutation".into());
+    };
+    let new = saved.targets[0].clone();
+    assert_ne!(new, old);
+    assert_eq!(saved.targets[1], old);
+    let Reply::Detail(detail) = call(
+        &store,
+        &operator(),
+        Command::Read(api::Read {
+            target: Some(new.clone()),
+            ..Default::default()
+        }),
+    )?
+    else {
+        return Err("instance detail".into());
+    };
+    assert_eq!(detail.relations.len(), 2);
+    assert!(
+        detail
+            .relations
+            .iter()
+            .any(|r| r.from.as_ref() == Some(&workload) && r.to.as_ref() == Some(&new))
+    );
+    assert!(
+        detail
+            .relations
+            .iter()
+            .any(|r| r.from.as_ref() == Some(&new) && r.to.as_ref() == Some(&runtime))
+    );
+    write(
+        &store,
+        Some(&new),
+        K::Container,
+        &[("name", "Renamed after recording")],
+    )?;
+    let before_replay = store.usage()?;
+    assert_eq!(
+        record_command(&store, &operator(), request.clone(), base.revision)?,
+        result
+    );
+    assert_eq!(store.usage()?, before_replay);
+    request.fields[0] = text_field("name", "Different attempt");
+    assert!(matches!(
+        record_command(&store, &operator(), request.clone(), base.revision),
+        Err(Error::Conflict)
+    ));
+    let mut other_actor = operator();
+    other_actor.actor = "other-operator".into();
+    assert!(matches!(
+        record_command(&store, &other_actor, request.clone(), base.revision),
+        Err(Error::Conflict)
+    ));
+    request.fields[0] = text_field("name", "worker");
+    let Reply::ContainerRecordingReview(review) = call(
+        &store,
+        &operator(),
+        Command::PrepareContainerRecording(request.clone()),
+    )?
+    else {
+        return Err("collision review".into());
+    };
+    assert_eq!(review.existing.unwrap().target, Some(new.clone()));
+    assert_eq!(review.recent_recordings.len(), 1);
+    assert_eq!(review.recent_recordings[0].target, Some(new.clone()));
+    let mut image = Vec::new();
+    store.export(&mut image)?;
+    drop(store);
+    let reopened = Store::open(dir.path(), policy())?;
+    assert_eq!(
+        record_command(&reopened, &operator(), request.clone(), base.revision)?,
+        result
+    );
+    let before_read = reopened.usage()?;
+    for actor in [&operator(), &other_actor] {
+        let Reply::ContainerRecordingReview(review) = call(
+            &reopened,
+            actor,
+            Command::PrepareContainerRecording(api::ContainerRecording {
+                source: Some(workload.clone()),
+                ..Default::default()
+            }),
+        )?
+        else {
+            return Err("recording review after reopen".into());
+        };
+        if actor.actor == other_actor.actor {
+            assert!(review.recent_recordings.is_empty());
+        } else {
+            assert_eq!(review.recent_recordings[0].target, Some(new.clone()));
+        }
+    }
+    assert_eq!(reopened.usage()?, before_read);
+    let restored = Store::restore(restored_dir.path(), &image, policy(), image.len() as u64)?;
+    assert_eq!(
+        record_command(&restored, &operator(), request.clone(), base.revision)?,
+        result
+    );
+    let mut restricted = operator();
+    restricted.grants[0].scope = Scope::Targets(vec![
+        AssetRef::try_from(&workload)?,
+        AssetRef::try_from(&runtime)?,
+        AssetRef::try_from(&old)?,
+    ]);
+    assert!(matches!(
+        record_command(&reopened, &restricted, request.clone(), base.revision),
+        Err(Error::Conflict)
+    ));
+    let Reply::ContainerRecordingReview(restricted_review) = call(
+        &reopened,
+        &restricted,
+        Command::PrepareContainerRecording(api::ContainerRecording {
+            source: Some(workload.clone()),
+            ..Default::default()
+        }),
+    )?
+    else {
+        return Err("restricted recording review".into());
+    };
+    assert!(restricted_review.recent_recordings.is_empty());
+    let mut cursor = None;
+    loop {
+        let report = reopened.cleanup(2000, cursor.as_deref())?;
+        cursor = report.cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let after_cleanup = reopened.usage()?;
+    let Reply::ContainerRecordingReview(expired_review) = call(
+        &reopened,
+        &operator(),
+        Command::PrepareContainerRecording(api::ContainerRecording {
+            source: Some(workload),
+            ..Default::default()
+        }),
+    )?
+    else {
+        return Err("expired recording review".into());
+    };
+    assert!(expired_review.recent_recordings.is_empty());
+    assert!(matches!(
+        record_command(&reopened, &operator(), request, base.revision),
+        Err(Error::Conflict)
+    ));
+    assert_eq!(reopened.usage()?, after_cleanup);
+    assert_eq!(reopened.asset(AssetRef::try_from(&new)?)?.target, Some(new));
+    Ok(())
+}
+
+// Replaying a committed recording whose instance was subsequently removed must
+// permit recovery without recreating that instance or disclosing a stale target.
+#[test]
+fn contextual_container_recording_removed_result_is_unavailable() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let runtime = write(
+        &store,
+        None,
+        K::SoftwareInstallation,
+        &[
+            ("name", "Runtime"),
+            ("installation_kind", "INSTALLATION_KIND_CONTAINER_RUNTIME"),
+        ],
+    )?;
+    let workload = create(&store, &operator(), K::Workload, "Deployment")?;
+    let request = api::ContainerRecording {
+        source: Some(workload.clone()),
+        workload: Some(workload),
+        runtime: Some(runtime),
+        fields: vec![text_field("name", "Partial worker")],
+        ..Default::default()
+    };
+    let base = store.usage()?.revision;
+    let Reply::Mutation(saved) = record_command(&store, &operator(), request.clone(), base)? else {
+        return Err("mutation".into());
+    };
+    let instance = saved.targets[0].clone();
+    let Reply::Detail(detail) = call(
+        &store,
+        &operator(),
+        Command::Read(api::Read {
+            target: Some(instance.clone()),
+            ..Default::default()
+        }),
+    )?
+    else {
+        return Err("detail".into());
+    };
+    for relation in detail.relations {
+        call(
+            &store,
+            &operator(),
+            Command::Relation(api::Relationship {
+                relation: Some(relation),
+                remove: true,
+            }),
+        )?;
+    }
+    call(
+        &store,
+        &operator(),
+        Command::Bulk(api::Bulk {
+            targets: vec![instance],
+            expected: store.usage()?.revision,
+            remove: true,
+            ..Default::default()
+        }),
+    )?;
+    let before = store.usage()?;
+    assert!(matches!(
+        record_command(&store, &operator(), request, base),
+        Err(Error::Conflict)
+    ));
+    assert_eq!(store.usage()?, before);
+    Ok(())
+}
+
+// Exact identity establishes the record, not that a retired historical instance
+// is an eligible current replacement. Its lifecycle is disclosed only if readable.
+#[test]
+fn contextual_container_recording_reviews_retired_match() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let runtime = write(
+        &store,
+        None,
+        K::SoftwareInstallation,
+        &[
+            ("name", "Runtime"),
+            ("installation_kind", "INSTALLATION_KIND_CONTAINER_RUNTIME"),
+        ],
+    )?;
+    let workload = create(&store, &operator(), K::Workload, "Deployment")?;
+    let old = create(&store, &operator(), K::Container, "Former instance")?;
+    let retired = write(
+        &store,
+        None,
+        K::Container,
+        &[
+            ("name", "Historical instance"),
+            ("runtime_object_id", "retired-id"),
+            ("runtime_lifetime", "retired-lifetime"),
+            ("lifecycle", "ASSET_LIFECYCLE_RETIRED"),
+        ],
+    )?;
+    for instance in [&old, &retired] {
+        link(&store, &workload, instance, R::Contains)?;
+        link(&store, instance, &runtime, R::RunsOn)?;
+    }
+    let request = api::ContainerRecording {
+        source: Some(old.clone()),
+        workload: Some(workload),
+        runtime: Some(runtime),
+        fields: vec![
+            text_field("runtime_object_id", "retired-id"),
+            text_field("runtime_lifetime", "retired-lifetime"),
+        ],
+        retire_old: true,
+        existing: Some(retired.clone()),
+    };
+    let before = store.usage()?;
+    let Reply::ContainerRecordingReview(review) = call(
+        &store,
+        &operator(),
+        Command::PrepareContainerRecording(request.clone()),
+    )?
+    else {
+        return Err("review".into());
+    };
+    let existing = review.existing.ok_or("historical match")?;
+    assert_eq!(existing.target, Some(retired));
+    assert!(
+        existing
+            .fields
+            .contains(&text_field("lifecycle", "ASSET_LIFECYCLE_RETIRED"))
+    );
+    assert!(
+        matches!(record_command(&store,&operator(),request,before.revision),Err(Error::Rejected(cause)) if matches!(*cause,Error::Conflict))
+    );
+    assert_eq!(store.usage()?, before);
+    Ok(())
+}
+
+// Two different attempts at the same qualified instance cannot create duplicates.
+// An explicit subsequent adoption uses the exact match and preserves its fields.
+#[test]
+fn contextual_container_recording_concurrent_identity_and_adoption() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let runtime = write(
+        &store,
+        None,
+        K::SoftwareInstallation,
+        &[
+            ("name", "Runtime"),
+            ("installation_kind", "INSTALLATION_KIND_CONTAINER_RUNTIME"),
+        ],
+    )?;
+    let workload = create(&store, &operator(), K::Workload, "Deployment")?;
+    link(&store, &workload, &runtime, R::RunsOn)?;
+    let request = api::ContainerRecording {
+        source: Some(workload.clone()),
+        workload: Some(workload.clone()),
+        runtime: Some(runtime.clone()),
+        fields: vec![
+            text_field("name", "Equal label"),
+            text_field("runtime_object_id", "same-id"),
+            text_field("runtime_lifetime", "same-lifetime"),
+        ],
+        ..Default::default()
+    };
+    let mut other = request.clone();
+    other.fields[0] = text_field("name", "Another label");
+    let base = store.usage()?.revision;
+    let barrier = std::sync::Barrier::new(2);
+    let (a, b) = std::thread::scope(|scope| {
+        let a = scope.spawn(|| {
+            barrier.wait();
+            record_command(&store, &operator(), request.clone(), base)
+        });
+        let b = scope.spawn(|| {
+            barrier.wait();
+            record_command(&store, &operator(), other, base)
+        });
+        (a.join(), b.join())
+    });
+    let results = [
+        a.map_err(|_| "thread failed")?,
+        b.map_err(|_| "thread failed")?,
+    ];
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    let Some(Ok(Reply::Mutation(saved))) = results.iter().find(|r| r.is_ok()) else {
+        return Err("missing winner".into());
+    };
+    let instance = saved.targets[0].clone();
+    let mut restricted = operator();
+    restricted.grants[0].scope = Scope::Targets(vec![
+        AssetRef::try_from(&workload)?,
+        AssetRef::try_from(&runtime)?,
+    ]);
+    assert!(matches!(
+        call(
+            &store,
+            &restricted,
+            Command::PrepareContainerRecording(request.clone())
+        ),
+        Err(Error::Conflict)
+    ));
+    let current = store.usage()?;
+    assert!(
+        matches!(record_command(&store, &operator(), request.clone(), current.revision), Err(Error::Rejected(cause)) if matches!(*cause, Error::Conflict))
+    );
+    assert_eq!(store.usage()?, current);
+    let mut adoption = request;
+    adoption.existing = Some(instance.clone());
+    let before = store.asset(AssetRef::try_from(&instance)?)?;
+    let Reply::Mutation(adopted) = record_command(&store, &operator(), adoption, current.revision)?
+    else {
+        return Err("adoption".into());
+    };
+    assert_eq!(adopted.targets, vec![instance.clone()]);
+    assert_eq!(store.asset(AssetRef::try_from(&instance)?)?, before);
+    let incomplete = api::ContainerRecording {
+        source: Some(workload.clone()),
+        workload: Some(workload.clone()),
+        runtime: Some(runtime.clone()),
+        fields: vec![text_field("name", "Equal label")],
+        ..Default::default()
+    };
+    let invalid = api::ContainerRecording {
+        runtime: Some(workload.clone()),
+        ..incomplete.clone()
+    };
+    let before_invalid = store.usage()?;
+    assert!(
+        matches!(record_command(&store, &operator(), invalid, before_invalid.revision), Err(Error::Rejected(cause)) if matches!(*cause, Error::Denied | Error::Invalid))
+    );
+    assert_eq!(store.usage()?, before_invalid);
+    let Reply::Mutation(partial) = record_command(
+        &store,
+        &operator(),
+        incomplete.clone(),
+        before_invalid.revision,
+    )?
+    else {
+        return Err("partial recording".into());
+    };
+    let Reply::Mutation(another) =
+        record_command(&store, &operator(), incomplete, store.usage()?.revision)?
+    else {
+        return Err("independent partial recording".into());
+    };
+    assert_ne!(partial.targets, another.targets);
+    Ok(())
+}
+
+// Selecting an independent runtime must not require disclosure of a previous
+// runtime; an exact candidate's incompatible hidden owner remains opaque.
+#[test]
+fn contextual_container_recording_selected_runtime_and_hidden_owner() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let old_runtime = write(
+        &store,
+        None,
+        K::SoftwareInstallation,
+        &[
+            ("name", "Hidden runtime"),
+            ("installation_kind", "INSTALLATION_KIND_CONTAINER_RUNTIME"),
+        ],
+    )?;
+    let runtime = write(
+        &store,
+        None,
+        K::SoftwareInstallation,
+        &[
+            ("name", "Selected runtime"),
+            ("installation_kind", "INSTALLATION_KIND_CONTAINER_RUNTIME"),
+        ],
+    )?;
+    let workload = create(&store, &operator(), K::Workload, "Selected deployment")?;
+    let hidden = create(&store, &operator(), K::Workload, "Hidden deployment")?;
+    link(&store, &workload, &old_runtime, R::RunsOn)?;
+    let mut actor = operator();
+    actor.grants[0].scope = Scope::Targets(vec![
+        AssetRef::try_from(&workload)?,
+        AssetRef::try_from(&runtime)?,
+    ]);
+    actor.grants.push(Grant {
+        scope: Scope::Kinds(vec![K::Container]),
+        read: Fields::All,
+        write: Fields::All,
+        writable: true,
+    });
+    let request = api::ContainerRecording {
+        source: Some(workload.clone()),
+        workload: Some(workload.clone()),
+        runtime: Some(runtime.clone()),
+        fields: vec![
+            text_field("name", "New worker"),
+            text_field("runtime_object_id", "selected-id"),
+            text_field("runtime_lifetime", "selected-lifetime"),
+        ],
+        ..Default::default()
+    };
+    let Reply::ContainerRecordingReview(review) = call(
+        &store,
+        &actor,
+        Command::PrepareContainerRecording(request.clone()),
+    )?
+    else {
+        return Err("recording review".into());
+    };
+    assert_eq!(review.runtime.unwrap().target, Some(runtime.clone()));
+    record_command(&store, &actor, request.clone(), store.usage()?.revision)?;
+    let existing = write(
+        &store,
+        None,
+        K::Container,
+        &[
+            ("name", "Existing"),
+            ("runtime_object_id", "hidden-id"),
+            ("runtime_lifetime", "hidden-lifetime"),
+        ],
+    )?;
+    link(&store, &hidden, &existing, R::Contains)?;
+    link(&store, &existing, &runtime, R::RunsOn)?;
+    let collision = api::ContainerRecording {
+        fields: vec![
+            text_field("name", "Existing"),
+            text_field("runtime_object_id", "hidden-id"),
+            text_field("runtime_lifetime", "hidden-lifetime"),
+        ],
+        ..request
+    };
+    assert!(matches!(
+        call(
+            &store,
+            &actor,
+            Command::PrepareContainerRecording(collision)
+        ),
+        Err(Error::Conflict)
+    ));
     Ok(())
 }
 

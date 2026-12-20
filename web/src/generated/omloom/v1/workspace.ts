@@ -6584,6 +6584,95 @@ export interface PhysicalView {
     offers: PhysicalOffer[];
 }
 /**
+ * @generated from protobuf message omloom.workspace.v1.ContainerRecording
+ */
+export interface ContainerRecording {
+    /**
+     * Exact workload or former container from which the recording was opened.
+     *
+     * @generated from protobuf field: omloom.v1.AssetRef source = 1
+     */
+    source?: AssetRef;
+    /**
+     * Reviewed deployment. Preparation may resolve this from a unique current binding.
+     *
+     * @generated from protobuf field: optional omloom.v1.AssetRef workload = 2
+     */
+    workload?: AssetRef;
+    /**
+     * Reviewed runtime installation. Preparation can resolve a unique current placement.
+     *
+     * @generated from protobuf field: optional omloom.v1.AssetRef runtime = 3
+     */
+    runtime?: AssetRef;
+    /**
+     * Explicitly selected existing instance from the authorized identity review.
+     *
+     * @generated from protobuf field: optional omloom.v1.AssetRef existing = 4
+     */
+    existing?: AssetRef;
+    /**
+     * User supplied current instance facts. Omitted values remain unknown.
+     *
+     * @generated from protobuf field: repeated omloom.v1.Field fields = 5
+     */
+    fields: Field[];
+    /**
+     * An explicit assertion that the former instance is retired, not an external effect.
+     *
+     * @generated from protobuf field: bool retire_old = 6
+     */
+    retireOld: boolean;
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.ContainerRecordingReview
+ */
+export interface ContainerRecordingReview {
+    /**
+     * Current application revision used for admission of this reviewed choice.
+     *
+     * @generated from protobuf field: uint64 revision = 1
+     */
+    revision: bigint;
+    /**
+     * Permitted selected deployment, absent when it cannot be determined.
+     *
+     * @generated from protobuf field: optional omloom.workspace.v1.Item workload = 2
+     */
+    workload?: Item;
+    /**
+     * Permitted selected runtime, absent when it cannot be determined.
+     *
+     * @generated from protobuf field: optional omloom.workspace.v1.Item runtime = 3
+     */
+    runtime?: Item;
+    /**
+     * Former instance when the source is a container.
+     *
+     * @generated from protobuf field: optional omloom.workspace.v1.Item old = 4
+     */
+    old?: Item;
+    /**
+     * Permitted exact runtime identity collision, requiring explicit adoption.
+     *
+     * @generated from protobuf field: optional omloom.workspace.v1.Item existing = 5
+     */
+    existing?: Item;
+    /**
+     * Whether the actor can record retirement of the former instance.
+     *
+     * @generated from protobuf field: bool retire_allowed = 6
+     */
+    retireAllowed: boolean;
+    /**
+     * Current permitted instances from the actor's recent accepted recordings
+     * for the selected workload, newest first, within retained result detail.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.Item recent_recordings = 7
+     */
+    recentRecordings: Item[];
+}
+/**
  * @generated from protobuf message omloom.workspace.v1.Request
  */
 export interface Request {
@@ -6913,6 +7002,22 @@ export interface Request {
          */
         hostSources: HostSources;
     } | {
+        oneofKind: "prepareContainerRecording";
+        /**
+         * Resolve selected recording context and exact identity without writing inventory.
+         *
+         * @generated from protobuf field: omloom.workspace.v1.ContainerRecording prepare_container_recording = 41
+         */
+        prepareContainerRecording: ContainerRecording;
+    } | {
+        oneofKind: "recordContainer";
+        /**
+         * Atomically record an actual instance and its reviewed bindings, with optional retirement.
+         *
+         * @generated from protobuf field: omloom.workspace.v1.ContainerRecording record_container = 42
+         */
+        recordContainer: ContainerRecording;
+    } | {
         oneofKind: undefined;
     };
 }
@@ -7149,6 +7254,14 @@ export interface Reply {
          * @generated from protobuf field: omloom.workspace.v1.OwnerRequestPreparation owner_request_preparation = 28
          */
         ownerRequestPreparation: OwnerRequestPreparation;
+    } | {
+        oneofKind: "containerRecordingReview";
+        /**
+         * Current authorized recording basis; no inventory or runtime effect has occurred.
+         *
+         * @generated from protobuf field: omloom.workspace.v1.ContainerRecordingReview container_recording_review = 29
+         */
+        containerRecordingReview: ContainerRecordingReview;
     } | {
         oneofKind: undefined;
     };
@@ -11086,6 +11199,41 @@ class PhysicalView$Type extends MessageType<PhysicalView> {
  */
 export const PhysicalView = new PhysicalView$Type();
 // @generated message type with reflection information, may provide speed optimized methods
+class ContainerRecording$Type extends MessageType<ContainerRecording> {
+    constructor() {
+        super("omloom.workspace.v1.ContainerRecording", [
+            { no: 1, name: "source", kind: "message", T: () => AssetRef },
+            { no: 2, name: "workload", kind: "message", T: () => AssetRef },
+            { no: 3, name: "runtime", kind: "message", T: () => AssetRef },
+            { no: 4, name: "existing", kind: "message", T: () => AssetRef },
+            { no: 5, name: "fields", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => Field },
+            { no: 6, name: "retire_old", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.ContainerRecording
+ */
+export const ContainerRecording = new ContainerRecording$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class ContainerRecordingReview$Type extends MessageType<ContainerRecordingReview> {
+    constructor() {
+        super("omloom.workspace.v1.ContainerRecordingReview", [
+            { no: 1, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 2, name: "workload", kind: "message", T: () => Item },
+            { no: 3, name: "runtime", kind: "message", T: () => Item },
+            { no: 4, name: "old", kind: "message", T: () => Item },
+            { no: 5, name: "existing", kind: "message", T: () => Item },
+            { no: 6, name: "retire_allowed", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 7, name: "recent_recordings", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => Item }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.ContainerRecordingReview
+ */
+export const ContainerRecordingReview = new ContainerRecordingReview$Type();
+// @generated message type with reflection information, may provide speed optimized methods
 class Request$Type extends MessageType<Request> {
     constructor() {
         super("omloom.workspace.v1.Request", [
@@ -11128,7 +11276,9 @@ class Request$Type extends MessageType<Request> {
             { no: 37, name: "preview_segment", kind: "message", oneof: "command", T: () => Segment },
             { no: 38, name: "segment_memberships", kind: "message", oneof: "command", T: () => SegmentMemberships },
             { no: 39, name: "segment_interfaces", kind: "message", oneof: "command", T: () => SegmentInterfaces },
-            { no: 40, name: "host_sources", kind: "message", oneof: "command", T: () => HostSources }
+            { no: 40, name: "host_sources", kind: "message", oneof: "command", T: () => HostSources },
+            { no: 41, name: "prepare_container_recording", kind: "message", oneof: "command", T: () => ContainerRecording },
+            { no: 42, name: "record_container", kind: "message", oneof: "command", T: () => ContainerRecording }
         ]);
     }
 }
@@ -11167,7 +11317,8 @@ class Reply$Type extends MessageType<Reply> {
             { no: 25, name: "segment_review", kind: "message", oneof: "result", T: () => SegmentReview },
             { no: 26, name: "segment_membership_page", kind: "message", oneof: "result", T: () => SegmentMembershipPage },
             { no: 27, name: "host_source_options", kind: "message", oneof: "result", T: () => HostSourceOptions },
-            { no: 28, name: "owner_request_preparation", kind: "message", oneof: "result", T: () => OwnerRequestPreparation }
+            { no: 28, name: "owner_request_preparation", kind: "message", oneof: "result", T: () => OwnerRequestPreparation },
+            { no: 29, name: "container_recording_review", kind: "message", oneof: "result", T: () => ContainerRecordingReview }
         ]);
     }
 }

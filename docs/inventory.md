@@ -825,6 +825,24 @@ attribution and beneficiaries. Creator attribution is explicit and never inherit
 the person entering inventory is not automatically the deployment's creator.
 Provider accounts may separately bind workloads and containers as consumers.
 Runtime placement and catalog links do not transfer responsibility or access.
+
+Use **Record recreation** on a former container or **Record new instance** on
+its workload to record actual work already performed. Review the current workload
+and runtime in one sheet, provide the new instance's name and any known runtime
+identifier, creation evidence or image digest, and optionally record the former
+instance as retired. Save creates the instance and its typed bindings atomically.
+An exact runtime identity match requires explicit review before reuse; missing
+identity evidence remains unknown. Existing instance fields, grants and children
+are preserved. Record and next clears instance-specific input while retaining
+the workload and runtime while entering a series of instances.
+If the next entry cannot be prepared, finish the accepted recording directly.
+Recent recordings are retrieved from the server when the form opens, including
+after a lost response or reload. Each accepted result is stored with the atomic
+inventory change and uses the existing bounded mutation-outcome lifetime.
+A rejected transaction leaves inventory unchanged; correct the editable draft
+after a confirmed refusal. The browser never resubmits an interrupted save.
+After result expiry, review current inventory.
+These actions record inventory and do not execute container runtime commands.
 The Workloads category groups the current page by its permitted claimed owners.
 Owner badges filter by the exact party identity; the resulting selection can be
 saved personally or published through the ordinary view workflow. Unknown,
