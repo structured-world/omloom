@@ -907,6 +907,19 @@ fn contextual_container_recording_recovers_atomic_result() -> TestResult {
     assert_eq!(review.workload.unwrap().target, Some(workload.clone()));
     assert_eq!(review.runtime.unwrap().target, Some(runtime.clone()));
     assert_eq!(store.usage()?, base);
+    let restart = api::ContainerRecording {
+        fields: vec![
+            text_field("name", "worker"),
+            text_field("runtime_object_id", "formerly"),
+            text_field("runtime_lifetime", "old creation"),
+        ],
+        existing: Some(old.clone()),
+        ..request.clone()
+    };
+    assert!(
+        matches!(record_command(&store, &operator(), restart, base.revision), Err(Error::Rejected(cause)) if matches!(*cause, Error::Conflict))
+    );
+    assert_eq!(store.usage()?, base);
     let mut restricted = operator();
     restricted.grants[0].write = Fields::Selected(vec![
         "name".into(),
@@ -962,7 +975,7 @@ fn contextual_container_recording_recovers_atomic_result() -> TestResult {
     request.fields[0] = text_field("name", "Different attempt");
     assert!(matches!(
         record_command(&store, &operator(), request.clone(), base.revision),
-        Err(Error::Conflict)
+        Err(Error::Rejected(cause)) if matches!(*cause, Error::Conflict)
     ));
     request.fields[0] = text_field("name", "worker");
     let Reply::ContainerRecordingReview(review) = call(
@@ -1069,6 +1082,37 @@ fn contextual_container_recording_concurrent_identity_and_adoption() -> TestResu
     };
     assert_eq!(adopted.targets, vec![instance.clone()]);
     assert_eq!(store.asset(AssetRef::try_from(&instance)?)?, before);
+    let incomplete = api::ContainerRecording {
+        source: Some(workload.clone()),
+        workload: Some(workload.clone()),
+        runtime: Some(runtime.clone()),
+        fields: vec![text_field("name", "Equal label")],
+        ..Default::default()
+    };
+    let invalid = api::ContainerRecording {
+        runtime: Some(workload.clone()),
+        ..incomplete.clone()
+    };
+    let before_invalid = store.usage()?;
+    assert!(
+        matches!(record_command(&store, &operator(), invalid, before_invalid.revision), Err(Error::Rejected(cause)) if matches!(*cause, Error::Denied | Error::Invalid))
+    );
+    assert_eq!(store.usage()?, before_invalid);
+    let Reply::Mutation(partial) = record_command(
+        &store,
+        &operator(),
+        incomplete.clone(),
+        before_invalid.revision,
+    )?
+    else {
+        return Err("partial recording".into());
+    };
+    let Reply::Mutation(another) =
+        record_command(&store, &operator(), incomplete, store.usage()?.revision)?
+    else {
+        return Err("independent partial recording".into());
+    };
+    assert_ne!(partial.targets, another.targets);
     Ok(())
 }
 

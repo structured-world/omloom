@@ -316,6 +316,17 @@ impl Tx<'_> {
         input: &[u8],
         outcome: Outcome<'_>,
     ) -> Result<Option<api::Mutation>> {
+        self.creation_outcome_with_mismatch(context, working, input, outcome, || Error::Conflict)
+    }
+
+    pub(in crate::disk::workspace) fn creation_outcome_with_mismatch(
+        &self,
+        context: &Context,
+        working: &api::WorkingContext,
+        input: &[u8],
+        outcome: Outcome<'_>,
+        mismatch: impl FnOnce() -> Error,
+    ) -> Result<Option<api::Mutation>> {
         let Some(key) = outcome.key(working) else {
             return Ok(None);
         };
@@ -325,7 +336,7 @@ impl Tx<'_> {
         if string(&row, "actor")? != context.actor
             || binary(&row, "digest")? != fingerprint(working, input, outcome.domain())
         {
-            return Err(Error::Conflict);
+            return Err(mismatch());
         }
         let Some(Value::Array(values)) = row.get("targets") else {
             return Err(Error::Corrupt);

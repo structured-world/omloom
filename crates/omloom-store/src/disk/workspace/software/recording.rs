@@ -27,11 +27,12 @@ impl Store {
         }
         let input = request.encode_to_vec();
         let mut tx = self.begin()?;
-        if let Some(result) = tx.creation_outcome(
+        if let Some(result) = tx.creation_outcome_with_mismatch(
             context,
             working,
             &input,
             Outcome::Revision("container-recording"),
+            || Error::Rejected(Box::new(Error::Conflict)),
         )? {
             return Ok(reply(api::reply::Result::Mutation(result)));
         }
@@ -211,13 +212,21 @@ impl Tx<'_> {
                 return Err(Error::Invalid);
             }
         }
+        if mutation {
+            if let Some(workload) = workload {
+                selection.contains(workload, self)?;
+            }
+            if let Some(runtime) = runtime {
+                selection.contains(runtime, self)?;
+            }
+        }
         let existing = if let Some(runtime) = runtime {
             self.recorded_runtime_instance(runtime, &request.fields)?
         } else {
             None
         };
         let existing_item = if let Some(existing) = existing {
-            if existing == source && old.is_some() {
+            if mutation && existing == source && old.is_some() {
                 return Err(Error::Conflict);
             }
             let item = self
@@ -230,6 +239,9 @@ impl Tx<'_> {
                 if !context.field(existing, item.kind, name, false) {
                     return Err(Error::Conflict);
                 }
+            }
+            if mutation {
+                selection.contains(existing, self)?;
             }
             let owner = self.container_binding(context, existing, R::Contains, true)?;
             if owner.is_some() && owner != workload {
@@ -280,9 +292,9 @@ impl Tx<'_> {
     ) -> Result<Option<AssetRef>> {
         let key = asset_key(target);
         let query = if incoming {
-            "MATCH (a:OmRow {key:$key})<-[:OmRelationTo]-(r:OmRow)<-[:OmRelationFrom]-(p:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2"
+            "MATCH (a:OmRow {key:$key})<-[:OmRelationTo]-(r:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2"
         } else {
-            "MATCH (a:OmRow {key:$key})-[:OmRelationFrom]->(r:OmRow)-[:OmRelationTo]->(p:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2"
+            "MATCH (a:OmRow {key:$key})-[:OmRelationFrom]->(r:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2"
         };
         let rows = self.query(
             query,
