@@ -952,8 +952,98 @@ fn compose_refresh_review_dismissal_and_atomic_acceptance() -> TestResult {
     drop(store);
     let store = Store::open(dir.path(), policy())?;
     let after = store.usage()?;
-    assert_eq!(store.workspace(&operator(), request, 100)?, result);
+    assert_eq!(store.workspace(&operator(), request.clone(), 100)?, result);
     assert_eq!(store.usage()?, after);
+    let mut image = Vec::new();
+    store.export(&mut image)?;
+    let restored_dir = tempfile::tempdir()?;
+    let restored = Store::restore(restored_dir.path(), &image, policy(), image.len() as u64)?;
+    let restored_before = restored.usage()?;
+    assert_eq!(restored.workspace(&operator(), request, 100)?, result);
+    assert_eq!(restored.usage()?, restored_before);
+    Ok(())
+}
+
+// Manual and discovery recording share an identity claim. A stale proposal
+// cannot create a duplicate and a fresh review must select the existing asset.
+#[test]
+fn compose_review_reuses_manually_recorded_instance() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let workload = &first.targets[4];
+    refresh_compose(&store, &first.targets[0], compose_report('b', 200))?;
+    let page = recreation_page(&store, &operator(), workload)?;
+    let [candidate] = page.candidates.as_slice() else {
+        return Err("discovery candidate".into());
+    };
+    let mut discovery = api::Request {
+        command: Some(Command::RecordContainer(api::ContainerRecording {
+            discovery_candidate: Some(candidate.id.clone()),
+            source: Some(workload.clone()),
+            workload: Some(workload.clone()),
+            ..Default::default()
+        })),
+        working: Some(api::WorkingContext {
+            roots: vec![workload.clone()],
+            expected: Some(page.revision),
+            ..Default::default()
+        }),
+    };
+    let manual = store.workspace(
+        &operator(),
+        api::Request {
+            command: Some(Command::RecordContainer(api::ContainerRecording {
+                source: Some(workload.clone()),
+                workload: Some(workload.clone()),
+                runtime: candidate
+                    .runtime
+                    .as_ref()
+                    .and_then(|item| item.target.clone()),
+                fields: candidate.fields.clone(),
+                ..Default::default()
+            })),
+            working: Some(api::WorkingContext {
+                expected: Some(page.revision),
+                ..Default::default()
+            }),
+        },
+        100,
+    )?;
+    let Reply::Mutation(recorded) = manual.result.ok_or(Error::Corrupt)? else {
+        return Err("manual recording".into());
+    };
+    assert!(matches!(
+        store.workspace(&operator(), discovery.clone(), 100),
+        Err(Error::Conflict)
+    ));
+    let page = recreation_page(&store, &operator(), workload)?;
+    let [candidate] = page.candidates.as_slice() else {
+        return Err("current candidate".into());
+    };
+    let existing = candidate
+        .existing
+        .as_ref()
+        .and_then(|item| item.target.clone());
+    assert_eq!(existing.as_ref(), recorded.targets.first());
+    let Some(Command::RecordContainer(recording)) = discovery.command.as_mut() else {
+        return Err("recording".into());
+    };
+    recording.existing = existing;
+    discovery.working.as_mut().unwrap().expected = Some(page.revision);
+    let Reply::Mutation(accepted) = store
+        .workspace(&operator(), discovery, 100)?
+        .result
+        .ok_or(Error::Corrupt)?
+    else {
+        return Err("discovery recording".into());
+    };
+    assert_eq!(accepted.targets, recorded.targets);
+    assert!(
+        recreation_page(&store, &operator(), workload)?
+            .candidates
+            .is_empty()
+    );
     Ok(())
 }
 // Unselected parent identity is not replaced with a fabricated OS/device.
