@@ -15,7 +15,7 @@ const name = ref(''), objectId = ref(''), created = ref(''), image = ref('');
 const retired = ref(false), busy = ref(false), error = ref(''), status = ref('');
 const choice = ref<'workload' | 'runtime'>();
 const search = ref(''), options = ref(model.Page.create());
-type RecordingAttempt = { request: model.Request; next: boolean };
+type RecordingAttempt = { request: model.Request; next: boolean; accepted?: AssetRef };
 const pending = ref<RecordingAttempt>();
 const unavailable = ref(false);
 const recordedCount = ref(0);
@@ -95,10 +95,14 @@ async function send(retry: boolean) {
   const command = attempt.request.command.recordContainer;
   busy.value = true; error.value = '';
   try {
-    const result = await call({ oneofKind: 'recordContainer', recordContainer: { ...command, recoverRejection: retry } }, attempt.request.working);
-    if (result.oneofKind !== 'mutation' || !result.mutation.targets[0] || !command.workload) throw Error('Save result unavailable.');
-    if (!active) return;
-    const instance = result.mutation.targets[0];
+    if (!command.workload) throw Error('Save result unavailable.');
+    if (!attempt.accepted) {
+      const result = await call({ oneofKind: 'recordContainer', recordContainer: { ...command, recoverRejection: retry } }, attempt.request.working);
+      if (result.oneofKind !== 'mutation' || !result.mutation.targets[0]) throw Error('Save result unavailable.');
+      if (!active) return;
+      attempt.accepted = result.mutation.targets[0];
+    }
+    const instance = attempt.accepted;
     lastRecorded.value = {workload:command.workload, instance};
     if (!attempt.next || recordedCount.value + 1 >= 128) { await clearAttempt(attempt); emit('saved', command.workload, instance); return; }
     source.value = command.workload; workload.value = command.workload; runtime.value = command.runtime;
@@ -124,6 +128,16 @@ async function send(retry: boolean) {
       error.value = `Save outcome is unconfirmed. ${requestMessage(failure)}`;
     }
   } finally { busy.value = false; }
+}
+async function finishAccepted() {
+  const attempt = pending.value;
+  if (!attempt?.accepted || attempt.request.command.oneofKind !== 'recordContainer' || !attempt.request.command.recordContainer.workload) return;
+  busy.value = true; error.value = '';
+  try {
+    await clearAttempt(attempt);
+    if (active) emit('saved', attempt.request.command.recordContainer.workload, attempt.accepted);
+  } catch (failure) { error.value = requestMessage(failure); }
+  finally { busy.value = false; }
 }
 function inspectWorkload() {
   if (pending.value?.request.command.oneofKind === 'recordContainer' && pending.value.request.command.recordContainer.workload) emit('inspect', pending.value.request.command.recordContainer.workload);
@@ -191,9 +205,9 @@ onMounted(async () => {
 <template><Dialog :title="title" :dismissible="!busy" @close="close"><form @submit.prevent="save(false)">
   <p v-if="status" role="status">{{ status }}</p>
   <p v-if="error" role="alert">{{ error }}</p>
-  <template v-if="pending"><p role="status">Checking the original recording. A new instance will not be submitted.</p>
+  <template v-if="pending"><p role="status">{{ pending.accepted ? 'Instance recorded. You can finish or prepare the next entry.' : 'Checking the original recording. A new instance will not be submitted.' }}</p>
     <template v-if="unavailable"><p>The earlier result is unavailable. Inspect the workload to find an already recorded instance. You can also record a separate instance if you know it is different.</p><button type="button" :disabled="busy" @click="inspectWorkload">Review current workload</button><button type="button" :disabled="busy" @click="recordSeparate">Record a separate instance</button></template>
-    <footer><button type="button" :disabled="busy" @click="emit('close')">Close</button><button type="button" :disabled="busy" class="primary" @click="send(true)">Retry check</button></footer>
+    <footer><button v-if="pending.accepted" type="button" :disabled="busy" @click="finishAccepted">Finish</button><button v-else type="button" :disabled="busy" @click="emit('close')">Close</button><button type="button" :disabled="busy" class="primary" @click="send(true)">{{ pending.accepted ? 'Retry next entry' : 'Retry check' }}</button></footer>
   </template>
   <template v-else>
     <fieldset :disabled="busy"><legend>Recording context</legend>

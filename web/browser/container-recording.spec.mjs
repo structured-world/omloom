@@ -305,6 +305,39 @@ test('adopting a pending recording uses its own continuation in another tab', as
   });
 });
 
+test('a confirmed recording can finish when next preparation is unavailable', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc,target} = await recordingFixture(url);
+    await page.goto(target);
+    await page.getByRole('button',{name:'Record new instance'}).click();
+    const dialog = page.getByRole('dialog',{name:'Record new instance'});
+    await dialog.getByLabel('Name',{exact:true}).fill('First worker');
+    let commits = 0;
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+      const {command} = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if (command.oneofKind==='recordContainer') {
+        const response = await route.fetch(); commits++;
+        return route.fulfill({response});
+      }
+      if (commits && command.oneofKind==='prepareContainerRecording') return route.abort('failed');
+      await route.continue();
+    });
+    await dialog.getByRole('button',{name:'Record and next'}).click();
+    await expect(dialog.getByRole('alert')).toContainText('Instance recorded.');
+    await expect(dialog.getByRole('button',{name:'Finish',exact:true})).toBeEnabled();
+    expect(commits).toBe(1);
+    await dialog.getByRole('button',{name:'Finish',exact:true}).click();
+    await expect(page.getByRole('button',{name:'Open recorded instance'})).toBeVisible();
+    const result = await rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],limit:25})});
+    expect(result.page.total).toBe(1n);
+    await page.unrouteAll({behavior:'wait'});
+    await page.reload();
+    await page.goto(target);
+    await page.getByRole('button',{name:'Record new instance'}).click();
+    await expect(dialog.getByLabel('Name',{exact:true})).toHaveValue('');
+  });
+});
+
 test('an unavailable older result cannot create another instance automatically', async ({page}) => {
   await withFieldHost(async url => {
     const {m,rpc,create,field,target} = await recordingFixture(url);

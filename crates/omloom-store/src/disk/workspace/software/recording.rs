@@ -72,11 +72,12 @@ impl Store {
                 }
                 // Closing an attempt changes no inventory. Workload relation
                 // authority permits abandonment even after runtime-rights loss.
-                tx.recording_endpoint(
-                    context,
-                    parse_target(request.workload.as_ref())?,
-                    K::Workload,
-                )?;
+                let source = parse_target(request.source.as_ref())?;
+                let item = tx.recording_source(context, source)?;
+                let workload = tx
+                    .recording_workload(context, source, item.kind, request.workload.as_ref())?
+                    .ok_or(Error::Invalid)?;
+                tx.recording_endpoint(context, workload, K::Workload)?;
                 // Retain the bounded rejection atomically with the revision fence.
                 // A full detail budget can still close the attempt without a receipt.
                 if let Some(action) = action {
@@ -222,12 +223,7 @@ impl Tx<'_> {
         let selection = self.selection(context, working, mutation)?;
         let source = parse_target(request.source.as_ref())?;
         selection.contains(source, self)?;
-        let item = self.placement_item(context, source)?;
-        if !matches!(K::try_from(item.kind), Ok(K::Workload | K::Container))
-            || !context.field(source, item.kind, "relations", false)
-        {
-            return Err(Error::Denied);
-        }
+        let item = self.recording_source(context, source)?;
         // Context preparation starts before any instance facts have been entered.
         // The ordinary asset writer rejects an empty creation at admission.
         let mut seen = BTreeSet::new();
@@ -241,21 +237,9 @@ impl Tx<'_> {
             }
             self.validate_field(K::Container as i32, field)?;
         }
+        let workload =
+            self.recording_workload(context, source, item.kind, request.workload.as_ref())?;
         let old = (item.kind == K::Container as i32).then_some(item);
-        let owner = if old.is_some() {
-            self.container_binding(context, source, R::Contains, true)?
-        } else {
-            Some(source)
-        };
-        let requested_workload = request
-            .workload
-            .as_ref()
-            .map(|value| parse_target(Some(value)))
-            .transpose()?;
-        if owner.is_some() && requested_workload.is_some() && owner != requested_workload {
-            return Err(Error::Conflict);
-        }
-        let workload = owner.or(requested_workload);
         let runtime = if let Some(runtime) = request.runtime.as_ref() {
             Some(parse_target(Some(runtime))?)
         } else if old.is_some() {
@@ -381,6 +365,37 @@ impl Tx<'_> {
             Err(Error::Missing | Error::Denied) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    fn recording_source(&self, context: &Context, source: AssetRef) -> Result<api::Item> {
+        let item = self.placement_item(context, source)?;
+        if !matches!(K::try_from(item.kind), Ok(K::Workload | K::Container))
+            || !context.field(source, item.kind, "relations", false)
+        {
+            return Err(Error::Denied);
+        }
+        Ok(item)
+    }
+
+    fn recording_workload(
+        &self,
+        context: &Context,
+        source: AssetRef,
+        kind: i32,
+        requested: Option<&wire::AssetRef>,
+    ) -> Result<Option<AssetRef>> {
+        let owner = if kind == K::Container as i32 {
+            self.container_binding(context, source, R::Contains, true)?
+        } else {
+            Some(source)
+        };
+        let requested = requested
+            .map(|value| parse_target(Some(value)))
+            .transpose()?;
+        if owner.is_some() && requested.is_some() && owner != requested {
+            return Err(Error::Conflict);
+        }
+        Ok(owner.or(requested))
     }
 
     fn recording_endpoint(

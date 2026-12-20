@@ -1002,6 +1002,50 @@ fn contextual_container_recording_recovers_at_detail_limit() -> TestResult {
     Ok(())
 }
 
+// The workload inferred by preparation is also the authority for settling a
+// rejected submission that omitted its explicit workload selection.
+#[test]
+fn contextual_container_recording_closes_rejection_from_source() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let runtime = write(
+        &store,
+        None,
+        K::SoftwareInstallation,
+        &[
+            ("name", "Runtime"),
+            ("installation_kind", "INSTALLATION_KIND_CONTAINER_RUNTIME"),
+        ],
+    )?;
+    let workload = create(&store, &operator(), K::Workload, "Deployment")?;
+    let request = api::ContainerRecording {
+        source: Some(workload.clone()),
+        runtime: Some(runtime),
+        fields: vec![text_field("name", "Worker")],
+        recover_rejection: true,
+        ..Default::default()
+    };
+    let base = store.usage()?;
+    assert!(
+        matches!(record_command(&store, &operator(), request.clone(), base.revision), Err(Error::AttemptNotCommitted(Some(cause))) if matches!(*cause, Error::Invalid | Error::Conflict))
+    );
+    assert_eq!(store.usage()?.revision, base.revision + 1);
+    let unrelated = create(&store, &operator(), K::Workload, "Unrelated")?;
+    let mut restricted = operator();
+    restricted.grants[0].scope = Scope::Targets(vec![AssetRef::try_from(&unrelated)?]);
+    let attempt = api::ContainerRecording {
+        workload: Some(unrelated),
+        ..request
+    };
+    let before = store.usage()?;
+    assert!(matches!(
+        record_command(&store, &restricted, attempt, before.revision),
+        Err(Error::Denied)
+    ));
+    assert_eq!(store.usage()?, before);
+    Ok(())
+}
+
 // Recreating an instance preserves its workload, never copies children, and
 // replays the same outcome after unrelated edits, reopen and restore.
 #[test]

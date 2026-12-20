@@ -835,6 +835,7 @@ An exact runtime identity match requires explicit review before reuse; missing
 identity evidence remains unknown. Existing instance fields, grants and children
 are preserved. Record and next clears instance-specific input while retaining
 the workload and runtime, including after recovering an interrupted save.
+If the next entry cannot be prepared, finish the accepted recording directly.
 An interrupted save checks the original attempt on reopen. A rejection during
 recovery settles that attempt before restoring the editable draft. A retained
 rejection shares the existing bounded mutation-outcome lifetime and detail
