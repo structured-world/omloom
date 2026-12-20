@@ -1,6 +1,7 @@
 //! Reviewed native input reuses current inventory and observation rows. Only
 //! selected proposals survive in bounded, expiring review custody until acceptance.
 use super::*;
+pub(super) mod recreation;
 mod refresh;
 #[cfg(test)]
 mod tests;
@@ -304,7 +305,24 @@ impl Tx<'_> {
             if explicit.is_some() && prior.is_some() && explicit != prior {
                 return Err(Error::Conflict);
             }
-            let existing = explicit.or(prior);
+            let parent = node
+                .parent
+                .as_deref()
+                .map(|parent| self.host_parent(context, request, parent, &importer, &resolved))
+                .transpose()?;
+            let mut existing = explicit.or(prior);
+            if request.refresh.is_none()
+                && existing.is_none()
+                && !report.source_basis.is_empty()
+                && let Some(runtime) = parent
+            {
+                let alternatives = self.recreation_workloads(context, runtime, node, true)?;
+                match alternatives.as_slice() {
+                    [] => (),
+                    [workload] => existing = Some(*workload),
+                    _ => return Err(Error::Conflict),
+                }
+            }
             if let Some(members) = &refresh_members
                 && !members.contains(&existing.ok_or(Error::Conflict)?)
             {
@@ -343,11 +361,6 @@ impl Tx<'_> {
                 }
                 None
             };
-            let parent = node
-                .parent
-                .as_deref()
-                .map(|parent| self.host_parent(context, request, parent, &importer, &resolved))
-                .transpose()?;
             let local = if existing.is_none() && parent.is_some() {
                 api::WorkingContext {
                     roots: working.roots.clone(),
@@ -369,7 +382,8 @@ impl Tx<'_> {
                 },
             };
             let keep_fields = accepted_fields
-                || (node.kind == wire::AssetKind::Unspecified as i32 && existing.is_some());
+                || (node.kind == wire::AssetKind::Unspecified as i32 && existing.is_some())
+                || (recreation::docker_workload(node) && existing.is_some());
             let mut evidence_source = old
                 .as_ref()
                 .and_then(|row| row.get("authority"))
@@ -633,6 +647,7 @@ impl Tx<'_> {
                 self.accept_native_network(&selected, &format!("{base}/{suffix}"))?;
             }
         }
+        self.capture_recreations(context, request, &importer, now)?;
         Ok((rows, targets))
     }
 }
@@ -713,6 +728,13 @@ impl Store {
             let tx = self.begin()?;
             request.source = tx.refresh_source(context, &request, working)?.0;
         }
+        let review_context = if request.refresh.is_some() {
+            let tx = self.begin()?;
+            let (_, importer) = tx.refresh_source(context, &request, working)?;
+            tx.recreation_context_keys(context, &request, &importer)?
+        } else {
+            BTreeSet::new()
+        };
         let report = request.report.as_mut().ok_or(Error::Invalid)?;
         let parts: BTreeSet<_> = request.network_parts.iter().copied().collect();
         if parts.len() != request.network_parts.len()
@@ -753,7 +775,9 @@ impl Store {
         // Only selected proposals enter review custody. The original file and
         // unselected findings are never stored as a second inventory.
         let keys: BTreeSet<_> = request.selection.iter().map(|v| v.key.as_str()).collect();
-        report.findings.retain(|v| keys.contains(v.key.as_str()));
+        report
+            .findings
+            .retain(|v| keys.contains(v.key.as_str()) || review_context.contains(&v.key));
         report.binds.retain(|v| keys.contains(v.owner.as_str()));
         let tx = self.begin()?;
         tx.selection(context, working, true)?;

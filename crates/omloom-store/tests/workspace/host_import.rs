@@ -571,6 +571,187 @@ fn compose_import_reuses_the_reviewed_workload_after_recreation() -> TestResult 
     assert_eq!(page.total, 1);
     Ok(())
 }
+
+fn refresh_compose(
+    store: &Store,
+    host: &wire::AssetRef,
+    mut request: api::HostImport,
+) -> Result<api::Mutation, Error> {
+    let report = request.report.as_mut().expect("report");
+    report.coverage.push(api::CollectionCoverage {
+        module: "docker".into(),
+        status: "verified".into(),
+        detail: "Native Docker listing".into(),
+    });
+    let Reply::HostSourceOptions(options) = call(
+        store,
+        &operator(),
+        Command::HostSources(api::HostSources {
+            host: Some(host.clone()),
+            report: request.report.clone(),
+            ..Default::default()
+        }),
+    )?
+    else {
+        return Err(Error::Corrupt);
+    };
+    let source = options.sources.into_iter().next().ok_or(Error::Missing)?;
+    request.source.clear();
+    request.refresh = Some(api::HostRefresh {
+        host: Some(host.clone()),
+        source_ref: source.reference,
+    });
+    request.selection = source.matches;
+    match call(store, &operator(), Command::HostImport(request))? {
+        Reply::Preview(p) => accept(store, &p),
+        Reply::Mutation(m) => Ok(m),
+        _ => Err(Error::Corrupt),
+    }
+}
+
+fn recreation_page(
+    store: &Store,
+    actor: &Context,
+    workload: &wire::AssetRef,
+) -> Result<api::ContainerRecreationPage, Error> {
+    let Reply::ContainerRecreationPage(page) = store
+        .workspace(
+            actor,
+            api::Request {
+                command: Some(Command::ContainerRecreations(
+                    api::ContainerRecreationQuery::default(),
+                )),
+                working: Some(api::WorkingContext {
+                    roots: vec![workload.clone()],
+                    ..Default::default()
+                }),
+            },
+            100,
+        )?
+        .result
+        .ok_or(Error::Corrupt)?
+    else {
+        return Err(Error::Corrupt);
+    };
+    Ok(page)
+}
+
+// Discovery is a question until reviewed. Dismissal survives fresh equal
+// observations, and a material change can be accepted without a new workload.
+#[test]
+fn compose_refresh_review_dismissal_and_atomic_acceptance() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let host = &first.targets[0];
+    let workload = &first.targets[4];
+    let before = store.usage()?;
+    assert!(
+        recreation_page(&store, &operator(), workload)?
+            .candidates
+            .is_empty()
+    );
+    assert_eq!(store.usage()?, before);
+    refresh_compose(&store, host, compose_report('b', 200))?;
+    let page = recreation_page(&store, &operator(), workload)?;
+    assert_eq!(page.candidates.len(), 1);
+    let candidate = &page.candidates[0];
+    assert_eq!(
+        candidate.associations[0]
+            .workload
+            .as_ref()
+            .and_then(|item| item.target.as_ref()),
+        Some(workload)
+    );
+    assert_eq!(
+        candidate.associations[0].former_instances[0]
+            .target
+            .as_ref(),
+        Some(&first.targets[5])
+    );
+    let Reply::Page(containers) = call(
+        &store,
+        &operator(),
+        Command::Query(api::Query {
+            kinds: vec![K::Container as i32],
+            limit: 25,
+            ..Default::default()
+        }),
+    )?
+    else {
+        return Err("containers".into());
+    };
+    assert_eq!(containers.total, 1);
+    let working = api::WorkingContext {
+        roots: vec![workload.clone()],
+        expected: Some(page.revision),
+        ..Default::default()
+    };
+    store.workspace(
+        &operator(),
+        api::Request {
+            command: Some(Command::DismissContainerRecreation(
+                api::DismissContainerRecreation {
+                    candidate: candidate.id.clone(),
+                },
+            )),
+            working: Some(working),
+        },
+        100,
+    )?;
+    let mut same = compose_report('b', 200);
+    same.report.as_mut().unwrap().observed_at = 300;
+    refresh_compose(&store, host, same.clone())?;
+    assert!(
+        recreation_page(&store, &operator(), workload)?
+            .candidates
+            .is_empty()
+    );
+    same.report.as_mut().unwrap().observed_at = 400;
+    same.report
+        .as_mut()
+        .unwrap()
+        .findings
+        .last_mut()
+        .unwrap()
+        .fields[0] = text_field("name", "Worker updated");
+    refresh_compose(&store, host, same)?;
+    let page = recreation_page(&store, &operator(), workload)?;
+    assert_eq!(page.candidates.len(), 1);
+    let candidate = page.candidates[0].id.clone();
+    let mut denied = operator();
+    denied.grants[0].scope = Scope::Targets(vec![AssetRef::try_from(workload)?]);
+    assert!(
+        recreation_page(&store, &denied, workload)?
+            .candidates
+            .is_empty()
+    );
+    let request = api::Request {
+        command: Some(Command::RecordContainer(api::ContainerRecording {
+            discovery_candidate: Some(candidate),
+            source: Some(workload.clone()),
+            workload: Some(workload.clone()),
+            ..Default::default()
+        })),
+        working: Some(api::WorkingContext {
+            roots: vec![workload.clone()],
+            expected: Some(page.revision),
+            ..Default::default()
+        }),
+    };
+    let result = store.workspace(&operator(), request.clone(), 100)?;
+    assert!(
+        recreation_page(&store, &operator(), workload)?
+            .candidates
+            .is_empty()
+    );
+    drop(store);
+    let store = Store::open(dir.path(), policy())?;
+    let after = store.usage()?;
+    assert_eq!(store.workspace(&operator(), request, 100)?, result);
+    assert_eq!(store.usage()?, after);
+    Ok(())
+}
 // Unselected parent identity is not replaced with a fabricated OS/device.
 #[test]
 fn selection_cannot_invent_a_missing_parent() -> TestResult {

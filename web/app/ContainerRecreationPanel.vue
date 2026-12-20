@@ -1,0 +1,130 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import Dialog from './Dialog.vue';
+import { call, display, identityName, key, model, requestMessage, type AssetRef } from './api';
+
+const props = defineProps<{ working: model.WorkingContext }>();
+const emit = defineEmits<{ changed: []; open: [target: AssetRef] }>();
+const page = ref<model.ContainerRecreationPage>();
+const shown = ref(false);
+const busy = ref(false);
+const error = ref('');
+const selected = ref<model.ContainerRecreationCandidate>();
+const workload = ref<AssetRef>();
+const former = ref<AssetRef>();
+const useExisting = ref(false);
+const association = computed(() => selected.value?.associations.find(value => key(value.workload?.target) === key(workload.value)));
+let generation = 0;
+onBeforeUnmount(() => { generation++; });
+
+function clearSelection() {
+  selected.value = undefined;
+  workload.value = undefined;
+  former.value = undefined;
+  useExisting.value = false;
+}
+function select(candidate: model.ContainerRecreationCandidate) {
+  clearSelection();
+  selected.value = candidate;
+  if (candidate.associations.length === 1) workload.value = candidate.associations[0]?.workload?.target;
+}
+async function load(cursor?: string) {
+  const current = ++generation;
+  busy.value = true;
+  error.value = '';
+  try {
+    const result = await call({ oneofKind: 'containerRecreations', containerRecreations: model.ContainerRecreationQuery.create({cursor}) }, model.WorkingContext.create({...props.working, expected: undefined}));
+    if (current !== generation) return;
+    if (result.oneofKind !== 'containerRecreationPage') throw Error('Discovery review is unavailable.');
+    page.value = result.containerRecreationPage;
+  } catch (failure) {
+    if (current !== generation) return;
+    page.value = undefined;
+    error.value = requestMessage(failure);
+  } finally { if (current === generation) busy.value = false; }
+}
+function chooseWorkload(target?: AssetRef) {
+  workload.value = target;
+  former.value = undefined;
+}
+async function decide(dismiss: boolean, next = false) {
+  const candidate = selected.value;
+  const revision = page.value?.revision;
+  if (!candidate || revision === undefined || busy.value || (!dismiss && !workload.value)) return;
+  const current = generation;
+  busy.value = true;
+  error.value = '';
+  try {
+    const working = model.WorkingContext.create({...props.working, expected: revision});
+    const result = await call(dismiss
+      ? {oneofKind:'dismissContainerRecreation', dismissContainerRecreation:model.DismissContainerRecreation.create({candidate:candidate.id})}
+      : {oneofKind:'recordContainer', recordContainer:model.ContainerRecording.create({
+        discoveryCandidate:candidate.id, source:former.value ?? workload.value,
+        workload:workload.value, retireOld:!!former.value,
+        existing:useExisting.value ? candidate.existing?.target : undefined,
+      })}, working);
+    if (current !== generation) return;
+    if (result.oneofKind !== 'mutation') throw Error('The review result is unavailable.');
+    const target = result.mutation.targets[0];
+    clearSelection();
+    if (!dismiss && !next && target) { shown.value = false; emit('open',target); }
+    emit('changed');
+    await load();
+    if (next && page.value?.candidates[0]) select(page.value.candidates[0]);
+  } catch (failure) {
+    if (current !== generation) return;
+    clearSelection();
+    await load();
+    error.value = requestMessage(failure);
+  } finally { busy.value = false; }
+}
+watch(() => [props.working.roots.map(key).join('|'),key(props.working.focus)], () => {
+  shown.value = false;
+  clearSelection();
+  page.value = undefined;
+  void load();
+}, {immediate:true});
+watch(() => props.working.expected, () => { if (!shown.value) void load(); });
+</script>
+
+<template>
+  <button v-if="page?.candidates.length || page?.next" type="button" @click="shown=true">Changes to clarify</button>
+  <Dialog v-if="shown" title="Discovered container changes" :dismissible="!busy" @close="shown=false;clearSelection()">
+    <p v-if="error" role="alert">{{ error }}</p>
+    <p v-if="busy" role="status">Loading current review</p>
+    <template v-if="!selected">
+      <p v-if="!page?.candidates.length && !busy">No current permitted proposals on this page.</p>
+      <ul><li v-for="candidate in page?.candidates" :key="candidate.id">
+        <button type="button" :disabled="busy" @click="select(candidate)">Possible recreation: {{ display(candidate.fields.find(field=>field.name==='name')) }}</button>
+        <small> · {{ identityName(candidate.runtime) }} · {{ new Date(Number(candidate.observedAt)).toLocaleString() }}</small>
+      </li></ul>
+      <button v-if="page?.next" type="button" :disabled="busy" @click="load(page.next)">More</button>
+    </template>
+    <template v-else>
+      <h3>Reported instance</h3>
+      <p>Runtime: {{ identityName(selected.runtime) }}</p>
+      <dl><template v-for="field in selected.fields" :key="field.name"><dt>{{ field.name.replaceAll('_',' ') }}</dt><dd>{{ display(field) }}</dd></template></dl>
+      <fieldset :disabled="busy"><legend>Workload association</legend>
+        <div v-for="option in selected.associations" :key="key(option.workload?.target)">
+          <label><input type="radio" name="recreation-workload" :checked="key(workload)===key(option.workload?.target)" @change="chooseWorkload(option.workload?.target)">{{ identityName(option.workload) }}</label>
+          <ul><li v-for="reason in option.reasons" :key="reason">{{ reason }}</li></ul>
+        </div>
+      </fieldset>
+      <fieldset v-if="association" :disabled="busy"><legend>Former instances</legend>
+        <label><input type="radio" name="former-instance" :checked="!former" @change="former=undefined">Leave all unchanged</label>
+        <div v-for="item in association.formerInstances" :key="key(item.target)">
+          <label><input type="radio" name="former-instance" :checked="key(former)===key(item.target)" @change="former=item.target">Record {{ identityName(item) }} as retired</label>
+          <dl><template v-for="field in item.fields.filter(value=>value.name!=='name')" :key="field.name"><dt>{{ field.name.replaceAll('_',' ') }}</dt><dd>{{ display(field) }}</dd></template></dl>
+        </div>
+      </fieldset>
+      <label v-if="selected.existing"><input v-model="useExisting" type="checkbox" :disabled="busy">Use existing instance {{ identityName(selected.existing) }}</label>
+      <p class="hint">Records the observed instance and selected associations. No runtime action is executed.</p>
+      <footer>
+        <button type="button" :disabled="busy" @click="clearSelection()">Leave for later</button>
+        <button type="button" :disabled="busy" @click="decide(true)">Not this association</button>
+        <button type="button" :disabled="busy || !association || (!!selected.existing && !useExisting)" @click="decide(false,true)">Confirm and next</button>
+        <button type="button" class="primary" :disabled="busy || !association || (!!selected.existing && !useExisting)" @click="decide(false)">Confirm</button>
+      </footer>
+    </template>
+  </Dialog>
+</template>
