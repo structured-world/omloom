@@ -4378,7 +4378,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 [[package]]
 name = "sid-authn"
 version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=a59be600a967db86a9fb4f65f613e529132dddbd#a59be600a967db86a9fb4f65f613e529132dddbd"
+source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
 dependencies = [
  "arc-swap",
  "argon2",
@@ -4440,7 +4440,7 @@ dependencies = [
 [[package]]
 name = "sid-authz"
 version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=a59be600a967db86a9fb4f65f613e529132dddbd#a59be600a967db86a9fb4f65f613e529132dddbd"
+source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
 dependencies = [
  "async-trait",
  "cedar-policy",
@@ -4458,7 +4458,7 @@ dependencies = [
 [[package]]
 name = "sid-core"
 version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=a59be600a967db86a9fb4f65f613e529132dddbd#a59be600a967db86a9fb4f65f613e529132dddbd"
+source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
 dependencies = [
  "group",
  "hex",
@@ -4482,7 +4482,7 @@ dependencies = [
 [[package]]
 name = "sid-crypto"
 version = "0.1.6"
-source = "git+https://github.com/structured-id/sid?rev=a59be600a967db86a9fb4f65f613e529132dddbd#a59be600a967db86a9fb4f65f613e529132dddbd"
+source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
 dependencies = [
  "aead",
  "aes-gcm",
@@ -4514,7 +4514,7 @@ dependencies = [
 [[package]]
 name = "sid-fed"
 version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=a59be600a967db86a9fb4f65f613e529132dddbd#a59be600a967db86a9fb4f65f613e529132dddbd"
+source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4527,6 +4527,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sid-core",
+ "sid-crypto",
  "sid-plugin",
  "structured-asn1",
  "structured-pkix",
@@ -4565,7 +4566,7 @@ dependencies = [
 [[package]]
 name = "sid-keys"
 version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=a59be600a967db86a9fb4f65f613e529132dddbd#a59be600a967db86a9fb4f65f613e529132dddbd"
+source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
 dependencies = [
  "async-trait",
  "secrecy",
@@ -4603,7 +4604,7 @@ dependencies = [
 [[package]]
 name = "sid-org-crypto"
 version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=a59be600a967db86a9fb4f65f613e529132dddbd#a59be600a967db86a9fb4f65f613e529132dddbd"
+source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -4618,7 +4619,7 @@ dependencies = [
 [[package]]
 name = "sid-pake-core"
 version = "0.1.0"
-source = "git+https://github.com/structured-id/sid?rev=a59be600a967db86a9fb4f65f613e529132dddbd#a59be600a967db86a9fb4f65f613e529132dddbd"
+source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
 dependencies = [
  "argon2",
  "digest",
@@ -4643,7 +4644,7 @@ dependencies = [
 [[package]]
 name = "sid-plugin"
 version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=a59be600a967db86a9fb4f65f613e529132dddbd#a59be600a967db86a9fb4f65f613e529132dddbd"
+source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
 dependencies = [
  "async-trait",
  "jiff 1.1.1",
@@ -4652,6 +4653,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
+ "sha2",
  "sid-core",
  "sid-crypto",
  "sid-keys",
@@ -4666,7 +4668,7 @@ dependencies = [
 [[package]]
 name = "sid-proto"
 version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=a59be600a967db86a9fb4f65f613e529132dddbd#a59be600a967db86a9fb4f65f613e529132dddbd"
+source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
 dependencies = [
  "glob",
  "jiff 1.1.1",
@@ -4682,7 +4684,7 @@ dependencies = [
 [[package]]
 name = "sid-proto-build"
 version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=a59be600a967db86a9fb4f65f613e529132dddbd#a59be600a967db86a9fb4f65f613e529132dddbd"
+source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
 dependencies = [
  "heck",
  "prost-reflect",
@@ -4691,7 +4693,7 @@ dependencies = [
 [[package]]
 name = "sid-storage"
 version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=a59be600a967db86a9fb4f65f613e529132dddbd#a59be600a967db86a9fb4f65f613e529132dddbd"
+source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
 dependencies = [
  "async-trait",
  "coordinode-core",
@@ -4965,7 +4967,7 @@ dependencies = [
 [[package]]
 name = "structured-id"
 version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=a59be600a967db86a9fb4f65f613e529132dddbd#a59be600a967db86a9fb4f65f613e529132dddbd"
+source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
 dependencies = [
  "arc-swap",
  "argon2",
@@ -5402,19 +5404,18 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.54.2"
+version = "1.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
+checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
 dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot 0.12.5",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
- "windows-sys 0.61.2",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
