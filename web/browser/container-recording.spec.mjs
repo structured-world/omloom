@@ -63,13 +63,13 @@ for (const width of [1440, 390]) test(`record container recreation and recover l
 });
 
 async function recordingFixture(url) {
-  const { m, rpc } = await workspaceClient(url);
+  const { m, rpc, revision } = await workspaceClient(url);
   const field = (name, value) => ({ name, value: { oneofKind: 'text', text: value } });
   const create = async (kind, changes) => (await rpc({ oneofKind: 'write', write: m.Write.create({ kind, changes }) })).mutation.targets[0];
   const workload = await create(m.AssetKind.WORKLOAD, [field('name', 'Deployment')]);
   const runtime = await create(m.AssetKind.SOFTWARE_INSTALLATION, [field('name', 'Runtime'), field('installation_kind', 'INSTALLATION_KIND_CONTAINER_RUNTIME')]);
   await rpc({ oneofKind: 'relation', relation: m.Relationship.create({ relation: { from: workload, to: runtime, kind: m.RelationKind.RUNS_ON } }) });
-  return { m, rpc, create, field, workload, runtime, target: `${url}/#/?asset=${workload.assetId}&incarnation=${workload.incarnation}` };
+  return { m, rpc, revision, create, field, workload, runtime, target: `${url}/#/?asset=${workload.assetId}&incarnation=${workload.incarnation}` };
 }
 
 test('a complete runtime identity can find an existing instance without retyping its name', async ({page}) => {
