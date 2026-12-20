@@ -72,13 +72,13 @@ async function decide(dismiss: boolean, next = false) {
     if (!dismiss && !next && target) { shown.value = false; emit('open',target); }
     emit('changed');
     await load();
-    if (next && page.value?.candidates[0]) select(page.value.candidates[0]);
+    if (current + 1 === generation && next && page.value?.candidates[0]) select(page.value.candidates[0]);
   } catch (failure) {
     if (current !== generation) return;
     clearSelection();
     await load();
-    error.value = requestMessage(failure);
-  } finally { busy.value = false; }
+    if (current + 1 === generation) error.value = requestMessage(failure);
+  } finally { if (current === generation) busy.value = false; }
 }
 watch(() => [props.working.roots.map(key).join('|'),key(props.working.focus)], () => {
   shown.value = false;

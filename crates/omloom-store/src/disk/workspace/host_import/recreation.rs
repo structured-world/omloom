@@ -191,7 +191,12 @@ impl Tx<'_> {
             &evidence.report.findings[0],
             false,
         )?;
-        let selection = self.selection(context, working, false)?;
+        self.selection(context, working, false)?;
+        let mut scope = working.clone();
+        if let Some(focus) = scope.focus.take() {
+            scope.roots = vec![focus];
+        }
+        let selection = self.selection(context, &scope, false)?;
         let mut allowed = Vec::new();
         for workload in workloads {
             match selection.contains(workload, self) {
@@ -241,7 +246,7 @@ impl Tx<'_> {
         runtime: AssetRef,
         existing: Option<AssetRef>,
     ) -> Result<Vec<api::Item>> {
-        let mut instances = Vec::new();
+        let mut items = BTreeMap::new();
         for (_, child, relation) in
             self.context_edges(context, &BTreeSet::from([asset_key(workload)]), true)?
         {
@@ -253,25 +258,75 @@ impl Tx<'_> {
             if Some(instance) == existing {
                 continue;
             }
-            match self.container_binding(context, instance, R::RunsOn, false) {
-                Ok(Some(bound)) if bound == runtime => (),
-                Ok(_) | Err(Error::Denied | Error::Missing) => continue,
-                Err(error) => return Err(error),
+            items.insert(
+                asset_key(instance),
+                (
+                    instance,
+                    api::Item {
+                        target: Some(target_wire(instance)),
+                        kind: K::Container as i32,
+                        revision: number(&child, "revision")?,
+                        fields: Vec::new(),
+                    },
+                ),
+            );
+        }
+        if items.is_empty()
+            || !context.field(runtime, K::SoftwareInstallation as i32, "relations", false)
+        {
+            return Ok(Vec::new());
+        }
+        let runtime_bindings = self.query(
+            "UNWIND $keys AS key MATCH (a:OmRow {key:key})-[:OmRelationFrom]->(r:OmRow)-[:OmRelationTo]->(p:OmRow {key:$runtime}) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT $limit",
+            params([
+                ("keys", Value::Array(items.keys().map(text).collect())),
+                ("runtime", text(asset_key(runtime))),
+                ("kind", int(R::RunsOn as u64)?),
+                ("limit", int((items.len() + 1) as u64)?),
+            ]),
+        )?;
+        if runtime_bindings.len() > items.len() {
+            return Err(Error::Conflict);
+        }
+        let mut bound = BTreeSet::new();
+        for row in runtime_bindings {
+            let relation = inventory::relation_projection(&row)?;
+            if parse_target(relation.to.as_ref())? == runtime {
+                bound.insert(parse_target(relation.from.as_ref())?);
             }
-            let mut item = self.placement_item(context, instance)?;
-            for name in [
-                "runtime_object_id",
-                "runtime_lifetime",
-                "image_digest",
-                "lifecycle",
-            ] {
-                if context.field(instance, K::Container as i32, name, false)
-                    && let Some(field) =
-                        self.get(&format!("{}/intent/{name}", asset_key(instance)))?
-                {
-                    item.fields.push(inventory::read_field(&field)?);
-                }
+        }
+        items.retain(|_, (instance, _)| bound.contains(instance));
+        let fields = [
+            "name",
+            "runtime_object_id",
+            "runtime_lifetime",
+            "image_digest",
+            "lifecycle",
+        ];
+        let keys = items
+            .iter()
+            .flat_map(|(key, (instance, _))| {
+                fields.iter().filter_map(move |name| {
+                    context
+                        .field(*instance, K::Container as i32, name, false)
+                        .then(|| text(format!("{key}/intent/{name}")))
+                })
+            })
+            .collect::<Vec<_>>();
+        if !keys.is_empty() {
+            let rows = self.query(
+                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT $limit",
+                params([("limit", int((keys.len() + 1) as u64)?), ("keys", Value::Array(keys))]),
+            )?;
+            for row in rows {
+                let (_, item) = items
+                    .get_mut(&string(&row, "parent")?)
+                    .ok_or(Error::Corrupt)?;
+                item.fields.push(inventory::read_field(&row)?);
             }
+        }
+        let mut instances = Vec::new();
+        for (_, item) in items.into_values() {
             if matches!(
                 field_text(&item.fields, "lifecycle").and_then(wire::AssetLifecycle::from_str_name),
                 Some(wire::AssetLifecycle::Retired | wire::AssetLifecycle::Disposed)
@@ -765,7 +820,19 @@ impl Store {
             let root = parse_target(scope.roots.first())?;
             let row = tx.visible_asset(context, root)?;
             match K::try_from(number(&row, "kind")? as i32).ok() {
-                Some(K::Workload) => tx.container_binding(context, root, R::RunsOn, false)?,
+                Some(K::Workload) => match tx.container_binding(context, root, R::RunsOn, false) {
+                    Ok(runtime) => runtime,
+                    Err(Error::Denied | Error::Missing) => {
+                        tx.commit()?;
+                        return Ok(reply(api::reply::Result::ContainerRecreationPage(
+                            api::ContainerRecreationPage {
+                                revision,
+                                ..Default::default()
+                            },
+                        )));
+                    }
+                    Err(error) => return Err(error),
+                },
                 Some(K::SoftwareInstallation) => Some(root),
                 _ => None,
             }

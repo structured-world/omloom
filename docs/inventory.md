@@ -1049,6 +1049,20 @@ Reports contain no environment, full commands, credentials or installed-package
 inventory. There is no implicit elevation, remote Docker connection, SSH delivery
 or resident installation.
 
+When importing a recreated Compose container, a uniquely matched workload on
+the same accepted runtime can retain its identity. The Compose project, service
+and launch directory are supporting evidence. The new container has its own
+runtime identity. Existing-only host refresh records a review candidate instead
+of adopting it. Open **Changes to clarify** in the workload or enclosing scope
+to compare the reported instance with known instances, choose the workload and
+optionally record an old instance as retired. Leaving all old instances unchanged
+is the default, including overlapping deployments and replicas. **Confirm and
+next** accepts one reviewed change at a time; **Leave for later** keeps it pending.
+**Not this association** dismisses that evidence, and a material change in a
+later report can reopen the review. The review does not redeploy containers or
+establish service health. Acceptance saves the selected association and current
+source mappings in the same transaction as the inventory change.
+
 ## Reviewed identity correction
 
 Select two devices, VMs, OS installations or interfaces and choose **Compare
