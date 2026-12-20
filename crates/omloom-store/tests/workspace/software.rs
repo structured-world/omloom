@@ -1000,6 +1000,16 @@ fn contextual_container_recording_recovers_atomic_result() -> TestResult {
         record_command(&restored, &operator(), request.clone(), base.revision)?,
         result
     );
+    let mut restricted = operator();
+    restricted.grants[0].scope = Scope::Targets(vec![
+        AssetRef::try_from(&workload)?,
+        AssetRef::try_from(&runtime)?,
+        AssetRef::try_from(&old)?,
+    ]);
+    assert!(matches!(
+        record_command(&reopened, &restricted, request.clone(), base.revision),
+        Err(Error::AttemptOutcomeUnavailable)
+    ));
     let mut cursor = None;
     loop {
         let report = reopened.cleanup(2000, cursor.as_deref())?;
@@ -1015,6 +1025,74 @@ fn contextual_container_recording_recovers_atomic_result() -> TestResult {
     ));
     assert_eq!(reopened.usage()?, after_cleanup);
     assert_eq!(reopened.asset(AssetRef::try_from(&new)?)?.target, Some(new));
+    Ok(())
+}
+
+// Replaying a committed recording whose instance was subsequently removed must
+// permit recovery without recreating that instance or disclosing a stale target.
+#[test]
+fn contextual_container_recording_removed_result_is_unavailable() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let runtime = write(
+        &store,
+        None,
+        K::SoftwareInstallation,
+        &[
+            ("name", "Runtime"),
+            ("installation_kind", "INSTALLATION_KIND_CONTAINER_RUNTIME"),
+        ],
+    )?;
+    let workload = create(&store, &operator(), K::Workload, "Deployment")?;
+    let request = api::ContainerRecording {
+        source: Some(workload.clone()),
+        workload: Some(workload),
+        runtime: Some(runtime),
+        fields: vec![text_field("name", "Partial worker")],
+        ..Default::default()
+    };
+    let base = store.usage()?.revision;
+    let Reply::Mutation(saved) = record_command(&store, &operator(), request.clone(), base)? else {
+        return Err("mutation".into());
+    };
+    let instance = saved.targets[0].clone();
+    let Reply::Detail(detail) = call(
+        &store,
+        &operator(),
+        Command::Read(api::Read {
+            target: Some(instance.clone()),
+            ..Default::default()
+        }),
+    )?
+    else {
+        return Err("detail".into());
+    };
+    for relation in detail.relations {
+        call(
+            &store,
+            &operator(),
+            Command::Relation(api::Relationship {
+                relation: Some(relation),
+                remove: true,
+            }),
+        )?;
+    }
+    call(
+        &store,
+        &operator(),
+        Command::Bulk(api::Bulk {
+            targets: vec![instance],
+            expected: store.usage()?.revision,
+            remove: true,
+            ..Default::default()
+        }),
+    )?;
+    let before = store.usage()?;
+    assert!(matches!(
+        record_command(&store, &operator(), request, base),
+        Err(Error::AttemptOutcomeUnavailable)
+    ));
+    assert_eq!(store.usage()?, before);
     Ok(())
 }
 

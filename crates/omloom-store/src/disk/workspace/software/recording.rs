@@ -25,13 +25,23 @@ impl Store {
         let expected = working.expected.ok_or(Error::Invalid)?;
         let input = request.encode_to_vec();
         let mut tx = self.begin()?;
-        if let Some(result) = tx.creation_outcome_with_mismatch(
-            context,
-            working,
-            &input,
-            Outcome::Revision("container-recording"),
-            || Error::AttemptNotCommitted,
-        )? {
+        if let Some(result) = tx
+            .creation_outcome_with_mismatch(
+                context,
+                working,
+                &input,
+                Outcome::Revision("container-recording"),
+                || Error::AttemptNotCommitted,
+            )
+            .map_err(|error| match error {
+                // The exact outcome matched, but current authority or inventory
+                // no longer permits its targets to be returned.
+                Error::Missing | Error::Denied | Error::Conflict => {
+                    Error::AttemptOutcomeUnavailable
+                }
+                other => other,
+            })?
+        {
             return Ok(reply(api::reply::Result::Mutation(result)));
         }
         if tx.root.get("restored") == Some(&Value::Bool(true)) {
