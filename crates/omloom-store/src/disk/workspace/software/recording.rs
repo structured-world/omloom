@@ -18,65 +18,107 @@ impl Store {
     pub(in crate::disk::workspace) fn workspace_record_container(
         &self,
         context: &Context,
-        request: api::ContainerRecording,
+        mut request: api::ContainerRecording,
         working: &api::WorkingContext,
         now: u64,
     ) -> Result<api::Reply> {
         let expected = working.expected.ok_or(Error::Invalid)?;
+        // Recovery changes how rejection is settled, not the submitted facts.
+        let recover_rejection = core::mem::take(&mut request.recover_rejection);
         let input = request.encode_to_vec();
-        let mut tx = self.begin()?;
-        let current = number(&tx.root, "revision")?;
-        let restored = tx.root.get("restored") == Some(&Value::Bool(true));
-        // A single intervening commit cannot both record and expire its outcome.
-        // For older revisions, absence and mismatch have the same externally
-        // visible result, independent of another actor's retained activity.
-        let unavailable = || {
-            if restored {
-                Error::RecoveryRequired
-            } else if current.checked_sub(expected) == Some(1) {
-                Error::AttemptNotCommitted
-            } else {
-                Error::AttemptOutcomeUnavailable
-            }
-        };
-        if let Some(result) = tx
-            .creation_outcome_with_mismatch(
-                context,
-                working,
-                &input,
-                Outcome::Revision("container-recording"),
-                unavailable,
-            )
-            .map_err(|error| match error {
-                // The exact outcome matched, but current authority or inventory
-                // no longer permits its targets to be returned.
-                Error::Missing | Error::Denied | Error::Conflict => {
+        let mut rejection = None;
+        loop {
+            let mut tx = self.begin()?;
+            let current = number(&tx.root, "revision")?;
+            let restored = tx.root.get("restored") == Some(&Value::Bool(true));
+            // A single intervening commit cannot both record and expire its outcome.
+            // Older absence and mismatch do not disclose another actor's activity.
+            let unavailable = || {
+                if restored {
+                    Error::RecoveryRequired
+                } else if current.checked_sub(expected) == Some(1) {
+                    Error::AttemptNotCommitted(None)
+                } else {
                     Error::AttemptOutcomeUnavailable
                 }
-                other => other,
-            })?
-        {
-            return Ok(reply(api::reply::Result::Mutation(result)));
+            };
+            if let Some(result) = tx
+                .creation_outcome_with_mismatch(
+                    context,
+                    working,
+                    &input,
+                    Outcome::Revision("container-recording"),
+                    unavailable,
+                )
+                .map_err(|error| match error {
+                    // Matched outcome whose targets can no longer be disclosed.
+                    Error::Missing | Error::Denied | Error::Conflict => {
+                        Error::AttemptOutcomeUnavailable
+                    }
+                    other => other,
+                })?
+            {
+                return Ok(reply(api::reply::Result::Mutation(result)));
+            }
+            if restored {
+                return Err(Error::RecoveryRequired);
+            }
+            if current > expected {
+                return Err(unavailable());
+            }
+            if let Some(cause) = rejection {
+                if current != expected {
+                    return Err(Error::Conflict);
+                }
+                // Closing an attempt changes no inventory. Workload relation
+                // authority permits abandonment even after runtime-rights loss.
+                tx.recording_endpoint(
+                    context,
+                    parse_target(request.workload.as_ref())?,
+                    K::Workload,
+                )?;
+                // This clean transaction has rechecked the outcome and revision.
+                // Only its root CAS is committed, excluding all older attempts.
+                tx.changed = true;
+                tx.commit()?;
+                return Err(Error::AttemptNotCommitted(Some(Box::new(cause))));
+            }
+            let admission = (|| {
+                let targets = tx.apply_container_recording(context, &mut request, working, now)?;
+                tx.save_creation_outcome(
+                    context,
+                    working,
+                    &input,
+                    &targets,
+                    now,
+                    Outcome::Revision("container-recording"),
+                )?;
+                Ok(targets)
+            })();
+            match admission {
+                Ok(targets) => return Ok(mutation(tx.commit()?, targets)),
+                Err(cause)
+                    if recover_rejection
+                        && matches!(
+                            cause,
+                            Error::Invalid
+                                | Error::Denied
+                                | Error::Conflict
+                                | Error::Missing
+                                | Error::Limit
+                                | Error::Incomplete
+                                | Error::UnsafeTransition
+                        ) =>
+                {
+                    // Admission may have staged inventory writes before rejecting.
+                    // Roll back before opening the transaction that can close the attempt.
+                    self.db
+                        .rollback_transaction(tx.id.take().ok_or(Error::Corrupt)?)?;
+                    rejection = Some(cause);
+                }
+                Err(cause) => return Err(Error::Rejected(Box::new(cause))),
+            }
         }
-        if restored {
-            return Err(Error::RecoveryRequired);
-        }
-        if current > expected {
-            return Err(unavailable());
-        }
-        let targets = tx
-            .apply_container_recording(context, request, working, now)
-            .map_err(|error| Error::Rejected(Box::new(error)))?;
-        tx.save_creation_outcome(
-            context,
-            working,
-            &input,
-            &targets,
-            now,
-            Outcome::Revision("container-recording"),
-        )
-        .map_err(|error| Error::Rejected(Box::new(error)))?;
-        Ok(mutation(tx.commit()?, targets))
     }
 }
 
@@ -84,11 +126,11 @@ impl Tx<'_> {
     fn apply_container_recording(
         &mut self,
         context: &Context,
-        request: api::ContainerRecording,
+        request: &mut api::ContainerRecording,
         working: &api::WorkingContext,
         now: u64,
     ) -> Result<Vec<wire::AssetRef>> {
-        let review = self.container_recording_review(context, &request, working, true)?;
+        let review = self.container_recording_review(context, request, working, true)?;
         let workload = parse_target(request.workload.as_ref())?;
         let runtime = parse_target(request.runtime.as_ref())?;
         if review
@@ -118,7 +160,7 @@ impl Tx<'_> {
                 context,
                 api::Write {
                     kind: K::Container as i32,
-                    changes: request.fields,
+                    changes: core::mem::take(&mut request.fields),
                     ..Default::default()
                 },
                 now,

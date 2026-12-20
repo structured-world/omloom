@@ -92,7 +92,7 @@ fn status(code: Code, reason: &str, message: &str) -> Status {
 }
 fn failure(error: Error) -> Status {
     let outcome = match error {
-        Error::AttemptNotCommitted => Some("attempt-not-committed"),
+        Error::AttemptNotCommitted(_) => Some("attempt-not-committed"),
         Error::AttemptOutcomeUnavailable => Some("unavailable"),
         _ => None,
     };
@@ -101,6 +101,14 @@ fn failure(error: Error) -> Status {
         status.metadata_mut().insert(
             "omloom-mutation-outcome",
             tonic::metadata::MetadataValue::from_static("not-committed"),
+        );
+        return status;
+    }
+    if let Error::AttemptNotCommitted(Some(cause)) = error {
+        let mut status = failure(*cause);
+        status.metadata_mut().insert(
+            "omloom-mutation-outcome",
+            tonic::metadata::MetadataValue::from_static("attempt-not-committed"),
         );
         return status;
     }
@@ -130,7 +138,7 @@ fn failure(error: Error) -> Status {
             "REVISION_CONFLICT",
             "State changed or the allocation is already held. Reload and review your changes.",
         ),
-        Error::AttemptNotCommitted => (
+        Error::AttemptNotCommitted(None) => (
             Code::Aborted,
             "ATTEMPT_NOT_COMMITTED",
             "The reviewed recording did not commit. Review current inventory and retry.",

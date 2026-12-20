@@ -15,9 +15,9 @@ const name = ref(''), objectId = ref(''), created = ref(''), image = ref('');
 const retired = ref(false), busy = ref(false), error = ref(''), status = ref('');
 const choice = ref<'workload' | 'runtime'>();
 const search = ref(''), options = ref(model.Page.create());
-const pending = ref<model.Request>();
+type RecordingAttempt = { request: model.Request; next: boolean };
+const pending = ref<RecordingAttempt>();
 const unavailable = ref(false);
-const nextRequested = ref(false);
 const recordedCount = ref(0);
 const lastRecorded = ref<{ workload: AssetRef; instance: AssetRef }>();
 const storageKey = `omloom-container-recording/${encodeURIComponent(props.actor)}/${key(props.anchor.target)}`;
@@ -72,8 +72,17 @@ function restoreDraft(command: model.ContainerRecording) {
   const value = (field: string) => { const entry = command.fields.find(item => item.name === field)?.value; return entry?.oneofKind === 'text' ? entry.text : ''; };
   name.value = value('name'); objectId.value = value('runtime_object_id'); created.value = value('runtime_lifetime'); image.value = value('image_digest');
 }
-async function clearAttempt(attempt: model.Request) {
-  const encoded = model.Request.toJsonString(attempt);
+function encodeAttempt(attempt: RecordingAttempt) {
+  return JSON.stringify({ request: model.Request.toJson(attempt.request), next: attempt.next });
+}
+function decodeAttempt(raw: string): RecordingAttempt {
+  const saved = JSON.parse(raw);
+  const request = model.Request.fromJson(saved.request);
+  if (request.command.oneofKind !== 'recordContainer' || typeof saved.next !== 'boolean') throw Error('The saved recording is unavailable.');
+  return { request, next: saved.next };
+}
+async function clearAttempt(attempt: RecordingAttempt) {
+  const encoded = encodeAttempt(attempt);
   await navigator.locks.request(storageKey, () => {
     if (localStorage.getItem(storageKey) === encoded) localStorage.removeItem(storageKey);
     if (sessionStorage.getItem(storageKey) === encoded) sessionStorage.removeItem(storageKey);
@@ -82,18 +91,18 @@ async function clearAttempt(attempt: model.Request) {
 }
 async function send(retry: boolean) {
   const attempt = pending.value;
-  if (!attempt || attempt.command.oneofKind !== 'recordContainer') return;
-  const command = attempt.command.recordContainer;
+  if (!attempt || attempt.request.command.oneofKind !== 'recordContainer') return;
+  const command = attempt.request.command.recordContainer;
   busy.value = true; error.value = '';
   try {
-    const result = await call(attempt.command, attempt.working);
+    const result = await call({ oneofKind: 'recordContainer', recordContainer: { ...command, recoverRejection: retry } }, attempt.request.working);
     if (result.oneofKind !== 'mutation' || !result.mutation.targets[0] || !command.workload) throw Error('Save result unavailable.');
     if (!active) return;
     await clearAttempt(attempt);
     const instance = result.mutation.targets[0];
     lastRecorded.value = {workload:command.workload, instance};
     recordedCount.value++;
-    if (!nextRequested.value || recordedCount.value >= 128) { emit('saved', command.workload, instance); return; }
+    if (!attempt.next || recordedCount.value >= 128) { emit('saved', command.workload, instance); return; }
     status.value = 'Instance recorded. Ready for the next instance.';
     source.value = command.workload; workload.value = command.workload; runtime.value = command.runtime;
     name.value = ''; objectId.value = ''; created.value = ''; image.value = ''; retired.value = false; existing.value = undefined;
@@ -102,7 +111,9 @@ async function send(retry: boolean) {
     const meta = failure instanceof Error && 'meta' in failure ? failure.meta : undefined;
     const outcome = meta && typeof meta === 'object' && 'omloom-mutation-outcome' in meta ? meta['omloom-mutation-outcome'] : undefined;
     if (!active) return;
-    if (outcome === 'attempt-not-committed' || (!retry && outcome === 'not-committed')) {
+    // Another tab may already be retrying this attempt. Only an attempt-level
+    // rejection releases the shared draft.
+    if (outcome === 'attempt-not-committed') {
       await clearAttempt(attempt);
       restoreDraft(command);
       try { await prepare(); } catch { /* The original draft remains available for correction. */ }
@@ -114,12 +125,12 @@ async function send(retry: boolean) {
   } finally { busy.value = false; }
 }
 function inspectWorkload() {
-  if (pending.value?.command.oneofKind === 'recordContainer' && pending.value.command.recordContainer.workload) emit('inspect', pending.value.command.recordContainer.workload);
+  if (pending.value?.request.command.oneofKind === 'recordContainer' && pending.value.request.command.recordContainer.workload) emit('inspect', pending.value.request.command.recordContainer.workload);
 }
 async function recordSeparate() {
   const attempt = pending.value;
-  if (!unavailable.value || !attempt || attempt.command.oneofKind !== 'recordContainer' || !attempt.command.recordContainer.workload) return;
-  const command = attempt.command.recordContainer;
+  if (!unavailable.value || !attempt || attempt.request.command.oneofKind !== 'recordContainer' || !attempt.request.command.recordContainer.workload) return;
+  const command = attempt.request.command.recordContainer;
   busy.value = true;
   try {
     await clearAttempt(attempt);
@@ -146,12 +157,11 @@ async function save(next: boolean) {
     if (historicalInstance.value) { error.value = 'The matching instance is recorded as retired or disposed. Correct its lifecycle if it is in use.'; return; }
     if (review.value.existing && !existing.value) { error.value = 'This runtime identity is already recorded. Review the existing instance below.'; return; }
     if (!workload.value || !runtime.value || (!existing.value && !name.value.trim())) throw Error('Select the workload and runtime and enter a name for a new instance.');
-    const attempt = model.Request.create({ command: { oneofKind: 'recordContainer', recordContainer: request() }, working: context(review.value.revision) });
-    nextRequested.value = next;
+    const attempt = { request: model.Request.create({ command: { oneofKind: 'recordContainer', recordContainer: request() }, working: context(review.value.revision) }), next };
     const stored = await navigator.locks.request(storageKey, () => {
       const current = sessionStorage.getItem(storageKey) ?? localStorage.getItem(storageKey);
-      if (current) { pending.value = model.Request.fromJsonString(current); sessionStorage.setItem(storageKey,current); return false; }
-      const encoded = model.Request.toJsonString(attempt);
+      if (current) { pending.value = decodeAttempt(current); sessionStorage.setItem(storageKey,current); return false; }
+      const encoded = encodeAttempt(attempt);
       sessionStorage.setItem(storageKey,encoded); localStorage.setItem(storageKey,encoded); pending.value = attempt; return true;
     });
     if (!stored) { error.value = 'An earlier save is awaiting its result. Check it before continuing.'; return; }
@@ -164,11 +174,11 @@ onMounted(async () => {
   try {
     const raw = sessionStorage.getItem(storageKey) ?? localStorage.getItem(storageKey);
     if (raw) {
-      const attempt = model.Request.fromJsonString(raw);
-      if (attempt.command.oneofKind !== 'recordContainer') throw Error('The saved recording is unavailable.');
+      const attempt = decodeAttempt(raw);
+      if (attempt.request.command.oneofKind !== 'recordContainer') throw Error('The saved recording is unavailable.');
       sessionStorage.setItem(storageKey,raw);
       pending.value = attempt;
-      restoreDraft(attempt.command.recordContainer);
+      restoreDraft(attempt.request.command.recordContainer);
       await send(true);
       return;
     }

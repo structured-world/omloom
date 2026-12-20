@@ -847,6 +847,82 @@ fn record_command(
         .ok_or(Error::Corrupt)
 }
 
+// A rejected retry must settle the original attempt even when no other
+// inventory change advances its admission revision.
+#[test]
+fn contextual_container_recording_recovers_lost_rejection() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let runtime = write(
+        &store,
+        None,
+        K::SoftwareInstallation,
+        &[
+            ("name", "Runtime"),
+            ("installation_kind", "INSTALLATION_KIND_CONTAINER_RUNTIME"),
+        ],
+    )?;
+    let workload = create(&store, &operator(), K::Workload, "Deployment")?;
+    let mut request = api::ContainerRecording {
+        source: Some(workload.clone()),
+        workload: Some(workload),
+        runtime: Some(runtime),
+        fields: vec![
+            text_field("name", "Worker"),
+            text_field("image_digest", &format!("sha256:{}", "a".repeat(64))),
+        ],
+        ..Default::default()
+    };
+    let mut restricted = operator();
+    restricted.grants[0].write = Fields::Selected(vec!["name".into(), "relations".into()]);
+    let base = store.usage()?;
+    assert!(
+        matches!(record_command(&store, &restricted, request.clone(), base.revision), Err(Error::Rejected(cause)) if matches!(*cause, Error::Denied))
+    );
+    assert_eq!(store.usage()?, base);
+    request.recover_rejection = true;
+    let mut viewer = operator();
+    viewer.grants[0].writable = false;
+    assert!(matches!(
+        record_command(&store, &viewer, request.clone(), base.revision),
+        Err(Error::Denied)
+    ));
+    assert_eq!(store.usage()?, base);
+    assert!(matches!(
+        record_command(&store, &restricted, request.clone(), base.revision),
+        Err(Error::AttemptNotCommitted(Some(cause))) if matches!(*cause, Error::Denied)
+    ));
+    let fenced = store.usage()?;
+    assert_eq!(fenced.revision, base.revision + 1);
+    assert_eq!(fenced.rows, base.rows);
+    assert_eq!(fenced.bytes, base.bytes);
+    // Even an operator who can admit the original payload cannot submit it at
+    // the fenced revision. A corrected draft uses the current revision.
+    request.recover_rejection = false;
+    assert!(matches!(
+        record_command(&store, &operator(), request.clone(), base.revision),
+        Err(Error::AttemptNotCommitted(None))
+    ));
+    request.fields.pop();
+    let result = record_command(&store, &restricted, request.clone(), base.revision + 1)?;
+    assert!(matches!(result, Reply::Mutation(_)));
+    // Losing the selected runtime's grant must not prevent abandonment by
+    // somebody who still has relationship authority over the workload.
+    restricted.grants[0].scope = Scope::Targets(vec![AssetRef::try_from(
+        request.workload.as_ref().ok_or("workload")?,
+    )?]);
+    request.recover_rejection = true;
+    let before = store.usage()?;
+    assert!(
+        matches!(record_command(&store, &restricted, request, before.revision), Err(Error::AttemptNotCommitted(Some(cause))) if matches!(*cause, Error::Denied))
+    );
+    let after = store.usage()?;
+    assert_eq!(after.revision, before.revision + 1);
+    assert_eq!(after.rows, before.rows);
+    assert_eq!(after.bytes, before.bytes);
+    Ok(())
+}
+
 // Recreating an instance preserves its workload, never copies children, and
 // replays the same outcome after unrelated edits, reopen and restore.
 #[test]
@@ -972,6 +1048,14 @@ fn contextual_container_recording_recovers_atomic_result() -> TestResult {
         record_command(&store, &operator(), request.clone(), base.revision)?,
         result
     );
+    request.recover_rejection = true;
+    let before_replay = store.usage()?;
+    assert_eq!(
+        record_command(&store, &operator(), request.clone(), base.revision)?,
+        result
+    );
+    assert_eq!(store.usage()?, before_replay);
+    request.recover_rejection = false;
     request.fields[0] = text_field("name", "Different attempt");
     assert!(matches!(
         record_command(&store, &operator(), request.clone(), base.revision),
@@ -1144,6 +1228,7 @@ fn contextual_container_recording_reviews_retired_match() -> TestResult {
         ],
         retire_old: true,
         existing: Some(retired.clone()),
+        recover_rejection: false,
     };
     let before = store.usage()?;
     let Reply::ContainerRecordingReview(review) = call(

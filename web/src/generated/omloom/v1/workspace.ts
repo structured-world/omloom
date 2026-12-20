@@ -6623,6 +6623,13 @@ export interface ContainerRecording {
      * @generated from protobuf field: bool retire_old = 6
      */
     retireOld: boolean;
+    /**
+     * Retry of the same submitted recording after an uncertain response. If
+     * admission rejects it, settle the original revision before reporting failure.
+     *
+     * @generated from protobuf field: bool recover_rejection = 7
+     */
+    recoverRejection: boolean;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.ContainerRecordingReview
@@ -11200,7 +11207,8 @@ class ContainerRecording$Type extends MessageType<ContainerRecording> {
             { no: 3, name: "runtime", kind: "message", T: () => AssetRef },
             { no: 4, name: "existing", kind: "message", T: () => AssetRef },
             { no: 5, name: "fields", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => Field },
-            { no: 6, name: "retire_old", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+            { no: 6, name: "retire_old", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 7, name: "recover_rejection", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
         ]);
     }
 }

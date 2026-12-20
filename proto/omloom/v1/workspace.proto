@@ -2778,6 +2778,9 @@ message ContainerRecording {
   repeated omloom.v1.Field fields = 5;
   // An explicit assertion that the former instance is retired, not an external effect.
   bool retire_old = 6;
+  // Retry of the same submitted recording after an uncertain response. If
+  // admission rejects it, settle the original revision before reporting failure.
+  bool recover_rejection = 7;
 }
 message ContainerRecordingReview {
   // Current application revision used for admission of this reviewed choice.

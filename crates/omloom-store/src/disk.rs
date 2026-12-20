@@ -57,7 +57,8 @@ pub enum Error {
     /// It does not settle any earlier attempt whose response was lost.
     Rejected(Box<Error>),
     /// The original revision-bound attempt is provably unable to have committed.
-    AttemptNotCommitted,
+    /// A rejected retry can carry its admission error after fencing.
+    AttemptNotCommitted(Option<Box<Error>>),
     /// The original revision is fenced, but its retained result is unavailable.
     AttemptOutcomeUnavailable,
     Io(std::io::Error),
