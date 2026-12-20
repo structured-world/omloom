@@ -32,8 +32,14 @@ for(const width of [1440,390]) test(`review discovery recreation at ${width}px`,
     await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({preview:refresh.preview.id})});
     const containers=()=>rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],columns:['name','lifecycle','runtime_object_id'],limit:25})});
     expect((await containers()).page.total).toBe(1n);
+    const pending=(await rpc({oneofKind:'containerRecreations',containerRecreations:m.ContainerRecreationQuery.create()},workload)).containerRecreationPage;
+    expect(pending.candidates).toHaveLength(1);
+    const [former]=pending.candidates[0].associations[0].formerInstances;
+    expect(former.target).toEqual(old);
+    expect(former.fields.find(field=>field.name==='name')?.value.text).toBe('worker-a');
     await page.setViewportSize({width,height:900});
     await page.goto(`${url}/#/?asset=${workload.assetId}&incarnation=${workload.incarnation}`);
+    await expect(page.getByRole('region',{name:'Resource details'}).getByRole('heading',{name:'worker-a',exact:true})).toBeVisible();
     await page.getByRole('button',{name:'Changes to clarify',exact:true}).press('Enter');
     const dialog=page.getByRole('dialog',{name:'Discovered container changes'});
     await dialog.getByRole('button',{name:'Possible recreation: worker-b',exact:true}).click();
@@ -56,6 +62,7 @@ for(const width of [1440,390]) test(`review discovery recreation at ${width}px`,
     expect(current).toHaveLength(1);
     expect((await rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.WORKLOAD],limit:25})})).page.total).toBe(1n);
     await page.goto(`${url}/#/?asset=${workload.assetId}&incarnation=${workload.incarnation}`);
+    await expect(page.getByRole('region',{name:'Resource details'}).getByRole('heading',{name:'worker-a',exact:true})).toBeVisible();
     await expect(page.getByRole('button',{name:'Changes to clarify',exact:true})).toHaveCount(0);
   });
 });

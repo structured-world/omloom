@@ -1,5 +1,6 @@
 use super::*;
 use api::{reply::Result as Reply, request::Command};
+use omloom_store::Class;
 
 pub(super) fn draft() -> api::HostImport {
     api::HostImport {
@@ -575,23 +576,47 @@ fn compose_import_reuses_the_reviewed_workload_after_recreation() -> TestResult 
 fn refresh_compose(
     store: &Store,
     host: &wire::AssetRef,
+    request: api::HostImport,
+) -> Result<api::Mutation, Error> {
+    refresh_compose_at(store, host, request, 100)
+}
+
+fn refresh_compose_at(
+    store: &Store,
+    host: &wire::AssetRef,
     mut request: api::HostImport,
+    now: u64,
 ) -> Result<api::Mutation, Error> {
     let report = request.report.as_mut().expect("report");
-    report.coverage.push(api::CollectionCoverage {
-        module: "docker".into(),
-        status: "verified".into(),
-        detail: "Native Docker listing".into(),
-    });
-    let Reply::HostSourceOptions(options) = call(
-        store,
-        &operator(),
-        Command::HostSources(api::HostSources {
-            host: Some(host.clone()),
-            report: request.report.clone(),
-            ..Default::default()
-        }),
-    )?
+    if !report
+        .coverage
+        .iter()
+        .any(|coverage| coverage.module == "docker")
+    {
+        report.coverage.push(api::CollectionCoverage {
+            module: "docker".into(),
+            status: "verified".into(),
+            detail: "Native Docker listing".into(),
+        });
+    }
+    let call = |command| {
+        store
+            .workspace(
+                &operator(),
+                api::Request {
+                    command: Some(command),
+                    working: Some(api::WorkingContext::default()),
+                },
+                now,
+            )?
+            .result
+            .ok_or(Error::Corrupt)
+    };
+    let Reply::HostSourceOptions(options) = call(Command::HostSources(api::HostSources {
+        host: Some(host.clone()),
+        report: request.report.clone(),
+        ..Default::default()
+    }))?
     else {
         return Err(Error::Corrupt);
     };
@@ -602,11 +627,190 @@ fn refresh_compose(
         source_ref: source.reference,
     });
     request.selection = source.matches;
-    match call(store, &operator(), Command::HostImport(request))? {
-        Reply::Preview(p) => accept(store, &p),
+    match call(Command::HostImport(request))? {
+        Reply::Preview(p) => match call(Command::HostImport(api::HostImport {
+            preview: p.id,
+            ..Default::default()
+        }))? {
+            Reply::Mutation(m) => Ok(m),
+            _ => Err(Error::Corrupt),
+        },
         Reply::Mutation(m) => Ok(m),
         _ => Err(Error::Corrupt),
     }
+}
+
+// Review detail expires, but a dismissal of unchanged current evidence must
+// survive cleanup and prevent the next scan from reintroducing that question.
+#[test]
+fn compose_dismissal_survives_review_cleanup() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let host = &first.targets[0];
+    let workload = &first.targets[4];
+    refresh_compose(&store, host, compose_report('b', 200))?;
+    let page = recreation_page(&store, &operator(), workload)?;
+    assert_eq!(page.candidates.len(), 1);
+    let dismiss = api::Request {
+        command: Some(Command::DismissContainerRecreation(
+            api::DismissContainerRecreation {
+                candidate: page.candidates[0].id.clone(),
+            },
+        )),
+        working: Some(api::WorkingContext {
+            roots: vec![workload.clone()],
+            expected: Some(page.revision),
+            ..Default::default()
+        }),
+    };
+    let mut reader = operator();
+    reader.grants[0].writable = false;
+    assert_eq!(
+        recreation_page(&store, &reader, workload)?.candidates.len(),
+        1
+    );
+    assert!(matches!(
+        store.workspace(&reader, dismiss.clone(), 100),
+        Err(Error::Denied)
+    ));
+    let before = store.usage()?;
+    store.workspace(&operator(), dismiss, 100)?;
+    let after = store.usage()?;
+    assert_eq!(
+        before.rows[Class::Review as usize],
+        after.rows[Class::Review as usize] + 1
+    );
+    assert_eq!(
+        before.rows[Class::Inventory as usize] + 1,
+        after.rows[Class::Inventory as usize]
+    );
+    assert!(
+        before.bytes[Class::Review as usize] - after.bytes[Class::Review as usize]
+            > after.bytes[Class::Inventory as usize] - before.bytes[Class::Inventory as usize]
+    );
+    let now = 100 + policy().review_age_ms + 1;
+    let mut cursor = None;
+    loop {
+        cursor = store.cleanup_reviews(now, cursor.as_deref())?.cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let mut same = compose_report('b', 200);
+    same.report.as_mut().unwrap().observed_at = 300;
+    refresh_compose_at(&store, host, same, now)?;
+    let Reply::ContainerRecreationPage(page) = store
+        .workspace(
+            &operator(),
+            api::Request {
+                command: Some(Command::ContainerRecreations(
+                    api::ContainerRecreationQuery::default(),
+                )),
+                working: Some(api::WorkingContext {
+                    roots: vec![workload.clone()],
+                    ..Default::default()
+                }),
+            },
+            now,
+        )?
+        .result
+        .ok_or(Error::Corrupt)?
+    else {
+        return Err("recreation page".into());
+    };
+    assert!(page.candidates.is_empty());
+    Ok(())
+}
+
+// Replicas remain independent review rows. Partial coverage cannot establish
+// disappearance, while a later complete listing supersedes unseen candidates.
+#[test]
+fn compose_refresh_keeps_overlap_and_abstains_across_runtimes() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let host = &first.targets[0];
+    let workload = &first.targets[4];
+    let mut overlap = compose_report('b', 200);
+    overlap.report.as_mut().unwrap().findings.extend(
+        compose_report('c', 200)
+            .report
+            .unwrap()
+            .findings
+            .into_iter()
+            .skip(4),
+    );
+    refresh_compose(&store, host, overlap)?;
+    let page = recreation_page(&store, &operator(), workload)?;
+    assert_eq!(page.candidates.len(), 2);
+    for candidate in &page.candidates {
+        assert_eq!(candidate.associations.len(), 1);
+        assert_eq!(candidate.associations[0].former_instances.len(), 1);
+        assert_eq!(
+            candidate.associations[0].former_instances[0]
+                .target
+                .as_ref(),
+            Some(&first.targets[5])
+        );
+    }
+    let mut partial = compose_report('a', 100);
+    let report = partial.report.as_mut().unwrap();
+    report.observed_at = 300;
+    report.coverage.push(api::CollectionCoverage {
+        module: "docker".into(),
+        status: "partial".into(),
+        detail: "Incomplete listing".into(),
+    });
+    refresh_compose(&store, host, partial.clone())?;
+    assert_eq!(
+        recreation_page(&store, &operator(), workload)?
+            .candidates
+            .len(),
+        2
+    );
+    let report = partial.report.as_mut().unwrap();
+    report.observed_at = 400;
+    report.coverage.clear();
+    refresh_compose(&store, host, partial)?;
+    assert!(
+        recreation_page(&store, &operator(), workload)?
+            .candidates
+            .is_empty()
+    );
+
+    let mut foreign = compose_report('e', 500);
+    let report = foreign.report.as_mut().unwrap();
+    let old = format!("docker/{}", "d".repeat(64));
+    let new = format!("docker/{}", "f".repeat(64));
+    for finding in report.findings.iter_mut().skip(3) {
+        finding.key = finding.key.replace(&old, &new);
+        finding.parent = finding.parent.take().map(|value| value.replace(&old, &new));
+        finding.runtime = finding
+            .runtime
+            .take()
+            .map(|value| value.replace(&old, &new));
+    }
+    refresh_compose(&store, host, foreign)?;
+    assert!(
+        recreation_page(&store, &operator(), workload)?
+            .candidates
+            .is_empty()
+    );
+    let Reply::Page(page) = call(
+        &store,
+        &operator(),
+        Command::Query(api::Query {
+            kinds: vec![K::Container as i32],
+            limit: 25,
+            ..Default::default()
+        }),
+    )?
+    else {
+        return Err("container page".into());
+    };
+    assert_eq!(page.total, 1);
+    Ok(())
 }
 
 fn recreation_page(

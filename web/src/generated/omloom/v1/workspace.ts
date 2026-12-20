@@ -6756,6 +6756,18 @@ export interface ContainerRecreationCandidate {
      * @generated from protobuf field: optional omloom.workspace.v1.Item existing = 6
      */
     existing?: Item;
+    /**
+     * Display name of the accepted import source that supplied these facts.
+     *
+     * @generated from protobuf field: string source = 7
+     */
+    source: string;
+    /**
+     * Whether the caller may dismiss the current source's proposal.
+     *
+     * @generated from protobuf field: bool dismiss_allowed = 8
+     */
+    dismissAllowed: boolean;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.ContainerRecreationPage
@@ -11412,7 +11424,9 @@ class ContainerRecreationCandidate$Type extends MessageType<ContainerRecreationC
             { no: 3, name: "runtime", kind: "message", T: () => Item },
             { no: 4, name: "fields", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => Field },
             { no: 5, name: "associations", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => ContainerRecreationAssociation },
-            { no: 6, name: "existing", kind: "message", T: () => Item }
+            { no: 6, name: "existing", kind: "message", T: () => Item },
+            { no: 7, name: "source", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 8, name: "dismiss_allowed", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
         ]);
     }
 }

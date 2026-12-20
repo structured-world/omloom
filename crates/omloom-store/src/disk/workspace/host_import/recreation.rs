@@ -61,6 +61,7 @@ struct CandidateEvidence {
     runtime: AssetRef,
     source: String,
     importer: String,
+    dismiss_allowed: bool,
 }
 
 fn complete_docker(report: &api::HostReport) -> bool {
@@ -122,11 +123,11 @@ impl Tx<'_> {
         if row.get("layer").and_then(Value::as_str) != Some(CANDIDATE_LAYER) {
             return Err(Error::Missing);
         }
-        if number(row, "expires")? <= now {
-            return Err(Error::Expired);
-        }
         if row.get("action").and_then(Value::as_str) == Some("dismissed") {
             return Err(Error::Missing);
+        }
+        if number(row, "expires")? <= now {
+            return Err(Error::Expired);
         }
         let report =
             api::HostReport::decode(binary(row, "payload")?).map_err(|_| Error::Corrupt)?;
@@ -142,12 +143,9 @@ impl Tx<'_> {
         let source = string(&root, "source")?;
         let importer = string(&root, "caller")?;
         let host_row = self.visible_asset(context, host)?;
-        if !context.field(
-            host,
-            number(&host_row, "kind")? as i32,
-            "identity_evidence",
-            false,
-        ) || source_ref != mapping(&importer, &source, &report.source_basis, "hardware")
+        let host_kind = number(&host_row, "kind")? as i32;
+        if !context.field(host, host_kind, "identity_evidence", false)
+            || source_ref != mapping(&importer, &source, &report.source_basis, "hardware")
         {
             return Err(Error::Denied);
         }
@@ -176,6 +174,7 @@ impl Tx<'_> {
             runtime,
             source,
             importer,
+            dismiss_allowed: context.field(host, host_kind, "identity_evidence", true),
         })
     }
 
@@ -372,6 +371,8 @@ impl Tx<'_> {
             existing: existing
                 .map(|target| self.placement_item(context, target))
                 .transpose()?,
+            source: evidence.source,
+            dismiss_allowed: evidence.dismiss_allowed,
         }))
     }
 
@@ -649,18 +650,20 @@ impl Tx<'_> {
                 ("layer", text(CANDIDATE_LAYER)),
                 ("owner", text(&refresh.source_ref)),
                 ("observed", int(report.observed_at)?),
-                ("expires", int(expires)?),
                 ("digest", Value::Binary(digest.clone())),
             ]));
-            if prior.is_some_and(|row| {
+            let class = if prior.is_some_and(|row| {
                 row.get("digest") == Some(&Value::Binary(digest))
                     && row.get("action").and_then(Value::as_str) == Some("dismissed")
             }) {
                 row.insert("action".into(), text("dismissed"));
+                Class::Inventory
             } else {
+                row.insert("expires".into(), int(expires)?);
                 row.insert("payload".into(), Value::Binary(evidence.encode_to_vec()));
-            }
-            self.put_projection(&key, &parent, Class::Review, row, prior)?;
+                Class::Review
+            };
+            self.put_projection(&key, &parent, class, row, prior)?;
         }
         // A complete runtime observation supersedes its earlier candidates;
         // partial input cannot establish disappearance.
@@ -693,6 +696,30 @@ impl Tx<'_> {
             }
         }
         self.fact_rows(&parent, MAX_SOURCE_CANDIDATES)?;
+        Ok(())
+    }
+
+    pub(in crate::disk::workspace) fn retire_source_recreations(
+        &mut self,
+        source: &str,
+    ) -> Result<()> {
+        for row in self.fact_rows(&candidate_parent(source), MAX_SOURCE_CANDIDATES)? {
+            self.delete(&string(&row, "key")?)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::disk::workspace) fn retire_runtime_recreations(
+        &mut self,
+        runtime: AssetRef,
+    ) -> Result<()> {
+        let rows = self.query("MATCH (n:OmRow {asset:$asset}) WHERE n.layer=$layer AND n.incarnation=$incarnation RETURN properties(n) AS p LIMIT 2049",params([("asset",text(runtime.asset.to_string())),("incarnation",text(runtime.incarnation.to_string())),("layer",text(CANDIDATE_LAYER))]))?;
+        if rows.len() > MAX_CHILDREN {
+            return Err(Error::Limit);
+        }
+        for row in rows {
+            self.delete(&string(&row, "key")?)?;
+        }
         Ok(())
     }
 
@@ -895,14 +922,20 @@ impl Store {
             scope.roots = vec![focus];
         }
         let mut row = tx.get(&request.candidate)?.ok_or(Error::Expired)?;
-        if tx.project_recreation(context, &scope, &row, now)?.is_none() {
+        if !tx
+            .project_recreation(context, &scope, &row, now)?
+            .is_some_and(|candidate| candidate.dismiss_allowed)
+        {
             return Err(Error::Denied);
         }
         let parent = string(&row, "parent")?;
         row.remove("payload");
+        row.remove("expires");
         row.insert("action".into(), text("dismissed"));
         operations::strip_envelope(&mut row);
-        tx.put(&request.candidate, &parent, Class::Review, row)?;
+        // The small current dismissal basis outlives disposable review detail,
+        // until superseded by the source or its inventory endpoint is removed.
+        tx.put(&request.candidate, &parent, Class::Inventory, row)?;
         Ok(mutation(tx.commit()?, Vec::new()))
     }
 }

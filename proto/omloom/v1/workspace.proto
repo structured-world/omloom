@@ -2827,6 +2827,10 @@ message ContainerRecreationCandidate {
   // Exact existing runtime instance, where currently readable. Confirmation
   // must explicitly select it to avoid an unintended duplicate or association.
   optional Item existing = 6;
+  // Display name of the accepted import source that supplied these facts.
+  string source = 7;
+  // Whether the caller may dismiss the current source's proposal.
+  bool dismiss_allowed = 8;
 }
 message ContainerRecreationPage {
   // Application revision under which these candidate facts were reviewed.
