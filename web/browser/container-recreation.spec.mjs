@@ -38,18 +38,37 @@ async function prepareRecreation(url, instances) {
 for(const width of [1440,390]) test(`review discovery recreation at ${width}px`,async({page})=>{
   await withFieldHost(async url=>{
     const {m,rpc,workload,old,containers,candidates}=await prepareRecreation(url,['b']);
-    expect((await containers()).page.total).toBe(1n);
+    const initial=(await containers()).page;
+    expect(initial.total).toBe(1n);
     const pending=await candidates();
     expect(pending).toHaveLength(1);
     const [former]=pending[0].associations[0].formerInstances;
     expect(former.target).toEqual(old);
     expect(former.fields.find(field=>field.name==='name')?.value.text).toBe('worker-a');
     await page.setViewportSize({width,height:900});
+    // Let the resource detail and proposal render while its containing
+    // inventory query is in flight. Its completion must preserve the review.
+    let releaseQuery;
+    const queryGate=new Promise(resolve=>{releaseQuery=resolve;});
+    let held=false;
+    const holdQuery=async route=>{
+      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(!held&&request.command.oneofKind==='query'){
+        held=true;
+        const response=await route.fetch();
+        await queryGate;
+        await route.fulfill({response});
+      }else await route.continue();
+    };
+    await page.route('**/omloom.workspace.v1.Workspace/Call',holdQuery);
     await page.goto(`${url}/#/?asset=${workload.assetId}&incarnation=${workload.incarnation}`);
     await expect(page.getByRole('region',{name:'Resource details'}).getByRole('heading',{name:'worker-a',exact:true})).toBeVisible();
     await page.getByRole('button',{name:'Changes to clarify',exact:true}).press('Enter');
     const dialog=page.getByRole('dialog',{name:'Discovered container changes'});
     await dialog.getByRole('button',{name:'Possible recreation: worker-b',exact:true}).click();
+    releaseQuery();
+    await expect(page.getByText(`Current accepted state · revision ${initial.revision}`,{exact:true})).toHaveCount(1);
+    await page.unroute('**/omloom.workspace.v1.Workspace/Call',holdQuery);
     await expect(dialog.getByRole('radio',{name:'Leave all unchanged'})).toBeChecked();
     await expect(dialog.getByRole('radio',{name:'worker-a',exact:true})).toBeChecked();
     await expect(dialog.getByRole('radio',{name:'Record worker-a as retired'})).toBeVisible();
