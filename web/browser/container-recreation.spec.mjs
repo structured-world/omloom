@@ -18,23 +18,30 @@ function report(m, instance, observedAt) {
     ]});
 }
 
+async function prepareRecreation(url, instances) {
+  const {m,rpc}=await workspaceClient(url);
+  const first=report(m,'a',100n);
+  const preview=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({source:'Local observations',report:first,selection:first.findings.map(item=>({key:item.key}))})});
+  const accepted=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({preview:preview.preview.id})});
+  const [host,,,workload,old]=accepted.mutation.targets;
+  const second=report(m,instances[0],200n);
+  for(const name of instances.slice(1)) second.findings.push(...report(m,name,200n).findings.slice(3));
+  const sources=await rpc({oneofKind:'hostSources',hostSources:m.HostSources.create({host,report:second})});
+  const source=sources.hostSourceOptions.sources[0];
+  const refresh=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({report:second,refresh:{host,sourceRef:source.reference},selection:source.matches})});
+  await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({preview:refresh.preview.id})});
+  const containers=()=>rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],columns:['name','lifecycle','runtime_object_id'],limit:25})});
+  const candidates=async ()=>(await rpc({oneofKind:'containerRecreations',containerRecreations:m.ContainerRecreationQuery.create()},workload)).containerRecreationPage.candidates;
+  return {m,rpc,workload,old,containers,candidates};
+}
+
 for(const width of [1440,390]) test(`review discovery recreation at ${width}px`,async({page})=>{
   await withFieldHost(async url=>{
-    const {m,rpc}=await workspaceClient(url);
-    const first=report(m,'a',100n);
-    const preview=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({source:'Local observations',report:first,selection:first.findings.map(item=>({key:item.key}))})});
-    const accepted=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({preview:preview.preview.id})});
-    const [host,,,workload,old]=accepted.mutation.targets;
-    const second=report(m,'b',200n);
-    const sources=await rpc({oneofKind:'hostSources',hostSources:m.HostSources.create({host,report:second})});
-    const source=sources.hostSourceOptions.sources[0];
-    const refresh=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({report:second,refresh:{host,sourceRef:source.reference},selection:source.matches})});
-    await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({preview:refresh.preview.id})});
-    const containers=()=>rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],columns:['name','lifecycle','runtime_object_id'],limit:25})});
+    const {m,rpc,workload,old,containers,candidates}=await prepareRecreation(url,['b']);
     expect((await containers()).page.total).toBe(1n);
-    const pending=(await rpc({oneofKind:'containerRecreations',containerRecreations:m.ContainerRecreationQuery.create()},workload)).containerRecreationPage;
-    expect(pending.candidates).toHaveLength(1);
-    const [former]=pending.candidates[0].associations[0].formerInstances;
+    const pending=await candidates();
+    expect(pending).toHaveLength(1);
+    const [former]=pending[0].associations[0].formerInstances;
     expect(former.target).toEqual(old);
     expect(former.fields.find(field=>field.name==='name')?.value.text).toBe('worker-a');
     await page.setViewportSize({width,height:900});
@@ -64,5 +71,44 @@ for(const width of [1440,390]) test(`review discovery recreation at ${width}px`,
     await page.goto(`${url}/#/?asset=${workload.assetId}&incarnation=${workload.incarnation}`);
     await expect(page.getByRole('region',{name:'Resource details'}).getByRole('heading',{name:'worker-a',exact:true})).toBeVisible();
     await expect(page.getByRole('button',{name:'Changes to clarify',exact:true})).toHaveCount(0);
+  });
+});
+
+// Review a group without coupling its independent outcomes. Losing the last
+// response after commit does not duplicate it or resurrect the dismissed row.
+test('confirm next, dismiss and recover an independent discovery result',async({page})=>{
+  await withFieldHost(async url=>{
+    const {m,workload,containers,candidates}=await prepareRecreation(url,['b','c','e']);
+    await page.setViewportSize({width:390,height:900});
+    await page.goto(`${url}/#/?asset=${workload.assetId}&incarnation=${workload.incarnation}`);
+    await page.getByRole('button',{name:'Changes to clarify',exact:true}).click();
+    const dialog=page.getByRole('dialog',{name:'Discovered container changes'});
+    await dialog.getByRole('button',{name:'Possible recreation: worker-b',exact:true}).click();
+    await dialog.getByRole('button',{name:'Confirm and next'}).click();
+    await expect.poll(async ()=>(await candidates()).length).toBe(2);
+    const next=(await candidates())[0].fields.find(field=>field.name==='name').value.text;
+    await expect(dialog.getByText(next,{exact:true})).toBeVisible();
+    await dialog.getByRole('button',{name:'Not this association'}).click();
+    const remaining=dialog.getByRole('button',{name:/^Possible recreation:/});
+    await expect(remaining).toHaveCount(1);
+    await remaining.click();
+    let submissions=0;
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route=>{
+      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(request.command.oneofKind==='recordContainer'){
+        submissions++;
+        await route.fetch();
+        await route.abort('failed');
+      }else await route.continue();
+    });
+    await dialog.getByRole('button',{name:'Confirm',exact:true}).click();
+    await expect(dialog.getByRole('alert')).toBeVisible();
+    expect(submissions).toBe(1);
+    expect((await containers()).page.total).toBe(3n);
+    expect(await candidates()).toHaveLength(0);
+    await page.reload();
+    await expect(page.getByRole('region',{name:'Resource details'}).getByRole('heading',{name:'worker-a',exact:true})).toBeVisible();
+    expect((await containers()).page.total).toBe(3n);
+    expect(await candidates()).toHaveLength(0);
   });
 });
