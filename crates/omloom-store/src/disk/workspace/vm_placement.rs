@@ -112,7 +112,7 @@ impl Store {
 }
 
 impl Tx<'_> {
-    fn placement_item(&self, context: &Context, target: AssetRef) -> Result<api::Item> {
+    pub(super) fn placement_item(&self, context: &Context, target: AssetRef) -> Result<api::Item> {
         let row = self.visible_asset(context, target)?;
         let kind = number(&row, "kind")? as i32;
         let mut fields = Vec::new();

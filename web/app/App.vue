@@ -13,6 +13,7 @@ import VmPlacement from './VmPlacement.vue';
 import ResponsibilityPanel from './ResponsibilityPanel.vue';
 import AccountPanel from './AccountPanel.vue';
 import OwnerRequestEditor from './OwnerRequestEditor.vue';
+import ContainerRecording from './ContainerRecording.vue';
 import RequirementsPanel from './RequirementsPanel.vue';
 import SelectedRequirements from './SelectedRequirements.vue';
 import PhysicalFacts from './PhysicalFacts.vue';
@@ -45,6 +46,8 @@ import { call, model, label, display, resourceName as resourceTitle, identityNam
 const router = useRouter(); const route = useRoute();
 const identity = ref<model.Identity>(); const definitions = ref<model.Definition[]>([]); const views = ref<model.SavedView[]>([]);
 const ownerRequestContext = ref<{account?: AssetRef; target?: AssetRef}>();
+const recordingContainer = ref<model.Item>();
+const recordedContainer = ref<{ workload: AssetRef; instance: AssetRef }>();
 const page = ref(model.Page.create()); const detail = ref<model.Detail>(); const loading = ref(false); const error = ref(''); const notice = ref('');
 const topologyPage = ref(model.Page.create());
 const detailStale = ref(false);
@@ -748,7 +751,7 @@ watch([() => route.query.saved, () => query.value.view === model.View.NETWORK, l
   }
 }, { immediate: true });
 watch(() => route.fullPath, () => { viewIntent++; }, { flush: 'sync' });
-watch([() => route.query.asset, () => route.query.incarnation, () => query.value.roots.map(key).join('|'), () => key(query.value.focus), () => query.value.view, () => route.query.saved], () => { ownerRequestContext.value = undefined; });
+watch([() => route.query.asset, () => route.query.incarnation, () => query.value.roots.map(key).join('|'), () => key(query.value.focus), () => query.value.view, () => route.query.saved], () => { ownerRequestContext.value = undefined; recordingContainer.value = undefined; });
 watch(() => route.fullPath, () => {
   if (powerCorrection.value !== key(route.query.asset && route.query.incarnation ? { assetId: String(route.query.asset), incarnation: String(route.query.incarnation) } : undefined)) powerCorrection.value = undefined;
 });
@@ -864,6 +867,9 @@ onMounted(async () => {
 <AccountPanel v-if="detail.item?.kind===K.PROVIDER_ACCOUNT&&!loading&&!detailLoading&&!detailStale&&identity" :key="key(detail.item.target)+'/'+detail.item.revision" :item="detail.item" :working="working" :actor="identity.name" :definitions="definitions" @changed="saved()" @open="open" @share="editor='view'" />
 <button v-if="detail.item.target&&detail.item.kind!==K.PROVIDER_ACCOUNT&&identity?.writable" :disabled="loading||detailLoading||detailStale" @click="ownerRequestContext={target:detail.item.target}">Request account owner action</button>
 <OwnerRequestEditor v-if="ownerRequestContext&&identity" v-bind="ownerRequestContext" :working="working" :actor="identity.name" :definitions="definitions" @close="ownerRequestContext=undefined" @saved="saved()" @recovered="saved()" />
+<button v-if="[K.CONTAINER,K.WORKLOAD].includes(detail.item.kind)&&identity?.writable" :disabled="loading||detailLoading||detailStale" @click="recordingContainer=detail.item">{{ detail.item.kind===K.CONTAINER?'Record recreation':'Record new instance' }}</button>
+<ContainerRecording v-if="recordingContainer&&identity" :anchor="recordingContainer" :actor="identity.name" :working="working" @close="recordingContainer=undefined" @saved="async (workload, instance) => { recordingContainer=undefined; recordedContainer={workload,instance}; await openTargetInOwnScope(workload); await saved(); }" />
+<p v-if="recordedContainer&&key(recordedContainer.workload)===key(detail.item.target)" role="status">Instance recorded. <button @click="open(recordedContainer.instance)">Open recorded instance</button></p>
 <p v-if="detail.networkNext || networkCursor" class="hint">Showing one bounded evidence page. Observation counts and filters apply to this page.</p>
 <HostNetwork v-for="evidence in detail.hostNetwork" :key="evidence.sourceId" :evidence="evidence" @open="open" />
 <div v-if="detail.networkNext || networkCursor" class="actions"><button v-if="networkCursor" :disabled="networkLoading" @click="networkEvidence()">First evidence page</button><button v-if="detail.networkNext" :disabled="networkLoading" @click="networkEvidence(detail.networkNext)">Next evidence page</button></div>

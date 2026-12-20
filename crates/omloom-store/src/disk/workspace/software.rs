@@ -3,9 +3,24 @@
 use super::*;
 use alloc::borrow::Cow;
 use wire::AssetKind as K;
+mod recording;
 
 const RELEASE_IDENTITY: [&str; 4] = ["version", "edition", "architecture", "artifact_digest"];
 const CONTAINER_IDENTITY: [&str; 2] = ["runtime_object_id", "runtime_lifetime"];
+
+fn runtime_instance_key(runtime: AssetRef, id: &str, lifetime: &str) -> String {
+    let mut digest = Sha256::new();
+    let asset = runtime.asset.to_string();
+    let incarnation = runtime.incarnation.to_string();
+    for part in [asset.as_str(), incarnation.as_str(), id, lifetime] {
+        digest.update((part.len() as u64).to_be_bytes());
+        digest.update(part);
+    }
+    format!(
+        "runtime-instance/{:x}",
+        base16ct::HexDisplay(&digest.finalize())
+    )
+}
 
 fn is_equipment_field(kind: i32, value: &wire::Field) -> bool {
     matches!(value.value, Some(field::Value::Equipment(_)))
@@ -221,36 +236,11 @@ impl Tx<'_> {
         } else {
             None
         };
-        let basis = match &old {
-            Some(row) => row,
-            None => new_basis.as_ref().ok_or(Error::Corrupt)?,
-        };
         if let (Some(id), Some(lifetime)) = (
             self.software_value(container, Changes::Partial(&[]), "runtime_object_id")?,
             self.software_value(container, Changes::Partial(&[]), "runtime_lifetime")?,
         ) {
-            let mut digest = Sha256::new();
-            let runtime_asset = basis
-                .get("asset")
-                .and_then(Value::as_str)
-                .ok_or(Error::Corrupt)?;
-            let runtime_incarnation = basis
-                .get("incarnation")
-                .and_then(Value::as_str)
-                .ok_or(Error::Corrupt)?;
-            for part in [
-                runtime_asset,
-                runtime_incarnation,
-                id.as_ref(),
-                lifetime.as_ref(),
-            ] {
-                digest.update((part.len() as u64).to_be_bytes());
-                digest.update(part);
-            }
-            let claim_key = format!(
-                "runtime-instance/{:x}",
-                base16ct::HexDisplay(&digest.finalize())
-            );
+            let claim_key = runtime_instance_key(runtime, &id, &lifetime);
             let prior = self.get(&claim_key)?;
             if let Some(prior) = &prior
                 && stored_reference(prior, "asset", "incarnation")? != container
@@ -267,6 +257,26 @@ impl Tx<'_> {
             self.put_against(&key, &parent, Class::Inventory, basis, None)?;
         }
         Ok(())
+    }
+
+    pub(super) fn recorded_runtime_instance(
+        &self,
+        runtime: AssetRef,
+        fields: &[wire::Field],
+    ) -> Result<Option<AssetRef>> {
+        let value = |name| match field_value(fields, name) {
+            Some(field::Value::Text(value)) => Some(value.as_str()),
+            _ => None,
+        };
+        let (Some(id), Some(lifetime)) =
+            (value(CONTAINER_IDENTITY[0]), value(CONTAINER_IDENTITY[1]))
+        else {
+            return Ok(None);
+        };
+        self.get(&runtime_instance_key(runtime, id, lifetime))?
+            .as_ref()
+            .map(|row| stored_reference(row, "asset", "incarnation"))
+            .transpose()
     }
 
     pub(in crate::disk) fn validate_equipment_change(

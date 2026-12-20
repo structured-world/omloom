@@ -1,0 +1,61 @@
+import { test, expect } from '@playwright/test';
+import { withFieldHost } from './field-host.mjs';
+import { workspaceClient } from './workspace-client.mjs';
+
+for (const width of [1440, 390]) test(`record container recreation and recover lost response at ${width}px`, async ({ page }) => {
+  // The actual server commits before the response is lost. The same submitted
+  // command returns its original result, without creating a second container.
+  await withFieldHost(async url => {
+    const { m, rpc } = await workspaceClient(url);
+    const field = (name, value) => ({ name, value: { oneofKind: 'text', text: value } });
+    async function create(kind, changes) {
+      return (await rpc({ oneofKind: 'write', write: m.Write.create({ kind, changes }) })).mutation.targets[0];
+    }
+    const workload = await create(m.AssetKind.WORKLOAD, [field('name', 'Deployment')]);
+    const runtime = await create(m.AssetKind.SOFTWARE_INSTALLATION, [field('name', 'Docker runtime'), field('installation_kind', 'INSTALLATION_KIND_CONTAINER_RUNTIME')]);
+    const old = await create(m.AssetKind.CONTAINER, [field('name', 'Worker'), field('runtime_object_id', 'old-id'), field('runtime_lifetime', 'before')]);
+    for (const [from, to, kind] of [[workload, old, m.RelationKind.CONTAINS], [workload, runtime, m.RelationKind.RUNS_ON], [old, runtime, m.RelationKind.RUNS_ON]]) {
+      await rpc({ oneofKind: 'relation', relation: m.Relationship.create({ relation: { from, to, kind } }) });
+    }
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`${url}/#/?asset=${old.assetId}&incarnation=${old.incarnation}`);
+    await page.getByRole('button', { name: 'Record recreation' }).press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Record recreation' });
+    await expect(dialog.getByText('Docker runtime', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('Deployment', { exact: true })).toBeVisible();
+    await expect(dialog.getByLabel('Runtime object ID (optional)')).toHaveValue('');
+    await dialog.getByLabel('Name', { exact: true }).fill('Worker');
+    await dialog.getByLabel('Runtime object ID (optional)').fill('new-id');
+    await dialog.getByLabel('Created at or lifetime evidence (optional)').fill('after');
+    await dialog.getByLabel('Record former instance as retired').check();
+    let lost = false;
+    const lose = async route => {
+      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if (request.command.oneofKind === 'recordContainer') {
+        if (!lost) { lost = true; await route.fetch(); }
+        await route.abort('failed'); return;
+      }
+      await route.continue();
+    };
+    await page.route('**/omloom.workspace.v1.Workspace/Call', lose);
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog.getByRole('button', { name: 'Retry check' })).toBeEnabled();
+    await page.unroute('**/omloom.workspace.v1.Workspace/Call', lose);
+    await page.reload();
+    await page.getByRole('button', { name: 'Record recreation' }).click();
+    await expect(page.getByRole('button', { name: 'Open recorded instance' })).toBeVisible();
+    const instances = (await rpc({ oneofKind: 'query', query: m.Query.create({ kinds: [m.AssetKind.CONTAINER], columns: ['name', 'runtime_object_id', 'lifecycle'], limit: 25 }) })).page.items;
+    expect(instances).toHaveLength(2);
+    expect(instances.find(item => item.target.assetId === old.assetId).fields.find(f => f.name === 'lifecycle').value.text).toBe('ASSET_LIFECYCLE_RETIRED');
+    expect(instances.filter(item => item.fields.some(f => f.name === 'runtime_object_id' && f.value.text === 'new-id'))).toHaveLength(1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.getByRole('button', { name: 'Record new instance' }).click();
+    const next = page.getByRole('dialog', { name: 'Record new instance' });
+    await next.getByLabel('Name', { exact: true }).fill('Replica');
+    await next.getByRole('button', { name: 'Record and next' }).click();
+    await expect(next.getByRole('status')).toContainText('Ready for the next instance');
+    await expect(next.getByLabel('Name', { exact: true })).toHaveValue('');
+    await expect(next.getByLabel('Runtime object ID (optional)')).toHaveValue('');
+    await expect(next.getByText('Docker runtime', { exact: true })).toBeVisible();
+  });
+});
