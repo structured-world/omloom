@@ -472,6 +472,105 @@ fn reviewed_host_import_is_atomic_and_replay_is_a_noop() -> TestResult {
     assert_eq!(before, store.usage()?);
     Ok(())
 }
+
+fn compose_report(instance: char, observed_at: u64) -> api::HostImport {
+    let mut request = draft();
+    let report = request.report.as_mut().expect("report");
+    report.observed_at = observed_at;
+    let runtime = format!("docker/{}", "d".repeat(64));
+    let id = instance.to_string().repeat(64);
+    let workload = format!("{runtime}/workload/{id}");
+    report.findings.extend([
+        api::HostFinding {
+            key: runtime.clone(),
+            kind: K::SoftwareInstallation as i32,
+            parent: Some("installation".into()),
+            fields: vec![
+                text_field("name", "Docker runtime"),
+                text_field("installation_kind", "INSTALLATION_KIND_CONTAINER_RUNTIME"),
+            ],
+            ..Default::default()
+        },
+        api::HostFinding {
+            key: workload.clone(),
+            kind: K::Workload as i32,
+            parent: Some(runtime.clone()),
+            fields: vec![
+                text_field("name", &format!("worker-{instance}")),
+                text_field("workload_kind", "WORKLOAD_KIND_COMPOSE"),
+                text_field("compose_project", "project"),
+                text_field("compose_service", "worker"),
+            ],
+            ..Default::default()
+        },
+        api::HostFinding {
+            key: format!("{runtime}/container/{id}"),
+            kind: K::Container as i32,
+            parent: Some(workload),
+            runtime: Some(runtime),
+            fields: vec![
+                text_field("name", &format!("worker-{instance}")),
+                text_field("runtime_object_id", &id),
+                text_field("runtime_lifetime", &observed_at.to_string()),
+            ],
+            ..Default::default()
+        },
+    ]);
+    request.selection = report
+        .findings
+        .iter()
+        .map(|finding| api::HostSelection {
+            key: finding.key.clone(),
+            ..Default::default()
+        })
+        .collect();
+    request
+}
+
+// Recreated Compose instances have different source-local workload keys. A
+// reviewed import must retain the adopted deployment and its accepted fields.
+#[test]
+fn compose_import_reuses_the_reviewed_workload_after_recreation() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let second = accept(&store, &preview(&store, compose_report('b', 200))?)?;
+    assert_eq!(first.targets[4], second.targets[4]);
+    assert_ne!(first.targets[5], second.targets[5]);
+    let Reply::Detail(detail) = call(
+        &store,
+        &operator(),
+        Command::Read(api::Read {
+            target: Some(first.targets[4].clone()),
+            ..Default::default()
+        }),
+    )?
+    else {
+        return Err("workload detail".into());
+    };
+    assert!(
+        detail
+            .item
+            .ok_or("workload item")?
+            .fields
+            .iter()
+            .any(|field| field == &text_field("name", "worker-a"))
+    );
+    let Reply::Page(page) = call(
+        &store,
+        &operator(),
+        Command::Query(api::Query {
+            kinds: vec![K::Workload as i32],
+            limit: 25,
+            ..Default::default()
+        }),
+    )?
+    else {
+        return Err("workload page".into());
+    };
+    assert_eq!(page.total, 1);
+    Ok(())
+}
 // Unselected parent identity is not replaced with a fabricated OS/device.
 #[test]
 fn selection_cannot_invent_a_missing_parent() -> TestResult {
