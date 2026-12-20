@@ -1,5 +1,5 @@
 use super::*;
-use crate::disk::workspace::addresses::knowledge::{Outcome, creation_rejection_action};
+use crate::disk::workspace::addresses::knowledge::Outcome;
 use wire::RelationKind as R;
 
 impl Store {
@@ -10,7 +10,19 @@ impl Store {
         working: &api::WorkingContext,
     ) -> Result<api::Reply> {
         let tx = self.begin()?;
-        let review = tx.container_recording_review(context, &request, working, false)?;
+        let mut review = tx.container_recording_review(context, &request, working, false)?;
+        if let Some(workload) = &review.workload {
+            let source = parse_target(workload.target.as_ref())?;
+            for target in tx.recent_creation_targets(context, "container-recording", source)? {
+                match tx.placement_item(context, target) {
+                    Ok(item) if context.field(target, item.kind, "relations", false) => {
+                        review.recent_recordings.push(item)
+                    }
+                    Ok(_) | Err(Error::Missing | Error::Denied) => (),
+                    Err(error) => return Err(error),
+                }
+            }
+        }
         tx.commit()?;
         Ok(reply(api::reply::Result::ContainerRecordingReview(review)))
     }
@@ -23,115 +35,35 @@ impl Store {
         now: u64,
     ) -> Result<api::Reply> {
         let expected = working.expected.ok_or(Error::Invalid)?;
-        // Recovery changes how rejection is settled, not the submitted facts.
-        let recover_rejection = core::mem::take(&mut request.recover_rejection);
         let input = request.encode_to_vec();
-        let mut rejection = None;
-        loop {
-            let mut tx = self.begin()?;
-            let current = number(&tx.root, "revision")?;
-            let restored = tx.root.get("restored") == Some(&Value::Bool(true));
-            // A single intervening commit cannot both record and expire its outcome.
-            // Older absence and mismatch do not disclose another actor's activity.
-            let unavailable = || {
-                if restored {
-                    Error::RecoveryRequired
-                } else if current.checked_sub(expected) == Some(1) {
-                    Error::AttemptNotCommitted(None)
-                } else {
-                    Error::AttemptOutcomeUnavailable
-                }
-            };
-            if let Some(result) = tx
-                .creation_outcome_with_mismatch(
-                    context,
-                    working,
-                    &input,
-                    Outcome::Revision("container-recording"),
-                    unavailable,
-                )
-                .map_err(|error| match error {
-                    // Matched outcome whose targets can no longer be disclosed.
-                    Error::Missing | Error::Denied | Error::Conflict => {
-                        Error::AttemptOutcomeUnavailable
-                    }
-                    other => other,
-                })?
-            {
-                return Ok(reply(api::reply::Result::Mutation(result)));
-            }
-            if restored {
-                return Err(Error::RecoveryRequired);
-            }
-            if current > expected {
-                return Err(unavailable());
-            }
-            if let Some((cause, action)) = rejection {
-                if current != expected {
-                    return Err(Error::Conflict);
-                }
-                // Closing an attempt changes no inventory. Workload relation
-                // authority permits abandonment even after runtime-rights loss.
-                let source = parse_target(request.source.as_ref())?;
-                let item = tx.recording_source(context, source)?;
-                let workload = tx
-                    .recording_workload(context, source, item.kind, request.workload.as_ref())?
-                    .ok_or(Error::Invalid)?;
-                tx.recording_endpoint(context, workload, K::Workload)?;
-                // Retain the bounded rejection atomically with the revision fence.
-                // A full detail budget can still close the attempt without a receipt.
-                if let Some(action) = action {
-                    match tx.save_rejected_creation_outcome(
-                        context,
-                        working,
-                        &input,
-                        action,
-                        now,
-                        Outcome::Revision("container-recording"),
-                    ) {
-                        Ok(()) => {}
-                        Err(Error::Limit) => {
-                            self.db
-                                .rollback_transaction(tx.id.take().ok_or(Error::Corrupt)?)?;
-                            rejection = Some((cause, None));
-                            continue;
-                        }
-                        Err(error) => return Err(error),
-                    }
-                }
-                tx.changed = true;
-                tx.commit()?;
-                return Err(Error::AttemptNotCommitted(Some(Box::new(cause))));
-            }
-            let admission = (|| {
-                let targets = tx.apply_container_recording(context, &mut request, working, now)?;
-                tx.save_creation_outcome(
-                    context,
-                    working,
-                    &input,
-                    &targets,
-                    now,
-                    Outcome::Revision("container-recording"),
-                )?;
-                Ok(targets)
-            })();
-            match admission {
-                Ok(targets) => return Ok(mutation(tx.commit()?, targets)),
-                Err(cause) => {
-                    if !recover_rejection {
-                        return Err(Error::Rejected(Box::new(cause)));
-                    }
-                    let Some(action) = creation_rejection_action(&cause) else {
-                        return Err(Error::Rejected(Box::new(cause)));
-                    };
-                    // Admission may have staged inventory writes before rejecting.
-                    // Roll back before opening the transaction that can close the attempt.
-                    self.db
-                        .rollback_transaction(tx.id.take().ok_or(Error::Corrupt)?)?;
-                    rejection = Some((cause, Some(action)));
-                }
-            }
+        let source = parse_target(request.workload.as_ref())
+            .map_err(|cause| Error::Rejected(Box::new(cause)))?;
+        let outcome = || Outcome::Contextual {
+            domain: "container-recording",
+            source,
+        };
+        let mut tx = self.begin()?;
+        if let Some(result) = tx
+            .creation_outcome(context, working, &input, outcome())
+            .map_err(|error| match error {
+                Error::Missing | Error::Denied => Error::Conflict,
+                other => other,
+            })?
+        {
+            return Ok(reply(api::reply::Result::Mutation(result)));
         }
+        if tx.root.get("restored") == Some(&Value::Bool(true)) {
+            return Err(Error::RecoveryRequired);
+        }
+        if number(&tx.root, "revision")? != expected {
+            return Err(Error::Conflict);
+        }
+        let targets = tx
+            .apply_container_recording(context, &mut request, working, now)
+            .map_err(|cause| Error::Rejected(Box::new(cause)))?;
+        tx.save_creation_outcome(context, working, &input, &targets, now, outcome())
+            .map_err(|cause| Error::Rejected(Box::new(cause)))?;
+        Ok(mutation(tx.commit()?, targets))
     }
 }
 
@@ -348,6 +280,7 @@ impl Tx<'_> {
             old,
             existing: existing_item,
             retire_allowed,
+            recent_recordings: Vec::new(),
         })
     }
 

@@ -7,6 +7,10 @@ pub(in crate::disk::workspace) enum PrefixCreation {
 
 pub(in crate::disk::workspace) enum Outcome<'a> {
     Revision(&'a str),
+    Contextual {
+        domain: &'a str,
+        source: AssetRef,
+    },
     Csv(&'a str),
     Receipt {
         plan: &'a str,
@@ -15,15 +19,10 @@ pub(in crate::disk::workspace) enum Outcome<'a> {
     },
 }
 
-enum CreationResult<'a> {
-    Accepted(&'a [wire::AssetRef]),
-    Rejected(&'a str),
-}
-
 impl Outcome<'_> {
     fn key(&self, working: &api::WorkingContext) -> Option<String> {
         match self {
-            Self::Revision(_) | Self::Receipt { .. } => working
+            Self::Revision(_) | Self::Contextual { .. } | Self::Receipt { .. } => working
                 .expected
                 .map(|base| format!("mutation-outcome/{base}")),
             Self::Csv(id) => Some(format!("mutation-outcome/preview/{id}")),
@@ -33,10 +32,19 @@ impl Outcome<'_> {
     fn domain(&self) -> &str {
         match self {
             Self::Revision(domain) => domain,
+            Self::Contextual { domain, .. } => domain,
             Self::Csv(_) => "csv",
             Self::Receipt { .. } => "physical-receipt",
         }
     }
+}
+
+fn contextual_outcome_parent(actor: &str, domain: &str, source: AssetRef) -> String {
+    let mut digest = Sha256::new();
+    digest.update(domain.as_bytes());
+    digest.update(network::identity(source).as_bytes());
+    digest.update(actor.as_bytes());
+    format!("mutation-outcomes/{:x}", digest.finalize())
 }
 
 pub(in crate::disk::workspace) fn normalize(request: &mut api::Address) -> Result<()> {
@@ -121,22 +129,6 @@ fn fingerprint(working: &api::WorkingContext, input: &[u8], domain: &str) -> Vec
     digest.update(working.encode_to_vec());
     digest.update(input);
     digest.finalize().to_vec()
-}
-
-const CREATION_REJECTIONS: [(&str, Error); 7] = [
-    ("reject-invalid", Error::Invalid),
-    ("reject-denied", Error::Denied),
-    ("reject-conflict", Error::Conflict),
-    ("reject-missing", Error::Missing),
-    ("reject-limit", Error::Limit),
-    ("reject-incomplete", Error::Incomplete),
-    ("reject-unsafe-transition", Error::UnsafeTransition),
-];
-
-pub(in crate::disk::workspace) fn creation_rejection_action(error: &Error) -> Option<&'static str> {
-    CREATION_REJECTIONS.iter().find_map(|(action, cause)| {
-        (core::mem::discriminant(error) == core::mem::discriminant(cause)).then_some(*action)
-    })
 }
 
 impl Tx<'_> {
@@ -337,17 +329,6 @@ impl Tx<'_> {
         input: &[u8],
         outcome: Outcome<'_>,
     ) -> Result<Option<api::Mutation>> {
-        self.creation_outcome_with_mismatch(context, working, input, outcome, || Error::Conflict)
-    }
-
-    pub(in crate::disk::workspace) fn creation_outcome_with_mismatch(
-        &self,
-        context: &Context,
-        working: &api::WorkingContext,
-        input: &[u8],
-        outcome: Outcome<'_>,
-        mismatch: impl FnOnce() -> Error,
-    ) -> Result<Option<api::Mutation>> {
         let Some(key) = outcome.key(working) else {
             return Ok(None);
         };
@@ -357,15 +338,7 @@ impl Tx<'_> {
         if string(&row, "actor")? != context.actor
             || binary(&row, "digest")? != fingerprint(working, input, outcome.domain())
         {
-            return Err(mismatch());
-        }
-        if let Some(action) = row.get("action").and_then(Value::as_str)
-            && let Some((_, cause)) = CREATION_REJECTIONS
-                .into_iter()
-                .find(|(code, _)| *code == action)
-        {
-            // A matched rejection has no resource targets to disclose.
-            return Err(Error::AttemptNotCommitted(Some(Box::new(cause))));
+            return Err(Error::Conflict);
         }
         let Some(Value::Array(values)) = row.get("targets") else {
             return Err(Error::Corrupt);
@@ -391,11 +364,13 @@ impl Tx<'_> {
         }
         Ok(Some(api::Mutation {
             revision: match outcome {
-                Outcome::Revision(_) | Outcome::Receipt { .. } => working
-                    .expected
-                    .ok_or(Error::Corrupt)?
-                    .checked_add(1)
-                    .ok_or(Error::Limit)?,
+                Outcome::Revision(_) | Outcome::Contextual { .. } | Outcome::Receipt { .. } => {
+                    working
+                        .expected
+                        .ok_or(Error::Corrupt)?
+                        .checked_add(1)
+                        .ok_or(Error::Limit)?
+                }
                 Outcome::Csv(_) => number(&row, "revision")?,
             },
             targets,
@@ -409,44 +384,6 @@ impl Tx<'_> {
         working: &api::WorkingContext,
         input: &[u8],
         targets: &[wire::AssetRef],
-        now: u64,
-        outcome: Outcome<'_>,
-    ) -> Result<()> {
-        self.save_mutation_outcome(
-            context,
-            working,
-            input,
-            CreationResult::Accepted(targets),
-            now,
-            outcome,
-        )
-    }
-
-    pub(in crate::disk::workspace) fn save_rejected_creation_outcome(
-        &mut self,
-        context: &Context,
-        working: &api::WorkingContext,
-        input: &[u8],
-        action: &str,
-        now: u64,
-        outcome: Outcome<'_>,
-    ) -> Result<()> {
-        self.save_mutation_outcome(
-            context,
-            working,
-            input,
-            CreationResult::Rejected(action),
-            now,
-            outcome,
-        )
-    }
-
-    fn save_mutation_outcome(
-        &mut self,
-        context: &Context,
-        working: &api::WorkingContext,
-        input: &[u8],
-        result: CreationResult<'_>,
         now: u64,
         outcome: Outcome<'_>,
     ) -> Result<()> {
@@ -465,28 +402,27 @@ impl Tx<'_> {
                 Value::Binary(fingerprint(working, input, outcome.domain())),
             ),
         ]);
-        match result {
-            CreationResult::Accepted(targets) => {
-                data.insert(
-                    "targets".into(),
-                    Value::Array(
-                        targets
-                            .iter()
-                            .map(|t| parse_target(Some(t)).map(|t| text(network::identity(t))))
-                            .collect::<Result<_>>()?,
-                    ),
-                );
-            }
-            CreationResult::Rejected(action) => {
-                data.insert("action".into(), text(action));
-            }
-        }
-        if matches!(outcome, Outcome::Csv(_)) {
+        data.insert(
+            "targets".into(),
+            Value::Array(
+                targets
+                    .iter()
+                    .map(|t| parse_target(Some(t)).map(|t| text(network::identity(t))))
+                    .collect::<Result<_>>()?,
+            ),
+        );
+        if matches!(outcome, Outcome::Csv(_) | Outcome::Contextual { .. }) {
             data.insert(
                 "revision".into(),
                 int(base.checked_add(1).ok_or(Error::Limit)?)?,
             );
         }
+        let parent = match &outcome {
+            Outcome::Contextual { domain, source } => {
+                contextual_outcome_parent(&context.actor, domain, *source)
+            }
+            _ => "mutation-outcomes".into(),
+        };
         if let Outcome::Receipt {
             plan,
             material,
@@ -499,8 +435,36 @@ impl Tx<'_> {
             data.insert("generation".into(), int(u64::from(unit))?);
         }
         // Expiry leaves the old creation revision or consumed preview inadmissible.
-        self.put(&key, "mutation-outcomes", Class::Detail, data)?;
+        self.put(&key, &parent, Class::Detail, data)?;
         Ok(())
+    }
+
+    pub(in crate::disk::workspace) fn recent_creation_targets(
+        &self,
+        context: &Context,
+        domain: &str,
+        source: AssetRef,
+    ) -> Result<Vec<AssetRef>> {
+        let rows = self.query(
+            "MATCH (n:OmRow {parent:$parent}) RETURN properties(n) AS p ORDER BY n.revision DESC LIMIT 25",
+            params([("parent", text(contextual_outcome_parent(&context.actor, domain, source)))]),
+        )?;
+        let mut targets = Vec::new();
+        for row in rows {
+            let Some(Value::Array(values)) = row.get("targets") else {
+                return Err(Error::Corrupt);
+            };
+            let target = network::groups::reference(
+                values
+                    .first()
+                    .and_then(Value::as_str)
+                    .ok_or(Error::Corrupt)?,
+            )?;
+            if !targets.contains(&target) {
+                targets.push(target);
+            }
+        }
+        Ok(targets)
     }
 
     pub(in crate::disk::workspace) fn set_address_prefix(

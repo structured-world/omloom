@@ -6623,13 +6623,6 @@ export interface ContainerRecording {
      * @generated from protobuf field: bool retire_old = 6
      */
     retireOld: boolean;
-    /**
-     * Retry of the same submitted recording after an uncertain response. If
-     * admission rejects it, settle the original revision before reporting failure.
-     *
-     * @generated from protobuf field: bool recover_rejection = 7
-     */
-    recoverRejection: boolean;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.ContainerRecordingReview
@@ -6671,6 +6664,13 @@ export interface ContainerRecordingReview {
      * @generated from protobuf field: bool retire_allowed = 6
      */
     retireAllowed: boolean;
+    /**
+     * Current permitted instances from the actor's recent accepted recordings
+     * for the selected workload, newest first, within retained result detail.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.Item recent_recordings = 7
+     */
+    recentRecordings: Item[];
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.Request
@@ -11207,8 +11207,7 @@ class ContainerRecording$Type extends MessageType<ContainerRecording> {
             { no: 3, name: "runtime", kind: "message", T: () => AssetRef },
             { no: 4, name: "existing", kind: "message", T: () => AssetRef },
             { no: 5, name: "fields", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => Field },
-            { no: 6, name: "retire_old", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
-            { no: 7, name: "recover_rejection", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+            { no: 6, name: "retire_old", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
         ]);
     }
 }
@@ -11225,7 +11224,8 @@ class ContainerRecordingReview$Type extends MessageType<ContainerRecordingReview
             { no: 3, name: "runtime", kind: "message", T: () => Item },
             { no: 4, name: "old", kind: "message", T: () => Item },
             { no: 5, name: "existing", kind: "message", T: () => Item },
-            { no: 6, name: "retire_allowed", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+            { no: 6, name: "retire_allowed", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 7, name: "recent_recordings", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => Item }
         ]);
     }
 }

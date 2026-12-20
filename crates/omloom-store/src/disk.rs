@@ -56,11 +56,6 @@ pub enum Error {
     /// This invocation stopped before commit, outside saved-outcome disclosure.
     /// It does not settle any earlier attempt whose response was lost.
     Rejected(Box<Error>),
-    /// The original revision-bound attempt is provably unable to have committed.
-    /// A rejected retry can carry its admission error after fencing.
-    AttemptNotCommitted(Option<Box<Error>>),
-    /// The original revision is fenced, but its retained result is unavailable.
-    AttemptOutcomeUnavailable,
     Io(std::io::Error),
     Export(Box<coordinode_embed::backup::export::ExportError>),
     Restore(Box<coordinode_embed::backup::restore::RestoreError>),

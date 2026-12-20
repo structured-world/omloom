@@ -834,15 +834,14 @@ instance as retired. Save creates the instance and its typed bindings atomically
 An exact runtime identity match requires explicit review before reuse; missing
 identity evidence remains unknown. Existing instance fields, grants and children
 are preserved. Record and next clears instance-specific input while retaining
-the workload and runtime, including after recovering an interrupted save.
+the workload and runtime while entering a series of instances.
 If the next entry cannot be prepared, finish the accepted recording directly.
-An interrupted save checks the original attempt on reopen. A rejection during
-recovery settles that attempt before restoring the editable draft. A retained
-rejection shares the existing bounded mutation-outcome lifetime and detail
-budget. When detail capacity is exhausted, the original revision can still be
-closed. Once evidence is unavailable, inspect the current workload before
-recording a separate instance. Recovery cannot start another create under a
-different revision automatically.
+Recent recordings are retrieved from the server when the form opens, including
+after a lost response or reload. Each accepted result is stored with the atomic
+inventory change and uses the existing bounded mutation-outcome lifetime.
+A rejected transaction leaves inventory unchanged; correct the editable draft
+after a confirmed refusal. The browser never resubmits an interrupted save.
+After result expiry, review current inventory.
 These actions record inventory and do not execute container runtime commands.
 The Workloads category groups the current page by its permitted claimed owners.
 Owner badges filter by the exact party identity; the resulting selection can be

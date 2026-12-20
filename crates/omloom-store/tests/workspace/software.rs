@@ -848,10 +848,10 @@ fn record_command(
         .ok_or(Error::Corrupt)
 }
 
-// A rejected retry must settle the original attempt even when no other
-// inventory change advances its admission revision.
+// A rejected command leaves no result, fence, or inventory change. The
+// operator can correct the input without a separate recovery transaction.
 #[test]
-fn contextual_container_recording_recovers_lost_rejection() -> TestResult {
+fn contextual_container_recording_rejection_is_atomic() -> TestResult {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path(), policy())?;
     let runtime = write(
@@ -866,7 +866,7 @@ fn contextual_container_recording_recovers_lost_rejection() -> TestResult {
     let workload = create(&store, &operator(), K::Workload, "Deployment")?;
     let mut request = api::ContainerRecording {
         source: Some(workload.clone()),
-        workload: Some(workload),
+        workload: Some(workload.clone()),
         runtime: Some(runtime),
         fields: vec![
             text_field("name", "Worker"),
@@ -881,87 +881,26 @@ fn contextual_container_recording_recovers_lost_rejection() -> TestResult {
         matches!(record_command(&store, &restricted, request.clone(), base.revision), Err(Error::Rejected(cause)) if matches!(*cause, Error::Denied))
     );
     assert_eq!(store.usage()?, base);
-    request.recover_rejection = true;
-    let mut viewer = operator();
-    viewer.grants[0].writable = false;
-    assert!(matches!(
-        record_command(&store, &viewer, request.clone(), base.revision),
-        Err(Error::Denied)
-    ));
+    let Reply::ContainerRecordingReview(review) = call(
+        &store,
+        &operator(),
+        Command::PrepareContainerRecording(request.clone()),
+    )?
+    else {
+        return Err("recording review".into());
+    };
+    assert!(review.recent_recordings.is_empty());
     assert_eq!(store.usage()?, base);
-    assert!(matches!(
-        record_command(&store, &restricted, request.clone(), base.revision),
-        Err(Error::AttemptNotCommitted(Some(cause))) if matches!(*cause, Error::Denied)
-    ));
-    let fenced = store.usage()?;
-    assert_eq!(fenced.revision, base.revision + 1);
-    let detail = Class::Detail as usize;
-    let mut expected_rows = base.rows;
-    expected_rows[detail] += 1;
-    assert_eq!(fenced.rows, expected_rows);
-    let mut expected_bytes = base.bytes;
-    expected_bytes[detail] = fenced.bytes[detail];
-    assert_eq!(fenced.bytes, expected_bytes);
-    assert!(fenced.bytes[detail] > base.bytes[detail]);
-    // Even an operator who can admit the original payload cannot submit it at
-    // the fenced revision. A corrected draft uses the current revision.
-    request.recover_rejection = false;
-    assert!(matches!(
-        record_command(&store, &operator(), request.clone(), base.revision),
-        Err(Error::AttemptNotCommitted(Some(cause))) if matches!(*cause, Error::Denied)
-    ));
-    let rejected = request.clone();
     request.fields.pop();
-    let result = record_command(&store, &restricted, request.clone(), base.revision + 1)?;
+    let result = record_command(&store, &restricted, request, base.revision)?;
     assert!(matches!(result, Reply::Mutation(_)));
-    // An intervening accepted write must not erase the known rejection.
-    let before_replay = store.usage()?;
-    assert!(
-        matches!(record_command(&store, &restricted, rejected.clone(), base.revision), Err(Error::AttemptNotCommitted(Some(cause))) if matches!(*cause, Error::Denied))
-    );
-    let mut other_actor = restricted.clone();
-    other_actor.actor = "other-operator".into();
-    assert!(matches!(
-        record_command(&store, &other_actor, rejected.clone(), base.revision),
-        Err(Error::AttemptOutcomeUnavailable)
-    ));
-    assert_eq!(store.usage()?, before_replay);
-    // Losing the selected runtime's grant must not prevent abandonment by
-    // somebody who still has relationship authority over the workload.
-    restricted.grants[0].scope = Scope::Targets(vec![AssetRef::try_from(
-        request.workload.as_ref().ok_or("workload")?,
-    )?]);
-    request.recover_rejection = true;
-    let before = store.usage()?;
-    assert!(
-        matches!(record_command(&store, &restricted, request, before.revision), Err(Error::AttemptNotCommitted(Some(cause))) if matches!(*cause, Error::Denied))
-    );
-    let after = store.usage()?;
-    assert_eq!(after.revision, before.revision + 1);
-    let mut expected_rows = before.rows;
-    expected_rows[detail] += 1;
-    assert_eq!(after.rows, expected_rows);
-    let mut cursor = None;
-    loop {
-        let report = store.cleanup(2000, cursor.as_deref())?;
-        cursor = report.cursor;
-        if cursor.is_none() {
-            break;
-        }
-    }
-    let cleaned = store.usage()?;
-    assert!(cleaned.rows[detail] < after.rows[detail]);
-    assert!(matches!(
-        record_command(&store, &operator(), rejected, base.revision),
-        Err(Error::AttemptOutcomeUnavailable)
-    ));
-    assert_eq!(store.usage()?, cleaned);
     Ok(())
 }
 
-// Exhausting optional outcome detail must not prevent a revision fence.
+// Full result-detail capacity must not cause rejection to allocate space or
+// advance the installation revision.
 #[test]
-fn contextual_container_recording_recovers_at_detail_limit() -> TestResult {
+fn contextual_container_recording_rejection_at_detail_limit() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut ceiling = policy();
     ceiling.classes[Class::Detail as usize].rows = 2;
@@ -976,73 +915,20 @@ fn contextual_container_recording_recovers_at_detail_limit() -> TestResult {
         ],
     )?;
     let workload = create(&store, &operator(), K::Workload, "Deployment")?;
-    let mut request = api::ContainerRecording {
+    let request = api::ContainerRecording {
         source: Some(workload.clone()),
         workload: Some(workload),
         runtime: Some(runtime),
         fields: vec![text_field("name", "Worker")],
         retire_old: true,
-        recover_rejection: true,
         ..Default::default()
     };
     let base = store.usage()?;
     assert_eq!(base.rows[Class::Detail as usize], 2);
     assert!(
-        matches!(record_command(&store, &operator(), request.clone(), base.revision), Err(Error::AttemptNotCommitted(Some(cause))) if matches!(*cause, Error::Denied))
+        matches!(record_command(&store, &operator(), request, base.revision), Err(Error::Rejected(cause)) if matches!(*cause, Error::Denied))
     );
-    let fenced = store.usage()?;
-    assert_eq!(fenced.rows, base.rows);
-    assert_eq!(fenced.bytes, base.bytes);
-    assert_eq!(fenced.revision, base.revision + 1);
-    request.recover_rejection = false;
-    assert!(matches!(
-        record_command(&store, &operator(), request, base.revision),
-        Err(Error::AttemptNotCommitted(None))
-    ));
-    Ok(())
-}
-
-// The workload inferred by preparation is also the authority for settling a
-// rejected submission that omitted its explicit workload selection.
-#[test]
-fn contextual_container_recording_closes_rejection_from_source() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let store = Store::open(dir.path(), policy())?;
-    let runtime = write(
-        &store,
-        None,
-        K::SoftwareInstallation,
-        &[
-            ("name", "Runtime"),
-            ("installation_kind", "INSTALLATION_KIND_CONTAINER_RUNTIME"),
-        ],
-    )?;
-    let workload = create(&store, &operator(), K::Workload, "Deployment")?;
-    let request = api::ContainerRecording {
-        source: Some(workload.clone()),
-        runtime: Some(runtime),
-        fields: vec![text_field("name", "Worker")],
-        recover_rejection: true,
-        ..Default::default()
-    };
-    let base = store.usage()?;
-    assert!(
-        matches!(record_command(&store, &operator(), request.clone(), base.revision), Err(Error::AttemptNotCommitted(Some(cause))) if matches!(*cause, Error::Invalid | Error::Conflict))
-    );
-    assert_eq!(store.usage()?.revision, base.revision + 1);
-    let unrelated = create(&store, &operator(), K::Workload, "Unrelated")?;
-    let mut restricted = operator();
-    restricted.grants[0].scope = Scope::Targets(vec![AssetRef::try_from(&unrelated)?]);
-    let attempt = api::ContainerRecording {
-        workload: Some(unrelated),
-        ..request
-    };
-    let before = store.usage()?;
-    assert!(matches!(
-        record_command(&store, &restricted, attempt, before.revision),
-        Err(Error::Denied)
-    ));
-    assert_eq!(store.usage()?, before);
+    assert_eq!(store.usage()?, base);
     Ok(())
 }
 
@@ -1167,28 +1053,22 @@ fn contextual_container_recording_recovers_atomic_result() -> TestResult {
         K::Container,
         &[("name", "Renamed after recording")],
     )?;
-    assert_eq!(
-        record_command(&store, &operator(), request.clone(), base.revision)?,
-        result
-    );
-    request.recover_rejection = true;
     let before_replay = store.usage()?;
     assert_eq!(
         record_command(&store, &operator(), request.clone(), base.revision)?,
         result
     );
     assert_eq!(store.usage()?, before_replay);
-    request.recover_rejection = false;
     request.fields[0] = text_field("name", "Different attempt");
     assert!(matches!(
         record_command(&store, &operator(), request.clone(), base.revision),
-        Err(Error::AttemptOutcomeUnavailable)
+        Err(Error::Conflict)
     ));
     let mut other_actor = operator();
     other_actor.actor = "other-operator".into();
     assert!(matches!(
         record_command(&store, &other_actor, request.clone(), base.revision),
-        Err(Error::AttemptOutcomeUnavailable)
+        Err(Error::Conflict)
     ));
     request.fields[0] = text_field("name", "worker");
     let Reply::ContainerRecordingReview(review) = call(
@@ -1200,6 +1080,8 @@ fn contextual_container_recording_recovers_atomic_result() -> TestResult {
         return Err("collision review".into());
     };
     assert_eq!(review.existing.unwrap().target, Some(new.clone()));
+    assert_eq!(review.recent_recordings.len(), 1);
+    assert_eq!(review.recent_recordings[0].target, Some(new.clone()));
     let mut image = Vec::new();
     store.export(&mut image)?;
     drop(store);
@@ -1208,6 +1090,26 @@ fn contextual_container_recording_recovers_atomic_result() -> TestResult {
         record_command(&reopened, &operator(), request.clone(), base.revision)?,
         result
     );
+    let before_read = reopened.usage()?;
+    for actor in [&operator(), &other_actor] {
+        let Reply::ContainerRecordingReview(review) = call(
+            &reopened,
+            actor,
+            Command::PrepareContainerRecording(api::ContainerRecording {
+                source: Some(workload.clone()),
+                ..Default::default()
+            }),
+        )?
+        else {
+            return Err("recording review after reopen".into());
+        };
+        if actor.actor == other_actor.actor {
+            assert!(review.recent_recordings.is_empty());
+        } else {
+            assert_eq!(review.recent_recordings[0].target, Some(new.clone()));
+        }
+    }
+    assert_eq!(reopened.usage()?, before_read);
     let restored = Store::restore(restored_dir.path(), &image, policy(), image.len() as u64)?;
     assert_eq!(
         record_command(&restored, &operator(), request.clone(), base.revision)?,
@@ -1221,8 +1123,20 @@ fn contextual_container_recording_recovers_atomic_result() -> TestResult {
     ]);
     assert!(matches!(
         record_command(&reopened, &restricted, request.clone(), base.revision),
-        Err(Error::AttemptOutcomeUnavailable)
+        Err(Error::Conflict)
     ));
+    let Reply::ContainerRecordingReview(restricted_review) = call(
+        &reopened,
+        &restricted,
+        Command::PrepareContainerRecording(api::ContainerRecording {
+            source: Some(workload.clone()),
+            ..Default::default()
+        }),
+    )?
+    else {
+        return Err("restricted recording review".into());
+    };
+    assert!(restricted_review.recent_recordings.is_empty());
     let mut cursor = None;
     loop {
         let report = reopened.cleanup(2000, cursor.as_deref())?;
@@ -1232,9 +1146,21 @@ fn contextual_container_recording_recovers_atomic_result() -> TestResult {
         }
     }
     let after_cleanup = reopened.usage()?;
+    let Reply::ContainerRecordingReview(expired_review) = call(
+        &reopened,
+        &operator(),
+        Command::PrepareContainerRecording(api::ContainerRecording {
+            source: Some(workload),
+            ..Default::default()
+        }),
+    )?
+    else {
+        return Err("expired recording review".into());
+    };
+    assert!(expired_review.recent_recordings.is_empty());
     assert!(matches!(
         record_command(&reopened, &operator(), request, base.revision),
-        Err(Error::AttemptOutcomeUnavailable)
+        Err(Error::Conflict)
     ));
     assert_eq!(reopened.usage()?, after_cleanup);
     assert_eq!(reopened.asset(AssetRef::try_from(&new)?)?.target, Some(new));
@@ -1303,7 +1229,7 @@ fn contextual_container_recording_removed_result_is_unavailable() -> TestResult 
     let before = store.usage()?;
     assert!(matches!(
         record_command(&store, &operator(), request, base),
-        Err(Error::AttemptOutcomeUnavailable)
+        Err(Error::Conflict)
     ));
     assert_eq!(store.usage()?, before);
     Ok(())
@@ -1351,7 +1277,6 @@ fn contextual_container_recording_reviews_retired_match() -> TestResult {
         ],
         retire_old: true,
         existing: Some(retired.clone()),
-        recover_rejection: false,
     };
     let before = store.usage()?;
     let Reply::ContainerRecordingReview(review) = call(

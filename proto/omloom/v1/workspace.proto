@@ -2778,9 +2778,6 @@ message ContainerRecording {
   repeated omloom.v1.Field fields = 5;
   // An explicit assertion that the former instance is retired, not an external effect.
   bool retire_old = 6;
-  // Retry of the same submitted recording after an uncertain response. If
-  // admission rejects it, settle the original revision before reporting failure.
-  bool recover_rejection = 7;
 }
 message ContainerRecordingReview {
   // Current application revision used for admission of this reviewed choice.
@@ -2795,6 +2792,9 @@ message ContainerRecordingReview {
   optional Item existing = 5;
   // Whether the actor can record retirement of the former instance.
   bool retire_allowed = 6;
+  // Current permitted instances from the actor's recent accepted recordings
+  // for the selected workload, newest first, within retained result detail.
+  repeated Item recent_recordings = 7;
 }
 message Request {
   // Explicit working selector for resource details, prepared actions and every

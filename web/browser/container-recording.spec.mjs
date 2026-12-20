@@ -3,8 +3,8 @@ import { withFieldHost } from './field-host.mjs';
 import { workspaceClient } from './workspace-client.mjs';
 
 for (const width of [1440, 390]) test(`record container recreation and recover lost response at ${width}px`, async ({ page }) => {
-  // The actual server commits before the response is lost. The same submitted
-  // command returns its original result, without creating a second container.
+  // The server commits before the response is lost. Reload reads its accepted
+  // result without resubmitting the command.
   await withFieldHost(async url => {
     const { m, rpc } = await workspaceClient(url);
     const field = (name, value) => ({ name, value: { oneofKind: 'text', text: value } });
@@ -31,9 +31,11 @@ for (const width of [1440, 390]) test(`record container recreation and recover l
     await dialog.getByLabel('Created at or lifetime evidence (optional)').fill('after');
     await dialog.getByLabel('Record former instance as retired').check();
     let lost = false;
+    let submissions = 0;
     const lose = async route => {
       const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
       if (request.command.oneofKind === 'recordContainer') {
+        submissions++;
         if (!lost) { lost = true; await route.fetch(); }
         await route.abort('failed'); return;
       }
@@ -41,7 +43,8 @@ for (const width of [1440, 390]) test(`record container recreation and recover l
     };
     await page.route('**/omloom.workspace.v1.Workspace/Call', lose);
     await dialog.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(dialog.getByRole('button', { name: 'Retry check' })).toBeEnabled();
+    await expect(dialog.getByRole('button', { name: 'Open recorded instance' })).toBeVisible();
+    expect(submissions).toBe(1);
     await page.unroute('**/omloom.workspace.v1.Workspace/Call', lose);
     await page.reload();
     await page.getByRole('button', { name: 'Record recreation' }).click();
@@ -51,6 +54,7 @@ for (const width of [1440, 390]) test(`record container recreation and recover l
     expect(instances.find(item => item.target.assetId === old.assetId).fields.find(f => f.name === 'lifecycle').value.text).toBe('ASSET_LIFECYCLE_RETIRED');
     expect(instances.filter(item => item.fields.some(f => f.name === 'runtime_object_id' && f.value.text === 'new-id'))).toHaveLength(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.getByRole('dialog').getByRole('button', { name: 'Open recorded instance' }).click();
     await page.getByRole('button', { name: 'Record new instance' }).click();
     const next = page.getByRole('dialog', { name: 'Record new instance' });
     await next.getByLabel('Name', { exact: true }).fill('Replica');
@@ -118,32 +122,7 @@ test('a retired exact match is visible for review without becoming a current rep
   });
 });
 
-test('a definitively rejected container recording restores the draft', async ({page}) => {
-  await withFieldHost(async url => {
-    const {m, create, field, target} = await recordingFixture(url);
-    await page.goto(target);
-    await page.getByRole('button',{name:'Record new instance'}).click();
-    const dialog = page.getByRole('dialog',{name:'Record new instance'});
-    await dialog.getByLabel('Name',{exact:true}).fill('Partial worker');
-    let interrupted = false;
-    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
-      if (!interrupted && request.command.oneofKind==='recordContainer') {
-        interrupted = true;
-        await create(m.AssetKind.WORKLOAD,[field('name','Independent mutation')]);
-        await route.abort('failed'); return;
-      }
-      await route.continue();
-    });
-    await dialog.getByRole('button',{name:'Save',exact:true}).click();
-    await expect(dialog.getByLabel('Name',{exact:true})).toHaveValue('Partial worker');
-    await expect(dialog.getByRole('button',{name:'Save',exact:true})).toBeEnabled();
-    await dialog.getByRole('button',{name:'Save',exact:true}).click();
-    await expect(page.getByRole('button',{name:'Open recorded instance'})).toBeVisible();
-  });
-});
-
-test('a lost admission rejection restores the draft without an independent edit', async ({page}) => {
+test('a definitively rejected recording leaves an editable draft and no result', async ({page}) => {
   await withFieldHost(async url => {
     const {m,rpc,target,revision} = await recordingFixture(url);
     await page.goto(target);
@@ -151,92 +130,57 @@ test('a lost admission rejection restores the draft without an independent edit'
     const dialog = page.getByRole('dialog',{name:'Record new instance'});
     await dialog.getByLabel('Name',{exact:true}).fill('Partial worker');
     const base = await revision();
-    let attempts = 0;
     const reject = async route => {
       const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
       if (request.command.oneofKind !== 'recordContainer') return route.continue();
-      // The submitted retirement is inadmissible for this workload-only recording.
-      // Both invocations reach the actual store with the same rejected payload.
+      // The server rejects retirement on a workload-only recording.
       request.command.recordContainer.retireOld = true;
       const bytes = m.Request.toBinary(request);
       const frame = Buffer.alloc(bytes.length + 5);
       frame.writeUInt32BE(bytes.length,1); frame.set(bytes,5);
-      const response = await route.fetch({ postData: frame });
-      if (++attempts === 1) return route.abort('failed');
-      await route.fulfill({ response });
+      await route.fulfill({response: await route.fetch({postData:frame})});
     };
     await page.route('**/omloom.workspace.v1.Workspace/Call',reject);
     await dialog.getByRole('button',{name:'Save',exact:true}).click();
+    await expect(dialog.getByRole('alert')).toBeVisible();
     await expect(dialog.getByLabel('Name',{exact:true})).toHaveValue('Partial worker');
-    await expect(dialog.getByRole('alert')).toContainText('Your draft is retained');
-    expect(await revision()).toBe(base + 1n);
+    expect(await revision()).toBe(base);
     expect((await rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],limit:25})})).page.total).toBe(0n);
     await page.unroute('**/omloom.workspace.v1.Workspace/Call',reject);
     await dialog.getByRole('button',{name:'Save',exact:true}).click();
     await expect(page.getByRole('button',{name:'Open recorded instance'})).toBeVisible();
-    expect((await rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],limit:25})})).page.total).toBe(1n);
   });
 });
 
-test('a second tab cannot erase the original partial recording recovery', async ({page,context}) => {
+test('a second independent browser reads an accepted recording without browser custody', async ({page,browser}) => {
   await withFieldHost(async url => {
     const {m,rpc,target} = await recordingFixture(url);
     await page.goto(target);
     await page.getByRole('button',{name:'Record new instance'}).click();
     const dialog = page.getByRole('dialog',{name:'Record new instance'});
     await dialog.getByLabel('Name',{exact:true}).fill('Partial worker');
-    let committed = false;
-    const lose = async route => {
+    let submissions = 0;
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route => {
       const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
       if (request.command.oneofKind==='recordContainer') {
-        if (!committed) { committed=true; await route.fetch(); }
-        await route.abort('failed');return;
+        submissions++;
+        await route.fetch();
+        return route.abort('failed');
       }
       await route.continue();
-    };
-    await page.route('**/omloom.workspace.v1.Workspace/Call',lose);
-    await dialog.getByRole('button',{name:'Save',exact:true}).click();
-    await expect(dialog.getByRole('button',{name:'Retry check'})).toBeEnabled();
-    const other = await context.newPage();
-    await other.goto(target);
-    await other.getByRole('button',{name:'Record new instance'}).click();
-    await expect(other.getByRole('button',{name:'Open recorded instance'})).toBeVisible();
-    await page.unroute('**/omloom.workspace.v1.Workspace/Call',lose);
-    await page.reload();
-    await page.getByRole('button',{name:'Record new instance'}).click();
-    await expect(page.getByRole('button',{name:'Open recorded instance'})).toBeVisible();
-    const result = await rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],limit:25})});
-    expect(result.page.total).toBe(1n);
-    await other.close();
-  });
-});
-
-test('record and next retains its continuation after a lost response and reload', async ({page}) => {
-  await withFieldHost(async url => {
-    const {m,rpc,target} = await recordingFixture(url);
-    await page.goto(target);
-    await page.getByRole('button',{name:'Record new instance'}).click();
-    const dialog = page.getByRole('dialog',{name:'Record new instance'});
-    await dialog.getByLabel('Name',{exact:true}).fill('First worker');
-    let committed = false;
-    const lose = async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
-      if (request.command.oneofKind==='recordContainer') {
-        if (!committed) { committed=true; await route.fetch(); }
-        await route.abort('failed'); return;
-      }
-      await route.continue();
-    };
-    await page.route('**/omloom.workspace.v1.Workspace/Call',lose);
+    });
     await dialog.getByRole('button',{name:'Record and next'}).click();
-    await expect(dialog.getByRole('button',{name:'Retry check'})).toBeEnabled();
-    await page.unroute('**/omloom.workspace.v1.Workspace/Call',lose);
-    await page.reload();
-    await page.getByRole('button',{name:'Record new instance'}).click();
-    await expect(dialog.getByRole('status')).toContainText('Ready for the next instance');
-    await expect(dialog.getByLabel('Name',{exact:true})).toHaveValue('');
-    await expect(dialog.getByText('Runtime',{exact:true})).toBeVisible();
-    expect((await rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],limit:25})})).page.total).toBe(1n);
+    await expect(dialog.getByRole('button',{name:'Open recorded instance'})).toBeVisible();
+    expect(submissions).toBe(1);
+    const independent = await browser.newContext();
+    try {
+      const other = await independent.newPage();
+      await other.goto(target);
+      await other.getByRole('button',{name:'Record new instance'}).click();
+      await expect(other.getByRole('dialog').getByText('Partial worker',{exact:true})).toBeVisible();
+      await expect(other.getByRole('dialog').getByLabel('Name',{exact:true})).toHaveValue('');
+      expect((await rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],limit:25})})).page.total).toBe(1n);
+    } finally { await independent.close(); }
   });
 });
 
@@ -269,39 +213,9 @@ test('record and next recovers when interrupted during next preparation', async 
       await page.reload();
     } finally { release(); await page.unrouteAll({behavior:'wait'}); }
     await page.getByRole('button',{name:'Record new instance'}).click();
-    await expect(dialog.getByRole('status')).toContainText('Ready for the next instance');
+    await expect(dialog.getByRole('button',{name:'Open recorded instance'})).toBeVisible();
     await expect(dialog.getByLabel('Name',{exact:true})).toHaveValue('');
     expect((await rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],limit:25})})).page.total).toBe(1n);
-  });
-});
-
-test('adopting a pending recording uses its own continuation in another tab', async ({page,context}) => {
-  await withFieldHost(async url => {
-    const {m,rpc,target} = await recordingFixture(url);
-    const other = await context.newPage();
-    for (const tab of [page,other]) {
-      await tab.goto(target);
-      await tab.getByRole('button',{name:'Record new instance'}).click();
-    }
-    const first = page.getByRole('dialog',{name:'Record new instance'});
-    const second = other.getByRole('dialog',{name:'Record new instance'});
-    await first.getByLabel('Name',{exact:true}).fill('Original worker');
-    await second.getByLabel('Name',{exact:true}).fill('Unsubmitted worker');
-    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
-      if (request.command.oneofKind==='recordContainer') return route.abort('failed');
-      await route.continue();
-    });
-    await first.getByRole('button',{name:'Record and next'}).click();
-    await expect(first.getByRole('button',{name:'Retry check'})).toBeEnabled();
-    await second.getByRole('button',{name:'Save',exact:true}).click();
-    await second.getByRole('button',{name:'Retry check'}).click();
-    await expect(second.getByRole('status')).toContainText('Ready for the next instance');
-    await expect(second.getByLabel('Name',{exact:true})).toHaveValue('');
-    const result = await rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],columns:['name'],limit:25})});
-    expect(result.page.total).toBe(1n);
-    expect(result.page.items[0].fields.find(field=>field.name==='name').value.text).toBe('Original worker');
-    await other.close();
   });
 });
 
@@ -338,6 +252,42 @@ test('a confirmed recording can finish when next preparation is unavailable', as
   });
 });
 
+test('a confirmed result remains recoverable if navigation interrupts the response', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc,create,field,target} = await recordingFixture(url);
+    const other = await create(m.AssetKind.WORKLOAD,[field('name','Other workload')]);
+    await page.goto(target);
+    await page.getByRole('button',{name:'Record new instance'}).click();
+    const dialog = page.getByRole('dialog',{name:'Record new instance'});
+    await dialog.getByLabel('Name',{exact:true}).fill('First worker');
+    let reached, release;
+    const committed = new Promise(resolve => { reached = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    const hold = async route => {
+      const {command} = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if (command.oneofKind!=='recordContainer') return route.continue();
+      await route.fetch();
+      reached();
+      await gate;
+      await route.abort('failed');
+    };
+    await page.route('**/omloom.workspace.v1.Workspace/Call',hold);
+    try {
+      await dialog.getByRole('button',{name:'Save',exact:true}).click();
+      await committed;
+      await page.evaluate(({assetId,incarnation}) => { location.hash=`/?asset=${assetId}&incarnation=${incarnation}`; },other);
+      await expect(dialog).toBeHidden();
+    } finally {
+      release();
+      await page.unrouteAll({behavior:'wait'});
+    }
+    await page.goto(target);
+    await page.getByRole('button',{name:'Record new instance'}).click();
+    await expect(page.getByRole('button',{name:'Open recorded instance'})).toBeVisible();
+    expect((await rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],limit:25})})).page.total).toBe(1n);
+  });
+});
+
 test('an unavailable older result cannot create another instance automatically', async ({page}) => {
   await withFieldHost(async url => {
     const {m,rpc,create,field,target} = await recordingFixture(url);
@@ -357,8 +307,7 @@ test('an unavailable older result cannot create another instance automatically',
       await route.continue();
     });
     await dialog.getByRole('button',{name:'Save',exact:true}).click();
-    await expect(dialog.getByRole('button',{name:'Review current workload'})).toBeEnabled();
-    await dialog.getByRole('button',{name:'Record a separate instance'}).click();
+    await expect(dialog.getByRole('alert')).toContainText('response was interrupted');
     await expect(dialog.getByLabel('Name',{exact:true})).toHaveValue('');
     expect((await rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],limit:25})})).page.total).toBe(0n);
     await dialog.getByLabel('Name',{exact:true}).fill('Separate worker');
