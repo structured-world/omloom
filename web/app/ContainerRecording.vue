@@ -22,7 +22,8 @@ const lastRecorded = ref<{ workload: AssetRef; instance: AssetRef }>();
 const storageKey = `omloom-container-recording/${encodeURIComponent(props.actor)}/${key(props.anchor.target)}`;
 const title = computed(() => review.value?.old ? 'Record recreation' : 'Record new instance');
 const sameInstance = computed(() => !!review.value?.old && key(review.value.old.target) === key(review.value.existing?.target));
-const recordable = computed(() => !!review.value && !!workload.value && !!runtime.value && (!!existing.value || !!name.value.trim()) && !sameInstance.value);
+// A complete runtime identity can discover an existing instance before any new name is entered.
+const recordable = computed(() => !!review.value && !!workload.value && !!runtime.value && (!!existing.value || !!name.value.trim() || (!!objectId.value.trim() && !!created.value.trim())) && !sameInstance.value);
 let active = true;
 onBeforeUnmount(() => { active = false; });
 const fields = () => [['name', name.value], ['runtime_object_id', objectId.value], ['runtime_lifetime', created.value], ['image_digest', image.value]].filter((entry): entry is [string, string] => Boolean(entry[1])).map(([field, value]) => text(field, value));

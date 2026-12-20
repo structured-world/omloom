@@ -69,8 +69,36 @@ async function recordingFixture(url) {
   const workload = await create(m.AssetKind.WORKLOAD, [field('name', 'Deployment')]);
   const runtime = await create(m.AssetKind.SOFTWARE_INSTALLATION, [field('name', 'Runtime'), field('installation_kind', 'INSTALLATION_KIND_CONTAINER_RUNTIME')]);
   await rpc({ oneofKind: 'relation', relation: m.Relationship.create({ relation: { from: workload, to: runtime, kind: m.RelationKind.RUNS_ON } }) });
-  return { m, rpc, create, field, target: `${url}/#/?asset=${workload.assetId}&incarnation=${workload.incarnation}` };
+  return { m, rpc, create, field, workload, runtime, target: `${url}/#/?asset=${workload.assetId}&incarnation=${workload.incarnation}` };
 }
+
+test('a complete runtime identity can find an existing instance without retyping its name', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc,create,field,workload,runtime,target} = await recordingFixture(url);
+    const existing = await create(m.AssetKind.CONTAINER,[field('name','Recorded worker'),field('runtime_object_id','existing-id'),field('runtime_lifetime','existing-lifetime')]);
+    for (const [from,to,kind] of [[workload,existing,m.RelationKind.CONTAINS],[existing,runtime,m.RelationKind.RUNS_ON]]) await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from,to,kind}})});
+    await page.goto(target);
+    await page.getByRole('button',{name:'Record new instance'}).click();
+    const dialog = page.getByRole('dialog',{name:'Record new instance'});
+    await expect(dialog.getByLabel('Name',{exact:true})).toHaveValue('');
+    await expect(dialog.getByRole('button',{name:'Save',exact:true})).toBeDisabled();
+    await dialog.getByLabel('Runtime object ID (optional)').fill('unrecorded-id');
+    await dialog.getByLabel('Created at or lifetime evidence (optional)').fill('existing-lifetime');
+    await expect(dialog.getByRole('button',{name:'Save',exact:true})).toBeEnabled();
+    await dialog.getByRole('button',{name:'Save',exact:true}).click();
+    await expect(dialog.getByRole('alert')).toContainText('enter a name for a new instance');
+    await dialog.getByLabel('Runtime object ID (optional)').fill('existing-id');
+    await dialog.getByRole('button',{name:'Save',exact:true}).click();
+    await expect(dialog.getByText('Recorded worker',{exact:true})).toBeVisible();
+    await dialog.getByLabel('Use this existing instance and retain its recorded fields').check();
+    await dialog.getByRole('button',{name:'Save',exact:true}).click();
+    await expect(page.getByRole('button',{name:'Open recorded instance'})).toBeVisible();
+    const result = await rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],columns:['name'],limit:25})});
+    expect(result.page.total).toBe(1n);
+    expect(result.page.items[0].target).toEqual(existing);
+    expect(result.page.items[0].fields.find(f=>f.name==='name').value.text).toBe('Recorded worker');
+  });
+});
 
 test('a definitively rejected container recording restores the draft', async ({page}) => {
   await withFieldHost(async url => {
