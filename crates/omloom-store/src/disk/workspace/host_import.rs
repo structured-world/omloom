@@ -25,6 +25,8 @@ fn mapping(actor: &str, source: &str, basis: &str, key: &str) -> String {
     format!("host-mapping/{:x}", base16ct::HexDisplay(&hash.finalize()))
 }
 
+// Pre-1.0 stores use the current checkpoint format; replay across development
+// formats is unsupported. Canonical field order is shared by import and discovery.
 fn field_checkpoint_digest(fields: &[wire::Field]) -> Vec<u8> {
     let mut ordered: Vec<_> = fields.iter().collect();
     ordered.sort_unstable_by(|a, b| a.name.cmp(&b.name));
