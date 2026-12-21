@@ -10,6 +10,7 @@ pub(in crate::disk::workspace) enum Outcome<'a> {
     Contextual {
         domain: &'a str,
         source: AssetRef,
+        include_descendants: bool,
     },
     Csv(&'a str),
     Receipt {
@@ -355,6 +356,19 @@ impl Tx<'_> {
             working.clone()
         };
         selector.expected = None;
+        if matches!(
+            outcome,
+            Outcome::Contextual {
+                include_descendants: true,
+                ..
+            }
+        ) && let Some(focus) = selector.focus.clone()
+        {
+            // Discovery is admitted within the focused branch, including descendants.
+            self.selection(context, &selector, false)?;
+            selector.focus = None;
+            selector.roots = vec![focus];
+        }
         let selection = self.selection(context, &selector, false)?;
         let mut targets = Vec::with_capacity(values.len());
         for (index, value) in values.iter().enumerate() {
@@ -421,7 +435,7 @@ impl Tx<'_> {
             );
         }
         let parent = match &outcome {
-            Outcome::Contextual { domain, source } => {
+            Outcome::Contextual { domain, source, .. } => {
                 contextual_outcome_parent(&context.actor, domain, *source)
             }
             _ => "mutation-outcomes".into(),

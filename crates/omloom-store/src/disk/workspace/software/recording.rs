@@ -41,9 +41,11 @@ impl Store {
         let input = request.encode_to_vec();
         let source = parse_target(request.workload.as_ref())
             .map_err(|cause| Error::Rejected(Box::new(cause)))?;
+        let include_descendants = request.discovery_candidate.is_some();
         let outcome = || Outcome::Contextual {
             domain: "container-recording",
             source,
+            include_descendants,
         };
         let mut tx = self.begin()?;
         if let Some(result) = tx

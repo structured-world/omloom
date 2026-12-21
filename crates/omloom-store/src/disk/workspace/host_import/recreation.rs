@@ -86,6 +86,23 @@ fn matching_workloads(
             (Some((project, service, directory)), Some((p, s, d))) => {
                 project == p && service == s && !matches!((directory,d),(Some(a),Some(b)) if a!=b)
             }
+            (Some((project, service, _)), None) if compose_only => {
+                // A readable contradiction excludes a workload; unreadable launch fields do not.
+                if field_text(fields, "workload_kind")
+                    .is_some_and(|kind| kind != wire::WorkloadKind::Compose.as_str_name())
+                    || field_text(fields, "compose_project").is_some_and(|value| value != project)
+                    || field_text(fields, "compose_service").is_some_and(|value| value != service)
+                {
+                    continue;
+                }
+                if ["workload_kind", "compose_project", "compose_service"]
+                    .iter()
+                    .any(|name| !context.field(*workload, K::Workload as i32, name, false))
+                {
+                    return Err(Error::Denied);
+                }
+                false
+            }
             (None, None)
                 if !compose_only
                     && field_text(&node.fields, "workload_kind") == Some(standalone)
@@ -696,6 +713,9 @@ impl Tx<'_> {
                 }
                 continue;
             }
+            if !context.field(target, node.kind, "identity_evidence", true) {
+                return Err(Error::Denied);
+            }
             let mut hash = Sha256::new();
             for field in &node.fields {
                 hash.update((field.encoded_len() as u64).to_be_bytes());
@@ -846,9 +866,6 @@ impl Tx<'_> {
                 runtime,
             });
         }
-        if pairs.len() > MAX_SOURCE_CANDIDATES {
-            return Err(Error::Limit);
-        }
         Ok(pairs)
     }
 
@@ -881,9 +898,9 @@ impl Tx<'_> {
         request: &api::HostImport,
         importer: &str,
         now: u64,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let Some(refresh) = &request.refresh else {
-            return Ok(());
+            return Ok(false);
         };
         let report = request.report.as_deref().ok_or(Error::Invalid)?;
         let parent = candidate_parent(&refresh.source_ref);
@@ -893,7 +910,7 @@ impl Tx<'_> {
             .iter()
             .map(|node| node.key.as_str())
             .collect::<BTreeSet<_>>();
-        let mut retained = report
+        let retained = report
             .findings
             .iter()
             .filter(|node| {
@@ -909,9 +926,45 @@ impl Tx<'_> {
             .map(|row| string(row, "key"))
             .collect::<Result<BTreeSet<_>>>()?;
         let pairs = self.recreation_pairs(context, request, importer, &known)?;
+        // Reclaim superseded rows before admitting optional new review candidates.
+        let mut complete_runtimes = BTreeSet::new();
+        if complete_docker(report) {
+            for selected in &request.selection {
+                if report.findings.iter().any(|finding| {
+                    finding.key == selected.key
+                        && finding.kind == K::SoftwareInstallation as i32
+                        && finding.key.starts_with("docker/")
+                }) && let Some(mapped) = self.get(&mapping(
+                    importer,
+                    &request.source,
+                    &report.source_basis,
+                    &selected.key,
+                ))? {
+                    complete_runtimes.insert(target(&mapped)?);
+                }
+            }
+        }
+        let mut count = previous.len();
+        for old in &previous {
+            let key = string(old, "key")?;
+            if !retained.contains(&key)
+                && complete_runtimes.contains(&target(old)?)
+                && number(old, "observed")? <= report.observed_at
+            {
+                self.delete(&key)?;
+                count -= 1;
+            }
+        }
+        let mut omitted = false;
         for pair in pairs {
             let key = candidate_key(&refresh.source_ref, &pair.instance.key);
-            retained.insert(key.clone());
+            let prior = previous
+                .iter()
+                .find(|row| row.get("key").and_then(Value::as_str) == Some(key.as_str()));
+            if prior.is_none() && count == MAX_SOURCE_CANDIDATES {
+                omitted = true;
+                continue;
+            }
             let evidence = api::HostReport {
                 version: report.version,
                 platform: report.platform.clone(),
@@ -927,9 +980,6 @@ impl Tx<'_> {
                 .fields
                 .sort_by(|a, b| a.name.cmp(&b.name));
             let digest = Sha256::digest(material.encode_to_vec()).to_vec();
-            let prior = previous
-                .iter()
-                .find(|row| row.get("key").and_then(Value::as_str) == Some(key.as_str()));
             if let Some(prior) = prior {
                 let observed = number(prior, "observed")?;
                 if observed > report.observed_at {
@@ -989,39 +1039,11 @@ impl Tx<'_> {
                 Class::Review
             };
             self.put_projection(&key, &parent, class, row, prior)?;
-        }
-        // A complete runtime observation supersedes its earlier candidates;
-        // partial input cannot establish disappearance.
-        let mut complete_runtimes = BTreeSet::new();
-        if complete_docker(report) {
-            for selected in &request.selection {
-                if report.findings.iter().any(|finding| {
-                    finding.key == selected.key
-                        && finding.kind == K::SoftwareInstallation as i32
-                        && finding.key.starts_with("docker/")
-                }) && let Some(mapped) = self.get(&mapping(
-                    importer,
-                    &request.source,
-                    &report.source_basis,
-                    &selected.key,
-                ))? {
-                    complete_runtimes.insert(target(&mapped)?);
-                }
+            if prior.is_none() {
+                count += 1;
             }
         }
-        for old in previous {
-            let key = string(&old, "key")?;
-            if retained.contains(&key) {
-                continue;
-            }
-            if complete_runtimes.contains(&target(&old)?)
-                && number(&old, "observed")? <= report.observed_at
-            {
-                self.delete(&key)?;
-            }
-        }
-        self.fact_rows(&parent, MAX_SOURCE_CANDIDATES)?;
-        Ok(())
+        Ok(omitted)
     }
 
     pub(in crate::disk::workspace) fn retire_source_recreations(
@@ -1166,7 +1188,12 @@ impl Tx<'_> {
             })
             .collect::<Vec<_>>();
         if keys.is_empty() {
-            return Ok(Some(Vec::new()));
+            return Ok(Some(
+                workloads
+                    .into_iter()
+                    .map(|workload| (workload, Vec::new()))
+                    .collect(),
+            ));
         }
         let rows = self.query(
             "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 641",
@@ -1181,9 +1208,10 @@ impl Tx<'_> {
         }
         let mut entries = Vec::new();
         for workload in workloads {
-            if let Some(fields) = fields.remove(&asset_key(workload)) {
-                entries.push((workload, fields));
-            }
+            entries.push((
+                workload,
+                fields.remove(&asset_key(workload)).unwrap_or_default(),
+            ));
         }
         Ok(Some(entries))
     }

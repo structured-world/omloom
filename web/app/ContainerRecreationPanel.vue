@@ -137,11 +137,9 @@ watch([() => props.working.roots.map(key).join('|'), () => key(props.working.foc
   pageCursor.value=undefined;
   void loadAvailability();
 }, {immediate:true});
-watch(() => props.working.expected, expected => {
-  if(!shown.value&&!busy.value&&page.value?.revision!==expected)void loadAvailability();
-});
-watch([() => props.visibleWorkloads.map(key).join('|'), () => props.working.expected], ([targets],previous) => {
-  if(targets!==previous?.[0])emit('indicators',[],false);
+watch([() => props.visibleWorkloads, () => props.working.expected], ([targets],previous) => {
+  if(targets.map(key).join('|')!==previous?.[0]?.map(key).join('|'))emit('indicators',[],false);
+  if(previous?.length&&!shown.value)void loadAvailability();
   void loadIndicators();
 },{immediate:true});
 function showFor(target:AssetRef) {

@@ -696,7 +696,11 @@ impl Tx<'_> {
                 self.accept_native_network(&selected, &format!("{base}/{suffix}"))?;
             }
         }
-        self.capture_recreations(context, request, &importer, now)?;
+        if self.capture_recreations(context, request, &importer, now)?
+            && let Some(row) = rows.first_mut()
+        {
+            row.diagnostic.push_str(". Some new discovery proposals exceed the source review capacity; selected observations can still be refreshed");
+        }
         Ok((rows, targets))
     }
 }

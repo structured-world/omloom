@@ -608,6 +608,284 @@ fn compose_import_requires_authority_for_fresh_workload_mapping() -> TestResult 
     Ok(())
 }
 
+// Restricted launch evidence never establishes that an adopted deployment differs.
+#[test]
+fn compose_import_abstains_when_launch_fields_are_restricted() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    for hidden in ["workload_kind", "compose_project", "compose_service"] {
+        let mut actor = operator();
+        actor.grants[0].scope = Scope::Kinds(vec![
+            K::Device,
+            K::SoftwareInstallation,
+            K::Container,
+            K::Interface,
+        ]);
+        actor.grants.push(Grant {
+            scope: Scope::Kinds(vec![K::Workload]),
+            read: Fields::Selected(
+                [
+                    "name",
+                    "workload_kind",
+                    "compose_project",
+                    "compose_service",
+                    "working_directory",
+                    "relations",
+                    "identity_evidence",
+                ]
+                .into_iter()
+                .filter(|name| *name != hidden)
+                .map(str::to_owned)
+                .collect(),
+            ),
+            write: Fields::All,
+            writable: true,
+        });
+        let before = store.usage()?;
+        assert!(matches!(
+            call(
+                &store,
+                &actor,
+                Command::HostImport(compose_report('b', 200))
+            ),
+            Err(Error::Denied)
+        ));
+        assert_eq!(store.usage()?, before);
+        if hidden == "workload_kind" {
+            let mut distinct = compose_report('c', 300);
+            let fields = &mut distinct.report.as_mut().unwrap().findings[4].fields;
+            *fields
+                .iter_mut()
+                .find(|field| field.name == "compose_project")
+                .ok_or("project")? = text_field("compose_project", "other-project");
+            let Reply::Preview(preview) = call(&store, &actor, Command::HostImport(distinct))?
+            else {
+                return Err("distinct deployment preview".into());
+            };
+            assert!(
+                preview.rows[4]
+                    .change
+                    .as_ref()
+                    .is_some_and(|change| change.target.is_none())
+            );
+        }
+    }
+    Ok(())
+}
+
+// A response lost after recording within an enclosing branch is recoverable
+// through the same command and the same working context.
+#[test]
+fn compose_discovery_replays_under_enclosing_focus() -> TestResult {
+    for focus_index in [0, 3] {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path(), policy())?;
+        let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+        let host = &first.targets[0];
+        let workload = &first.targets[4];
+        refresh_compose(&store, host, compose_report('b', 200))?;
+        let page = recreation_page(&store, &operator(), workload)?;
+        let request = api::Request {
+            command: Some(Command::RecordContainer(api::ContainerRecording {
+                discovery_candidate: Some(page.candidates[0].id.clone()),
+                source: Some(workload.clone()),
+                workload: Some(workload.clone()),
+                ..Default::default()
+            })),
+            working: Some(api::WorkingContext {
+                roots: vec![host.clone()],
+                focus: Some(first.targets[focus_index].clone()),
+                expected: Some(page.revision),
+            }),
+        };
+        let result = store.workspace(&operator(), request.clone(), 100)?;
+        let before = store.usage()?;
+        assert_eq!(store.workspace(&operator(), request, 100)?, result);
+        assert_eq!(store.usage()?, before);
+    }
+    Ok(())
+}
+
+// Source mapping writes use the target's identity-evidence authority.
+#[test]
+fn compose_discovery_requires_identity_evidence_write_grant() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let workload = &first.targets[4];
+    refresh_compose(&store, &first.targets[0], compose_report('b', 200))?;
+    let page = recreation_page(&store, &operator(), workload)?;
+    let request = api::Request {
+        command: Some(Command::RecordContainer(api::ContainerRecording {
+            discovery_candidate: Some(page.candidates[0].id.clone()),
+            source: Some(workload.clone()),
+            workload: Some(workload.clone()),
+            ..Default::default()
+        })),
+        working: Some(api::WorkingContext {
+            roots: vec![workload.clone()],
+            expected: Some(page.revision),
+            ..Default::default()
+        }),
+    };
+    let before = store.usage()?;
+    for restricted in [K::Workload, K::Container] {
+        let mut actor = operator();
+        actor.grants[0].scope = Scope::Kinds(
+            [
+                K::Device,
+                K::SoftwareInstallation,
+                K::Container,
+                K::Interface,
+                K::Workload,
+            ]
+            .into_iter()
+            .filter(|kind| *kind != restricted)
+            .collect(),
+        );
+        actor.grants.push(Grant {
+            scope: Scope::Kinds(vec![restricted]),
+            read: Fields::All,
+            write: Fields::Selected(
+                [
+                    "relations",
+                    "name",
+                    "runtime_object_id",
+                    "runtime_lifetime",
+                    "image_digest",
+                ]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            ),
+            writable: true,
+        });
+        assert!(
+            matches!(store.workspace(&actor, request.clone(), 100), Err(Error::Rejected(cause)) if matches!(*cause, Error::Denied))
+        );
+        assert_eq!(store.usage()?, before);
+    }
+    store.workspace(&operator(), request, 100)?;
+    Ok(())
+}
+
+// Review capacity must not prevent a selected accepted runtime from refreshing.
+#[test]
+fn compose_refresh_continues_when_source_review_is_full() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let other_runtime = |mut request: api::HostImport| {
+        let old = format!("docker/{}", "d".repeat(64));
+        let new = format!("docker/{}", "e".repeat(64));
+        for finding in request.report.as_mut().unwrap().findings.iter_mut().skip(3) {
+            finding.key = finding.key.replace(&old, &new);
+            finding.parent = finding.parent.take().map(|value| value.replace(&old, &new));
+            finding.runtime = finding
+                .runtime
+                .take()
+                .map(|value| value.replace(&old, &new));
+        }
+        request.selection = request
+            .report
+            .as_ref()
+            .unwrap()
+            .findings
+            .iter()
+            .map(|finding| api::HostSelection {
+                key: finding.key.clone(),
+                ..Default::default()
+            })
+            .collect();
+        request
+    };
+    let mut initial = compose_report('a', 100);
+    initial.report.as_mut().unwrap().findings.extend(
+        other_runtime(compose_report('c', 100))
+            .report
+            .unwrap()
+            .findings
+            .into_iter()
+            .skip(3),
+    );
+    initial.selection = initial
+        .report
+        .as_ref()
+        .unwrap()
+        .findings
+        .iter()
+        .map(|finding| api::HostSelection {
+            key: finding.key.clone(),
+            ..Default::default()
+        })
+        .collect();
+    let first = accept(&store, &preview(&store, initial)?)?;
+    let host = &first.targets[0];
+    let mut observation = compose_report('b', 200);
+    let report = observation.report.as_mut().unwrap();
+    let template = report.findings.split_off(4);
+    for instance in 1..=32 {
+        let id = format!("{instance:064x}");
+        for mut finding in template.clone() {
+            finding.key = finding.key.replace(&"b".repeat(64), &id);
+            finding.parent = finding
+                .parent
+                .map(|value| value.replace(&"b".repeat(64), &id));
+            for field in &mut finding.fields {
+                if field.name == "runtime_object_id" {
+                    *field = text_field("runtime_object_id", &id);
+                }
+            }
+            report.findings.push(finding);
+        }
+    }
+    refresh_compose(&store, host, observation)?;
+    let page = recreation_page(&store, &operator(), &first.targets[4])?;
+    store.workspace(
+        &operator(),
+        api::Request {
+            command: Some(Command::DismissContainerRecreation(
+                api::DismissContainerRecreation {
+                    candidate: page.candidates[0].id.clone(),
+                },
+            )),
+            working: Some(api::WorkingContext {
+                roots: vec![first.targets[4].clone()],
+                expected: Some(page.revision),
+                ..Default::default()
+            }),
+        },
+        100,
+    )?;
+    let original = recreation_page(&store, &operator(), &first.targets[4])?;
+    assert_eq!(original.candidates.len(), 25);
+    let before = store.usage()?;
+    let result = refresh_compose(&store, host, other_runtime(compose_report('f', 300)))?;
+    assert!(result.revision > before.revision);
+    assert_eq!(
+        recreation_page(&store, &operator(), &first.targets[4])?.candidates,
+        original.candidates
+    );
+    assert!(
+        recreation_page(&store, &operator(), &first.targets[7])?
+            .candidates
+            .is_empty()
+    );
+    let mut cleared = compose_report('a', 100);
+    cleared.report.as_mut().unwrap().observed_at = 400;
+    refresh_compose(&store, host, cleared)?;
+    let mut next = other_runtime(compose_report('f', 300));
+    next.report.as_mut().unwrap().observed_at = 500;
+    refresh_compose(&store, host, next)?;
+    assert_eq!(
+        recreation_page(&store, &operator(), &first.targets[7])?
+            .candidates
+            .len(),
+        1
+    );
+    Ok(())
+}
+
 // Reattesting a pending discovery advances its observation window without
 // replacing the material report, even across a source reboot.
 #[cfg(feature = "diagnostics")]

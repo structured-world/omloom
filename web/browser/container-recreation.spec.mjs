@@ -229,6 +229,30 @@ test('workload indicator opens discovery review in runtime details',async({page}
   });
 });
 
+// Expiry can change discovery availability without changing the inventory revision.
+test('inventory refresh rechecks discovery at the same revision',async({page})=>{
+  await withFieldHost(async url=>{
+    const {m,runtime}=await prepareRecreation(url,['b']);
+    let indicators=0;
+    let availability=0;
+    page.on('request',request=>{
+      if(!request.url().endsWith('/omloom.workspace.v1.Workspace/Call'))return;
+      const command=m.Request.fromBinary(request.postDataBuffer().subarray(5)).command;
+      if(command.oneofKind!=='containerRecreations')return;
+      if(command.containerRecreations.indicatorsOnly)indicators++;
+      else if(command.containerRecreations.pageSize===1)availability++;
+    });
+    await page.goto(`${url}/#/?scope=${runtime.assetId}&scopeInc=${runtime.incarnation}`);
+    await expect(page.getByRole('button',{name:'Changes to clarify for worker-a'})).toBeVisible();
+    await expect.poll(()=>availability).toBeGreaterThan(0);
+    const previousIndicators=indicators;
+    const previousAvailability=availability;
+    await page.getByRole('button',{name:'↻ Refresh',exact:true}).click();
+    await expect.poll(()=>indicators).toBeGreaterThan(previousIndicators);
+    await expect.poll(()=>availability).toBeGreaterThan(previousAvailability);
+  });
+});
+
 // Failed indicator reads still offer a workload-scoped recovery action.
 test('failed workload indicator lookup keeps scoped review available',async({page})=>{
   await withFieldHost(async url=>{
