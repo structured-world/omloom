@@ -154,6 +154,61 @@ test('workload indicator opens discovery review in runtime details',async({page}
   });
 });
 
+// Indicators cover visible workloads beyond the first runtime review page
+// and the row launcher retains the specific workload's review scope.
+test('workload review includes proposals beyond the first runtime page',async({page})=>{
+  await withFieldHost(async url=>{
+    const {m,rpc}=await workspaceClient(url);
+    function deploymentReport(offset,observedAt){
+      const source=report(m,(offset+1).toString(16).padStart(64,'0'),observedAt);
+      source.findings.splice(3);
+      for(let index=0;index<26;index++){
+        const pair=report(m,(offset+index+1).toString(16).padStart(64,'0'),observedAt).findings.slice(3);
+        pair[0].fields=pair[0].fields.map(value=>value.name==='name'?field('name',`Deployment ${index}`):value.name==='compose_service'?field('compose_service',`service-${index}`):value);
+        source.findings.push(...pair);
+      }
+      return source;
+    }
+    const initial=deploymentReport(0,100n);
+    const preview=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({source:'Local observations',report:initial,selection:initial.findings.map(item=>({key:item.key}))})});
+    const accepted=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({preview:preview.preview.id})});
+    const [host,,runtime]=accepted.mutation.targets;
+    const next=deploymentReport(100,200n);
+    const sources=await rpc({oneofKind:'hostSources',hostSources:m.HostSources.create({host,report:next})});
+    const source=sources.hostSourceOptions.sources[0];
+    const refresh=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({report:next,refresh:{host,sourceRef:source.reference},selection:source.matches})});
+    await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({preview:refresh.preview.id})});
+    const query=cursor=>rpc({oneofKind:'containerRecreations',containerRecreations:m.ContainerRecreationQuery.create({cursor})},runtime);
+    const first=(await query()).containerRecreationPage;
+    expect(first.candidates).toHaveLength(25);
+    const later=(await query(first.next)).containerRecreationPage.candidates[0];
+    const workload=later.associations[0].workload;
+    const name=workload.fields.find(value=>value.name==='name').value.text;
+    await page.goto(`${url}/#/?scope=${runtime.assetId}&scopeInc=${runtime.incarnation}&search=${encodeURIComponent(name)}`);
+    const badge=page.getByRole('button',{name:`Changes to clarify for ${name}`});
+    await expect(badge).toBeVisible();
+    await expect(page.getByRole('button',{name:'Changes to clarify',exact:true})).toBeVisible();
+    await badge.click();
+    const dialog=page.getByRole('dialog',{name:'Discovered container changes'});
+    await expect(dialog.getByRole('radio',{name,exact:true})).toBeChecked();
+    await dialog.getByRole('button',{name:'Close dialog'}).click();
+    const additional=report(m,'e',300n).findings.slice(3);
+    const service=`service-${name.split(' ').at(-1)}`;
+    additional[0].fields=additional[0].fields.map(value=>value.name==='compose_service'?field('compose_service',service):value);
+    next.observedAt=300n;
+    next.findings.push(...additional);
+    const refreshed=await rpc({oneofKind:'hostSources',hostSources:m.HostSources.create({host,report:next})});
+    const refreshedSource=refreshed.hostSourceOptions.sources[0];
+    const secondPreview=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({report:next,refresh:{host,sourceRef:refreshedSource.reference},selection:refreshedSource.matches})});
+    await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({preview:secondPreview.preview.id})});
+    await page.getByRole('button',{name:'↻ Refresh'}).click();
+    await expect(badge).toBeVisible();
+    await badge.click();
+    await expect(dialog.getByRole('button',{name:/^Possible recreation:/})).toHaveCount(2);
+    await expect(dialog.getByRole('button',{name:'Possible recreation: worker-e',exact:true})).toBeVisible();
+  });
+});
+
 // Review must use the same facts and revision even when a badge is clicked
 // while a newer permitted page is arriving.
 test('a replaced discovery page cannot confirm its older selection',async({page})=>{

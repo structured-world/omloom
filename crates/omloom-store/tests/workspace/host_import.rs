@@ -921,7 +921,10 @@ fn compose_recreation_host_scope_precedes_page_limit() -> TestResult {
             actor,
             api::Request {
                 command: Some(Command::ContainerRecreations(
-                    api::ContainerRecreationQuery { cursor },
+                    api::ContainerRecreationQuery {
+                        cursor,
+                        ..Default::default()
+                    },
                 )),
                 working: Some(api::WorkingContext {
                     roots,
@@ -1169,8 +1172,9 @@ fn compose_review_preserves_association_with_many_former_instances() -> TestResu
     let store = Store::open(dir.path(), policy())?;
     let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
     let workload = &first.targets[4];
+    let mut former = vec![first.targets[5].clone()];
     for index in 0..25 {
-        store.workspace(
+        let reply = store.workspace(
             &operator(),
             api::Request {
                 command: Some(Command::RecordContainer(api::ContainerRecording {
@@ -1187,8 +1191,20 @@ fn compose_review_preserves_association_with_many_former_instances() -> TestResu
             },
             100,
         )?;
+        let Some(Reply::Mutation(recorded)) = reply.result else {
+            return Err("recording".into());
+        };
+        former.push(recorded.targets[0].clone());
     }
     refresh_compose(&store, &first.targets[0], compose_report('b', 200))?;
+    let former = former
+        .iter()
+        .map(AssetRef::try_from)
+        .collect::<Result<Vec<_>, _>>()?;
+    let before = former
+        .iter()
+        .map(|target| store.asset(*target))
+        .collect::<Result<Vec<_>, _>>()?;
     let page = recreation_page(&store, &operator(), workload)?;
     let candidate = &page.candidates[0];
     assert_eq!(candidate.associations.len(), 1);
@@ -1212,6 +1228,9 @@ fn compose_review_preserves_association_with_many_former_instances() -> TestResu
         100,
     )?;
     assert!(matches!(result.result, Some(Reply::Mutation(_))));
+    for (target, previous) in former.iter().zip(before) {
+        assert_eq!(store.asset(*target)?, previous);
+    }
     Ok(())
 }
 

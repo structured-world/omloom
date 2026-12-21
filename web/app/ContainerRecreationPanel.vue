@@ -3,8 +3,8 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import Dialog from './Dialog.vue';
 import { call, display, identityName, key, model, requestMessage, type AssetRef } from './api';
 
-const props = defineProps<{ working: model.WorkingContext; writable: boolean }>();
-const emit = defineEmits<{ changed: []; refresh: []; open: [target: AssetRef]; indicators: [targets: AssetRef[]] }>();
+const props = defineProps<{ working: model.WorkingContext; writable: boolean; visibleWorkloads: AssetRef[] }>();
+const emit = defineEmits<{ changed: []; refresh: []; open: [target: AssetRef]; indicators: [targets: AssetRef[], incomplete: boolean] }>();
 const page = ref<model.ContainerRecreationPage>();
 const pageCursor=ref<string>();
 const shown = ref(false);
@@ -14,9 +14,15 @@ const selected = ref<model.ContainerRecreationCandidate>();
 const workload = ref<AssetRef>();
 const former = ref<AssetRef>();
 const useExisting = ref(false);
+const reviewTarget = ref<AssetRef>();
+const indicatorsLoading = ref(false);
+const reviewWorking = computed(() => reviewTarget.value
+  ? model.WorkingContext.create({roots:[reviewTarget.value]})
+  : props.working);
 const association = computed(() => selected.value?.associations.find(value => key(value.workload?.target) === key(workload.value)));
 let generation = 0;
-onBeforeUnmount(() => { generation++; });
+let indicatorGeneration = 0;
+onBeforeUnmount(() => { generation++; indicatorGeneration++; });
 
 function clearSelection() {
   selected.value = undefined;
@@ -29,26 +35,39 @@ function select(candidate: model.ContainerRecreationCandidate) {
   selected.value = candidate;
   if (candidate.associations.length === 1) workload.value = candidate.associations[0]?.workload?.target;
 }
-async function load(cursor?: string) {
+async function load(cursor?: string, selectSingle = false) {
   const current = ++generation;
   busy.value = true;
   error.value = '';
   try {
-    const result = await call({ oneofKind: 'containerRecreations', containerRecreations: model.ContainerRecreationQuery.create({cursor}) }, model.WorkingContext.create({...props.working, expected: undefined}));
+    const result = await call({ oneofKind: 'containerRecreations', containerRecreations: model.ContainerRecreationQuery.create({cursor}) }, model.WorkingContext.create({...reviewWorking.value, expected: undefined}));
     if (current !== generation) return;
     if (result.oneofKind !== 'containerRecreationPage') throw Error('Discovery review is unavailable.');
     clearSelection();
     page.value = result.containerRecreationPage;
     pageCursor.value=cursor;
-    if (!cursor) emit('indicators',page.value.candidates.flatMap(candidate=>candidate.associations.flatMap(value=>value.workload?.target?[value.workload.target]:[])));
+    if (selectSingle && page.value.candidates.length===1 && !page.value.next && page.value.candidates[0]) select(page.value.candidates[0]);
   } catch (failure) {
     if (current !== generation) return;
     clearSelection();
     page.value = undefined;
     pageCursor.value=undefined;
-    emit('indicators',[]);
     error.value = requestMessage(failure);
   } finally { if (current === generation) busy.value = false; }
+}
+async function loadIndicators() {
+  const current=++indicatorGeneration;
+  const roots=props.visibleWorkloads;
+  if(!roots.length){emit('indicators',[],false);indicatorsLoading.value=false;return;}
+  indicatorsLoading.value=true;
+  try{
+    const result=await call({oneofKind:'containerRecreations',containerRecreations:model.ContainerRecreationQuery.create({indicatorsOnly:true})},model.WorkingContext.create({roots}));
+    if(current!==indicatorGeneration)return;
+    if(result.oneofKind!=='containerRecreationPage')throw Error('Discovery indicators are unavailable.');
+    emit('indicators',result.containerRecreationPage.indicatedWorkloads,!!result.containerRecreationPage.next);
+  }catch{
+    if(current===indicatorGeneration)emit('indicators',[],false);
+  }finally{if(current===indicatorGeneration)indicatorsLoading.value=false;}
 }
 function chooseWorkload(target?: AssetRef) {
   workload.value = target;
@@ -67,7 +86,7 @@ async function decide(dismiss: boolean, next = false) {
   const current = generation;
   busy.value = true;
   error.value = '';
-  const working = model.WorkingContext.create({...props.working, expected: revision});
+  const working = model.WorkingContext.create({...reviewWorking.value, expected: revision});
   const command: model.Request['command']=dismiss
       ? {oneofKind:'dismissContainerRecreation', dismissContainerRecreation:model.DismissContainerRecreation.create({candidate:candidate.id})}
       : {oneofKind:'recordContainer', recordContainer:model.ContainerRecording.create({
@@ -102,19 +121,35 @@ async function decide(dismiss: boolean, next = false) {
 }
 watch([() => props.working.roots.map(key).join('|'), () => key(props.working.focus)], () => {
   shown.value = false;
+  reviewTarget.value=undefined;
   clearSelection();
   page.value = undefined;
   pageCursor.value=undefined;
-  emit('indicators',[]);
   void load();
 }, {immediate:true});
 watch(() => props.working.expected, () => { if (!shown.value) void load(); });
+watch([() => props.visibleWorkloads.map(key).join('|'), () => props.working.expected], ([targets],previous) => {
+  if(targets!==previous?.[0])emit('indicators',[],false);
+  void loadIndicators();
+},{immediate:true});
 function showFor(target:AssetRef) {
+  const selectSingle=!busy.value&&!indicatorsLoading.value;
+  reviewTarget.value=target;
   shown.value=true;
-  if(busy.value){clearSelection();return;}
-  const matches=page.value?.candidates.filter(candidate=>candidate.associations.some(value=>key(value.workload?.target)===key(target)))??[];
-  if(matches.length===1 && matches[0]) select(matches[0]);
-  else if(pageCursor.value)void load();
+  clearSelection();
+  page.value=undefined;
+  pageCursor.value=undefined;
+  void load(undefined,selectSingle);
+}
+function closeReview() {
+  shown.value=false;
+  clearSelection();
+  if(reviewTarget.value){
+    reviewTarget.value=undefined;
+    page.value=undefined;
+    pageCursor.value=undefined;
+    void load();
+  }
 }
 defineExpose({showFor});
 </script>
@@ -122,7 +157,7 @@ defineExpose({showFor});
 <template>
   <button v-if="error&&!shown" type="button" :disabled="busy" @click="shown=true;load()">Retry discovery review</button>
   <button v-else-if="page?.candidates.length || page?.next || pageCursor" type="button" @click="shown=true">Changes to clarify</button>
-  <Dialog v-if="shown" title="Discovered container changes" :dismissible="!busy" @close="shown=false;clearSelection()">
+  <Dialog v-if="shown" title="Discovered container changes" :dismissible="!busy" @close="closeReview">
     <p v-if="error" role="alert">{{ error }}</p>
     <button v-if="error&&!busy" type="button" @click="load()">Retry review</button>
     <p v-if="busy" role="status">Loading current review</p>

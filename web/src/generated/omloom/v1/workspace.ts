@@ -6690,6 +6690,13 @@ export interface ContainerRecreationQuery {
      * @generated from protobuf field: optional string cursor = 1
      */
     cursor?: string;
+    /**
+     * Request only indicators for the explicit workload roots on a visible
+     * inventory page. The server inspects a bounded candidate batch.
+     *
+     * @generated from protobuf field: bool indicators_only = 2
+     */
+    indicatorsOnly: boolean;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.ContainerRecreationAssociation
@@ -6792,6 +6799,13 @@ export interface ContainerRecreationPage {
      * @generated from protobuf field: optional string next = 3
      */
     next?: string;
+    /**
+     * Workloads with permitted pending proposals in the inspected batch, when
+     * indicators_only was requested. A continuation means coverage is incomplete.
+     *
+     * @generated from protobuf field: repeated omloom.v1.AssetRef indicated_workloads = 4
+     */
+    indicatedWorkloads: AssetRef[];
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.DismissContainerRecreation
@@ -11394,7 +11408,8 @@ export const ContainerRecordingReview = new ContainerRecordingReview$Type();
 class ContainerRecreationQuery$Type extends MessageType<ContainerRecreationQuery> {
     constructor() {
         super("omloom.workspace.v1.ContainerRecreationQuery", [
-            { no: 1, name: "cursor", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
+            { no: 1, name: "cursor", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 2, name: "indicators_only", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
         ]);
     }
 }
@@ -11441,7 +11456,8 @@ class ContainerRecreationPage$Type extends MessageType<ContainerRecreationPage> 
         super("omloom.workspace.v1.ContainerRecreationPage", [
             { no: 1, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
             { no: 2, name: "candidates", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => ContainerRecreationCandidate },
-            { no: 3, name: "next", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
+            { no: 3, name: "next", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 4, name: "indicated_workloads", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => AssetRef }
         ]);
     }
 }

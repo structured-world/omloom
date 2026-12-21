@@ -1064,6 +1064,9 @@ establish service health. Acceptance saves the selected association and current
 source mappings in the same transaction as the inventory change.
 Review pages follow the selected runtime or enclosing branch. If a proposal
 exceeds the association bound, narrow the selection before accepting it.
+Visible workloads have their own bounded indicator lookup. Opening a workload
+indicator reviews that workload's proposals. **Check for changes** offers the
+same scoped review if the indicator lookup could not inspect all candidates.
 Removing an instance releases its instance-specific workload source mapping
 and associated observations while preserving the accepted workload.
 

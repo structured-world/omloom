@@ -67,6 +67,10 @@ struct CandidateEvidence {
 type WorkloadFields = Vec<(AssetRef, Vec<wire::Field>)>;
 // None means the bounded association lookup could not establish a result.
 type WorkloadLookup = Option<WorkloadFields>;
+enum AssociationScope<'a> {
+    Branch(&'a [wire::AssetRef]),
+    Workloads(&'a [wire::AssetRef]),
+}
 
 fn matching_workloads(
     workloads: &WorkloadFields,
@@ -153,7 +157,19 @@ impl Tx<'_> {
         &self,
         context: &Context,
         roots: &[wire::AssetRef],
+        indicators_only: bool,
     ) -> Result<BTreeSet<AssetRef>> {
+        if indicators_only {
+            let keys = roots
+                .iter()
+                .map(|root| parse_target(Some(root)).map(|target| text(asset_key(target))))
+                .collect::<Result<Vec<_>>>()?;
+            let mut values = HashMap::from([("keys".into(), Value::Array(keys))]);
+            let owner = assets::browse_clause(context, &mut values, Some(true), &[K::Workload]);
+            let path = assets::ownership_path(false, true);
+            return self.query(&format!("UNWIND $keys AS key MATCH {path} WHERE a.parent='assets' AND a.adoption={} AND {owner} RETURN DISTINCT {{asset:p.asset,incarnation:p.incarnation}} AS p LIMIT {}", wire::Adoption::Adopted as i32, MAX_PAGE+1), Some(values))?
+                .iter().map(target).collect();
+        }
         let kinds = [
             K::Site,
             K::Location,
@@ -292,21 +308,24 @@ impl Tx<'_> {
         &self,
         context: &Context,
         evidence: &CandidateEvidence,
-        roots: &[wire::AssetRef],
+        scope: AssociationScope<'_>,
         cached: &mut Option<(AssetRef, WorkloadLookup)>,
     ) -> Result<Vec<AssetRef>> {
         if cached
             .as_ref()
             .is_none_or(|(runtime, _)| *runtime != evidence.runtime)
         {
-            let selected = if roots.is_empty()
-                || self
-                    .owned_focuses(context, roots, &[evidence.runtime])?
-                    .contains(&evidence.runtime)
-            {
-                None
-            } else {
-                Some(roots)
+            let selected = match scope {
+                AssociationScope::Workloads(roots) => Some(roots),
+                AssociationScope::Branch(roots)
+                    if roots.is_empty()
+                        || self
+                            .owned_focuses(context, roots, &[evidence.runtime])?
+                            .contains(&evidence.runtime) =>
+                {
+                    None
+                }
+                AssociationScope::Branch(roots) => Some(roots),
             };
             let fields = self.runtime_workload_fields(context, evidence.runtime, selected)?;
             *cached = Some((evidence.runtime, fields));
@@ -461,7 +480,12 @@ impl Tx<'_> {
         cached: &mut Option<(AssetRef, WorkloadLookup)>,
     ) -> Result<Option<api::ContainerRecreationCandidate>> {
         let evidence = self.recreation_evidence(context, row, now)?;
-        let workloads = match self.candidate_workloads(context, &evidence, &working.roots, cached) {
+        let workloads = match self.candidate_workloads(
+            context,
+            &evidence,
+            AssociationScope::Branch(&working.roots),
+            cached,
+        ) {
             Ok(workloads) if workloads.is_empty() => return Ok(None),
             Ok(workloads) if workloads.len() <= 8 => workloads,
             Ok(_) | Err(Error::Limit) => Vec::new(),
@@ -508,6 +532,43 @@ impl Tx<'_> {
         }))
     }
 
+    fn recreation_indicators(
+        &self,
+        context: &Context,
+        working: &api::WorkingContext,
+        rows: &[Properties],
+        now: u64,
+    ) -> Result<BTreeSet<AssetRef>> {
+        let mut indicated = BTreeSet::new();
+        let mut cached = None;
+        for row in rows {
+            let result = (|| {
+                let evidence = self.recreation_evidence(context, row, now)?;
+                let mut workloads = self.candidate_workloads(
+                    context,
+                    &evidence,
+                    AssociationScope::Workloads(&working.roots),
+                    &mut cached,
+                )?;
+                workloads.retain(|workload| !indicated.contains(workload));
+                if !workloads.is_empty() {
+                    self.candidate_fields_visible(context, &evidence)?;
+                    indicated.extend(workloads);
+                }
+                Ok(())
+            })();
+            match result {
+                Ok(()) | Err(Error::Missing | Error::Denied | Error::Expired | Error::Conflict) => {
+                }
+                Err(error) => return Err(error),
+            }
+            if indicated.len() == working.roots.len() {
+                break;
+            }
+        }
+        Ok(indicated)
+    }
+
     pub(in crate::disk::workspace) fn prepare_discovered_recording(
         &self,
         context: &Context,
@@ -531,7 +592,12 @@ impl Tx<'_> {
             .as_ref()
             .map(std::slice::from_ref)
             .unwrap_or(&working.roots);
-        let workloads = self.candidate_workloads(context, &evidence, roots, &mut None)?;
+        let workloads = self.candidate_workloads(
+            context,
+            &evidence,
+            AssociationScope::Branch(roots),
+            &mut None,
+        )?;
         if workloads.len() > 8 {
             return Err(Error::Limit);
         }
@@ -1071,6 +1137,13 @@ impl Store {
     ) -> Result<api::Reply> {
         let tx = self.begin()?;
         tx.selection(context, working, false)?;
+        if request.indicators_only
+            && (working.focus.is_some()
+                || working.roots.is_empty()
+                || working.roots.len() > MAX_PAGE)
+        {
+            return Err(Error::Invalid);
+        }
         let mut scope = working.clone();
         scope.expected = None;
         if let Some(focus) = scope.focus.take() {
@@ -1081,6 +1154,7 @@ impl Store {
         hash.update(context.actor.as_bytes());
         hash.update(context.authority_revision.to_be_bytes());
         hash.update(revision.to_be_bytes());
+        hash.update([u8::from(request.indicators_only)]);
         hash.update(scope.encode_to_vec());
         let fingerprint = base16ct::lower::encode_string(&hash.finalize());
         let after = if let Some(cursor) = request.cursor.as_deref() {
@@ -1101,7 +1175,8 @@ impl Store {
         let start = if scope.roots.is_empty() {
             "MATCH (n:OmRow {layer:$layer}) WHERE n.key>$after AND n.expires>$now AND n.action IS NULL"
         } else {
-            let runtimes = tx.recreation_runtimes(context, &scope.roots)?;
+            let runtimes =
+                tx.recreation_runtimes(context, &scope.roots, request.indicators_only)?;
             if runtimes.is_empty() {
                 tx.commit()?;
                 return Ok(reply(api::reply::Result::ContainerRecreationPage(
@@ -1128,6 +1203,24 @@ impl Store {
             assets::visible_clause_for(context, Some("identity_evidence"), &mut values, "h");
         let adopted = wire::Adoption::Adopted as i32;
         let rows=tx.query(&format!("{start} MATCH (r:OmRow {{asset:n.asset}}), (s:OmRow {{key:n.owner}}), (h:OmRow {{asset:s.asset}}) WHERE r.parent='assets' AND r.incarnation=n.incarnation AND r.adoption={adopted} AND h.parent='assets' AND h.incarnation=s.incarnation AND h.adoption={adopted} AND {runtime_visible} AND {host_visible} RETURN properties(n) AS p ORDER BY n.key LIMIT 129"),Some(values))?;
+        if request.indicators_only {
+            let indicated =
+                tx.recreation_indicators(context, &scope, &rows[..rows.len().min(128)], now)?;
+            let next = if indicated.len() < scope.roots.len() && rows.len() > 128 {
+                Some(format!("{fingerprint}:{}", string(&rows[127], "key")?))
+            } else {
+                None
+            };
+            tx.commit()?;
+            return Ok(reply(api::reply::Result::ContainerRecreationPage(
+                api::ContainerRecreationPage {
+                    revision,
+                    indicated_workloads: indicated.into_iter().map(target_wire).collect(),
+                    next,
+                    ..Default::default()
+                },
+            )));
+        }
         let mut candidates = Vec::new();
         let mut next = None;
         let mut cached = None;
@@ -1158,6 +1251,7 @@ impl Store {
                 revision,
                 candidates,
                 next,
+                ..Default::default()
             },
         ));
         if response.encoded_len() > MAX_REPLY_BYTES {

@@ -2803,6 +2803,9 @@ message ContainerRecordingReview {
 message ContainerRecreationQuery {
   // Server-issued continuation for the same working selection and revision.
   optional string cursor = 1;
+  // Request only indicators for the explicit workload roots on a visible
+  // inventory page. The server inspects a bounded candidate batch.
+  bool indicators_only = 2;
 }
 message ContainerRecreationAssociation {
   // Permitted current deployment considered for this instance.
@@ -2840,6 +2843,9 @@ message ContainerRecreationPage {
   repeated ContainerRecreationCandidate candidates = 2;
   // Continuation of the same scoped review. Absence establishes no hidden count.
   optional string next = 3;
+  // Workloads with permitted pending proposals in the inspected batch, when
+  // indicators_only was requested. A continuation means coverage is incomplete.
+  repeated omloom.v1.AssetRef indicated_workloads = 4;
 }
 message DismissContainerRecreation {
   // Current reviewed candidate to decline for this material evidence basis.
