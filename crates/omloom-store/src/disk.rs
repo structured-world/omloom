@@ -1042,6 +1042,9 @@ impl Tx<'_> {
         Ok(rows)
     }
     fn counters(&mut self, old: Option<&Properties>, new: Option<&Properties>) -> Result<()> {
+        self.set_usage(self.projected_usage(old, new)?)
+    }
+    fn projected_usage(&self, old: Option<&Properties>, new: Option<&Properties>) -> Result<Usage> {
         let mut usage = usage(&self.root)?;
         for (row, adding) in [(old, false), (new, true)] {
             if let Some(row) = row {
@@ -1061,9 +1064,9 @@ impl Tx<'_> {
                 }
             }
         }
-        self.set_usage(usage)
+        Ok(usage)
     }
-    fn set_usage(&mut self, usage: Usage) -> Result<()> {
+    fn validate_usage(&self, usage: &Usage) -> Result<()> {
         let mut total = 0u64;
         for (index, budget) in self.store.policy.classes.iter().enumerate() {
             if usage.rows[index] > budget.rows || usage.bytes[index] > budget.bytes {
@@ -1074,6 +1077,10 @@ impl Tx<'_> {
         if total > self.store.policy.total_bytes {
             return Err(Error::Limit);
         }
+        Ok(())
+    }
+    fn set_usage(&mut self, usage: Usage) -> Result<()> {
+        self.validate_usage(&usage)?;
         self.root.insert(
             "counts".into(),
             Value::Array(usage.rows.into_iter().map(int).collect::<Result<_>>()?),
@@ -1130,7 +1137,8 @@ impl Tx<'_> {
         data: Properties,
         old: Option<&Properties>,
     ) -> Result<bool> {
-        self.put_projection_if_capacity(key, parent, class, data, old)?
+        let data = charged_row(key, parent, class, data)?;
+        self.put_charged_projection_if_capacity(key, class, data, old, true)?
             .ok_or(Error::Limit)
     }
     // Optional evidence can abstain on a logical quota refusal before staging a write.
@@ -1143,11 +1151,25 @@ impl Tx<'_> {
         old: Option<&Properties>,
     ) -> Result<Option<bool>> {
         let data = charged_row(key, parent, class, data)?;
+        self.put_charged_projection_if_capacity(key, class, data, old, false)
+    }
+    fn put_charged_projection_if_capacity(
+        &mut self,
+        key: &str,
+        class: Class,
+        data: Properties,
+        old: Option<&Properties>,
+        reclaim_disposable: bool,
+    ) -> Result<Option<bool>> {
         if old == Some(&data) {
             return Ok(Some(false));
         }
         match self.counters(old, Some(&data)) {
             Ok(()) => (),
+            Err(Error::Limit) if reclaim_disposable && class == Class::Review => {
+                self.reclaim_optional_recreation_capacity(old, &data)?;
+                self.counters(old, Some(&data))?;
+            }
             Err(Error::Limit) => return Ok(None),
             Err(error) => return Err(error),
         }

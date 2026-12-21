@@ -2,11 +2,12 @@ use super::*;
 use wire::{AssetKind as K, RelationKind as R};
 
 const CANDIDATE_LAYER: &str = "container-recreation";
+const CANDIDATE_PREFIX: &str = "preview/recreation/";
 const MAX_SOURCE_CANDIDATES: usize = 32;
 
 fn candidate_parent(source: &str) -> String {
     format!(
-        "preview/recreation/{}",
+        "{CANDIDATE_PREFIX}{}",
         current_facts::digest(source.as_bytes())
     )
 }
@@ -25,7 +26,7 @@ pub(super) fn instance_mapping_owner(alias: &str, workload: AssetRef) -> String 
 
 fn candidate_ref(reference: &str) -> Result<()> {
     let suffix = reference
-        .strip_prefix("preview/recreation/")
+        .strip_prefix(CANDIDATE_PREFIX)
         .ok_or(Error::Invalid)?;
     let (source, instance) = suffix.split_once('/').ok_or(Error::Invalid)?;
     if [source, instance]
@@ -525,6 +526,7 @@ impl Tx<'_> {
         row: &Properties,
         now: u64,
         cached: &mut Option<(AssetRef, WorkloadLookup)>,
+        previous: Option<&api::ContainerRecreationCandidate>,
     ) -> Result<Option<api::ContainerRecreationCandidate>> {
         let report = Self::recreation_report(row, now)?;
         let workloads = match self.candidate_workloads(
@@ -541,16 +543,49 @@ impl Tx<'_> {
         };
         let evidence = self.recreation_evidence(context, row, report)?;
         let existing = self.candidate_fields_visible(context, &evidence)?;
+        let runtime = self.placement_item(context, evidence.runtime)?;
+        let existing_item = existing
+            .map(|target| self.placement_item(context, target))
+            .transpose()?;
+        // The same read transaction can reuse a previous page item's association
+        // when the runtime, existing instance and workload identities all match.
+        let previous = previous.filter(|candidate| {
+            candidate
+                .runtime
+                .as_ref()
+                .and_then(|item| item.target.as_ref())
+                == runtime.target.as_ref()
+                && candidate
+                    .existing
+                    .as_ref()
+                    .and_then(|item| item.target.as_ref())
+                    == existing_item.as_ref().and_then(|item| item.target.as_ref())
+        });
+        let reason = if compose_context(&evidence.report.findings[0].fields).is_some() {
+            "Same mapped runtime and Compose project/service; launch labels are supporting evidence"
+        } else {
+            "Same mapped runtime and workload name; name alone does not establish identity"
+        };
         let mut associations = Vec::new();
         for workload in workloads {
-            let mut reasons = vec![
-                if compose_context(&evidence.report.findings[0].fields).is_some() {
-                    "Same mapped runtime and Compose project/service; launch labels are supporting evidence".into()
-                } else {
-                    "Same mapped runtime and workload name; name alone does not establish identity"
-                        .into()
-                },
-            ];
+            if let Some(association) = previous.and_then(|candidate| {
+                candidate.associations.iter().find(|association| {
+                    association
+                        .workload
+                        .as_ref()
+                        .and_then(|item| item.target.as_ref())
+                        .and_then(|target| AssetRef::try_from(target).ok())
+                        == Some(workload)
+                        && association
+                            .reasons
+                            .first()
+                            .is_some_and(|value| value == reason)
+                })
+            }) {
+                associations.push(association.clone());
+                continue;
+            }
+            let mut reasons = vec![reason.into()];
             let former = match self.former_instances(context, workload, evidence.runtime, existing)
             {
                 Ok(former) => former,
@@ -570,12 +605,10 @@ impl Tx<'_> {
         Ok(Some(api::ContainerRecreationCandidate {
             id: string(row, "key")?,
             observed_at: number(row, "observed")?,
-            runtime: Some(self.placement_item(context, evidence.runtime)?),
+            runtime: Some(runtime),
             fields: evidence.report.findings[1].fields.clone(),
             associations,
-            existing: existing
-                .map(|target| self.placement_item(context, target))
-                .transpose()?,
+            existing: existing_item,
             source: evidence.source,
             dismiss_allowed,
         }))
@@ -718,16 +751,14 @@ impl Tx<'_> {
                 }
                 continue;
             }
-            let mut hash = Sha256::new();
-            for field in &node.fields {
-                hash.update((field.encoded_len() as u64).to_be_bytes());
-                hash.update(field.encode_to_vec());
-            }
             let mut data = target_props(target);
             data.extend(props([
                 ("source", text(&evidence.source)),
                 ("observed", int(observed)?),
-                ("digest", Value::Binary(hash.finalize().to_vec())),
+                (
+                    "digest",
+                    Value::Binary(field_checkpoint_digest(&node.fields)),
+                ),
                 ("vtext", text(&report.boot_basis)),
             ]));
             if node.kind == K::Container as i32 {
@@ -1073,6 +1104,50 @@ impl Tx<'_> {
         Ok(())
     }
 
+    pub(in crate::disk) fn reclaim_optional_recreation_capacity(
+        &mut self,
+        old: Option<&Properties>,
+        new: &Properties,
+    ) -> Result<()> {
+        // Required Review custody has priority over disposable discovery detail.
+        // No reserved quota or dismissal history is consumed by this path.
+        let fits = |tx: &Self| match tx
+            .projected_usage(old, Some(new))
+            .and_then(|usage| tx.validate_usage(&usage))
+        {
+            Ok(()) => Ok(true),
+            Err(Error::Limit) => Ok(false),
+            Err(error) => Err(error),
+        };
+        let size = number(new, "size")?;
+        if size > self.store.policy.classes[Class::Review as usize].bytes
+            || size > self.store.policy.total_bytes
+        {
+            return Err(Error::Limit);
+        }
+        let limit = self.store.policy.batch_rows;
+        loop {
+            let rows = self.raw(
+                "MATCH (n:OmRow {layer:$layer}) WHERE n.class=$class AND n.action IS NULL AND n.key<>$key RETURN n.key AS key ORDER BY n.expires,n.key LIMIT $limit",
+                HashMap::from([
+                    ("layer".into(), text(CANDIDATE_LAYER)),
+                    ("class".into(), int(Class::Review as u64)?),
+                    ("key".into(), text(string(new, "key")?)),
+                    ("limit".into(), int(u64::from(limit))?),
+                ]),
+            )?;
+            if rows.is_empty() {
+                return Err(Error::Limit);
+            }
+            for row in rows {
+                self.delete(&string(&row, "key")?)?;
+                if fits(self)? {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
     pub(in crate::disk::workspace) fn retire_instance_workload_mapping(
         &mut self,
         owner: &str,
@@ -1343,15 +1418,35 @@ impl Store {
         let mut candidates = Vec::new();
         let mut next = None;
         let mut cached = None;
+        // Account for the longest continuation and Reply.container_recreation_page envelope.
+        let cursor_bytes = fingerprint.len() + 1 + CANDIDATE_PREFIX.len() + 64 + 1 + 64;
+        let mut bytes = api::ContainerRecreationPage {
+            revision,
+            ..Default::default()
+        }
+        .encoded_len()
+            + prost::encoding::key_len(3)
+            + prost::length_delimiter_len(cursor_bytes)
+            + cursor_bytes;
+        let budget = MAX_REPLY_BYTES
+            - prost::encoding::key_len(30)
+            - prost::length_delimiter_len(MAX_REPLY_BYTES);
         for row in rows.iter().take(128) {
-            match tx.project_recreation(context, &scope, row, now, &mut cached) {
+            match tx.project_recreation(context, &scope, row, now, &mut cached, candidates.last()) {
                 Ok(Some(candidate)) => {
-                    if candidates.len() == page_size {
+                    let size = candidate.encoded_len();
+                    let addition =
+                        prost::encoding::key_len(2) + prost::length_delimiter_len(size) + size;
+                    if candidates.len() == page_size || bytes + addition > budget {
+                        if candidates.is_empty() {
+                            return Err(Error::Limit);
+                        }
                         let last: &api::ContainerRecreationCandidate =
                             candidates.last().ok_or(Error::Corrupt)?;
                         next = Some(format!("{fingerprint}:{}", last.id));
                         break;
                     }
+                    bytes += addition;
                     candidates.push(candidate);
                 }
                 Ok(None)
@@ -1398,7 +1493,7 @@ impl Store {
         }
         let mut row = tx.get(&request.candidate)?.ok_or(Error::Expired)?;
         if !tx
-            .project_recreation(context, &scope, &row, now, &mut None)?
+            .project_recreation(context, &scope, &row, now, &mut None, None)?
             .is_some_and(|candidate| candidate.dismiss_allowed)
         {
             return Err(Error::Denied);

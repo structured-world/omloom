@@ -955,6 +955,15 @@ fn compose_refresh_continues_when_shared_review_budget_is_full() -> TestResult {
         1
     );
     assert_eq!(store.usage()?.rows[Class::Review as usize], 1);
+    let mut complete = compose_report('a', 100);
+    complete.report.as_mut().unwrap().observed_at = 300;
+    let result = refresh_compose(&store, &first.targets[0], complete)?;
+    assert!(result.revision > before.revision);
+    assert!(
+        recreation_page(&store, &operator(), &first.targets[4])?
+            .candidates
+            .is_empty()
+    );
     Ok(())
 }
 
@@ -1004,7 +1013,17 @@ fn compose_pending_recreation_keeps_material_payload() -> TestResult {
     let original = payload()?;
     observation.report.as_mut().unwrap().observed_at = 300;
     observation.report.as_mut().unwrap().boot_basis = "c".repeat(64);
-    refresh_compose_at(&store, host, observation, 200)?;
+    for finding in observation
+        .report
+        .as_mut()
+        .unwrap()
+        .findings
+        .iter_mut()
+        .skip(4)
+    {
+        finding.fields.reverse();
+    }
+    refresh_compose_at(&store, host, observation.clone(), 200)?;
     let working = api::WorkingContext {
         roots: vec![workload.clone()],
         ..Default::default()
@@ -1070,6 +1089,150 @@ fn compose_pending_recreation_keeps_material_payload() -> TestResult {
         .rows;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get("boot"), Some(&Value::String("c".repeat(64))));
+    // Replaying the latest source report after review must retain the accepted identities.
+    refresh_compose_at(&store, host, observation, now + 1)?;
+    assert!(
+        recreation_page(&store, &operator(), workload)?
+            .candidates
+            .is_empty()
+    );
+    Ok(())
+}
+
+// Review pages must remain below the reply budget with substantial permitted
+// association detail, and continuations must retain every candidate.
+#[test]
+fn compose_recreation_pages_respect_reply_bytes() -> TestResult {
+    use prost::Message;
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let mut initial = compose_report('a', 100);
+    let report = initial.report.as_mut().unwrap();
+    let runtime = report.findings[3].key.clone();
+    report.findings.truncate(4);
+    for group in 0..3 {
+        let parent = format!("{runtime}/workload/group-{group}");
+        report.findings.push(api::HostFinding {
+            key: parent.clone(),
+            kind: K::Workload as i32,
+            parent: Some(runtime.clone()),
+            fields: vec![
+                text_field("name", &format!("Deployment {group}")),
+                text_field("workload_kind", "WORKLOAD_KIND_COMPOSE"),
+                text_field("compose_project", "project"),
+                text_field("compose_service", &format!("worker-{group}")),
+            ],
+            ..Default::default()
+        });
+        for index in 1..=20 {
+            let id = format!("{:064x}", group * 20 + index);
+            report.findings.push(api::HostFinding {
+                key: format!("{runtime}/container/{id}"),
+                kind: K::Container as i32,
+                parent: Some(parent.clone()),
+                runtime: Some(runtime.clone()),
+                fields: vec![
+                    text_field("name", &"x".repeat(160)),
+                    text_field("runtime_object_id", &id),
+                    text_field("runtime_lifetime", "100"),
+                    text_field("image_digest", &format!("sha256:{}", "a".repeat(64))),
+                ],
+                ..Default::default()
+            });
+        }
+    }
+    initial.selection = report
+        .findings
+        .iter()
+        .map(|finding| api::HostSelection {
+            key: finding.key.clone(),
+            ..Default::default()
+        })
+        .collect();
+    let first = accept(&store, &preview(&store, initial)?)?;
+    for index in [4, 25, 46] {
+        let target = &first.targets[index];
+        let Reply::Detail(detail) = call(
+            &store,
+            &operator(),
+            Command::Read(api::Read {
+                target: Some(target.clone()),
+                ..Default::default()
+            }),
+        )?
+        else {
+            return Err("workload".into());
+        };
+        let item = detail.item.ok_or("workload item")?;
+        assert_eq!(item.kind, K::Workload as i32);
+        call(
+            &store,
+            &operator(),
+            Command::Write(api::Write {
+                target: Some(target.clone()),
+                expected: Some(item.revision),
+                kind: K::Workload as i32,
+                changes: vec![text_field("compose_service", "worker")],
+                ..Default::default()
+            }),
+        )?;
+    }
+    let mut next = compose_report('b', 200);
+    let report = next.report.as_mut().unwrap();
+    let template = report.findings.split_off(4);
+    for index in 100..125 {
+        let id = format!("{index:064x}");
+        for mut finding in template.clone() {
+            finding.key = finding.key.replace(&"b".repeat(64), &id);
+            finding.parent = finding
+                .parent
+                .map(|value| value.replace(&"b".repeat(64), &id));
+            for field in &mut finding.fields {
+                if field.name == "runtime_object_id" {
+                    *field = text_field("runtime_object_id", &id);
+                }
+            }
+            report.findings.push(finding);
+        }
+    }
+    refresh_compose(&store, &first.targets[0], next)?;
+    let mut cursor = None;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut pages = 0;
+    loop {
+        let reply = store.workspace(
+            &operator(),
+            api::Request {
+                command: Some(Command::ContainerRecreations(
+                    api::ContainerRecreationQuery {
+                        cursor,
+                        ..Default::default()
+                    },
+                )),
+                working: Some(api::WorkingContext {
+                    roots: vec![first.targets[3].clone()],
+                    ..Default::default()
+                }),
+            },
+            100,
+        )?;
+        assert!(reply.encoded_len() <= 512 * 1024);
+        let Some(Reply::ContainerRecreationPage(page)) = reply.result else {
+            return Err("review page".into());
+        };
+        pages += 1;
+        for candidate in page.candidates {
+            assert_eq!(candidate.associations.len(), 3);
+            assert!(seen.insert(candidate.id));
+        }
+        cursor = page.next;
+        if cursor.is_none() {
+            break;
+        }
+        assert!(pages < 25);
+    }
+    assert_eq!(seen.len(), 25);
+    assert!(pages > 1);
     Ok(())
 }
 

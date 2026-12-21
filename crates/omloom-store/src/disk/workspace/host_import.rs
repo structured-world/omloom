@@ -24,6 +24,17 @@ fn mapping(actor: &str, source: &str, basis: &str, key: &str) -> String {
     }
     format!("host-mapping/{:x}", base16ct::HexDisplay(&hash.finalize()))
 }
+
+fn field_checkpoint_digest(fields: &[wire::Field]) -> Vec<u8> {
+    let mut ordered: Vec<_> = fields.iter().collect();
+    ordered.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    let mut hash = Sha256::new();
+    for field in ordered {
+        hash.update((field.encoded_len() as u64).to_be_bytes());
+        hash.update(field.encode_to_vec());
+    }
+    hash.finalize().to_vec()
+}
 fn manual_mapping(actor: &str, source: &str, target: AssetRef) -> String {
     // Current manually confirmed source custody, not a permanent subject claim
     // or a per-package record. Every anonymous package must supply the target.
@@ -293,12 +304,7 @@ impl Tx<'_> {
                 .map(|key| self.get(key))
                 .transpose()?
                 .flatten();
-            let mut hash = Sha256::new();
-            for field in &node.fields {
-                hash.update((field.encoded_len() as u64).to_be_bytes());
-                hash.update(field.encode_to_vec());
-            }
-            let digest = hash.finalize().to_vec();
+            let digest = field_checkpoint_digest(&node.fields);
             let mut accepted_fields = false;
             if let Some(old) = &old {
                 let observed = number(old, "observed")?;
