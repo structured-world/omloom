@@ -41,6 +41,57 @@ fn neighborhood(
     }
 }
 
+// Off-page prefix labels come from permitted network facts, even without an asset name.
+#[test]
+fn neighborhood_address_labels_respect_field_access() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let Some(R::Mutation(saved)) = store
+        .workspace(
+            &actor,
+            api::Request {
+                working: Some(api::WorkingContext {
+                    expected: Some(store.usage()?.revision),
+                    ..Default::default()
+                }),
+                command: Some(C::Address(api::Address {
+                    address: Some("192.0.2.9/24".into()),
+                    create_prefix: true,
+                    ..Default::default()
+                })),
+            },
+            100,
+        )?
+        .result
+    else {
+        panic!("address")
+    };
+    let read = |actor: &Context, root: &wire::AssetRef| {
+        neighborhood(
+            &store,
+            actor,
+            api::NetworkNeighborhoodQuery {
+                root: Some(root.clone()),
+                ..Default::default()
+            },
+            api::WorkingContext::default(),
+        )
+    };
+    let page = read(&actor, &saved.targets[0])?;
+    let prefix = page.neighbors[0].item.as_ref().unwrap();
+    assert_eq!(prefix.kind, K::Prefix as i32);
+    assert!(prefix.fields.contains(&text_field("cidr", "192.0.2.0/24")));
+    let target = prefix.target.as_ref().unwrap();
+    let reverse = read(&actor, target)?;
+    assert_eq!(reverse.root.unwrap().fields, prefix.fields);
+    let mut restricted = operator();
+    restricted.grants[0].read = Fields::Selected(vec!["name".into(), "relations".into()]);
+    let hidden = read(&restricted, target)?;
+    assert!(hidden.root.unwrap().fields.iter().all(|f| f.name != "cidr"));
+    Ok(())
+}
+
 // Exact root expansion is independent of page/search and preserves individual link identities.
 #[test]
 fn neighborhood_pages_preserve_exact_peers_and_authorized_links() -> TestResult {
@@ -934,6 +985,22 @@ fn topology_projects_authorized_membership_assignments() -> TestResult {
         .ok_or("assignment link missing")?;
     assert_eq!(edge.from.as_ref(), Some(&address));
     assert_eq!(edge.to.as_ref(), Some(&interface));
+    // Assignment peers can expose a permitted CIDR without disclosing a private name.
+    let mut reader = operator();
+    reader.grants[0].read =
+        Fields::Selected(vec!["relations".into(), "network".into(), "cidr".into()]);
+    let page = neighborhood(
+        &store,
+        &reader,
+        api::NetworkNeighborhoodQuery {
+            root: Some(interface.clone()),
+            ..Default::default()
+        },
+        api::WorkingContext::default(),
+    )?;
+    let item = page.neighbors[0].item.as_ref().unwrap();
+    assert_eq!(item.target.as_ref(), Some(&address));
+    assert_eq!(item.fields, vec![text_field("cidr", "192.0.2.3/24")]);
     for root in [&address, &interface] {
         let neighbors = neighborhood(
             &store,

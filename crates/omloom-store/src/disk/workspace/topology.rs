@@ -121,7 +121,7 @@ impl Store {
             .transpose()?
             .unwrap_or("");
         let row = tx.visible_asset(context, root)?;
-        let root_item = neighborhood_item(context, &row)?;
+        let mut root_item = neighborhood_item(context, &row)?;
         if !context.field(root, root_item.kind, "relations", false) {
             return Err(Error::Denied);
         }
@@ -189,6 +189,38 @@ impl Store {
         }
         if !admitted.contains(&root) {
             return Err(Error::Denied);
+        }
+        // Off-page items have no inventory title context. Fetch only readable
+        // fallback labels for the exact incarnations on this bounded page.
+        let keys = std::iter::once((&root, &root_item))
+            .chain(peers.iter())
+            .filter(|(subject, item)| {
+                (item.kind == wire::AssetKind::Prefix as i32
+                    || item.kind == wire::AssetKind::IpAddress as i32)
+                    && !item.fields.iter().any(
+                        |f| matches!(&f.value, Some(field::Value::Text(name)) if !name.is_empty()),
+                    )
+                    && context.field(**subject, item.kind, "cidr", false)
+            })
+            .map(|(subject, _)| text(format!("network/{}", network::identity(*subject))))
+            .collect::<Vec<_>>();
+        if !keys.is_empty() {
+            let labels = tx.query(
+                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation,cidr:n.cidr} AS p",
+                params([("keys", Value::Array(keys))]),
+            )?;
+            for label in labels {
+                let subject = target(&label)?;
+                let item = if subject == root {
+                    &mut root_item
+                } else {
+                    peers.get_mut(&subject).ok_or(Error::Corrupt)?
+                };
+                item.fields.push(wire::Field {
+                    name: "cidr".into(),
+                    value: Some(field::Value::Text(string(&label, "cidr")?)),
+                });
+            }
         }
         let cable_ends = if root_item.kind == wire::AssetKind::Cable as i32 {
             match tx.cable_ends(

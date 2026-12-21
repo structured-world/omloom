@@ -44,7 +44,7 @@ for (const width of [1440,390]) test(`expand and locate a recorded neighborhood 
       const held = new Promise(resolve => { release = resolve; });
       await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
         const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
-        if (command.oneofKind === 'query') await held;
+        if (command.oneofKind === 'query' && !command.query.focus) await held;
         await route.continue();
       });
       try {
@@ -60,10 +60,17 @@ for (const width of [1440,390]) test(`expand and locate a recorded neighborhood 
         await expect(peer).toHaveCSS('box-shadow',selection);
         await expect(peer).toHaveCSS('outline-width','3px');
         await expect(peer).toHaveCSS('outline-offset','3px');
+        // A retained selection during loading must never become a detail parent.
+        await root.click();
       } finally {
         release();
         await page.unrouteAll({behavior:'wait'});
       }
+      const details = page.getByRole('region',{name:'Resource details'});
+      await expect(details.getByRole('heading',{name:'Root port',exact:true})).toBeVisible();
+      await close.click();
+      await expect(details).toBeHidden();
+      await expect(peer).toBeVisible();
       await expect(peer).not.toHaveAttribute('aria-current','true');
     }
     await graph.getByRole('button',{name:'Show Differently named peer',exact:true}).click();
@@ -824,16 +831,53 @@ test('leaving a neighborhood restores empty results', async ({ page }) => {
   });
 });
 
+// The first graph response may already be obsolete when the inventory finishes.
+test('a late neighborhood cannot replace a newer inventory revision', async ({ page }) => {
+  await withFieldHost(async url => {
+    const { m, rpc } = await workspaceClient(url);
+    const address = value => rpc({ oneofKind: 'address', address: m.Address.create({ address: value }) });
+    const [root] = (await address('192.0.2.9')).mutation.targets;
+    let updated, release;
+    const ready = new Promise(resolve => { updated = resolve; });
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+      const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if (command.oneofKind === 'query' && command.query.view === m.View.NETWORK) await ready;
+      if (command.oneofKind !== 'networkNeighborhood') return route.continue();
+      const response = await route.fetch();
+      await address('192.0.2.10');
+      updated();
+      await held;
+      await route.fulfill({ response });
+    });
+    try {
+      await page.goto(`${url}/#/?view=1&networkRoot=${root.assetId}&networkRootInc=${root.incarnation}`);
+      await expect(page.locator('.table-meta')).toContainText('2 resources');
+    } finally {
+      updated();
+      release();
+      await page.unrouteAll({behavior:'wait'});
+    }
+    await expect(page.getByText('Inventory changed. Refresh the neighborhood.')).toBeVisible();
+    await expect(page.locator('.network-topology-node')).toHaveCount(0);
+    await page.getByRole('button', {name:'Refresh neighborhood'}).click();
+    await expect(page.locator('.network-topology-node')).toHaveCount(1);
+  });
+});
+
 // An expired inventory continuation must not prevent an independent exact read.
 test('a neighborhood survives a refused inventory page', async ({ page }) => {
   await withFieldHost(async url => {
     const { m, rpc } = await workspaceClient(url);
-    const [root] = (await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.9' }) })).mutation.targets;
+    const [root] = (await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.9/24', createPrefix: true }) })).mutation.targets;
     await page.goto(`${url}/#/?view=1&cursor=expired&networkRoot=${root.assetId}&networkRootInc=${root.incarnation}`);
     await expect(page.locator('p.error').first()).toBeVisible();
-    await expect(page.locator('.network-topology-node')).toHaveCount(1);
+    await expect(page.locator('.network-topology-node')).toHaveCount(2);
+    const prefix = page.getByRole('button', {name:'192.0.2.0/24, prefix', exact:true});
+    await expect(prefix).toBeVisible();
     await page.getByRole('button', { name: 'Refresh neighborhood' }).click();
-    await expect(page.locator('.network-topology-node')).toHaveCount(1);
+    await expect(page.locator('.network-topology-node')).toHaveCount(2);
+    await expect(prefix).toBeVisible();
   });
 });
 

@@ -634,11 +634,13 @@ async function filters(predicates: model.Predicate[],responsibility?:model.Respo
 }
 async function open(target: AssetRef | undefined, selection: LocationQuery = route.query, parent: LocationQuery = selection) {
   if (!target) return;
-  if (key(detail.value?.item?.target) === key(target)) { detailHeading.value?.focus({ preventScroll: true }); return; }
+  // The inspected selection can outlive its route while the list reloads.
+  const fromDetail = typeof parent.asset === 'string' && typeof parent.incarnation === 'string';
+  if (fromDetail && parent.asset === target.assetId && parent.incarnation === target.incarnation && key(detail.value?.item?.target) === key(target)) { detailHeading.value?.focus({ preventScroll: true }); return; }
   loading.value = true;
-  if (!detail.value) { returnQuery = { ...parent }; listScroll = window.scrollY; listQuery = loadedQuery; listSelection = { members: [...members.value], revision: selectionRevision.value }; listFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined; }
+  if (!fromDetail) { returnQuery = { ...parent }; listScroll = window.scrollY; listQuery = loadedQuery; listSelection = { members: [...members.value], revision: selectionRevision.value }; listFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined; }
   const trail = selection.trail === undefined ? [] : Array.isArray(selection.trail) ? selection.trail.map(String) : [String(selection.trail)];
-  if (detail.value?.item?.target && key(detail.value.item.target) !== key(target)) trail.push(JSON.stringify({ ...parent, trail: undefined }));
+  if (fromDetail && (parent.asset !== target.assetId || parent.incarnation !== target.incarnation)) trail.push(JSON.stringify({ ...parent, trail: undefined }));
   await router.push({ path: '/', query: { ...selection, origin: selection.asset ? selection.origin : JSON.stringify({...parent,origin:undefined}), localSearch: undefined, localKind: undefined, localFilter: undefined, localCursor: undefined, trail: trail.length ? trail : undefined, asset: target.assetId, incarnation: target.incarnation } });
 }
 async function openTargetInOwnScope(target: AssetRef) {

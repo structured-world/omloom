@@ -93,7 +93,8 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       if (request !== operation) return;
       if (result.oneofKind !== 'networkNeighborhood' || !result.networkNeighborhood.root) throw Error('Neighborhood unavailable.');
       const page = result.networkNeighborhood;
-      if (basis.value !== undefined && basis.value !== page.revision) {
+      // The independent list may finish while the first expansion is in flight.
+      if (page.revision < revision.value || (basis.value !== undefined && basis.value !== page.revision)) {
         reset();
         error.value = 'Inventory changed. Refresh the neighborhood.';
         return;
@@ -145,7 +146,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       return;
     }
     const signature = JSON.stringify([key(root.value), scope.value.roots.map(key), key(scope.value.focus), sites.value.map(key), unplaced.value]);
-    if (signature !== context || (root.value && basis.value === undefined && !request && !error.value) || (basis.value !== undefined && revision.value !== 0n && basis.value !== revision.value)) {
+    if (signature !== context || (root.value && basis.value === undefined && !request && !error.value) || (basis.value !== undefined && basis.value < revision.value)) {
       context = signature;
       refresh();
     }
