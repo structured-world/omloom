@@ -1066,15 +1066,17 @@ establish service health. Acceptance saves the selected association and current
 source mappings in the same transaction as the inventory change.
 Review pages follow the selected runtime or enclosing branch. If a proposal
 exceeds the association bound, narrow the selection before accepting it.
-If the source review capacity is full, the import preview reports omitted new
+If the source or shared review capacity is full, the import preview reports omitted
 proposals while selected current observations remain refreshable. Existing
-source-scoped proposals and dismissals retain their ordinary lifecycle.
+source-scoped proposals and dismissals retain their ordinary lifecycle. The
+ordinary import preview remains subject to its own admission budget.
 Visible workloads have their own bounded indicator lookup. Opening a workload
 indicator reviews that workload's proposals. **Check for changes** offers the
 same scoped review if the indicator lookup could not inspect all candidates.
 Removing an instance releases its instance-specific workload source mapping
-and associated observations while preserving the accepted workload. The mapping
-and its instance owner are recorded together. Development databases must be
+and associated observations while preserving the accepted workload. Cleanup
+qualifies the mapping against the originally associated workload incarnation.
+Development databases must be
 recreated when their storage contract changes.
 
 ## Reviewed identity correction

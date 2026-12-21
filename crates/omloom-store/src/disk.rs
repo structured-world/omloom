@@ -1130,14 +1130,30 @@ impl Tx<'_> {
         data: Properties,
         old: Option<&Properties>,
     ) -> Result<bool> {
+        self.put_projection_if_capacity(key, parent, class, data, old)?
+            .ok_or(Error::Limit)
+    }
+    // Optional evidence can abstain on a logical quota refusal before staging a write.
+    fn put_projection_if_capacity(
+        &mut self,
+        key: &str,
+        parent: &str,
+        class: Class,
+        data: Properties,
+        old: Option<&Properties>,
+    ) -> Result<Option<bool>> {
         let data = charged_row(key, parent, class, data)?;
         if old == Some(&data) {
-            return Ok(false);
+            return Ok(Some(false));
+        }
+        match self.counters(old, Some(&data)) {
+            Ok(()) => (),
+            Err(Error::Limit) => return Ok(None),
+            Err(error) => return Err(error),
         }
         if let Some(capture) = &mut self.inverse {
             capture.record(key, old, class)?;
         }
-        self.counters(old, Some(&data))?;
         let query = if old.is_some() {
             "MATCH (n:OmRow {key:$key}) SET n = $p"
         } else {
@@ -1149,7 +1165,7 @@ impl Tx<'_> {
             params([("key", text(key)), ("p", Value::Map(data))]),
         )?;
         self.changed = true;
-        Ok(true)
+        Ok(Some(true))
     }
     fn delete(&mut self, key: &str) -> Result<()> {
         if self.root.get("restored") == Some(&Value::Bool(true)) {

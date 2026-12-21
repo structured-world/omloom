@@ -188,6 +188,7 @@ fn validate_parts(report: &api::HostReport, refresh: bool) -> Result<()> {
 impl Tx<'_> {
     fn put_host_mapping(
         &mut self,
+        context: &Context,
         key: &str,
         target: AssetRef,
         kind: wire::AssetKind,
@@ -195,6 +196,12 @@ impl Tx<'_> {
         old: Option<&Properties>,
     ) -> Result<()> {
         let parent = format!("{}/host-mappings", asset_key(target));
+        if old.is_none()
+            && matches!(kind, wire::AssetKind::Workload | wire::AssetKind::Container)
+            && !context.field(target, kind as i32, "identity_evidence", true)
+        {
+            return Err(Error::Denied);
+        }
         if kind == wire::AssetKind::Workload && old.is_none() {
             let rows = self.raw(
                 "MATCH (n:OmRow {parent:$parent}) RETURN count(n) AS count",
@@ -559,19 +566,23 @@ impl Tx<'_> {
             data.insert("digest".into(), Value::Binary(digest));
             data.insert("vtext".into(), text(&report.boot_basis));
             if !report.source_basis.is_empty() && kind == wire::AssetKind::Container as i32 {
-                if let Some(parent) = node
-                    .parent
-                    .as_deref()
-                    .and_then(|key| report.findings.iter().find(|finding| finding.key == key))
-                    .filter(|parent| recreation::docker_instance(node, parent))
+                if let Some(workload) = parent
+                    && let Some(parent) = node
+                        .parent
+                        .as_deref()
+                        .and_then(|key| report.findings.iter().find(|finding| finding.key == key))
+                        .filter(|parent| recreation::docker_instance(node, parent))
                 {
                     data.insert(
                         "owner".into(),
-                        text(mapping(
-                            &importer,
-                            &request.source,
-                            &report.source_basis,
-                            &parent.key,
+                        text(recreation::instance_mapping_owner(
+                            &mapping(
+                                &importer,
+                                &request.source,
+                                &report.source_basis,
+                                &parent.key,
+                            ),
+                            workload,
                         )),
                     );
                 } else if let Some(owner) = old.as_ref().and_then(|row| row.get("owner")) {
@@ -579,6 +590,7 @@ impl Tx<'_> {
                 }
             }
             self.put_host_mapping(
+                context,
                 &key,
                 target,
                 wire::AssetKind::try_from(kind).map_err(|_| Error::Invalid)?,
@@ -699,7 +711,7 @@ impl Tx<'_> {
         if self.capture_recreations(context, request, &importer, now)?
             && let Some(row) = rows.first_mut()
         {
-            row.diagnostic.push_str(". Some new discovery proposals exceed the source review capacity; selected observations can still be refreshed");
+            row.diagnostic.push_str(". Some discovery proposals exceed available review capacity; selected observations can still be refreshed");
         }
         Ok((rows, targets))
     }
@@ -755,8 +767,10 @@ impl Store {
                 }
                 let request = api::HostImport::decode(binary(&row, "payload")?)
                     .map_err(|_| Error::Corrupt)?;
-                let (_, targets) = tx.apply_host(context, &request, working, now)?;
+                // Release consumed preview custody before admitting disposable review evidence.
+                // The transaction restores the preview if the selected import fails.
                 tx.delete(&key)?;
+                let (_, targets) = tx.apply_host(context, &request, working, now)?;
                 tx.save_creation_outcome(
                     context,
                     working,

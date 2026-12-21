@@ -19,6 +19,10 @@ fn candidate_key(source: &str, instance: &str) -> String {
     )
 }
 
+pub(super) fn instance_mapping_owner(alias: &str, workload: AssetRef) -> String {
+    format!("{alias}|{}", network::identity(workload))
+}
+
 fn candidate_ref(reference: &str) -> Result<()> {
     let suffix = reference
         .strip_prefix("preview/recreation/")
@@ -86,12 +90,13 @@ fn matching_workloads(
             (Some((project, service, directory)), Some((p, s, d))) => {
                 project == p && service == s && !matches!((directory,d),(Some(a),Some(b)) if a!=b)
             }
-            (Some((project, service, _)), None) if compose_only => {
+            (Some((project, service, directory)), None) if compose_only => {
                 // A readable contradiction excludes a workload; unreadable launch fields do not.
                 if field_text(fields, "workload_kind")
                     .is_some_and(|kind| kind != wire::WorkloadKind::Compose.as_str_name())
                     || field_text(fields, "compose_project").is_some_and(|value| value != project)
                     || field_text(fields, "compose_service").is_some_and(|value| value != service)
+                    || matches!((directory, field_text(fields, "working_directory")), (Some(a), Some(b)) if a != b)
                 {
                     continue;
                 }
@@ -713,9 +718,6 @@ impl Tx<'_> {
                 }
                 continue;
             }
-            if !context.field(target, node.kind, "identity_evidence", true) {
-                return Err(Error::Denied);
-            }
             let mut hash = Sha256::new();
             for field in &node.fields {
                 hash.update((field.encoded_len() as u64).to_be_bytes());
@@ -731,9 +733,13 @@ impl Tx<'_> {
             if node.kind == K::Container as i32 {
                 // This source-local workload key belongs to this exact instance.
                 // Removing it releases the alias without touching the workload.
-                data.insert("owner".into(), text(&workload_mapping));
+                data.insert(
+                    "owner".into(),
+                    text(instance_mapping_owner(&workload_mapping, workload)),
+                );
             }
             self.put_host_mapping(
+                context,
                 &mapping_key,
                 target,
                 K::try_from(node.kind).map_err(|_| Error::Corrupt)?,
@@ -1038,9 +1044,20 @@ impl Tx<'_> {
                 row.insert("payload".into(), Value::Binary(evidence.encode_to_vec()));
                 Class::Review
             };
-            self.put_projection(&key, &parent, class, row, prior)?;
-            if prior.is_none() {
-                count += 1;
+            if self
+                .put_projection_if_capacity(&key, &parent, class, row, prior)?
+                .is_some()
+            {
+                if prior.is_none() {
+                    count += 1;
+                }
+            } else {
+                omitted = true;
+                // A superseded proposal cannot remain actionable on stale evidence.
+                if prior.is_some() {
+                    self.delete(&key)?;
+                    count -= 1;
+                }
             }
         }
         Ok(omitted)
@@ -1058,12 +1075,17 @@ impl Tx<'_> {
 
     pub(in crate::disk::workspace) fn retire_instance_workload_mapping(
         &mut self,
-        alias: &str,
+        owner: &str,
     ) -> Result<()> {
+        let (alias, original) = owner.split_once('|').ok_or(Error::Corrupt)?;
+        let original = network::groups::reference(original)?;
         let Some(row) = self.get(alias)? else {
             return Ok(());
         };
         let workload = target(&row)?;
+        if workload != original {
+            return Ok(());
+        }
         if !alias.starts_with("host-mapping/")
             || string(&row, "parent")? != format!("{}/host-mappings", asset_key(workload))
         {

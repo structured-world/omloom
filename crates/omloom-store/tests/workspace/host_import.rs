@@ -605,6 +605,29 @@ fn compose_import_requires_authority_for_fresh_workload_mapping() -> TestResult 
         ));
         assert_eq!(store.usage()?, before);
     }
+    actor.grants[1].write = Fields::Selected(
+        [
+            "relations",
+            "name",
+            "workload_kind",
+            "compose_project",
+            "compose_service",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+    );
+    for explicit in [false, true] {
+        let mut request = compose_report('b', 200);
+        if explicit {
+            request.selection[4].target = Some(first.targets[4].clone());
+        }
+        assert!(matches!(
+            call(&store, &actor, Command::HostImport(request)),
+            Err(Error::Denied)
+        ));
+        assert_eq!(store.usage()?, before);
+    }
     Ok(())
 }
 
@@ -613,7 +636,11 @@ fn compose_import_requires_authority_for_fresh_workload_mapping() -> TestResult 
 fn compose_import_abstains_when_launch_fields_are_restricted() -> TestResult {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path(), policy())?;
-    accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let mut initial = compose_report('a', 100);
+    initial.report.as_mut().unwrap().findings[4]
+        .fields
+        .push(text_field("working_directory", "/first"));
+    accept(&store, &preview(&store, initial)?)?;
     for hidden in ["workload_kind", "compose_project", "compose_service"] {
         let mut actor = operator();
         actor.grants[0].scope = Scope::Kinds(vec![
@@ -662,6 +689,20 @@ fn compose_import_abstains_when_launch_fields_are_restricted() -> TestResult {
             let Reply::Preview(preview) = call(&store, &actor, Command::HostImport(distinct))?
             else {
                 return Err("distinct deployment preview".into());
+            };
+            assert!(
+                preview.rows[4]
+                    .change
+                    .as_ref()
+                    .is_some_and(|change| change.target.is_none())
+            );
+            let mut distinct = compose_report('d', 400);
+            distinct.report.as_mut().unwrap().findings[4]
+                .fields
+                .push(text_field("working_directory", "/second"));
+            let Reply::Preview(preview) = call(&store, &actor, Command::HostImport(distinct))?
+            else {
+                return Err("distinct working directory preview".into());
             };
             assert!(
                 preview.rows[4]
@@ -883,6 +924,37 @@ fn compose_refresh_continues_when_source_review_is_full() -> TestResult {
             .len(),
         1
     );
+    Ok(())
+}
+
+// Review rows share the ordinary preview budget. Optional discovery must not
+// consume the selected refresh's admission or block it at commit.
+#[test]
+fn compose_refresh_continues_when_shared_review_budget_is_full() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut policy = policy();
+    policy.classes[Class::Review as usize].rows = 1;
+    let store = Store::open(dir.path(), policy)?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let mut observation = compose_report('b', 200);
+    observation.report.as_mut().unwrap().findings.extend(
+        compose_report('c', 200)
+            .report
+            .unwrap()
+            .findings
+            .into_iter()
+            .skip(4),
+    );
+    let before = store.usage()?;
+    let result = refresh_compose(&store, &first.targets[0], observation)?;
+    assert!(result.revision > before.revision);
+    assert_eq!(
+        recreation_page(&store, &operator(), &first.targets[4])?
+            .candidates
+            .len(),
+        1
+    );
+    assert_eq!(store.usage()?.rows[Class::Review as usize], 1);
     Ok(())
 }
 
@@ -1484,6 +1556,84 @@ fn compose_instance_removal_reclaims_workload_alias() -> TestResult {
         assert_eq!(mapping_count()?, 1);
         assert!(store.asset(workload_ref)?.observed.is_empty());
     }
+    Ok(())
+}
+
+// Detached former instances retain only their original mapping association.
+#[cfg(feature = "diagnostics")]
+#[test]
+fn compose_instance_cleanup_preserves_rebound_workload_mapping() -> TestResult {
+    use coordinode_core::graph::types::Value;
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let former = &first.targets[4];
+    let instance = &first.targets[5];
+    for target in [instance, former] {
+        let Reply::Detail(detail) = call(
+            &store,
+            &operator(),
+            Command::Read(api::Read {
+                target: Some(target.clone()),
+                ..Default::default()
+            }),
+        )?
+        else {
+            return Err("asset detail".into());
+        };
+        for relation in detail.relations {
+            call(
+                &store,
+                &operator(),
+                Command::Relation(api::Relationship {
+                    relation: Some(relation),
+                    remove: true,
+                }),
+            )?;
+        }
+    }
+    call(
+        &store,
+        &operator(),
+        Command::Bulk(api::Bulk {
+            targets: vec![former.clone()],
+            expected: store.usage()?.revision,
+            remove: true,
+            ..Default::default()
+        }),
+    )?;
+    let mut next = compose_report('a', 200);
+    next.selection.pop();
+    let rebound = accept(&store, &preview(&store, next)?)?;
+    let workload = rebound.targets.last().ok_or("workload")?;
+    assert_ne!(workload, former);
+    let mappings = || {
+        store
+            .diagnostic_database()
+            .execute_cypher_shared(
+                "MATCH (n:OmRow {parent:$parent}) RETURN n.key AS key",
+                Some(std::collections::HashMap::from([(
+                    "parent".into(),
+                    Value::String(format!("asset/{}/host-mappings", workload.asset_id)),
+                )])),
+                None,
+                None,
+                None,
+            )
+            .map(|result| result.rows.len())
+    };
+    assert_eq!(mappings()?, 1);
+    call(
+        &store,
+        &operator(),
+        Command::Bulk(api::Bulk {
+            targets: vec![instance.clone()],
+            expected: store.usage()?.revision,
+            remove: true,
+            ..Default::default()
+        }),
+    )?;
+    assert_eq!(mappings()?, 1);
     Ok(())
 }
 
