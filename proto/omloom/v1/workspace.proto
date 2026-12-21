@@ -2806,6 +2806,9 @@ message ContainerRecreationQuery {
   // Request only indicators for the explicit workload roots on a visible
   // inventory page. The server inspects a bounded candidate batch.
   bool indicators_only = 2;
+  // Number of candidate details requested, between 1 and 25 (default 25).
+  // A launcher requests one to establish availability. Omit for indicators.
+  optional uint32 page_size = 3;
 }
 message ContainerRecreationAssociation {
   // Permitted current deployment considered for this instance.

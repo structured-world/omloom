@@ -6697,6 +6697,13 @@ export interface ContainerRecreationQuery {
      * @generated from protobuf field: bool indicators_only = 2
      */
     indicatorsOnly: boolean;
+    /**
+     * Number of candidate details requested, between 1 and 25 (default 25).
+     * A launcher requests one to establish availability. Omit for indicators.
+     *
+     * @generated from protobuf field: optional uint32 page_size = 3
+     */
+    pageSize?: number;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.ContainerRecreationAssociation
@@ -11409,7 +11416,8 @@ class ContainerRecreationQuery$Type extends MessageType<ContainerRecreationQuery
     constructor() {
         super("omloom.workspace.v1.ContainerRecreationQuery", [
             { no: 1, name: "cursor", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
-            { no: 2, name: "indicators_only", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+            { no: 2, name: "indicators_only", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 3, name: "page_size", kind: "scalar", opt: true, T: 13 /*ScalarType.UINT32*/ }
         ]);
     }
 }

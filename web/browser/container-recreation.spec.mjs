@@ -20,7 +20,7 @@ function report(m, instance, observedAt) {
 }
 
 async function prepareRecreation(url, instances) {
-  const {m,rpc}=await workspaceClient(url);
+  const {m,rpc,read}=await workspaceClient(url);
   const first=report(m,'a',100n);
   const preview=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({source:'Local observations',report:first,selection:first.findings.map(item=>({key:item.key}))})});
   const accepted=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({preview:preview.preview.id})});
@@ -34,8 +34,8 @@ async function prepareRecreation(url, instances) {
     await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({preview:refresh.preview.id})});
   };
   await refreshReport(second);
-  const containers=()=>rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],columns:['name','lifecycle','runtime_object_id'],limit:25})});
-  const candidates=async ()=>(await rpc({oneofKind:'containerRecreations',containerRecreations:m.ContainerRecreationQuery.create()},workload)).containerRecreationPage.candidates;
+  const containers=()=>read({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],columns:['name','lifecycle','runtime_object_id'],limit:25})});
+  const candidates=async ()=>(await read({oneofKind:'containerRecreations',containerRecreations:m.ContainerRecreationQuery.create()},workload)).containerRecreationPage.candidates;
   return {m,rpc,runtime,workload,old,containers,candidates,refreshReport};
 }
 
@@ -158,7 +158,7 @@ test('workload indicator opens discovery review in runtime details',async({page}
 // and the row launcher retains the specific workload's review scope.
 test('workload review includes proposals beyond the first runtime page',async({page})=>{
   await withFieldHost(async url=>{
-    const {m,rpc}=await workspaceClient(url);
+    const {m,rpc,read}=await workspaceClient(url);
     function deploymentReport(offset,observedAt){
       const source=report(m,(offset+1).toString(16).padStart(64,'0'),observedAt);
       source.findings.splice(3);
@@ -178,19 +178,30 @@ test('workload review includes proposals beyond the first runtime page',async({p
     const source=sources.hostSourceOptions.sources[0];
     const refresh=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({report:next,refresh:{host,sourceRef:source.reference},selection:source.matches})});
     await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({preview:refresh.preview.id})});
-    const query=cursor=>rpc({oneofKind:'containerRecreations',containerRecreations:m.ContainerRecreationQuery.create({cursor})},runtime);
+    const query=cursor=>read({oneofKind:'containerRecreations',containerRecreations:m.ContainerRecreationQuery.create({cursor})},runtime);
     const first=(await query()).containerRecreationPage;
     expect(first.candidates).toHaveLength(25);
     const later=(await query(first.next)).containerRecreationPage.candidates[0];
     const workload=later.associations[0].workload;
     const name=workload.fields.find(value=>value.name==='name').value.text;
+    const initialReads=[];
+    page.on('request',request=>{
+      if(!request.url().endsWith('/omloom.workspace.v1.Workspace/Call'))return;
+      const command=m.Request.fromBinary(request.postDataBuffer().subarray(5)).command;
+      if(command.oneofKind==='containerRecreations')initialReads.push(command.containerRecreations);
+    });
     await page.goto(`${url}/#/?scope=${runtime.assetId}&scopeInc=${runtime.incarnation}&search=${encodeURIComponent(name)}`);
     const badge=page.getByRole('button',{name:`Changes to clarify for ${name}`});
     await expect(badge).toBeVisible();
-    await expect(page.getByRole('button',{name:'Changes to clarify',exact:true})).toBeVisible();
+    expect(initialReads.some(request=>request.indicatorsOnly)).toBe(true);
+    expect(initialReads.every(request=>request.indicatorsOnly||request.pageSize===1)).toBe(true);
     await badge.click();
     const dialog=page.getByRole('dialog',{name:'Discovered container changes'});
-    await expect(dialog.getByRole('radio',{name,exact:true})).toBeChecked();
+    const selected=dialog.getByRole('radio',{name,exact:true});
+    const proposal=dialog.getByRole('button',{name:`Possible recreation: ${later.fields.find(value=>value.name==='name').value.text}`,exact:true});
+    await expect(selected.or(proposal)).toBeVisible();
+    if(await proposal.isVisible())await proposal.click();
+    await expect(selected).toBeChecked();
   });
 });
 

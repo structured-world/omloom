@@ -35,12 +35,12 @@ function select(candidate: model.ContainerRecreationCandidate) {
   selected.value = candidate;
   if (candidate.associations.length === 1) workload.value = candidate.associations[0]?.workload?.target;
 }
-async function load(cursor?: string, selectSingle = false) {
+async function load(cursor?: string, selectSingle = false, availability = false) {
   const current = ++generation;
   busy.value = true;
   error.value = '';
   try {
-    const result = await call({ oneofKind: 'containerRecreations', containerRecreations: model.ContainerRecreationQuery.create({cursor}) }, model.WorkingContext.create({...reviewWorking.value, expected: undefined}));
+    const result = await call({ oneofKind: 'containerRecreations', containerRecreations: model.ContainerRecreationQuery.create({cursor,pageSize:availability?1:undefined}) }, model.WorkingContext.create({...reviewWorking.value, expected: undefined}));
     if (current !== generation) return;
     if (result.oneofKind !== 'containerRecreationPage') throw Error('Discovery review is unavailable.');
     clearSelection();
@@ -53,8 +53,14 @@ async function load(cursor?: string, selectSingle = false) {
     page.value = undefined;
     pageCursor.value=undefined;
     error.value = requestMessage(failure);
-  } finally { if (current === generation) busy.value = false; }
+  } finally {
+    if(current===generation){
+      busy.value=false;
+      if(availability&&!shown.value&&page.value&&props.working.expected!==undefined&&page.value.revision<props.working.expected)void loadAvailability();
+    }
+  }
 }
+function loadAvailability(){return load(undefined,false,true);}
 async function loadIndicators() {
   const current=++indicatorGeneration;
   const roots=props.visibleWorkloads;
@@ -125,9 +131,11 @@ watch([() => props.working.roots.map(key).join('|'), () => key(props.working.foc
   clearSelection();
   page.value = undefined;
   pageCursor.value=undefined;
-  void load();
+  void loadAvailability();
 }, {immediate:true});
-watch(() => props.working.expected, () => { if (!shown.value) void load(); });
+watch(() => props.working.expected, expected => {
+  if(!shown.value&&!busy.value&&page.value?.revision!==expected)void loadAvailability();
+});
 watch([() => props.visibleWorkloads.map(key).join('|'), () => props.working.expected], ([targets],previous) => {
   if(targets!==previous?.[0])emit('indicators',[],false);
   void loadIndicators();
@@ -144,19 +152,18 @@ function showFor(target:AssetRef) {
 function closeReview() {
   shown.value=false;
   clearSelection();
-  if(reviewTarget.value){
-    reviewTarget.value=undefined;
-    page.value=undefined;
-    pageCursor.value=undefined;
-    void load();
-  }
+  reviewTarget.value=undefined;
+  page.value=undefined;
+  pageCursor.value=undefined;
+  void loadAvailability();
 }
+function openReview(){shown.value=true;void load();}
 defineExpose({showFor});
 </script>
 
 <template>
-  <button v-if="error&&!shown" type="button" :disabled="busy" @click="shown=true;load()">Retry discovery review</button>
-  <button v-else-if="page?.candidates.length || page?.next || pageCursor" type="button" @click="shown=true">Changes to clarify</button>
+  <button v-if="error&&!shown" type="button" :disabled="busy" @click="openReview">Retry discovery review</button>
+  <button v-else-if="page?.candidates.length || page?.next || pageCursor" type="button" @click="openReview">Changes to clarify</button>
   <Dialog v-if="shown" title="Discovered container changes" :dismissible="!busy" @close="closeReview">
     <p v-if="error" role="alert">{{ error }}</p>
     <button v-if="error&&!busy" type="button" @click="load()">Retry review</button>

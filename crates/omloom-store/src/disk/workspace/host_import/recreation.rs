@@ -240,12 +240,7 @@ impl Tx<'_> {
         Ok(runtimes)
     }
 
-    fn recreation_evidence(
-        &self,
-        context: &Context,
-        row: &Properties,
-        now: u64,
-    ) -> Result<CandidateEvidence> {
+    fn recreation_report(row: &Properties, now: u64) -> Result<api::HostReport> {
         if row.get("layer").and_then(Value::as_str) != Some(CANDIDATE_LAYER) {
             return Err(Error::Missing);
         }
@@ -263,6 +258,15 @@ impl Tx<'_> {
         if !docker_instance(instance, workload) {
             return Err(Error::Corrupt);
         }
+        Ok(report)
+    }
+
+    fn recreation_evidence(
+        &self,
+        context: &Context,
+        row: &Properties,
+        report: api::HostReport,
+    ) -> Result<CandidateEvidence> {
         let source_ref = string(row, "owner")?;
         let root = self.get(&source_ref)?.ok_or(Error::Missing)?;
         let host = target(&root)?;
@@ -276,7 +280,10 @@ impl Tx<'_> {
             return Err(Error::Denied);
         }
         let runtime = target(row)?;
-        let runtime_key = instance.runtime.as_deref().ok_or(Error::Corrupt)?;
+        let runtime_key = report.findings[1]
+            .runtime
+            .as_deref()
+            .ok_or(Error::Corrupt)?;
         let mapped = self
             .get(&mapping(
                 &importer,
@@ -307,33 +314,34 @@ impl Tx<'_> {
     fn candidate_workloads(
         &self,
         context: &Context,
-        evidence: &CandidateEvidence,
+        runtime: AssetRef,
+        workload: &api::HostFinding,
         scope: AssociationScope<'_>,
         cached: &mut Option<(AssetRef, WorkloadLookup)>,
     ) -> Result<Vec<AssetRef>> {
         if cached
             .as_ref()
-            .is_none_or(|(runtime, _)| *runtime != evidence.runtime)
+            .is_none_or(|(cached_runtime, _)| *cached_runtime != runtime)
         {
             let selected = match scope {
                 AssociationScope::Workloads(roots) => Some(roots),
                 AssociationScope::Branch(roots)
                     if roots.is_empty()
                         || self
-                            .owned_focuses(context, roots, &[evidence.runtime])?
-                            .contains(&evidence.runtime) =>
+                            .owned_focuses(context, roots, &[runtime])?
+                            .contains(&runtime) =>
                 {
                     None
                 }
                 AssociationScope::Branch(roots) => Some(roots),
             };
-            let fields = self.runtime_workload_fields(context, evidence.runtime, selected)?;
-            *cached = Some((evidence.runtime, fields));
+            let fields = self.runtime_workload_fields(context, runtime, selected)?;
+            *cached = Some((runtime, fields));
         }
         let (_, fields) = cached.as_ref().ok_or(Error::Corrupt)?;
         Ok(matching_workloads(
             fields.as_ref().ok_or(Error::Limit)?,
-            &evidence.report.findings[0],
+            workload,
             false,
         ))
     }
@@ -479,10 +487,11 @@ impl Tx<'_> {
         now: u64,
         cached: &mut Option<(AssetRef, WorkloadLookup)>,
     ) -> Result<Option<api::ContainerRecreationCandidate>> {
-        let evidence = self.recreation_evidence(context, row, now)?;
+        let report = Self::recreation_report(row, now)?;
         let workloads = match self.candidate_workloads(
             context,
-            &evidence,
+            target(row)?,
+            &report.findings[0],
             AssociationScope::Branch(&working.roots),
             cached,
         ) {
@@ -491,6 +500,7 @@ impl Tx<'_> {
             Ok(_) | Err(Error::Limit) => Vec::new(),
             Err(error) => return Err(error),
         };
+        let evidence = self.recreation_evidence(context, row, report)?;
         let existing = self.candidate_fields_visible(context, &evidence)?;
         let mut associations = Vec::new();
         for workload in workloads {
@@ -543,15 +553,19 @@ impl Tx<'_> {
         let mut cached = None;
         for row in rows {
             let result = (|| {
-                let evidence = self.recreation_evidence(context, row, now)?;
+                let report = Self::recreation_report(row, now)?;
                 let mut workloads = self.candidate_workloads(
                     context,
-                    &evidence,
+                    target(row)?,
+                    &report.findings[0],
                     AssociationScope::Workloads(&working.roots),
                     &mut cached,
                 )?;
                 workloads.retain(|workload| !indicated.contains(workload));
                 if !workloads.is_empty() {
+                    // Resolve source custody and candidate-field permissions
+                    // before exposing any matching workload indicator.
+                    let evidence = self.recreation_evidence(context, row, report)?;
                     self.candidate_fields_visible(context, &evidence)?;
                     indicated.extend(workloads);
                 }
@@ -584,7 +598,8 @@ impl Tx<'_> {
         }
         candidate_ref(reference)?;
         let row = self.get(reference)?.ok_or(Error::Expired)?;
-        let evidence = self.recreation_evidence(context, &row, now)?;
+        let evidence =
+            self.recreation_evidence(context, &row, Self::recreation_report(&row, now)?)?;
         let workload = parse_target(request.workload.as_ref())?;
         self.selection(context, working, false)?;
         let roots = working
@@ -594,7 +609,8 @@ impl Tx<'_> {
             .unwrap_or(&working.roots);
         let workloads = self.candidate_workloads(
             context,
-            &evidence,
+            evidence.runtime,
+            &evidence.report.findings[0],
             AssociationScope::Branch(roots),
             &mut None,
         )?;
@@ -636,7 +652,8 @@ impl Tx<'_> {
             return Ok(());
         };
         let row = self.get(reference)?.ok_or(Error::Expired)?;
-        let evidence = self.recreation_evidence(context, &row, now)?;
+        let evidence =
+            self.recreation_evidence(context, &row, Self::recreation_report(&row, now)?)?;
         let observed = number(&row, "observed")?;
         let report = &evidence.report;
         let [workload_node, instance_node] = report.findings.as_slice() else {
@@ -1137,6 +1154,12 @@ impl Store {
     ) -> Result<api::Reply> {
         let tx = self.begin()?;
         tx.selection(context, working, false)?;
+        let page_size = request.page_size.unwrap_or(25) as usize;
+        if !(1..=25).contains(&page_size)
+            || (request.indicators_only && request.page_size.is_some())
+        {
+            return Err(Error::Invalid);
+        }
         if request.indicators_only
             && (working.focus.is_some()
                 || working.roots.is_empty()
@@ -1155,6 +1178,7 @@ impl Store {
         hash.update(context.authority_revision.to_be_bytes());
         hash.update(revision.to_be_bytes());
         hash.update([u8::from(request.indicators_only)]);
+        hash.update((page_size as u32).to_be_bytes());
         hash.update(scope.encode_to_vec());
         let fingerprint = base16ct::lower::encode_string(&hash.finalize());
         let after = if let Some(cursor) = request.cursor.as_deref() {
@@ -1227,7 +1251,7 @@ impl Store {
         for row in rows.iter().take(128) {
             match tx.project_recreation(context, &scope, row, now, &mut cached) {
                 Ok(Some(candidate)) => {
-                    if candidates.len() == 25 {
+                    if candidates.len() == page_size {
                         let last: &api::ContainerRecreationCandidate =
                             candidates.last().ok_or(Error::Corrupt)?;
                         next = Some(format!("{fingerprint}:{}", last.id));
