@@ -138,6 +138,22 @@ test('confirm next, dismiss and recover an independent discovery result',async({
   });
 });
 
+// Opening the current list's runtime owner must keep workload review actions live.
+test('workload indicator opens discovery review in runtime details',async({page})=>{
+  await withFieldHost(async url=>{
+    const {runtime}=await prepareRecreation(url,['b']);
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(`${url}/#/?scope=${runtime.assetId}&scopeInc=${runtime.incarnation}`);
+    const badge=page.getByRole('button',{name:'Changes to clarify for worker-a'});
+    await expect(badge).toBeVisible();
+    await page.getByRole('button',{name:/^Open owner .*Docker runtime/}).click();
+    await expect(page.getByRole('region',{name:'Resource details'}).getByRole('heading',{name:'Docker runtime',exact:true})).toBeVisible();
+    await badge.click();
+    const dialog=page.getByRole('dialog',{name:'Discovered container changes'});
+    await expect(dialog.getByRole('radio',{name:'worker-a',exact:true})).toBeChecked();
+  });
+});
+
 // Review must use the same facts and revision even when a badge is clicked
 // while a newer permitted page is arriving.
 test('a replaced discovery page cannot confirm its older selection',async({page})=>{

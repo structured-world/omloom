@@ -1161,6 +1161,60 @@ fn compose_ambiguous_candidate_does_not_block_independent_review() -> TestResult
     Ok(())
 }
 
+// An extensive set of former replicas must not hide a matching deployment
+// or prevent recording the current instance without changing former ones.
+#[test]
+fn compose_review_preserves_association_with_many_former_instances() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let workload = &first.targets[4];
+    for index in 0..25 {
+        store.workspace(
+            &operator(),
+            api::Request {
+                command: Some(Command::RecordContainer(api::ContainerRecording {
+                    source: Some(workload.clone()),
+                    workload: Some(workload.clone()),
+                    runtime: Some(first.targets[3].clone()),
+                    fields: vec![text_field("name", &format!("Replica {index}"))],
+                    ..Default::default()
+                })),
+                working: Some(api::WorkingContext {
+                    expected: Some(store.usage()?.revision),
+                    ..Default::default()
+                }),
+            },
+            100,
+        )?;
+    }
+    refresh_compose(&store, &first.targets[0], compose_report('b', 200))?;
+    let page = recreation_page(&store, &operator(), workload)?;
+    let candidate = &page.candidates[0];
+    assert_eq!(candidate.associations.len(), 1);
+    assert!(candidate.associations[0].former_instances.is_empty());
+    assert!(candidate.dismiss_allowed);
+    let result = store.workspace(
+        &operator(),
+        api::Request {
+            command: Some(Command::RecordContainer(api::ContainerRecording {
+                discovery_candidate: Some(candidate.id.clone()),
+                source: Some(workload.clone()),
+                workload: Some(workload.clone()),
+                ..Default::default()
+            })),
+            working: Some(api::WorkingContext {
+                roots: vec![workload.clone()],
+                expected: Some(page.revision),
+                ..Default::default()
+            }),
+        },
+        100,
+    )?;
+    assert!(matches!(result.result, Some(Reply::Mutation(_))));
+    Ok(())
+}
+
 // A selected deployment remains reviewable after its runtime grows beyond
 // the broad association budget. Other deployments cannot consume that bound.
 #[test]

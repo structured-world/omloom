@@ -470,21 +470,27 @@ impl Tx<'_> {
         let existing = self.candidate_fields_visible(context, &evidence)?;
         let mut associations = Vec::new();
         for workload in workloads {
+            let mut reasons = vec![
+                if compose_context(&evidence.report.findings[0].fields).is_some() {
+                    "Same mapped runtime and Compose project/service; launch labels are supporting evidence".into()
+                } else {
+                    "Same mapped runtime and workload name; name alone does not establish identity"
+                        .into()
+                },
+            ];
             let former = match self.former_instances(context, workload, evidence.runtime, existing)
             {
                 Ok(former) => former,
                 Err(Error::Limit) => {
-                    associations.clear();
-                    break;
+                    reasons.push("Too many former instances to list here; leave them unchanged when recording this instance".into());
+                    Vec::new()
                 }
                 Err(error) => return Err(error),
             };
             associations.push(api::ContainerRecreationAssociation {
-                workload:Some(self.placement_item(context,workload)?),
-                former_instances:former,
-                reasons:vec![if compose_context(&evidence.report.findings[0].fields).is_some() {
-                    "Same mapped runtime and Compose project/service; launch labels are supporting evidence".into()
-                }else{ "Same mapped runtime and workload name; name alone does not establish identity".into() }],
+                workload: Some(self.placement_item(context, workload)?),
+                former_instances: former,
+                reasons,
             });
         }
         let dismiss_allowed = evidence.dismiss_allowed && !associations.is_empty();
