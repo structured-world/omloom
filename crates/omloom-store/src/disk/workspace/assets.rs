@@ -530,7 +530,26 @@ impl Store {
         context: &Context,
         query: api::Query,
     ) -> Result<api::Page> {
-        self.query_inventory(context, query, None)
+        self.query_inventory(context, query, None, false)
+    }
+
+    pub(super) fn workspace_query_presence(
+        &self,
+        context: &Context,
+        mut query: api::Query,
+    ) -> Result<api::QueryPresence> {
+        query.cursor = None;
+        query.limit = 1;
+        query.include_context = false;
+        if let Some(network) = &mut query.network {
+            network.include_topology = false;
+            network.layout = None;
+        }
+        let page = self.query_inventory(context, query, None, true)?;
+        Ok(api::QueryPresence {
+            present: page.total != 0,
+            revision: page.revision,
+        })
     }
 
     pub(super) fn workspace_selected_export(
@@ -553,7 +572,7 @@ impl Store {
             return Err(Error::Invalid);
         }
         let query = selected_export_query(selection);
-        let page = self.query_inventory(context, query, Some(&targets))?;
+        let page = self.query_inventory(context, query, Some(&targets), false)?;
         if selection
             .expected
             .is_some_and(|expected| page.revision != expected)
@@ -579,6 +598,7 @@ impl Store {
         context: &Context,
         mut query: api::Query,
         exact: Option<&BTreeSet<AssetRef>>,
+        presence_only: bool,
     ) -> Result<api::Page> {
         if query.search.len() > MAX_QUERY
             || query.roots.len() > 128
@@ -1374,6 +1394,31 @@ impl Store {
             for base in &mut bases {
                 base.push_str(&format!(" AND a.key IN {keys}"));
             }
+        }
+        if presence_only {
+            let mut present = false;
+            for base in &bases {
+                if !tx
+                    .raw(
+                        &format!("{base} RETURN a.key AS key LIMIT 1"),
+                        values.clone(),
+                    )?
+                    .is_empty()
+                {
+                    present = true;
+                    break;
+                }
+            }
+            tx.commit()?;
+            if self.usage()?.revision != revision {
+                return Err(Error::Expired);
+            }
+            // Only the dedicated presence caller consumes this internal carrier.
+            return Ok(api::Page {
+                total: u64::from(present),
+                revision,
+                ..Default::default()
+            });
         }
         let sort = match query.sort.as_str() {
             "" | "name" => format!(

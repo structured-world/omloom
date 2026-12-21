@@ -576,6 +576,63 @@ message NetworkLink {
   // Type of recorded evidence, which does not imply packet reachability.
   omloom.v1.RelationKind kind = 4;
 }
+
+enum NetworkDirection {
+  // Both recorded orientations relative to the selected root.
+  NETWORK_DIRECTION_BOTH = 0;
+  // Only relations recorded from the root.
+  NETWORK_DIRECTION_OUTGOING = 1;
+  // Only relations recorded to the root.
+  NETWORK_DIRECTION_INCOMING = 2;
+}
+message NetworkNeighborhoodQuery {
+  // Exact selected asset incarnation, independent of the inventory page or search.
+  omloom.v1.AssetRef root = 1;
+  // Explicit relation types; empty requests the supported recorded network types.
+  repeated omloom.v1.RelationKind kinds = 2;
+  // Recorded orientation relative to the selected root.
+  NetworkDirection direction = 3;
+  // Independent permitted location selection, intersected with working roots/branch.
+  repeated omloom.v1.AssetRef sites = 4;
+  // Restrict to resources without a known permitted site; exclusive with sites.
+  bool unplaced = 5;
+  // Server continuation for this root, scope, filters and current revision.
+  optional string cursor = 6;
+}
+message NetworkNeighbor {
+  // Current permitted peer projection, emitted once per page even for parallel links.
+  Item item = 1;
+  // A permitted recorded peer outside the current location/project/branch selection.
+  // It can be opened explicitly in its own context, but is not part of this scene.
+  bool outside_scope = 2;
+}
+message NetworkNeighborhood {
+  // Current root projection after checking its exact incarnation and selection.
+  Item root = 1;
+  // Bounded permitted peers and explicit context boundaries.
+  repeated NetworkNeighbor neighbors = 2;
+  // Independently identified recorded links between the root and these peers.
+  repeated NetworkLink edges = 3;
+  // Present only when more permitted recorded links match the expansion.
+  optional string next = 4;
+  // Common application revision for every emitted resource and relationship.
+  uint64 revision = 5;
+  // Present for a cable whose end definitions may be read. Omission does not
+  // establish that an end or attachment is absent.
+  optional NetworkCableEnds cable_ends = 6;
+}
+message NetworkCableEnds {
+  // Current permitted end definitions and their independently projected attachments.
+  repeated PhysicalCableEnd ends = 1;
+  // Additional named ends can be inspected through the cable's existing details.
+  bool more = 2;
+}
+message QueryPresence {
+  // Whether at least one currently permitted resource matches the supplied query.
+  bool present = 1;
+  // Exact application revision of this existence check.
+  uint64 revision = 2;
+}
 message OwnerContext {
   // Current authorized owner identity; never a fabricated unknown resource.
   omloom.v1.AssetRef target = 1;
@@ -2947,6 +3004,10 @@ message Request {
     ContainerRecreationQuery container_recreations = 43;
     // Decline one current association basis without changing inventory.
     DismissContainerRecreation dismiss_container_recreation = 44;
+    // Expand one exact resource's recorded neighborhood without writing inventory.
+    NetworkNeighborhoodQuery network_neighborhood = 45;
+    // Test whether the same authorized inventory selection contains any resource.
+    Query query_presence = 46;
   }
 }
 message Reply {
@@ -3012,5 +3073,9 @@ message Reply {
     ContainerRecordingReview container_recording_review = 29;
     // Current authorized discovery review page, without writing state.
     ContainerRecreationPage container_recreation_page = 30;
+    // Current authorized neighborhood and continuation, independent of inventory pagination.
+    NetworkNeighborhood network_neighborhood = 31;
+    // Existence only, without retrieving or counting the matching population.
+    QueryPresence query_presence = 32;
   }
 }

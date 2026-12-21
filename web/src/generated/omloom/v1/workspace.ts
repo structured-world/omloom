@@ -1208,6 +1208,141 @@ export interface NetworkLink {
     kind: RelationKind;
 }
 /**
+ * @generated from protobuf message omloom.workspace.v1.NetworkNeighborhoodQuery
+ */
+export interface NetworkNeighborhoodQuery {
+    /**
+     * Exact selected asset incarnation, independent of the inventory page or search.
+     *
+     * @generated from protobuf field: omloom.v1.AssetRef root = 1
+     */
+    root?: AssetRef;
+    /**
+     * Explicit relation types; empty requests the supported recorded network types.
+     *
+     * @generated from protobuf field: repeated omloom.v1.RelationKind kinds = 2
+     */
+    kinds: RelationKind[];
+    /**
+     * Recorded orientation relative to the selected root.
+     *
+     * @generated from protobuf field: omloom.workspace.v1.NetworkDirection direction = 3
+     */
+    direction: NetworkDirection;
+    /**
+     * Independent permitted location selection, intersected with working roots/branch.
+     *
+     * @generated from protobuf field: repeated omloom.v1.AssetRef sites = 4
+     */
+    sites: AssetRef[];
+    /**
+     * Restrict to resources without a known permitted site; exclusive with sites.
+     *
+     * @generated from protobuf field: bool unplaced = 5
+     */
+    unplaced: boolean;
+    /**
+     * Server continuation for this root, scope, filters and current revision.
+     *
+     * @generated from protobuf field: optional string cursor = 6
+     */
+    cursor?: string;
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.NetworkNeighbor
+ */
+export interface NetworkNeighbor {
+    /**
+     * Current permitted peer projection, emitted once per page even for parallel links.
+     *
+     * @generated from protobuf field: omloom.workspace.v1.Item item = 1
+     */
+    item?: Item;
+    /**
+     * A permitted recorded peer outside the current location/project/branch selection.
+     * It can be opened explicitly in its own context, but is not part of this scene.
+     *
+     * @generated from protobuf field: bool outside_scope = 2
+     */
+    outsideScope: boolean;
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.NetworkNeighborhood
+ */
+export interface NetworkNeighborhood {
+    /**
+     * Current root projection after checking its exact incarnation and selection.
+     *
+     * @generated from protobuf field: omloom.workspace.v1.Item root = 1
+     */
+    root?: Item;
+    /**
+     * Bounded permitted peers and explicit context boundaries.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.NetworkNeighbor neighbors = 2
+     */
+    neighbors: NetworkNeighbor[];
+    /**
+     * Independently identified recorded links between the root and these peers.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.NetworkLink edges = 3
+     */
+    edges: NetworkLink[];
+    /**
+     * Present only when more permitted recorded links match the expansion.
+     *
+     * @generated from protobuf field: optional string next = 4
+     */
+    next?: string;
+    /**
+     * Common application revision for every emitted resource and relationship.
+     *
+     * @generated from protobuf field: uint64 revision = 5
+     */
+    revision: bigint;
+    /**
+     * Present for a cable whose end definitions may be read. Omission does not
+     * establish that an end or attachment is absent.
+     *
+     * @generated from protobuf field: optional omloom.workspace.v1.NetworkCableEnds cable_ends = 6
+     */
+    cableEnds?: NetworkCableEnds;
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.NetworkCableEnds
+ */
+export interface NetworkCableEnds {
+    /**
+     * Current permitted end definitions and their independently projected attachments.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.PhysicalCableEnd ends = 1
+     */
+    ends: PhysicalCableEnd[];
+    /**
+     * Additional named ends can be inspected through the cable's existing details.
+     *
+     * @generated from protobuf field: bool more = 2
+     */
+    more: boolean;
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.QueryPresence
+ */
+export interface QueryPresence {
+    /**
+     * Whether at least one currently permitted resource matches the supplied query.
+     *
+     * @generated from protobuf field: bool present = 1
+     */
+    present: boolean;
+    /**
+     * Exact application revision of this existence check.
+     *
+     * @generated from protobuf field: uint64 revision = 2
+     */
+    revision: bigint;
+}
+/**
  * @generated from protobuf message omloom.workspace.v1.OwnerContext
  */
 export interface OwnerContext {
@@ -7187,6 +7322,22 @@ export interface Request {
          */
         dismissContainerRecreation: DismissContainerRecreation;
     } | {
+        oneofKind: "networkNeighborhood";
+        /**
+         * Expand one exact resource's recorded neighborhood without writing inventory.
+         *
+         * @generated from protobuf field: omloom.workspace.v1.NetworkNeighborhoodQuery network_neighborhood = 45
+         */
+        networkNeighborhood: NetworkNeighborhoodQuery;
+    } | {
+        oneofKind: "queryPresence";
+        /**
+         * Test whether the same authorized inventory selection contains any resource.
+         *
+         * @generated from protobuf field: omloom.workspace.v1.Query query_presence = 46
+         */
+        queryPresence: Query;
+    } | {
         oneofKind: undefined;
     };
 }
@@ -7439,6 +7590,22 @@ export interface Reply {
          * @generated from protobuf field: omloom.workspace.v1.ContainerRecreationPage container_recreation_page = 30
          */
         containerRecreationPage: ContainerRecreationPage;
+    } | {
+        oneofKind: "networkNeighborhood";
+        /**
+         * Current authorized neighborhood and continuation, independent of inventory pagination.
+         *
+         * @generated from protobuf field: omloom.workspace.v1.NetworkNeighborhood network_neighborhood = 31
+         */
+        networkNeighborhood: NetworkNeighborhood;
+    } | {
+        oneofKind: "queryPresence";
+        /**
+         * Existence only, without retrieving or counting the matching population.
+         *
+         * @generated from protobuf field: omloom.workspace.v1.QueryPresence query_presence = 32
+         */
+        queryPresence: QueryPresence;
     } | {
         oneofKind: undefined;
     };
@@ -7843,6 +8010,29 @@ export enum OwnerRequestAction {
      * @generated from protobuf enum value: OWNER_REQUEST_ACTION_PREPARE = 6;
      */
     PREPARE = 6
+}
+/**
+ * @generated from protobuf enum omloom.workspace.v1.NetworkDirection
+ */
+export enum NetworkDirection {
+    /**
+     * Both recorded orientations relative to the selected root.
+     *
+     * @generated from protobuf enum value: NETWORK_DIRECTION_BOTH = 0;
+     */
+    BOTH = 0,
+    /**
+     * Only relations recorded from the root.
+     *
+     * @generated from protobuf enum value: NETWORK_DIRECTION_OUTGOING = 1;
+     */
+    OUTGOING = 1,
+    /**
+     * Only relations recorded to the root.
+     *
+     * @generated from protobuf enum value: NETWORK_DIRECTION_INCOMING = 2;
+     */
+    INCOMING = 2
 }
 /**
  * @generated from protobuf enum omloom.workspace.v1.AddressStability
@@ -8999,6 +9189,79 @@ class NetworkLink$Type extends MessageType<NetworkLink> {
  * @generated MessageType for protobuf message omloom.workspace.v1.NetworkLink
  */
 export const NetworkLink = new NetworkLink$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class NetworkNeighborhoodQuery$Type extends MessageType<NetworkNeighborhoodQuery> {
+    constructor() {
+        super("omloom.workspace.v1.NetworkNeighborhoodQuery", [
+            { no: 1, name: "root", kind: "message", T: () => AssetRef },
+            { no: 2, name: "kinds", kind: "enum", repeat: 1 /*RepeatType.PACKED*/, T: () => ["omloom.v1.RelationKind", RelationKind, "RELATION_KIND_"] },
+            { no: 3, name: "direction", kind: "enum", T: () => ["omloom.workspace.v1.NetworkDirection", NetworkDirection, "NETWORK_DIRECTION_"] },
+            { no: 4, name: "sites", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => AssetRef },
+            { no: 5, name: "unplaced", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 6, name: "cursor", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.NetworkNeighborhoodQuery
+ */
+export const NetworkNeighborhoodQuery = new NetworkNeighborhoodQuery$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class NetworkNeighbor$Type extends MessageType<NetworkNeighbor> {
+    constructor() {
+        super("omloom.workspace.v1.NetworkNeighbor", [
+            { no: 1, name: "item", kind: "message", T: () => Item },
+            { no: 2, name: "outside_scope", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.NetworkNeighbor
+ */
+export const NetworkNeighbor = new NetworkNeighbor$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class NetworkNeighborhood$Type extends MessageType<NetworkNeighborhood> {
+    constructor() {
+        super("omloom.workspace.v1.NetworkNeighborhood", [
+            { no: 1, name: "root", kind: "message", T: () => Item },
+            { no: 2, name: "neighbors", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => NetworkNeighbor },
+            { no: 3, name: "edges", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => NetworkLink },
+            { no: 4, name: "next", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 5, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 6, name: "cable_ends", kind: "message", T: () => NetworkCableEnds }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.NetworkNeighborhood
+ */
+export const NetworkNeighborhood = new NetworkNeighborhood$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class NetworkCableEnds$Type extends MessageType<NetworkCableEnds> {
+    constructor() {
+        super("omloom.workspace.v1.NetworkCableEnds", [
+            { no: 1, name: "ends", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => PhysicalCableEnd },
+            { no: 2, name: "more", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.NetworkCableEnds
+ */
+export const NetworkCableEnds = new NetworkCableEnds$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class QueryPresence$Type extends MessageType<QueryPresence> {
+    constructor() {
+        super("omloom.workspace.v1.QueryPresence", [
+            { no: 1, name: "present", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 2, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.QueryPresence
+ */
+export const QueryPresence = new QueryPresence$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class OwnerContext$Type extends MessageType<OwnerContext> {
     constructor() {
@@ -11532,7 +11795,9 @@ class Request$Type extends MessageType<Request> {
             { no: 41, name: "prepare_container_recording", kind: "message", oneof: "command", T: () => ContainerRecording },
             { no: 42, name: "record_container", kind: "message", oneof: "command", T: () => ContainerRecording },
             { no: 43, name: "container_recreations", kind: "message", oneof: "command", T: () => ContainerRecreationQuery },
-            { no: 44, name: "dismiss_container_recreation", kind: "message", oneof: "command", T: () => DismissContainerRecreation }
+            { no: 44, name: "dismiss_container_recreation", kind: "message", oneof: "command", T: () => DismissContainerRecreation },
+            { no: 45, name: "network_neighborhood", kind: "message", oneof: "command", T: () => NetworkNeighborhoodQuery },
+            { no: 46, name: "query_presence", kind: "message", oneof: "command", T: () => Query }
         ]);
     }
 }
@@ -11573,7 +11838,9 @@ class Reply$Type extends MessageType<Reply> {
             { no: 27, name: "host_source_options", kind: "message", oneof: "result", T: () => HostSourceOptions },
             { no: 28, name: "owner_request_preparation", kind: "message", oneof: "result", T: () => OwnerRequestPreparation },
             { no: 29, name: "container_recording_review", kind: "message", oneof: "result", T: () => ContainerRecordingReview },
-            { no: 30, name: "container_recreation_page", kind: "message", oneof: "result", T: () => ContainerRecreationPage }
+            { no: 30, name: "container_recreation_page", kind: "message", oneof: "result", T: () => ContainerRecreationPage },
+            { no: 31, name: "network_neighborhood", kind: "message", oneof: "result", T: () => NetworkNeighborhood },
+            { no: 32, name: "query_presence", kind: "message", oneof: "result", T: () => QueryPresence }
         ]);
     }
 }

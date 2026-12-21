@@ -277,6 +277,16 @@ impl Store {
             C::Query(query) => self
                 .workspace_query(context, query)
                 .map(|p| reply(api::reply::Result::Page(p))),
+            C::QueryPresence(query) => self
+                .workspace_query_presence(context, query)
+                .map(|p| reply(api::reply::Result::QueryPresence(p))),
+            C::NetworkNeighborhood(query) => self
+                .workspace_network_neighborhood(
+                    context,
+                    query,
+                    working.as_ref().ok_or(Error::Invalid)?,
+                )
+                .map(|page| reply(api::reply::Result::NetworkNeighborhood(page))),
             C::Read(read) => self
                 .workspace_read(context, read, working.as_ref().ok_or(Error::Invalid)?)
                 .map(|d| reply(api::reply::Result::Detail(Box::new(d)))),

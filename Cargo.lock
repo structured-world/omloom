@@ -4578,9 +4578,9 @@ dependencies = [
 
 [[package]]
 name = "sid-opaque-ke"
-version = "4.2.1"
+version = "4.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "308168995d590b0c564b8f49be51a52c66b26c84bc58fbc18db157fc5d191cef"
+checksum = "bdd9ad1a1967c82177c89cad99b1299dcdda2d116f59fa295f29e7b8937c8ab6"
 dependencies = [
  "argon2",
  "curve25519-dalek",
@@ -4718,9 +4718,9 @@ dependencies = [
 
 [[package]]
 name = "sid-voprf"
-version = "0.6.2"
+version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06e8db67af9fa00db9b0306d9bf916f2f812c4d1025760e8924de373f1d84b88"
+checksum = "7f0f34e3700469c438835c1ef3fed3812e16539571cf17ef3b2b0569ec46f100"
 dependencies = [
  "curve25519-dalek",
  "derive-where",
