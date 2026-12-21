@@ -6745,6 +6745,7 @@ export interface ContainerRecreationCandidate {
     fields: Field[];
     /**
      * Bounded permitted workload alternatives; multiple entries require a choice.
+     * Empty when the proposal exceeds the review bound; narrow the selection.
      *
      * @generated from protobuf field: repeated omloom.workspace.v1.ContainerRecreationAssociation associations = 5
      */

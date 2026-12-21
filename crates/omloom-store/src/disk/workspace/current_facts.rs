@@ -28,6 +28,9 @@ impl Tx<'_> {
             if row.contains_key("caller") {
                 self.retire_source_recreations(&key)?;
             }
+            if let Some(alias) = row.get("owner").and_then(Value::as_str) {
+                self.retire_instance_workload_mapping(alias)?;
+            }
             self.delete(&key)?;
         }
         if self.get(&asset_key(target))?.is_some_and(|row| {

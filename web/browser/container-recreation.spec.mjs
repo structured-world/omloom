@@ -6,15 +6,16 @@ const field=(name,value)=>({name,value:{oneofKind:'text',text:value}});
 
 function report(m, instance, observedAt) {
   const runtime=`docker/${'d'.repeat(64)}`;
-  const id=instance.repeat(64);
+  const id=instance.length===64?instance:instance.repeat(64);
+  const name=`worker-${instance.slice(-6)}`;
   const workload=`${runtime}/workload/${id}`;
   return m.HostReport.create({version:1,platform:'linux',sourceBasis:'a'.repeat(64),bootBasis:'b'.repeat(64),observedAt,
     coverage:[{module:'docker',status:'verified',detail:'Selected local runtime'}],findings:[
       {key:'hardware',kind:m.AssetKind.DEVICE,fields:[field('name','Local host')]},
       {key:'installation',kind:m.AssetKind.SOFTWARE_INSTALLATION,parent:'hardware',fields:[field('name','Linux')]},
       {key:runtime,kind:m.AssetKind.SOFTWARE_INSTALLATION,parent:'installation',fields:[field('name','Docker runtime'),field('installation_kind','INSTALLATION_KIND_CONTAINER_RUNTIME')]},
-      {key:workload,kind:m.AssetKind.WORKLOAD,parent:runtime,fields:[field('name',`worker-${instance}`),field('workload_kind','WORKLOAD_KIND_COMPOSE'),field('compose_project','project'),field('compose_service','worker')]},
-      {key:`${runtime}/container/${id}`,kind:m.AssetKind.CONTAINER,parent:workload,runtime,fields:[field('name',`worker-${instance}`),field('runtime_object_id',id),field('runtime_lifetime',String(observedAt))]},
+      {key:workload,kind:m.AssetKind.WORKLOAD,parent:runtime,fields:[field('name',name),field('workload_kind','WORKLOAD_KIND_COMPOSE'),field('compose_project','project'),field('compose_service','worker')]},
+      {key:`${runtime}/container/${id}`,kind:m.AssetKind.CONTAINER,parent:workload,runtime,fields:[field('name',name),field('runtime_object_id',id),field('runtime_lifetime',String(observedAt))]},
     ]});
 }
 
@@ -23,16 +24,19 @@ async function prepareRecreation(url, instances) {
   const first=report(m,'a',100n);
   const preview=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({source:'Local observations',report:first,selection:first.findings.map(item=>({key:item.key}))})});
   const accepted=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({preview:preview.preview.id})});
-  const [host,,,workload,old]=accepted.mutation.targets;
+  const [host,,runtime,workload,old]=accepted.mutation.targets;
   const second=report(m,instances[0],200n);
   for(const name of instances.slice(1)) second.findings.push(...report(m,name,200n).findings.slice(3));
-  const sources=await rpc({oneofKind:'hostSources',hostSources:m.HostSources.create({host,report:second})});
-  const source=sources.hostSourceOptions.sources[0];
-  const refresh=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({report:second,refresh:{host,sourceRef:source.reference},selection:source.matches})});
-  await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({preview:refresh.preview.id})});
+  const refreshReport=async report=>{
+    const sources=await rpc({oneofKind:'hostSources',hostSources:m.HostSources.create({host,report})});
+    const source=sources.hostSourceOptions.sources[0];
+    const refresh=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({report,refresh:{host,sourceRef:source.reference},selection:source.matches})});
+    await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({preview:refresh.preview.id})});
+  };
+  await refreshReport(second);
   const containers=()=>rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],columns:['name','lifecycle','runtime_object_id'],limit:25})});
   const candidates=async ()=>(await rpc({oneofKind:'containerRecreations',containerRecreations:m.ContainerRecreationQuery.create()},workload)).containerRecreationPage.candidates;
-  return {m,rpc,workload,old,containers,candidates};
+  return {m,rpc,runtime,workload,old,containers,candidates,refreshReport};
 }
 
 for(const width of [1440,390]) test(`review discovery recreation at ${width}px`,async({page})=>{
@@ -111,23 +115,92 @@ test('confirm next, dismiss and recover an independent discovery result',async({
     const remaining=dialog.getByRole('button',{name:/^Possible recreation:/});
     await expect(remaining).toHaveCount(1);
     await remaining.click();
-    let submissions=0;
+    const submitted=[];
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route=>{
       const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
       if(request.command.oneofKind==='recordContainer'){
-        submissions++;
-        await route.fetch();
-        await route.abort('failed');
+        submitted.push(route.request().postDataBuffer());
+        const response=await route.fetch();
+        if(submitted.length===1)await route.abort('failed');
+        else await route.fulfill({response});
       }else await route.continue();
     });
     await dialog.getByRole('button',{name:'Confirm',exact:true}).click();
-    await expect(dialog.getByRole('alert')).toBeVisible();
-    expect(submissions).toBe(1);
+    await expect(dialog).toBeHidden();
+    expect(submitted).toHaveLength(2);
+    expect(submitted[1]).toEqual(submitted[0]);
     expect((await containers()).page.total).toBe(3n);
     expect(await candidates()).toHaveLength(0);
-    await page.reload();
+    await page.goto(`${url}/#/?asset=${workload.assetId}&incarnation=${workload.incarnation}`);
     await expect(page.getByRole('region',{name:'Resource details'}).getByRole('heading',{name:'worker-a',exact:true})).toBeVisible();
     expect((await containers()).page.total).toBe(3n);
     expect(await candidates()).toHaveLength(0);
+  });
+});
+
+// Review must use the same facts and revision even when a badge is clicked
+// while a newer permitted page is arriving.
+test('a replaced discovery page cannot confirm its older selection',async({page})=>{
+  await withFieldHost(async url=>{
+    const {m,runtime,refreshReport,containers}=await prepareRecreation(url,['b']);
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(`${url}/#/?scope=${runtime.assetId}&scopeInc=${runtime.incarnation}`);
+    const badge=page.getByRole('button',{name:'Changes to clarify for worker-a'});
+    await expect(badge).toBeVisible();
+    const updated=report(m,'b',200n);
+    updated.observedAt=300n;
+    updated.findings.at(-1).fields[0]=field('name','Worker updated');
+    await refreshReport(updated);
+    let release, reached;
+    const gate=new Promise(resolve=>{release=resolve;});
+    const requested=new Promise(resolve=>{reached=resolve;});
+    let held=false;
+    const hold=async route=>{
+      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(!held&&request.command.oneofKind==='containerRecreations'){
+        held=true;
+        const response=await route.fetch();
+        reached();
+        await gate;
+        await route.fulfill({response});
+      }else await route.continue();
+    };
+    await page.route('**/omloom.workspace.v1.Workspace/Call',hold);
+    await page.getByRole('button',{name:'↻ Refresh'}).click();
+    await requested;
+    await badge.click();
+    release();
+    const dialog=page.getByRole('dialog',{name:'Discovered container changes'});
+    await expect(dialog.getByRole('button',{name:'Possible recreation: Worker updated',exact:true})).toBeVisible();
+    await expect(dialog.getByRole('button',{name:'Confirm',exact:true})).toHaveCount(0);
+    expect((await containers()).page.total).toBe(1n);
+  });
+});
+
+// A failed read is recoverable without changing scope; later pages always
+// provide navigation back to the previous work.
+test('retry a discovery read and return to the first proposal page',async({page})=>{
+  await withFieldHost(async url=>{
+    const names=Array.from({length:26},(_,index)=>(index+1).toString(16).padStart(64,'0'));
+    const {m,workload}=await prepareRecreation(url,names);
+    let unavailable=true;
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(unavailable&&request.command.oneofKind==='containerRecreations')await route.abort('failed');
+      else await route.continue();
+    });
+    await page.goto(`${url}/#/?asset=${workload.assetId}&incarnation=${workload.incarnation}`);
+    await expect(page.getByRole('button',{name:'↻ Refresh'})).toBeEnabled();
+    const retry=page.getByRole('button',{name:'Retry discovery review',exact:true});
+    await expect(retry).toBeEnabled();
+    unavailable=false;
+    await retry.click();
+    const dialog=page.getByRole('dialog',{name:'Discovered container changes'});
+    const proposals=dialog.getByRole('button',{name:/^Possible recreation:/});
+    await expect(proposals).toHaveCount(25);
+    await dialog.getByRole('button',{name:'More',exact:true}).click();
+    await expect(proposals).toHaveCount(1);
+    await dialog.getByRole('button',{name:'First page',exact:true}).click();
+    await expect(proposals).toHaveCount(25);
   });
 });

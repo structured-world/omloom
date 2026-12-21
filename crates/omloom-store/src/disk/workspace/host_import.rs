@@ -186,6 +186,28 @@ fn validate_parts(report: &api::HostReport, refresh: bool) -> Result<()> {
 }
 
 impl Tx<'_> {
+    fn put_host_mapping(
+        &mut self,
+        key: &str,
+        target: AssetRef,
+        kind: wire::AssetKind,
+        data: Properties,
+        old: Option<&Properties>,
+    ) -> Result<()> {
+        let parent = format!("{}/host-mappings", asset_key(target));
+        if kind == wire::AssetKind::Workload && old.is_none() {
+            let rows = self.raw(
+                "MATCH (n:OmRow {parent:$parent}) RETURN count(n) AS count",
+                HashMap::from([("parent".into(), text(&parent))]),
+            )?;
+            if number(rows.first().ok_or(Error::Corrupt)?, "count")? >= MAX_CHILDREN as u64 {
+                return Err(Error::Limit);
+            }
+        }
+        self.put_projection(key, &parent, Class::Inventory, data, old)?;
+        Ok(())
+    }
+
     fn apply_host(
         &mut self,
         context: &Context,
@@ -529,10 +551,30 @@ impl Tx<'_> {
             data.insert("observed".into(), int(report.observed_at)?);
             data.insert("digest".into(), Value::Binary(digest));
             data.insert("vtext".into(), text(&report.boot_basis));
-            self.put_projection(
+            if !report.source_basis.is_empty() && kind == wire::AssetKind::Container as i32 {
+                if let Some(parent) = node
+                    .parent
+                    .as_deref()
+                    .and_then(|key| report.findings.iter().find(|finding| finding.key == key))
+                    .filter(|parent| recreation::docker_instance(node, parent))
+                {
+                    data.insert(
+                        "owner".into(),
+                        text(mapping(
+                            &importer,
+                            &request.source,
+                            &report.source_basis,
+                            &parent.key,
+                        )),
+                    );
+                } else if let Some(owner) = old.as_ref().and_then(|row| row.get("owner")) {
+                    data.insert("owner".into(), owner.clone());
+                }
+            }
+            self.put_host_mapping(
                 &key,
-                &format!("{}/host-mappings", asset_key(target)),
-                Class::Inventory,
+                target,
+                wire::AssetKind::try_from(kind).map_err(|_| Error::Invalid)?,
                 data,
                 old.as_ref(),
             )?;

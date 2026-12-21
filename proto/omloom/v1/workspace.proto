@@ -2823,6 +2823,7 @@ message ContainerRecreationCandidate {
   // Selected current instance facts from the source; no accepted asset implied.
   repeated omloom.v1.Field fields = 4;
   // Bounded permitted workload alternatives; multiple entries require a choice.
+  // Empty when the proposal exceeds the review bound; narrow the selection.
   repeated ContainerRecreationAssociation associations = 5;
   // Exact existing runtime instance, where currently readable. Confirmation
   // must explicitly select it to avoid an unintended duplicate or association.

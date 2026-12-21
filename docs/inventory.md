@@ -1062,6 +1062,10 @@ next** accepts one reviewed change at a time; **Leave for later** keeps it pendi
 later report can reopen the review. The review does not redeploy containers or
 establish service health. Acceptance saves the selected association and current
 source mappings in the same transaction as the inventory change.
+Review pages follow the selected runtime or enclosing branch. If a proposal
+exceeds the association bound, narrow the selection before accepting it.
+Removing an instance releases its instance-specific workload source mapping
+and associated observations while preserving the accepted workload.
 
 ## Reviewed identity correction
 

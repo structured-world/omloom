@@ -4,8 +4,9 @@ import Dialog from './Dialog.vue';
 import { call, display, identityName, key, model, requestMessage, type AssetRef } from './api';
 
 const props = defineProps<{ working: model.WorkingContext; writable: boolean }>();
-const emit = defineEmits<{ changed: []; open: [target: AssetRef]; indicators: [targets: AssetRef[]] }>();
+const emit = defineEmits<{ changed: []; refresh: []; open: [target: AssetRef]; indicators: [targets: AssetRef[]] }>();
 const page = ref<model.ContainerRecreationPage>();
+const pageCursor=ref<string>();
 const shown = ref(false);
 const busy = ref(false);
 const error = ref('');
@@ -36,11 +37,15 @@ async function load(cursor?: string) {
     const result = await call({ oneofKind: 'containerRecreations', containerRecreations: model.ContainerRecreationQuery.create({cursor}) }, model.WorkingContext.create({...props.working, expected: undefined}));
     if (current !== generation) return;
     if (result.oneofKind !== 'containerRecreationPage') throw Error('Discovery review is unavailable.');
+    clearSelection();
     page.value = result.containerRecreationPage;
+    pageCursor.value=cursor;
     if (!cursor) emit('indicators',page.value.candidates.flatMap(candidate=>candidate.associations.flatMap(value=>value.workload?.target?[value.workload.target]:[])));
   } catch (failure) {
     if (current !== generation) return;
+    clearSelection();
     page.value = undefined;
+    pageCursor.value=undefined;
     emit('indicators',[]);
     error.value = requestMessage(failure);
   } finally { if (current === generation) busy.value = false; }
@@ -49,6 +54,12 @@ function chooseWorkload(target?: AssetRef) {
   workload.value = target;
   former.value = undefined;
 }
+function interruptedRecording(failure:unknown):boolean {
+  if(!(failure instanceof Error)||!('code' in failure))return false;
+  const meta='meta' in failure?failure.meta:undefined;
+  if(meta&&typeof meta==='object'&&'omloom-mutation-outcome' in meta)return false;
+  return ['INTERNAL','UNAVAILABLE','DEADLINE_EXCEEDED','DATA_LOSS'].some(code=>code===failure.code);
+}
 async function decide(dismiss: boolean, next = false) {
   const candidate = selected.value;
   const revision = page.value?.revision;
@@ -56,15 +67,23 @@ async function decide(dismiss: boolean, next = false) {
   const current = generation;
   busy.value = true;
   error.value = '';
-  try {
-    const working = model.WorkingContext.create({...props.working, expected: revision});
-    const result = await call(dismiss
+  const working = model.WorkingContext.create({...props.working, expected: revision});
+  const command: model.Request['command']=dismiss
       ? {oneofKind:'dismissContainerRecreation', dismissContainerRecreation:model.DismissContainerRecreation.create({candidate:candidate.id})}
       : {oneofKind:'recordContainer', recordContainer:model.ContainerRecording.create({
         discoveryCandidate:candidate.id, source:former.value ?? workload.value,
         workload:workload.value, retireOld:!!former.value,
         existing:useExisting.value ? candidate.existing?.target : undefined,
-      })}, working);
+      })};
+  try {
+    let result:Awaited<ReturnType<typeof call>>;
+    try { result=await call(command,working); }
+    catch(failure){
+      if(dismiss||current!==generation||!interruptedRecording(failure))throw failure;
+      // The server owns exact replay. Retry the same physical RPC only while
+      // this submission is active; a new revision would be a different action.
+      result=await call(command,working);
+    }
     if (current !== generation) return;
     if (result.oneofKind !== 'mutation') throw Error('The review result is unavailable.');
     const target = result.mutation.targets[0];
@@ -76,6 +95,7 @@ async function decide(dismiss: boolean, next = false) {
   } catch (failure) {
     if (current !== generation) return;
     clearSelection();
+    if(interruptedRecording(failure))emit('refresh');
     await load();
     if (current + 1 === generation) error.value = requestMessage(failure);
   } finally { if (current === generation) busy.value = false; }
@@ -84,22 +104,27 @@ watch([() => props.working.roots.map(key).join('|'), () => key(props.working.foc
   shown.value = false;
   clearSelection();
   page.value = undefined;
+  pageCursor.value=undefined;
   emit('indicators',[]);
   void load();
 }, {immediate:true});
 watch(() => props.working.expected, () => { if (!shown.value) void load(); });
 function showFor(target:AssetRef) {
   shown.value=true;
+  if(busy.value){clearSelection();return;}
   const matches=page.value?.candidates.filter(candidate=>candidate.associations.some(value=>key(value.workload?.target)===key(target)))??[];
   if(matches.length===1 && matches[0]) select(matches[0]);
+  else if(pageCursor.value)void load();
 }
 defineExpose({showFor});
 </script>
 
 <template>
-  <button v-if="page?.candidates.length || page?.next" type="button" @click="shown=true">Changes to clarify</button>
+  <button v-if="error&&!shown" type="button" :disabled="busy" @click="shown=true;load()">Retry discovery review</button>
+  <button v-else-if="page?.candidates.length || page?.next || pageCursor" type="button" @click="shown=true">Changes to clarify</button>
   <Dialog v-if="shown" title="Discovered container changes" :dismissible="!busy" @close="shown=false;clearSelection()">
     <p v-if="error" role="alert">{{ error }}</p>
+    <button v-if="error&&!busy" type="button" @click="load()">Retry review</button>
     <p v-if="busy" role="status">Loading current review</p>
     <template v-if="!selected">
       <p v-if="!page?.candidates.length && !busy">No current permitted proposals on this page.</p>
@@ -108,13 +133,15 @@ defineExpose({showFor});
         <small> · {{ identityName(candidate.runtime) }} · {{ candidate.source }} · {{ new Date(Number(candidate.observedAt)).toLocaleString() }}</small>
       </li></ul>
       <button v-if="page?.next" type="button" :disabled="busy" @click="load(page.next)">More</button>
+      <button v-if="pageCursor" type="button" :disabled="busy" @click="load()">First page</button>
     </template>
     <template v-else>
       <h3>Reported instance</h3>
       <p>Runtime: {{ identityName(selected.runtime) }}</p>
       <p>Source: {{ selected.source }} · {{ new Date(Number(selected.observedAt)).toLocaleString() }}</p>
       <dl><template v-for="field in selected.fields" :key="field.name"><dt>{{ field.name.replaceAll('_',' ') }}</dt><dd>{{ display(field) }}</dd></template></dl>
-      <fieldset :disabled="busy"><legend>Workload association</legend>
+      <p v-if="!selected.associations.length" class="hint">Too many possible associations to review here. Narrow the selection or record the instance from its workload.</p>
+      <fieldset v-else :disabled="busy"><legend>Workload association</legend>
         <div v-for="option in selected.associations" :key="key(option.workload?.target)">
           <label><input type="radio" name="recreation-workload" :checked="key(workload)===key(option.workload?.target)" @change="chooseWorkload(option.workload?.target)">{{ identityName(option.workload) }}</label>
           <ul><li v-for="reason in option.reasons" :key="reason">{{ reason }}</li></ul>

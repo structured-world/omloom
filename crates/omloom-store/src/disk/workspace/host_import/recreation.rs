@@ -33,7 +33,7 @@ fn candidate_ref(reference: &str) -> Result<()> {
     Ok(())
 }
 
-fn docker_instance(container: &api::HostFinding, workload: &api::HostFinding) -> bool {
+pub(super) fn docker_instance(container: &api::HostFinding, workload: &api::HostFinding) -> bool {
     if container.kind != K::Container as i32 || !docker_workload(workload) {
         return false;
     }
@@ -144,6 +144,84 @@ fn compose_context(fields: &[wire::Field]) -> Option<(&str, &str, Option<&str>)>
 }
 
 impl Tx<'_> {
+    // Restrict the candidate index to installations owned by the selected
+    // branch before applying the page limit. Walk only ownership paths that
+    // can reach a runtime; the frontier and visited set share a fixed budget.
+    fn recreation_runtimes(
+        &self,
+        context: &Context,
+        roots: &[wire::AssetRef],
+    ) -> Result<BTreeSet<AssetRef>> {
+        let kinds = [
+            K::Site,
+            K::Location,
+            K::Rack,
+            K::Device,
+            K::VirtualMachine,
+            K::SoftwareInstallation,
+            K::Workload,
+            K::Container,
+            K::Service,
+            K::PhysicalPosition,
+            K::PhysicalComponent,
+            K::Port,
+        ];
+        let mut frontier = BTreeSet::new();
+        let mut runtimes = BTreeSet::new();
+        for root in roots {
+            let reference = parse_target(Some(root))?;
+            let row = self.visible_asset(context, reference)?;
+            let kind = K::try_from(number(&row, "kind")? as i32).map_err(|_| Error::Corrupt)?;
+            if kind == K::Workload {
+                match self.container_binding(context, reference, R::RunsOn, false) {
+                    Ok(Some(runtime)) => {
+                        runtimes.insert(runtime);
+                    }
+                    Ok(None) | Err(Error::Denied | Error::Missing) => (),
+                    Err(error) => return Err(error),
+                }
+            } else if kind == K::SoftwareInstallation {
+                runtimes.insert(reference);
+                frontier.insert(asset_key(reference));
+            } else if kinds.contains(&kind) {
+                frontier.insert(asset_key(reference));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        while !frontier.is_empty() {
+            seen.extend(frontier.iter().cloned());
+            let mut next = BTreeSet::new();
+            for reverse in [false, true] {
+                let mut values = HashMap::new();
+                let owner = assets::browse_clause(context, &mut values, Some(reverse), &kinds);
+                let path = assets::ownership_path(true, reverse);
+                values.insert(
+                    "keys".into(),
+                    Value::Array(frontier.iter().map(text).collect()),
+                );
+                let rows=self.query(&format!("UNWIND $keys AS key MATCH {path} WHERE a.parent='assets' AND a.adoption={} AND {owner} RETURN {{key:a.key,asset:a.asset,incarnation:a.incarnation,kind:a.kind}} AS p LIMIT 2049",wire::Adoption::Adopted as i32),Some(values))?;
+                if rows.len() > MAX_CHILDREN {
+                    return Err(Error::Limit);
+                }
+                for row in rows {
+                    let key = string(&row, "key")?;
+                    if seen.contains(&key) {
+                        continue;
+                    }
+                    if number(&row, "kind")? == K::SoftwareInstallation as u64 {
+                        runtimes.insert(target(&row)?);
+                    }
+                    next.insert(key);
+                    if seen.len() + next.len() > MAX_CHILDREN {
+                        return Err(Error::Limit);
+                    }
+                }
+            }
+            frontier = next;
+        }
+        Ok(runtimes)
+    }
+
     fn recreation_evidence(
         &self,
         context: &Context,
@@ -219,24 +297,20 @@ impl Tx<'_> {
             .as_ref()
             .is_none_or(|(runtime, _)| *runtime != evidence.runtime)
         {
-            *cached = Some((
-                evidence.runtime,
-                self.runtime_workload_fields(context, evidence.runtime)?,
-            ));
+            let mut fields = self.runtime_workload_fields(context, evidence.runtime)?;
+            if !roots.is_empty() && !fields.is_empty() {
+                let targets = fields.iter().map(|(target, _)| *target).collect::<Vec<_>>();
+                let permitted = self.owned_focuses(context, roots, &targets)?;
+                fields.retain(|(target, _)| permitted.contains(target));
+            }
+            *cached = Some((evidence.runtime, fields));
         }
         let (_, fields) = cached.as_ref().ok_or(Error::Corrupt)?;
-        let workloads = matching_workloads(fields, &evidence.report.findings[0], false);
-        let allowed = if roots.is_empty() || workloads.is_empty() {
-            workloads
-        } else {
-            self.owned_focuses(context, roots, &workloads)?
-                .into_iter()
-                .collect()
-        };
-        if allowed.len() > 8 {
-            return Err(Error::Limit);
-        }
-        Ok(allowed)
+        Ok(matching_workloads(
+            fields,
+            &evidence.report.findings[0],
+            false,
+        ))
     }
 
     fn candidate_fields_visible(
@@ -283,7 +357,11 @@ impl Tx<'_> {
                 continue;
             }
             let instance = target(&child)?;
-            if Some(instance) == existing {
+            // Retirement requires reviewing the current lifecycle as well as
+            // the identity. Exclude unreadable lifecycle uniformly.
+            if Some(instance) == existing
+                || !context.field(instance, K::Container as i32, "lifecycle", false)
+            {
                 continue;
             }
             items.insert(
@@ -377,21 +455,33 @@ impl Tx<'_> {
         cached: &mut Option<(AssetRef, WorkloadFields)>,
     ) -> Result<Option<api::ContainerRecreationCandidate>> {
         let evidence = self.recreation_evidence(context, row, now)?;
-        let workloads = self.candidate_workloads(context, &evidence, &working.roots, cached)?;
-        if workloads.is_empty() {
-            return Ok(None);
-        }
+        let workloads = match self.candidate_workloads(context, &evidence, &working.roots, cached) {
+            Ok(workloads) if workloads.is_empty() => return Ok(None),
+            Ok(workloads) if workloads.len() <= 8 => workloads,
+            Ok(_) | Err(Error::Limit) => Vec::new(),
+            Err(error) => return Err(error),
+        };
         let existing = self.candidate_fields_visible(context, &evidence)?;
         let mut associations = Vec::new();
         for workload in workloads {
+            let former = match self.former_instances(context, workload, evidence.runtime, existing)
+            {
+                Ok(former) => former,
+                Err(Error::Limit) => {
+                    associations.clear();
+                    break;
+                }
+                Err(error) => return Err(error),
+            };
             associations.push(api::ContainerRecreationAssociation {
                 workload:Some(self.placement_item(context,workload)?),
-                former_instances:self.former_instances(context,workload,evidence.runtime,existing)?,
+                former_instances:former,
                 reasons:vec![if compose_context(&evidence.report.findings[0].fields).is_some() {
                     "Same mapped runtime and Compose project/service; launch labels are supporting evidence".into()
                 }else{ "Same mapped runtime and workload name; name alone does not establish identity".into() }],
             });
         }
+        let dismiss_allowed = evidence.dismiss_allowed && !associations.is_empty();
         Ok(Some(api::ContainerRecreationCandidate {
             id: string(row, "key")?,
             observed_at: number(row, "observed")?,
@@ -402,7 +492,7 @@ impl Tx<'_> {
                 .map(|target| self.placement_item(context, target))
                 .transpose()?,
             source: evidence.source,
-            dismiss_allowed: evidence.dismiss_allowed,
+            dismiss_allowed,
         }))
     }
 
@@ -429,10 +519,11 @@ impl Tx<'_> {
             .as_ref()
             .map(std::slice::from_ref)
             .unwrap_or(&working.roots);
-        if !self
-            .candidate_workloads(context, &evidence, roots, &mut None)?
-            .contains(&workload)
-        {
+        let workloads = self.candidate_workloads(context, &evidence, roots, &mut None)?;
+        if workloads.len() > 8 {
+            return Err(Error::Limit);
+        }
+        if !workloads.contains(&workload) {
             return Err(Error::Denied);
         }
         let existing = self.candidate_fields_visible(context, &evidence)?;
@@ -474,6 +565,12 @@ impl Tx<'_> {
             return Err(Error::Corrupt);
         };
         let workload = parse_target(request.workload.as_ref())?;
+        let workload_mapping = mapping(
+            &evidence.importer,
+            &evidence.source,
+            &report.source_basis,
+            &workload_node.key,
+        );
         for (node, target) in [(workload_node, workload), (instance_node, instance)] {
             let mapping_key = mapping(
                 &evidence.importer,
@@ -499,11 +596,17 @@ impl Tx<'_> {
                 ("digest", Value::Binary(hash.finalize().to_vec())),
                 ("vtext", text(&report.boot_basis)),
             ]));
-            self.put(
+            if node.kind == K::Container as i32 {
+                // This source-local workload key belongs to this exact instance.
+                // Removing it releases the alias without touching the workload.
+                data.insert("owner".into(), text(&workload_mapping));
+            }
+            self.put_host_mapping(
                 &mapping_key,
-                &format!("{}/host-mappings", asset_key(target)),
-                Class::Inventory,
+                target,
+                K::try_from(node.kind).map_err(|_| Error::Corrupt)?,
                 data,
+                None,
             )?;
         }
         self.delete(reference)?;
@@ -515,9 +618,13 @@ impl Tx<'_> {
         context: &Context,
         request: &'a api::HostImport,
         importer: &str,
+        retained: &BTreeSet<String>,
     ) -> Result<Vec<FindingPair<'a>>> {
         let report = request.report.as_deref().ok_or(Error::Invalid)?;
-        if request.refresh.is_none() || report.source_basis.is_empty() {
+        let Some(refresh) = request.refresh.as_ref() else {
+            return Ok(Vec::new());
+        };
+        if report.source_basis.is_empty() {
             return Ok(Vec::new());
         }
         let selected = request
@@ -605,14 +712,19 @@ impl Tx<'_> {
             let Some(&runtime) = mapped.get(&mapping_keys(runtime_key)) else {
                 continue;
             };
-            let fields = match runtime_workloads.entry(runtime) {
-                std::collections::btree_map::Entry::Occupied(value) => value.into_mut(),
-                std::collections::btree_map::Entry::Vacant(slot) => {
-                    slot.insert(self.runtime_workload_fields(context, runtime)?)
+            // A known proposal can be reattested by its source even when the
+            // refresher cannot inspect the associated workload. New proposals
+            // still require a permitted association.
+            if !retained.contains(&candidate_key(&refresh.source_ref, &instance.key)) {
+                let fields = match runtime_workloads.entry(runtime) {
+                    std::collections::btree_map::Entry::Occupied(value) => value.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        slot.insert(self.runtime_workload_fields(context, runtime)?)
+                    }
+                };
+                if matching_workloads(fields, workload, false).is_empty() {
+                    continue;
                 }
-            };
-            if matching_workloads(fields, workload, false).is_empty() {
-                continue;
             }
             pairs.push(FindingPair {
                 workload,
@@ -632,8 +744,17 @@ impl Tx<'_> {
         request: &api::HostImport,
         importer: &str,
     ) -> Result<BTreeSet<String>> {
+        let refresh = request.refresh.as_ref().ok_or(Error::Invalid)?;
+        let retained = self
+            .fact_rows(
+                &candidate_parent(&refresh.source_ref),
+                MAX_SOURCE_CANDIDATES,
+            )?
+            .into_iter()
+            .map(|row| string(&row, "key"))
+            .collect::<Result<BTreeSet<_>>>()?;
         let mut keys = BTreeSet::new();
-        for pair in self.recreation_pairs(context, request, importer)? {
+        for pair in self.recreation_pairs(context, request, importer, &retained)? {
             keys.insert(pair.workload.key.clone());
             keys.insert(pair.instance.key.clone());
         }
@@ -653,11 +774,27 @@ impl Tx<'_> {
         let report = request.report.as_deref().ok_or(Error::Invalid)?;
         let parent = candidate_parent(&refresh.source_ref);
         let previous = self.fact_rows(&parent, MAX_SOURCE_CANDIDATES)?;
-        let mut retained = BTreeSet::new();
+        let selected = request
+            .selection
+            .iter()
+            .map(|node| node.key.as_str())
+            .collect::<BTreeSet<_>>();
+        let mut retained = report
+            .findings
+            .iter()
+            .filter(|node| {
+                node.kind == K::Container as i32 && !selected.contains(node.key.as_str())
+            })
+            .map(|node| candidate_key(&refresh.source_ref, &node.key))
+            .collect::<BTreeSet<_>>();
         let expires = now
             .checked_add(self.store.policy.review_age_ms)
             .ok_or(Error::Limit)?;
-        let pairs = self.recreation_pairs(context, request, importer)?;
+        let known = previous
+            .iter()
+            .map(|row| string(row, "key"))
+            .collect::<Result<BTreeSet<_>>>()?;
+        let pairs = self.recreation_pairs(context, request, importer, &known)?;
         for pair in pairs {
             let key = candidate_key(&refresh.source_ref, &pair.instance.key);
             retained.insert(key.clone());
@@ -757,6 +894,32 @@ impl Tx<'_> {
         Ok(())
     }
 
+    pub(in crate::disk::workspace) fn retire_instance_workload_mapping(
+        &mut self,
+        alias: &str,
+    ) -> Result<()> {
+        let Some(row) = self.get(alias)? else {
+            return Ok(());
+        };
+        let workload = target(&row)?;
+        if !alias.starts_with("host-mapping/")
+            || string(&row, "parent")? != format!("{}/host-mappings", asset_key(workload))
+        {
+            return Err(Error::Corrupt);
+        }
+        if let Some(source) = row.get("authority").and_then(Value::as_str) {
+            let key = asset_key(workload);
+            let prefix = format!("{key}/observed/{source}/");
+            for entry in self.children(&key)? {
+                let observed = string(&entry, "key")?;
+                if observed.starts_with(&prefix) {
+                    self.delete(&observed)?;
+                }
+            }
+        }
+        self.delete(alias)
+    }
+
     pub(in crate::disk::workspace) fn retire_runtime_recreations(
         &mut self,
         runtime: AssetRef,
@@ -787,11 +950,21 @@ impl Tx<'_> {
         if compose_only && compose.is_none() {
             return Ok(Vec::new());
         }
-        Ok(matching_workloads(
+        let matches = matching_workloads(
             &self.runtime_workload_fields(context, runtime)?,
             node,
             compose_only,
-        ))
+        );
+        if compose_only
+            && matches.iter().any(|workload| {
+                !context.field(*workload, K::Workload as i32, "working_directory", false)
+            })
+        {
+            // Restricted evidence is not an absent directory. Do not silently
+            // adopt a second workload or reuse one without the comparison.
+            return Err(Error::Denied);
+        }
+        Ok(matches)
     }
 
     fn runtime_workload_fields(
@@ -888,34 +1061,41 @@ impl Store {
         } else {
             ""
         };
-        let runtime = if scope.roots.len() == 1 {
-            let root = parse_target(scope.roots.first())?;
-            let row = tx.visible_asset(context, root)?;
-            match K::try_from(number(&row, "kind")? as i32).ok() {
-                Some(K::Workload) => match tx.container_binding(context, root, R::RunsOn, false) {
-                    Ok(runtime) => runtime,
-                    Err(Error::Denied | Error::Missing) => {
-                        tx.commit()?;
-                        return Ok(reply(api::reply::Result::ContainerRecreationPage(
-                            api::ContainerRecreationPage {
-                                revision,
-                                ..Default::default()
-                            },
-                        )));
-                    }
-                    Err(error) => return Err(error),
-                },
-                Some(K::SoftwareInstallation) => Some(root),
-                _ => None,
+        let mut values = HashMap::from([
+            ("layer".into(), text(CANDIDATE_LAYER)),
+            ("after".into(), text(after)),
+            ("now".into(), int(now)?),
+        ]);
+        let start = if scope.roots.is_empty() {
+            "MATCH (n:OmRow {layer:$layer}) WHERE n.key>$after AND n.expires>$now AND n.action IS NULL"
+        } else {
+            let runtimes = tx.recreation_runtimes(context, &scope.roots)?;
+            if runtimes.is_empty() {
+                tx.commit()?;
+                return Ok(reply(api::reply::Result::ContainerRecreationPage(
+                    api::ContainerRecreationPage {
+                        revision,
+                        ..Default::default()
+                    },
+                )));
             }
-        } else {
-            None
+            values.insert(
+                "runtimes".into(),
+                Value::Array(
+                    runtimes
+                        .into_iter()
+                        .map(|runtime| Value::Map(target_props(runtime)))
+                        .collect(),
+                ),
+            );
+            "UNWIND $runtimes AS runtime MATCH (n:OmRow {asset:runtime.asset}) WHERE n.incarnation=runtime.incarnation AND n.layer=$layer AND n.key>$after AND n.expires>$now AND n.action IS NULL"
         };
-        let rows = if let Some(runtime) = runtime {
-            tx.query("MATCH (n:OmRow {asset:$asset}) WHERE n.layer=$layer AND n.incarnation=$incarnation AND n.key>$after AND n.expires>$now AND n.action IS NULL RETURN properties(n) AS p ORDER BY n.key LIMIT 129",params([("asset",text(runtime.asset.to_string())),("incarnation",text(runtime.incarnation.to_string())),("layer",text(CANDIDATE_LAYER)),("after",text(after)),("now",int(now)?)]))?
-        } else {
-            tx.query("MATCH (n:OmRow {layer:$layer}) WHERE n.key>$after AND n.expires>$now AND n.action IS NULL RETURN properties(n) AS p ORDER BY n.key LIMIT 129",params([("layer",text(CANDIDATE_LAYER)),("after",text(after)),("now",int(now)?)]))?
-        };
+        let runtime_visible =
+            assets::visible_clause_for(context, Some("relations"), &mut values, "r");
+        let host_visible =
+            assets::visible_clause_for(context, Some("identity_evidence"), &mut values, "h");
+        let adopted = wire::Adoption::Adopted as i32;
+        let rows=tx.query(&format!("{start} MATCH (r:OmRow {{asset:n.asset}}), (s:OmRow {{key:n.owner}}), (h:OmRow {{asset:s.asset}}) WHERE r.parent='assets' AND r.incarnation=n.incarnation AND r.adoption={adopted} AND h.parent='assets' AND h.incarnation=s.incarnation AND h.adoption={adopted} AND {runtime_visible} AND {host_visible} RETURN properties(n) AS p ORDER BY n.key LIMIT 129"),Some(values))?;
         let mut candidates = Vec::new();
         let mut next = None;
         let mut cached = None;
@@ -936,7 +1116,9 @@ impl Store {
             }
         }
         if next.is_none() && rows.len() > 128 {
-            return Err(Error::Limit);
+            // Continue from the inspected source-visible batch, even when
+            // some proposals no longer produce any permitted association.
+            next = Some(format!("{fingerprint}:{}", string(&rows[127], "key")?));
         }
         tx.commit()?;
         let response = reply(api::reply::Result::ContainerRecreationPage(
