@@ -1051,7 +1051,9 @@ or resident installation.
 
 When importing a recreated Compose container, a uniquely matched workload on
 the same accepted runtime can retain its identity. The Compose project, service
-and launch directory are supporting evidence. The new container has its own
+and launch directory are supporting evidence. Restricted launch evidence cannot
+establish a comparison; standalone name hints require a known standalone kind
+on both sides. The new container has its own
 runtime identity. Existing-only host refresh records a review candidate instead
 of adopting it. Open **Changes to clarify** in the workload or enclosing scope
 to compare the reported instance with known instances, choose the workload and

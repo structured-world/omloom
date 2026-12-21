@@ -1107,6 +1107,142 @@ fn compose_import_does_not_match_unreadable_directory() -> TestResult {
     Ok(())
 }
 
+// Hidden workload kind cannot establish a standalone name match.
+#[test]
+fn compose_review_excludes_hidden_workload_kind() -> TestResult {
+    restricted_launch_evidence("workload_kind")
+}
+
+// Restricted, contradictory launch directory evidence cannot be treated as absent.
+#[test]
+fn compose_review_excludes_hidden_working_directory() -> TestResult {
+    restricted_launch_evidence("working_directory")
+}
+
+fn restricted_launch_evidence(hidden: &str) -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let mut initial = compose_report('a', 100);
+    initial.report.as_mut().unwrap().findings[4]
+        .fields
+        .push(text_field("working_directory", "/first"));
+    let first = accept(&store, &preview(&store, initial)?)?;
+    let rejected = &first.targets[4];
+    let mut observation = compose_report('b', 200);
+    let fields = &mut observation.report.as_mut().unwrap().findings[4].fields;
+    if hidden == "workload_kind" {
+        *fields = vec![
+            text_field("name", "worker-a"),
+            text_field("workload_kind", "WORKLOAD_KIND_STANDALONE"),
+        ];
+    } else {
+        fields.push(text_field("working_directory", "/second"));
+    }
+    let Reply::Mutation(accepted) = call(
+        &store,
+        &operator(),
+        Command::Write(api::Write {
+            kind: K::Workload as i32,
+            parent: Some(first.targets[3].clone()),
+            changes: fields.clone(),
+            ..Default::default()
+        }),
+    )?
+    else {
+        return Err("workload".into());
+    };
+    let allowed = &accepted.targets[0];
+    refresh_compose(&store, &first.targets[0], observation)?;
+    let mut actor = operator();
+    actor.grants[0].scope = Scope::Kinds(vec![
+        K::Device,
+        K::SoftwareInstallation,
+        K::Interface,
+        K::Container,
+    ]);
+    actor.grants.push(Grant {
+        scope: Scope::Kinds(vec![K::Workload]),
+        read: Fields::Selected(
+            [
+                "name",
+                "workload_kind",
+                "compose_project",
+                "compose_service",
+                "working_directory",
+                "relations",
+                "identity_evidence",
+            ]
+            .into_iter()
+            .filter(|name| *name != hidden)
+            .map(str::to_owned)
+            .collect(),
+        ),
+        write: Fields::All,
+        writable: true,
+    });
+    actor.grants.push(Grant {
+        scope: Scope::Targets(vec![AssetRef::try_from(allowed)?]),
+        read: Fields::All,
+        write: Fields::All,
+        writable: true,
+    });
+    let page = recreation_page(&store, &operator(), allowed)?;
+    let reference = page.candidates[0].id.clone();
+    assert_eq!(
+        recreation_page(&store, &actor, allowed)?.candidates.len(),
+        1
+    );
+    assert!(
+        recreation_page(&store, &actor, rejected)?
+            .candidates
+            .is_empty()
+    );
+    let Reply::ContainerRecreationPage(indicators) = store
+        .workspace(
+            &actor,
+            api::Request {
+                command: Some(Command::ContainerRecreations(
+                    api::ContainerRecreationQuery {
+                        indicators_only: true,
+                        ..Default::default()
+                    },
+                )),
+                working: Some(api::WorkingContext {
+                    roots: vec![allowed.clone(), rejected.clone()],
+                    ..Default::default()
+                }),
+            },
+            100,
+        )?
+        .result
+        .ok_or(Error::Corrupt)?
+    else {
+        return Err("indicators".into());
+    };
+    assert_eq!(indicators.indicated_workloads, vec![allowed.clone()]);
+    let before = store.usage()?;
+    let denied = store.workspace(
+        &actor,
+        api::Request {
+            command: Some(Command::RecordContainer(api::ContainerRecording {
+                discovery_candidate: Some(reference),
+                source: Some(rejected.clone()),
+                workload: Some(rejected.clone()),
+                ..Default::default()
+            })),
+            working: Some(api::WorkingContext {
+                roots: vec![rejected.clone()],
+                expected: Some(before.revision),
+                ..Default::default()
+            }),
+        },
+        100,
+    );
+    assert!(matches!(denied, Err(Error::Rejected(error)) if matches!(*error, Error::Denied)));
+    assert_eq!(store.usage()?, before);
+    Ok(())
+}
+
 // Too many matching deployments cannot hide a separate, unambiguous proposal.
 #[test]
 fn compose_ambiguous_candidate_does_not_block_independent_review() -> TestResult {

@@ -73,31 +73,46 @@ enum AssociationScope<'a> {
 }
 
 fn matching_workloads(
+    context: &Context,
     workloads: &WorkloadFields,
     node: &api::HostFinding,
     compose_only: bool,
-) -> Vec<AssetRef> {
+) -> Result<Vec<AssetRef>> {
     let compose = compose_context(&node.fields);
-    workloads
-        .iter()
-        .filter_map(|(workload, fields)| {
-            let matches_launch = match (compose, compose_context(fields)) {
-                (Some((project, service, directory)), Some((p, s, d))) => {
-                    project == p
-                        && service == s
-                        && !matches!((directory,d),(Some(a),Some(b)) if a!=b)
-                }
-                (None, None) if !compose_only => field_text(&node.fields, "name")
-                    .is_some_and(|name| field_text(fields, "name") == Some(name)),
-                _ => false,
-            };
-            if matches_launch {
-                Some(*workload)
-            } else {
-                None
+    let standalone = wire::WorkloadKind::Standalone.as_str_name();
+    let mut matches = Vec::new();
+    for (workload, fields) in workloads {
+        let matches_launch = match (compose, compose_context(fields)) {
+            (Some((project, service, directory)), Some((p, s, d))) => {
+                project == p && service == s && !matches!((directory,d),(Some(a),Some(b)) if a!=b)
             }
-        })
-        .collect()
+            (None, None)
+                if !compose_only
+                    && field_text(&node.fields, "workload_kind") == Some(standalone)
+                    && field_text(fields, "workload_kind") == Some(standalone) =>
+            {
+                field_text(&node.fields, "name")
+                    .is_some_and(|name| field_text(fields, "name") == Some(name))
+            }
+            _ => false,
+        };
+        if !matches_launch {
+            continue;
+        }
+        if let Some((_, _, directory)) = compose
+            && (compose_only || directory.is_some())
+            && !context.field(*workload, K::Workload as i32, "working_directory", false)
+        {
+            // Restricted evidence is unknown. Automatic adoption must abstain
+            // instead of creating a duplicate; review may offer other matches.
+            if compose_only {
+                return Err(Error::Denied);
+            }
+            continue;
+        }
+        matches.push(*workload);
+    }
+    Ok(matches)
 }
 
 fn complete_docker(report: &api::HostReport) -> bool {
@@ -339,11 +354,12 @@ impl Tx<'_> {
             *cached = Some((runtime, fields));
         }
         let (_, fields) = cached.as_ref().ok_or(Error::Corrupt)?;
-        Ok(matching_workloads(
+        matching_workloads(
+            context,
             fields.as_ref().ok_or(Error::Limit)?,
             workload,
             false,
-        ))
+        )
     }
 
     fn candidate_fields_visible(
@@ -817,9 +833,8 @@ impl Tx<'_> {
                         slot.insert(self.runtime_workload_fields(context, runtime, None)?)
                     }
                 };
-                if fields
-                    .as_ref()
-                    .is_some_and(|fields| matching_workloads(fields, workload, false).is_empty())
+                if let Some(fields) = fields.as_ref()
+                    && matching_workloads(context, fields, workload, false)?.is_empty()
                 {
                     continue;
                 }
@@ -1048,23 +1063,14 @@ impl Tx<'_> {
         if compose_only && compose.is_none() {
             return Ok(Vec::new());
         }
-        let matches = matching_workloads(
+        matching_workloads(
+            context,
             &self
                 .runtime_workload_fields(context, runtime, None)?
                 .ok_or(Error::Limit)?,
             node,
             compose_only,
-        );
-        if compose_only
-            && matches.iter().any(|workload| {
-                !context.field(*workload, K::Workload as i32, "working_directory", false)
-            })
-        {
-            // Restricted evidence is not an absent directory. Do not silently
-            // adopt a second workload or reuse one without the comparison.
-            return Err(Error::Denied);
-        }
-        Ok(matches)
+        )
     }
 
     fn runtime_workload_fields(

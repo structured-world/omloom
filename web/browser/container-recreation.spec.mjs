@@ -160,6 +160,28 @@ test('workload indicator opens discovery review in runtime details',async({page}
   });
 });
 
+// Failed indicator reads still offer a workload-scoped recovery action.
+test('failed workload indicator lookup keeps scoped review available',async({page})=>{
+  await withFieldHost(async url=>{
+    const {m,runtime}=await prepareRecreation(url,['b']);
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const command=m.Request.fromBinary(route.request().postDataBuffer().subarray(5)).command;
+      if(command.oneofKind==='containerRecreations'&&command.containerRecreations.indicatorsOnly)await route.abort('failed');
+      else await route.continue();
+    });
+    await page.goto(`${url}/#/?scope=${runtime.assetId}&scopeInc=${runtime.incarnation}`);
+    const retry=page.getByRole('button',{name:'Check for changes for worker-a'});
+    await expect(retry).toBeVisible();
+    await retry.click();
+    const dialog=page.getByRole('dialog',{name:'Discovered container changes'});
+    const selected=dialog.getByRole('radio',{name:'worker-a',exact:true});
+    const proposal=dialog.getByRole('button',{name:'Possible recreation: worker-b',exact:true});
+    await expect(selected.or(proposal)).toBeVisible();
+    if(await proposal.isVisible())await proposal.click();
+    await expect(selected).toBeChecked();
+  });
+});
+
 // Indicators cover visible workloads beyond the first runtime review page
 // and the row launcher retains the specific workload's review scope.
 test('workload review includes proposals beyond the first runtime page',async({page})=>{

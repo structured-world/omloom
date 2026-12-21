@@ -72,7 +72,7 @@ async function loadIndicators() {
     if(result.oneofKind!=='containerRecreationPage')throw Error('Discovery indicators are unavailable.');
     emit('indicators',result.containerRecreationPage.indicatedWorkloads,!!result.containerRecreationPage.next);
   }catch{
-    if(current===indicatorGeneration)emit('indicators',[],false);
+    if(current===indicatorGeneration)emit('indicators',[],true);
   }finally{if(current===indicatorGeneration)indicatorsLoading.value=false;}
 }
 function chooseWorkload(target?: AssetRef) {
