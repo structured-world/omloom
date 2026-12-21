@@ -73,11 +73,12 @@
   padding: t.$space * 2 t.$space * 3;
   text-align: start;
   border-radius: t.$space * 4;
-  box-shadow: 0 4px 12px #17333814;
+  $shadow: 0 4px 12px #17333814;
+  box-shadow: $shadow;
+  &[aria-current=true] { box-shadow: 0 0 0 2px currentColor, $shadow; }
 }
 .network-topology-node strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .network-topology-node small { color: var(--ink-soft); }
-.network-topology-node[aria-current=true] { outline: 2px solid currentColor; }
 .network-topology-stage.arranging .network-topology-node { touch-action: none; cursor: grab; }
 
 @media (max-width: 700px) {

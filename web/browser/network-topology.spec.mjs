@@ -33,6 +33,39 @@ for (const width of [1440,390]) test(`expand and locate a recorded neighborhood 
     await page.keyboard.press('Tab');
     await root.focus();
     await expect(root).toHaveCSS('outline-style','solid');
+    await expect(root).toHaveCSS('outline-width','3px');
+    if (width === 1440) {
+      // On desktop the diagram returns before the inventory clears the inspected
+      // selection. Keyboard focus must remain distinct on that selected endpoint.
+      await peer.click();
+      const close = page.getByRole('button', {name:'Close resource details'});
+      await expect(close).toBeVisible();
+      let release;
+      const held = new Promise(resolve => { release = resolve; });
+      await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+        const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+        if (command.oneofKind === 'query') await held;
+        await route.continue();
+      });
+      try {
+        await close.click();
+        await expect(peer).toHaveAttribute('aria-current','true');
+        await expect(peer).toBeVisible();
+        await page.keyboard.press('Tab');
+        await root.focus();
+        await expect(peer).toHaveCSS('outline-style','none');
+        const selection = await peer.evaluate(node => getComputedStyle(node).boxShadow);
+        expect(selection).toContain('0px 0px 0px 2px');
+        await peer.focus();
+        await expect(peer).toHaveCSS('box-shadow',selection);
+        await expect(peer).toHaveCSS('outline-width','3px');
+        await expect(peer).toHaveCSS('outline-offset','3px');
+      } finally {
+        release();
+        await page.unrouteAll({behavior:'wait'});
+      }
+      await expect(peer).not.toHaveAttribute('aria-current','true');
+    }
     await graph.getByRole('button',{name:'Show Differently named peer',exact:true}).click();
     await graph.getByRole('button',{name:'Clear highlight',exact:true}).press('Enter');
     await expect(carries).toBeFocused();
