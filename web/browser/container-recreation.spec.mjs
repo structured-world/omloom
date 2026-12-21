@@ -170,7 +170,7 @@ test('workload review includes proposals beyond the first runtime page',async({p
       return source;
     }
     const initial=deploymentReport(0,100n);
-    const preview=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({source:'Local observations',report:initial,selection:initial.findings.map(item=>({key:item.key}))})});
+    const preview=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({source:'Local observations',report:initial,selection:initial.findings.filter(item=>item.kind!==m.AssetKind.CONTAINER).map(item=>({key:item.key}))})});
     const accepted=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({preview:preview.preview.id})});
     const [host,,runtime]=accepted.mutation.targets;
     const next=deploymentReport(100,200n);
@@ -191,21 +191,33 @@ test('workload review includes proposals beyond the first runtime page',async({p
     await badge.click();
     const dialog=page.getByRole('dialog',{name:'Discovered container changes'});
     await expect(dialog.getByRole('radio',{name,exact:true})).toBeChecked();
-    await dialog.getByRole('button',{name:'Close dialog'}).click();
-    const additional=report(m,'e',300n).findings.slice(3);
-    const service=`service-${name.split(' ').at(-1)}`;
-    additional[0].fields=additional[0].fields.map(value=>value.name==='compose_service'?field('compose_service',service):value);
-    next.observedAt=300n;
-    next.findings.push(...additional);
-    const refreshed=await rpc({oneofKind:'hostSources',hostSources:m.HostSources.create({host,report:next})});
-    const refreshedSource=refreshed.hostSourceOptions.sources[0];
-    const secondPreview=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({report:next,refresh:{host,sourceRef:refreshedSource.reference},selection:refreshedSource.matches})});
-    await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({preview:secondPreview.preview.id})});
-    await page.getByRole('button',{name:'↻ Refresh'}).click();
+  });
+});
+
+// Several proposals for a clicked workload are reviewed without showing
+// the independent proposals of its neighboring deployment.
+test('workload indicator scopes multiple discovery proposals',async({page})=>{
+  await withFieldHost(async url=>{
+    const {m,rpc,runtime,refreshReport}=await prepareRecreation(url,['b','c']);
+    await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.WORKLOAD,parent:runtime,changes:[
+      field('name','Other deployment'),field('workload_kind','WORKLOAD_KIND_COMPOSE'),
+      field('compose_project','project'),field('compose_service','other')
+    ]})});
+    const updated=report(m,'b',200n);
+    updated.observedAt=300n;
+    updated.findings.push(...report(m,'c',200n).findings.slice(3));
+    const additional=report(m,'d',300n).findings.slice(3);
+    additional[0].fields=additional[0].fields.map(value=>value.name==='compose_service'?field('compose_service','other'):value);
+    updated.findings.push(...additional);
+    await refreshReport(updated);
+    await page.goto(`${url}/#/?scope=${runtime.assetId}&scopeInc=${runtime.incarnation}`);
+    const badge=page.getByRole('button',{name:'Changes to clarify for worker-a'});
     await expect(badge).toBeVisible();
     await badge.click();
+    const dialog=page.getByRole('dialog',{name:'Discovered container changes'});
     await expect(dialog.getByRole('button',{name:/^Possible recreation:/})).toHaveCount(2);
-    await expect(dialog.getByRole('button',{name:'Possible recreation: worker-e',exact:true})).toBeVisible();
+    await expect(dialog.getByRole('button',{name:'Possible recreation: worker-b',exact:true})).toBeVisible();
+    await expect(dialog.getByRole('button',{name:'Possible recreation: worker-c',exact:true})).toBeVisible();
   });
 });
 
