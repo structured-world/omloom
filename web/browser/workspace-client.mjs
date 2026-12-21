@@ -19,5 +19,8 @@ export async function workspaceClient(url) {
   async function rpc(command, focus) {
     return (await transport.unary(m.Workspace.methods[0], m.Request.create({ command, working: { expected: await revision(), focus } }), transport.mergeOptions())).response.result;
   }
-  return { m, rpc, revision };
+  async function read(command, focus) {
+    return (await transport.unary(m.Workspace.methods[0], m.Request.create({ command, working: { focus } }), transport.mergeOptions())).response.result;
+  }
+  return { m, rpc, read, revision };
 }

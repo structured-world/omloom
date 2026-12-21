@@ -18,6 +18,54 @@ fn policy() -> Policy {
         batch_rows: 128,
     }
 }
+
+// Individually bounded sources may together retain more recreation rows than
+// one retrieval batch. Retiring their runtime must reclaim all of those rows.
+#[test]
+fn runtime_retirement_reclaims_recreations_across_batches() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let runtime = new_target();
+    let unrelated = new_target();
+    let mut tx = store.begin()?;
+    for index in 0..=MAX_CHILDREN {
+        let parent = format!("preview/recreation/source-{}", index / 32);
+        let key = format!("{parent}/{index}");
+        let mut row = target_props(runtime);
+        row.extend(props([
+            ("layer", text("container-recreation")),
+            ("action", text("dismissed")),
+        ]));
+        tx.put(&key, &parent, Class::Inventory, row)?;
+    }
+    let mut row = target_props(unrelated);
+    row.extend(props([
+        ("layer", text("container-recreation")),
+        ("action", text("dismissed")),
+    ]));
+    tx.put(
+        "preview/recreation/other/item",
+        "preview/recreation/other",
+        Class::Inventory,
+        row,
+    )?;
+    tx.commit()?;
+    let mut tx = store.begin()?;
+    tx.retire_runtime_recreations(runtime)?;
+    assert!(tx.get("preview/recreation/other/item")?.is_some());
+    assert!(
+        tx.query(
+            "MATCH (n:OmRow {asset:$asset}) WHERE n.layer=$layer RETURN properties(n) AS p",
+            params([
+                ("asset", text(runtime.asset.to_string())),
+                ("layer", text("container-recreation"))
+            ])
+        )?
+        .is_empty()
+    );
+    tx.commit()?;
+    Ok(())
+}
 fn evidence(target: AssetRef) -> api::HostNetwork {
     api::HostNetwork {
         installation: Some(target_wire(target)),

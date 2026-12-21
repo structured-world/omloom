@@ -548,10 +548,9 @@ impl Store {
         let expires_at = now
             .checked_add(self.policy.review_age_ms)
             .ok_or(Error::Limit)?;
-        tx.put(
+        tx.put_review_preview(
             &format!("preview/{id}"),
             "workspace-previews",
-            Class::Review,
             props([
                 ("owner", text(&context.actor)),
                 ("revision", int(revision)?),

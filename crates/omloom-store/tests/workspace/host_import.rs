@@ -1,5 +1,6 @@
 use super::*;
 use api::{reply::Result as Reply, request::Command};
+use omloom_store::Class;
 
 pub(super) fn draft() -> api::HostImport {
     api::HostImport {
@@ -470,6 +471,2144 @@ fn reviewed_host_import_is_atomic_and_replay_is_a_noop() -> TestResult {
     };
     assert!(result.targets.is_empty());
     assert_eq!(before, store.usage()?);
+    Ok(())
+}
+
+fn compose_report(instance: char, observed_at: u64) -> api::HostImport {
+    let mut request = draft();
+    let report = request.report.as_mut().expect("report");
+    report.observed_at = observed_at;
+    let runtime = format!("docker/{}", "d".repeat(64));
+    let id = instance.to_string().repeat(64);
+    let workload = format!("{runtime}/workload/{id}");
+    report.findings.extend([
+        api::HostFinding {
+            key: runtime.clone(),
+            kind: K::SoftwareInstallation as i32,
+            parent: Some("installation".into()),
+            fields: vec![
+                text_field("name", "Docker runtime"),
+                text_field("installation_kind", "INSTALLATION_KIND_CONTAINER_RUNTIME"),
+            ],
+            ..Default::default()
+        },
+        api::HostFinding {
+            key: workload.clone(),
+            kind: K::Workload as i32,
+            parent: Some(runtime.clone()),
+            fields: vec![
+                text_field("name", &format!("worker-{instance}")),
+                text_field("workload_kind", "WORKLOAD_KIND_COMPOSE"),
+                text_field("compose_project", "project"),
+                text_field("compose_service", "worker"),
+            ],
+            ..Default::default()
+        },
+        api::HostFinding {
+            key: format!("{runtime}/container/{id}"),
+            kind: K::Container as i32,
+            parent: Some(workload),
+            runtime: Some(runtime),
+            fields: vec![
+                text_field("name", &format!("worker-{instance}")),
+                text_field("runtime_object_id", &id),
+                text_field("runtime_lifetime", &observed_at.to_string()),
+            ],
+            ..Default::default()
+        },
+    ]);
+    request.selection = report
+        .findings
+        .iter()
+        .map(|finding| api::HostSelection {
+            key: finding.key.clone(),
+            ..Default::default()
+        })
+        .collect();
+    request
+}
+
+// Recreated Compose instances have different source-local workload keys. A
+// reviewed import must retain the adopted deployment and its accepted fields.
+#[test]
+fn compose_import_reuses_the_reviewed_workload_after_recreation() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let second = accept(&store, &preview(&store, compose_report('b', 200))?)?;
+    assert_eq!(first.targets[4], second.targets[4]);
+    assert_ne!(first.targets[5], second.targets[5]);
+    let Reply::Detail(detail) = call(
+        &store,
+        &operator(),
+        Command::Read(api::Read {
+            target: Some(first.targets[4].clone()),
+            ..Default::default()
+        }),
+    )?
+    else {
+        return Err("workload detail".into());
+    };
+    assert!(
+        detail
+            .item
+            .ok_or("workload item")?
+            .fields
+            .iter()
+            .any(|field| field == &text_field("name", "worker-a"))
+    );
+    let Reply::Page(page) = call(
+        &store,
+        &operator(),
+        Command::Query(api::Query {
+            kinds: vec![K::Workload as i32],
+            limit: 25,
+            ..Default::default()
+        }),
+    )?
+    else {
+        return Err("workload page".into());
+    };
+    assert_eq!(page.total, 1);
+    Ok(())
+}
+
+// Reusing a deployment during fresh import must preserve the admission checks
+// for newly associated source identity, including explicit target selection.
+#[test]
+fn compose_import_requires_authority_for_fresh_workload_mapping() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let mut actor = operator();
+    actor.grants[0].scope = Scope::Kinds(vec![
+        K::Device,
+        K::SoftwareInstallation,
+        K::Interface,
+        K::Container,
+    ]);
+    actor.grants.push(Grant {
+        scope: Scope::Kinds(vec![K::Workload]),
+        read: Fields::All,
+        write: Fields::Selected(["relations".to_owned()].into_iter().collect()),
+        writable: true,
+    });
+    let before = store.usage()?;
+    for explicit in [false, true] {
+        let mut request = compose_report('b', 200);
+        if explicit {
+            request.selection[4].target = Some(first.targets[4].clone());
+        }
+        assert!(matches!(
+            call(&store, &actor, Command::HostImport(request)),
+            Err(Error::Denied)
+        ));
+        assert_eq!(store.usage()?, before);
+    }
+    actor.grants[1].write = Fields::Selected(
+        [
+            "relations",
+            "name",
+            "workload_kind",
+            "compose_project",
+            "compose_service",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+    );
+    for explicit in [false, true] {
+        let mut request = compose_report('b', 200);
+        if explicit {
+            request.selection[4].target = Some(first.targets[4].clone());
+        }
+        assert!(matches!(
+            call(&store, &actor, Command::HostImport(request)),
+            Err(Error::Denied)
+        ));
+        assert_eq!(store.usage()?, before);
+    }
+    Ok(())
+}
+
+// Restricted launch evidence never establishes that an adopted deployment differs.
+#[test]
+fn compose_import_abstains_when_launch_fields_are_restricted() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let mut initial = compose_report('a', 100);
+    initial.report.as_mut().unwrap().findings[4]
+        .fields
+        .push(text_field("working_directory", "/first"));
+    accept(&store, &preview(&store, initial)?)?;
+    for hidden in ["workload_kind", "compose_project", "compose_service"] {
+        let mut actor = operator();
+        actor.grants[0].scope = Scope::Kinds(vec![
+            K::Device,
+            K::SoftwareInstallation,
+            K::Container,
+            K::Interface,
+        ]);
+        actor.grants.push(Grant {
+            scope: Scope::Kinds(vec![K::Workload]),
+            read: Fields::Selected(
+                [
+                    "name",
+                    "workload_kind",
+                    "compose_project",
+                    "compose_service",
+                    "working_directory",
+                    "relations",
+                    "identity_evidence",
+                ]
+                .into_iter()
+                .filter(|name| *name != hidden)
+                .map(str::to_owned)
+                .collect(),
+            ),
+            write: Fields::All,
+            writable: true,
+        });
+        let before = store.usage()?;
+        assert!(matches!(
+            call(
+                &store,
+                &actor,
+                Command::HostImport(compose_report('b', 200))
+            ),
+            Err(Error::Denied)
+        ));
+        assert_eq!(store.usage()?, before);
+        if hidden == "workload_kind" {
+            let mut distinct = compose_report('c', 300);
+            let fields = &mut distinct.report.as_mut().unwrap().findings[4].fields;
+            *fields
+                .iter_mut()
+                .find(|field| field.name == "compose_project")
+                .ok_or("project")? = text_field("compose_project", "other-project");
+            let Reply::Preview(preview) = call(&store, &actor, Command::HostImport(distinct))?
+            else {
+                return Err("distinct deployment preview".into());
+            };
+            assert!(
+                preview.rows[4]
+                    .change
+                    .as_ref()
+                    .is_some_and(|change| change.target.is_none())
+            );
+            let mut distinct = compose_report('d', 400);
+            distinct.report.as_mut().unwrap().findings[4]
+                .fields
+                .push(text_field("working_directory", "/second"));
+            let Reply::Preview(preview) = call(&store, &actor, Command::HostImport(distinct))?
+            else {
+                return Err("distinct working directory preview".into());
+            };
+            assert!(
+                preview.rows[4]
+                    .change
+                    .as_ref()
+                    .is_some_and(|change| change.target.is_none())
+            );
+        }
+    }
+    Ok(())
+}
+
+// A response lost after recording within an enclosing branch is recoverable
+// through the same command and the same working context.
+#[test]
+fn compose_discovery_replays_under_enclosing_focus() -> TestResult {
+    for focus_index in [0, 3] {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path(), policy())?;
+        let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+        let host = &first.targets[0];
+        let workload = &first.targets[4];
+        refresh_compose(&store, host, compose_report('b', 200))?;
+        let page = recreation_page(&store, &operator(), workload)?;
+        let request = api::Request {
+            command: Some(Command::RecordContainer(api::ContainerRecording {
+                discovery_candidate: Some(page.candidates[0].id.clone()),
+                source: Some(workload.clone()),
+                workload: Some(workload.clone()),
+                ..Default::default()
+            })),
+            working: Some(api::WorkingContext {
+                roots: vec![host.clone()],
+                focus: Some(first.targets[focus_index].clone()),
+                expected: Some(page.revision),
+            }),
+        };
+        let result = store.workspace(&operator(), request.clone(), 100)?;
+        let before = store.usage()?;
+        assert_eq!(store.workspace(&operator(), request, 100)?, result);
+        assert_eq!(store.usage()?, before);
+    }
+    Ok(())
+}
+
+// Source mapping writes use the target's identity-evidence authority.
+#[test]
+fn compose_discovery_requires_identity_evidence_write_grant() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let workload = &first.targets[4];
+    refresh_compose(&store, &first.targets[0], compose_report('b', 200))?;
+    let page = recreation_page(&store, &operator(), workload)?;
+    let request = api::Request {
+        command: Some(Command::RecordContainer(api::ContainerRecording {
+            discovery_candidate: Some(page.candidates[0].id.clone()),
+            source: Some(workload.clone()),
+            workload: Some(workload.clone()),
+            ..Default::default()
+        })),
+        working: Some(api::WorkingContext {
+            roots: vec![workload.clone()],
+            expected: Some(page.revision),
+            ..Default::default()
+        }),
+    };
+    let before = store.usage()?;
+    for restricted in [K::Workload, K::Container] {
+        let mut actor = operator();
+        actor.grants[0].scope = Scope::Kinds(
+            [
+                K::Device,
+                K::SoftwareInstallation,
+                K::Container,
+                K::Interface,
+                K::Workload,
+            ]
+            .into_iter()
+            .filter(|kind| *kind != restricted)
+            .collect(),
+        );
+        actor.grants.push(Grant {
+            scope: Scope::Kinds(vec![restricted]),
+            read: Fields::All,
+            write: Fields::Selected(
+                [
+                    "relations",
+                    "name",
+                    "runtime_object_id",
+                    "runtime_lifetime",
+                    "image_digest",
+                ]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            ),
+            writable: true,
+        });
+        assert!(
+            matches!(store.workspace(&actor, request.clone(), 100), Err(Error::Rejected(cause)) if matches!(*cause, Error::Denied))
+        );
+        assert_eq!(store.usage()?, before);
+    }
+    store.workspace(&operator(), request, 100)?;
+    Ok(())
+}
+
+// Review capacity must not prevent a selected accepted runtime from refreshing.
+#[test]
+fn compose_refresh_continues_when_source_review_is_full() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let other_runtime = |mut request: api::HostImport| {
+        let old = format!("docker/{}", "d".repeat(64));
+        let new = format!("docker/{}", "e".repeat(64));
+        for finding in request.report.as_mut().unwrap().findings.iter_mut().skip(3) {
+            finding.key = finding.key.replace(&old, &new);
+            finding.parent = finding.parent.take().map(|value| value.replace(&old, &new));
+            finding.runtime = finding
+                .runtime
+                .take()
+                .map(|value| value.replace(&old, &new));
+        }
+        request.selection = request
+            .report
+            .as_ref()
+            .unwrap()
+            .findings
+            .iter()
+            .map(|finding| api::HostSelection {
+                key: finding.key.clone(),
+                ..Default::default()
+            })
+            .collect();
+        request
+    };
+    let mut initial = compose_report('a', 100);
+    initial.report.as_mut().unwrap().findings.extend(
+        other_runtime(compose_report('c', 100))
+            .report
+            .unwrap()
+            .findings
+            .into_iter()
+            .skip(3),
+    );
+    initial.selection = initial
+        .report
+        .as_ref()
+        .unwrap()
+        .findings
+        .iter()
+        .map(|finding| api::HostSelection {
+            key: finding.key.clone(),
+            ..Default::default()
+        })
+        .collect();
+    let first = accept(&store, &preview(&store, initial)?)?;
+    let host = &first.targets[0];
+    let mut observation = compose_report('b', 200);
+    let report = observation.report.as_mut().unwrap();
+    let template = report.findings.split_off(4);
+    for instance in 1..=32 {
+        let id = format!("{instance:064x}");
+        for mut finding in template.clone() {
+            finding.key = finding.key.replace(&"b".repeat(64), &id);
+            finding.parent = finding
+                .parent
+                .map(|value| value.replace(&"b".repeat(64), &id));
+            for field in &mut finding.fields {
+                if field.name == "runtime_object_id" {
+                    *field = text_field("runtime_object_id", &id);
+                }
+            }
+            report.findings.push(finding);
+        }
+    }
+    refresh_compose(&store, host, observation)?;
+    let page = recreation_page(&store, &operator(), &first.targets[4])?;
+    store.workspace(
+        &operator(),
+        api::Request {
+            command: Some(Command::DismissContainerRecreation(
+                api::DismissContainerRecreation {
+                    candidate: page.candidates[0].id.clone(),
+                },
+            )),
+            working: Some(api::WorkingContext {
+                roots: vec![first.targets[4].clone()],
+                expected: Some(page.revision),
+                ..Default::default()
+            }),
+        },
+        100,
+    )?;
+    let original = recreation_page(&store, &operator(), &first.targets[4])?;
+    assert_eq!(original.candidates.len(), 25);
+    let before = store.usage()?;
+    let result = refresh_compose(&store, host, other_runtime(compose_report('f', 300)))?;
+    assert!(result.revision > before.revision);
+    assert_eq!(
+        recreation_page(&store, &operator(), &first.targets[4])?.candidates,
+        original.candidates
+    );
+    assert!(
+        recreation_page(&store, &operator(), &first.targets[7])?
+            .candidates
+            .is_empty()
+    );
+    let mut cleared = compose_report('a', 100);
+    cleared.report.as_mut().unwrap().observed_at = 400;
+    refresh_compose(&store, host, cleared)?;
+    let mut next = other_runtime(compose_report('f', 300));
+    next.report.as_mut().unwrap().observed_at = 500;
+    refresh_compose(&store, host, next)?;
+    assert_eq!(
+        recreation_page(&store, &operator(), &first.targets[7])?
+            .candidates
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+// Review rows share the ordinary preview budget. Optional discovery must not
+// consume the selected refresh's admission or block it at commit.
+#[test]
+fn compose_refresh_continues_when_shared_review_budget_is_full() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut policy = policy();
+    policy.classes[Class::Review as usize].rows = 1;
+    let store = Store::open(dir.path(), policy)?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let mut observation = compose_report('b', 200);
+    observation.report.as_mut().unwrap().findings.extend(
+        compose_report('c', 200)
+            .report
+            .unwrap()
+            .findings
+            .into_iter()
+            .skip(4),
+    );
+    let before = store.usage()?;
+    let result = refresh_compose(&store, &first.targets[0], observation)?;
+    assert!(result.revision > before.revision);
+    assert_eq!(
+        recreation_page(&store, &operator(), &first.targets[4])?
+            .candidates
+            .len(),
+        1
+    );
+    assert_eq!(store.usage()?.rows[Class::Review as usize], 1);
+    let mut complete = compose_report('a', 100);
+    complete.report.as_mut().unwrap().observed_at = 300;
+    let result = refresh_compose(&store, &first.targets[0], complete)?;
+    assert!(result.revision > before.revision);
+    assert!(
+        recreation_page(&store, &operator(), &first.targets[4])?
+            .candidates
+            .is_empty()
+    );
+    Ok(())
+}
+
+// Source-scoped scan admission cannot discard an unrelated discovery proposal.
+#[test]
+fn scan_review_preserves_unrelated_discovery_at_capacity() -> TestResult {
+    use omloom_contracts::ids::{CandidateId, ConnectionId, SourceId};
+    let dir = tempfile::tempdir()?;
+    let mut policy = policy();
+    policy.classes[Class::Review as usize].rows = 2;
+    let store = Store::open(dir.path(), policy)?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    refresh_compose(&store, &first.targets[0], compose_report('b', 200))?;
+    assert_eq!(store.usage()?.rows[Class::Review as usize], 1);
+    let connection = ConnectionId::generate();
+    let scan = store.start_scan(connection, None)?;
+    let batch = wire::ScanBatch {
+        scan_id: scan.scan.to_string(),
+        connection_id: connection.to_string(),
+        cursor: "page".into(),
+        completeness: wire::ScanCompleteness::Partial as i32,
+        candidates: vec![wire::ScanCandidate {
+            candidate_id: CandidateId::generate().to_string(),
+            source: Some(wire::SourceObject {
+                object_kind: "qemu".into(),
+                object_id: "vm".into(),
+                ..Default::default()
+            }),
+            kind: K::VirtualMachine as i32,
+            evidence: Some(wire::Evidence {
+                source_id: SourceId::generate().to_string(),
+                observed_at_ms: 100,
+                valid_until_ms: 1000,
+                fields: vec![text_field("name", "review")],
+                ..Default::default()
+            }),
+        }],
+        ..Default::default()
+    };
+    let before = store.usage()?;
+    let proposals = recreation_page(&store, &operator(), &first.targets[4])?.candidates;
+    let page = admit(wire::record::Body::Scan(batch));
+    assert!(matches!(store.ingest_scan(&page, 100), Err(Error::Limit)));
+    assert_eq!(store.usage()?, before);
+    assert_eq!(store.scan_state(connection)?, scan);
+    assert_eq!(
+        recreation_page(&store, &operator(), &first.targets[4])?.candidates,
+        proposals
+    );
+    let mut complete = compose_report('a', 100);
+    complete.report.as_mut().unwrap().observed_at = 300;
+    refresh_compose(&store, &first.targets[0], complete)?;
+    store.ingest_scan(&page, 100)?;
+    let scan = store.scan_state(connection)?;
+    let usage = store.usage()?;
+    assert_eq!(scan.review_rows, 2);
+    assert_eq!(scan.review_rows, usage.rows[Class::Review as usize]);
+    assert_eq!(scan.review_bytes, usage.bytes[Class::Review as usize]);
+    assert_eq!(
+        store.candidate(connection, "qemu", "vm", 100)?.kind,
+        K::VirtualMachine as i32
+    );
+    let mut cursor = None;
+    loop {
+        cursor = store.cleanup_reviews(1000, cursor.as_deref())?.cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let scan = store.scan_state(connection)?;
+    assert_eq!((scan.review_rows, scan.review_bytes), (0, 0));
+    Ok(())
+}
+
+// Reattesting a pending discovery advances its observation window without
+// replacing the material report, even across a source reboot.
+#[cfg(feature = "diagnostics")]
+#[test]
+fn compose_pending_recreation_keeps_material_payload() -> TestResult {
+    use coordinode_core::graph::types::Value;
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let host = &first.targets[0];
+    let workload = &first.targets[4];
+    let mut observation = compose_report('b', 200);
+    observation.report.as_mut().unwrap().findings[4]
+        .fields
+        .push(text_field(
+            "working_directory",
+            &format!("/{}", "x".repeat(200)),
+        ));
+    refresh_compose_at(&store, host, observation.clone(), 100)?;
+    let candidate = recreation_page(&store, &operator(), workload)?
+        .candidates
+        .into_iter()
+        .next()
+        .ok_or("candidate")?;
+    let payload = || -> std::result::Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let rows = store
+            .diagnostic_database()
+            .execute_cypher_shared(
+                "MATCH (n:OmRow {key:$key}) RETURN n.payload AS payload",
+                Some(std::collections::HashMap::from([(
+                    "key".into(),
+                    Value::String(candidate.id.clone()),
+                )])),
+                None,
+                None,
+                None,
+            )?
+            .rows;
+        let Some(Value::Binary(bytes)) = rows.first().and_then(|row| row.get("payload")) else {
+            return Err("candidate payload".into());
+        };
+        Ok(bytes.clone())
+    };
+    let original = payload()?;
+    observation.report.as_mut().unwrap().observed_at = 300;
+    observation.report.as_mut().unwrap().boot_basis = "c".repeat(64);
+    for finding in observation
+        .report
+        .as_mut()
+        .unwrap()
+        .findings
+        .iter_mut()
+        .skip(4)
+    {
+        finding.fields.reverse();
+    }
+    refresh_compose_at(&store, host, observation.clone(), 200)?;
+    let working = api::WorkingContext {
+        roots: vec![workload.clone()],
+        ..Default::default()
+    };
+    let now = 100 + policy().review_age_ms + 1;
+    let Reply::ContainerRecreationPage(page) = store
+        .workspace(
+            &operator(),
+            api::Request {
+                command: Some(Command::ContainerRecreations(
+                    api::ContainerRecreationQuery::default(),
+                )),
+                working: Some(working.clone()),
+            },
+            now,
+        )?
+        .result
+        .ok_or(Error::Corrupt)?
+    else {
+        return Err("recreation page".into());
+    };
+    let current = page.candidates.first().ok_or("current candidate")?;
+    assert_eq!(current.id, candidate.id);
+    assert_eq!(current.observed_at, 300);
+    assert_eq!(payload()?, original);
+    let Reply::Mutation(accepted) = store
+        .workspace(
+            &operator(),
+            api::Request {
+                command: Some(Command::RecordContainer(api::ContainerRecording {
+                    discovery_candidate: Some(candidate.id.clone()),
+                    source: Some(workload.clone()),
+                    workload: Some(workload.clone()),
+                    ..Default::default()
+                })),
+                working: Some(api::WorkingContext {
+                    expected: Some(page.revision),
+                    ..working
+                }),
+            },
+            now,
+        )?
+        .result
+        .ok_or(Error::Corrupt)?
+    else {
+        return Err("recording".into());
+    };
+    let rows = store
+        .diagnostic_database()
+        .execute_cypher_shared(
+            "MATCH (n:OmRow {parent:$parent}) RETURN n.vtext AS boot",
+            Some(std::collections::HashMap::from([(
+                "parent".into(),
+                Value::String(format!(
+                    "asset/{}/host-mappings",
+                    accepted.targets[0].asset_id
+                )),
+            )])),
+            None,
+            None,
+            None,
+        )?
+        .rows;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get("boot"), Some(&Value::String("c".repeat(64))));
+    // Replaying the latest source report after review must retain the accepted identities.
+    refresh_compose_at(&store, host, observation, now + 1)?;
+    assert!(
+        recreation_page(&store, &operator(), workload)?
+            .candidates
+            .is_empty()
+    );
+    Ok(())
+}
+
+// Review pages must remain below the reply budget with substantial permitted
+// association detail, and continuations must retain every candidate.
+#[test]
+fn compose_recreation_pages_respect_reply_bytes() -> TestResult {
+    use prost::Message;
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let mut initial = compose_report('a', 100);
+    let report = initial.report.as_mut().unwrap();
+    let runtime = report.findings[3].key.clone();
+    report.findings.truncate(4);
+    for group in 0..3 {
+        let parent = format!("{runtime}/workload/group-{group}");
+        report.findings.push(api::HostFinding {
+            key: parent.clone(),
+            kind: K::Workload as i32,
+            parent: Some(runtime.clone()),
+            fields: vec![
+                text_field("name", &format!("Deployment {group}")),
+                text_field("workload_kind", "WORKLOAD_KIND_COMPOSE"),
+                text_field("compose_project", "project"),
+                text_field("compose_service", &format!("worker-{group}")),
+            ],
+            ..Default::default()
+        });
+        for index in 1..=20 {
+            let id = format!("{:064x}", group * 20 + index);
+            report.findings.push(api::HostFinding {
+                key: format!("{runtime}/container/{id}"),
+                kind: K::Container as i32,
+                parent: Some(parent.clone()),
+                runtime: Some(runtime.clone()),
+                fields: vec![
+                    text_field("name", &"x".repeat(160)),
+                    text_field("runtime_object_id", &id),
+                    text_field("runtime_lifetime", "100"),
+                    text_field("image_digest", &format!("sha256:{}", "a".repeat(64))),
+                ],
+                ..Default::default()
+            });
+        }
+    }
+    initial.selection = report
+        .findings
+        .iter()
+        .map(|finding| api::HostSelection {
+            key: finding.key.clone(),
+            ..Default::default()
+        })
+        .collect();
+    let first = accept(&store, &preview(&store, initial)?)?;
+    for index in [4, 25, 46] {
+        let target = &first.targets[index];
+        let Reply::Detail(detail) = call(
+            &store,
+            &operator(),
+            Command::Read(api::Read {
+                target: Some(target.clone()),
+                ..Default::default()
+            }),
+        )?
+        else {
+            return Err("workload".into());
+        };
+        let item = detail.item.ok_or("workload item")?;
+        assert_eq!(item.kind, K::Workload as i32);
+        call(
+            &store,
+            &operator(),
+            Command::Write(api::Write {
+                target: Some(target.clone()),
+                expected: Some(item.revision),
+                kind: K::Workload as i32,
+                changes: vec![text_field("compose_service", "worker")],
+                ..Default::default()
+            }),
+        )?;
+    }
+    let mut next = compose_report('b', 200);
+    let report = next.report.as_mut().unwrap();
+    let template = report.findings.split_off(4);
+    for index in 100..125 {
+        let id = format!("{index:064x}");
+        for mut finding in template.clone() {
+            finding.key = finding.key.replace(&"b".repeat(64), &id);
+            finding.parent = finding
+                .parent
+                .map(|value| value.replace(&"b".repeat(64), &id));
+            for field in &mut finding.fields {
+                if field.name == "runtime_object_id" {
+                    *field = text_field("runtime_object_id", &id);
+                }
+            }
+            report.findings.push(finding);
+        }
+    }
+    refresh_compose(&store, &first.targets[0], next)?;
+    let mut cursor = None;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut pages = 0;
+    loop {
+        let reply = store.workspace(
+            &operator(),
+            api::Request {
+                command: Some(Command::ContainerRecreations(
+                    api::ContainerRecreationQuery {
+                        cursor,
+                        ..Default::default()
+                    },
+                )),
+                working: Some(api::WorkingContext {
+                    roots: vec![first.targets[3].clone()],
+                    ..Default::default()
+                }),
+            },
+            100,
+        )?;
+        assert!(reply.encoded_len() <= 512 * 1024);
+        let Some(Reply::ContainerRecreationPage(page)) = reply.result else {
+            return Err("review page".into());
+        };
+        pages += 1;
+        for candidate in page.candidates {
+            assert_eq!(candidate.associations.len(), 3);
+            assert!(seen.insert(candidate.id));
+        }
+        cursor = page.next;
+        if cursor.is_none() {
+            break;
+        }
+        assert!(pages < 25);
+    }
+    assert_eq!(seen.len(), 25);
+    assert!(pages > 1);
+    Ok(())
+}
+
+fn refresh_compose(
+    store: &Store,
+    host: &wire::AssetRef,
+    request: api::HostImport,
+) -> Result<api::Mutation, Error> {
+    refresh_compose_at(store, host, request, 100)
+}
+
+fn refresh_compose_at(
+    store: &Store,
+    host: &wire::AssetRef,
+    request: api::HostImport,
+    now: u64,
+) -> Result<api::Mutation, Error> {
+    refresh_compose_as(store, &operator(), host, request, now)
+}
+
+fn refresh_compose_as(
+    store: &Store,
+    actor: &Context,
+    host: &wire::AssetRef,
+    mut request: api::HostImport,
+    now: u64,
+) -> Result<api::Mutation, Error> {
+    let report = request.report.as_mut().expect("report");
+    if !report
+        .coverage
+        .iter()
+        .any(|coverage| coverage.module == "docker")
+    {
+        report.coverage.push(api::CollectionCoverage {
+            module: "docker".into(),
+            status: "verified".into(),
+            detail: "Native Docker listing".into(),
+        });
+    }
+    let call = |command| {
+        store
+            .workspace(
+                actor,
+                api::Request {
+                    command: Some(command),
+                    working: Some(api::WorkingContext::default()),
+                },
+                now,
+            )?
+            .result
+            .ok_or(Error::Corrupt)
+    };
+    let Reply::HostSourceOptions(options) = call(Command::HostSources(api::HostSources {
+        host: Some(host.clone()),
+        report: request.report.clone(),
+        ..Default::default()
+    }))?
+    else {
+        return Err(Error::Corrupt);
+    };
+    let source = options.sources.into_iter().next().ok_or(Error::Missing)?;
+    request.source.clear();
+    request.refresh = Some(api::HostRefresh {
+        host: Some(host.clone()),
+        source_ref: source.reference,
+    });
+    request.selection = source.matches;
+    match call(Command::HostImport(request))? {
+        Reply::Preview(p) => match call(Command::HostImport(api::HostImport {
+            preview: p.id,
+            ..Default::default()
+        }))? {
+            Reply::Mutation(m) => Ok(m),
+            _ => Err(Error::Corrupt),
+        },
+        Reply::Mutation(m) => Ok(m),
+        _ => Err(Error::Corrupt),
+    }
+}
+
+// Review detail expires, but a dismissal of unchanged current evidence must
+// survive cleanup and prevent the next scan from reintroducing that question.
+#[test]
+fn compose_dismissal_survives_review_cleanup() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let host = &first.targets[0];
+    let workload = &first.targets[4];
+    refresh_compose(&store, host, compose_report('b', 200))?;
+    let page = recreation_page(&store, &operator(), workload)?;
+    assert_eq!(page.candidates.len(), 1);
+    let dismiss = api::Request {
+        command: Some(Command::DismissContainerRecreation(
+            api::DismissContainerRecreation {
+                candidate: page.candidates[0].id.clone(),
+            },
+        )),
+        working: Some(api::WorkingContext {
+            roots: vec![workload.clone()],
+            expected: Some(page.revision),
+            ..Default::default()
+        }),
+    };
+    let mut reader = operator();
+    reader.grants[0].writable = false;
+    assert_eq!(
+        recreation_page(&store, &reader, workload)?.candidates.len(),
+        1
+    );
+    assert!(matches!(
+        store.workspace(&reader, dismiss.clone(), 100),
+        Err(Error::Denied)
+    ));
+    let before = store.usage()?;
+    store.workspace(&operator(), dismiss, 100)?;
+    let after = store.usage()?;
+    assert_eq!(
+        before.rows[Class::Review as usize],
+        after.rows[Class::Review as usize] + 1
+    );
+    assert_eq!(
+        before.rows[Class::Inventory as usize] + 1,
+        after.rows[Class::Inventory as usize]
+    );
+    assert!(
+        before.bytes[Class::Review as usize] - after.bytes[Class::Review as usize]
+            > after.bytes[Class::Inventory as usize] - before.bytes[Class::Inventory as usize]
+    );
+    let now = 100 + policy().review_age_ms + 1;
+    let mut cursor = None;
+    loop {
+        cursor = store.cleanup_reviews(now, cursor.as_deref())?.cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let mut same = compose_report('b', 200);
+    same.report.as_mut().unwrap().observed_at = 300;
+    refresh_compose_at(&store, host, same, now)?;
+    let Reply::ContainerRecreationPage(page) = store
+        .workspace(
+            &operator(),
+            api::Request {
+                command: Some(Command::ContainerRecreations(
+                    api::ContainerRecreationQuery::default(),
+                )),
+                working: Some(api::WorkingContext {
+                    roots: vec![workload.clone()],
+                    ..Default::default()
+                }),
+            },
+            now,
+        )?
+        .result
+        .ok_or(Error::Corrupt)?
+    else {
+        return Err("recreation page".into());
+    };
+    assert!(page.candidates.is_empty());
+    Ok(())
+}
+
+// Replicas remain independent review rows. Partial coverage cannot establish
+// disappearance, while a later complete listing supersedes unseen candidates.
+#[test]
+fn compose_refresh_keeps_overlap_and_abstains_across_runtimes() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let host = &first.targets[0];
+    let workload = &first.targets[4];
+    let mut overlap = compose_report('b', 200);
+    overlap.report.as_mut().unwrap().findings.extend(
+        compose_report('c', 200)
+            .report
+            .unwrap()
+            .findings
+            .into_iter()
+            .skip(4),
+    );
+    refresh_compose(&store, host, overlap)?;
+    let page = recreation_page(&store, &operator(), workload)?;
+    assert_eq!(page.candidates.len(), 2);
+    for candidate in &page.candidates {
+        assert_eq!(candidate.associations.len(), 1);
+        assert_eq!(candidate.associations[0].former_instances.len(), 1);
+        assert_eq!(
+            candidate.associations[0].former_instances[0]
+                .target
+                .as_ref(),
+            Some(&first.targets[5])
+        );
+    }
+    let mut partial = compose_report('a', 100);
+    let report = partial.report.as_mut().unwrap();
+    report.observed_at = 300;
+    report.coverage.push(api::CollectionCoverage {
+        module: "docker".into(),
+        status: "partial".into(),
+        detail: "Incomplete listing".into(),
+    });
+    refresh_compose(&store, host, partial.clone())?;
+    assert_eq!(
+        recreation_page(&store, &operator(), workload)?
+            .candidates
+            .len(),
+        2
+    );
+    let report = partial.report.as_mut().unwrap();
+    report.observed_at = 400;
+    report.coverage.clear();
+    refresh_compose(&store, host, partial)?;
+    assert!(
+        recreation_page(&store, &operator(), workload)?
+            .candidates
+            .is_empty()
+    );
+
+    let mut foreign = compose_report('e', 500);
+    let report = foreign.report.as_mut().unwrap();
+    let old = format!("docker/{}", "d".repeat(64));
+    let new = format!("docker/{}", "f".repeat(64));
+    for finding in report.findings.iter_mut().skip(3) {
+        finding.key = finding.key.replace(&old, &new);
+        finding.parent = finding.parent.take().map(|value| value.replace(&old, &new));
+        finding.runtime = finding
+            .runtime
+            .take()
+            .map(|value| value.replace(&old, &new));
+    }
+    refresh_compose(&store, host, foreign)?;
+    assert!(
+        recreation_page(&store, &operator(), workload)?
+            .candidates
+            .is_empty()
+    );
+    let Reply::Page(page) = call(
+        &store,
+        &operator(),
+        Command::Query(api::Query {
+            kinds: vec![K::Container as i32],
+            limit: 25,
+            ..Default::default()
+        }),
+    )?
+    else {
+        return Err("container page".into());
+    };
+    assert_eq!(page.total, 1);
+    Ok(())
+}
+
+fn recreation_page(
+    store: &Store,
+    actor: &Context,
+    workload: &wire::AssetRef,
+) -> Result<api::ContainerRecreationPage, Error> {
+    let Reply::ContainerRecreationPage(page) = store
+        .workspace(
+            actor,
+            api::Request {
+                command: Some(Command::ContainerRecreations(
+                    api::ContainerRecreationQuery::default(),
+                )),
+                working: Some(api::WorkingContext {
+                    roots: vec![workload.clone()],
+                    ..Default::default()
+                }),
+            },
+            100,
+        )?
+        .result
+        .ok_or(Error::Corrupt)?
+    else {
+        return Err(Error::Corrupt);
+    };
+    Ok(page)
+}
+
+// Review of a single host must remain reachable even when other sources own
+// more proposals than one globally inspected batch.
+#[test]
+fn compose_recreation_host_scope_precedes_page_limit() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let mut hosts = Vec::new();
+    for source in 0..5 {
+        let mut initial = compose_report('a', 100);
+        initial.source = format!("Source {source}");
+        let first = accept(&store, &preview(&store, initial)?)?;
+        let mut observed = compose_report('b', 200);
+        let report = observed.report.as_mut().unwrap();
+        let template = report.findings.split_off(4);
+        for instance in 1..=32 {
+            let id = format!("{instance:064x}");
+            for mut finding in template.clone() {
+                finding.key = finding.key.replace(&"b".repeat(64), &id);
+                finding.parent = finding
+                    .parent
+                    .map(|value| value.replace(&"b".repeat(64), &id));
+                for field in &mut finding.fields {
+                    if field.name == "runtime_object_id" {
+                        *field = text_field("runtime_object_id", &id);
+                    }
+                }
+                report.findings.push(finding);
+            }
+        }
+        refresh_compose(&store, &first.targets[0], observed)?;
+        let page = recreation_page(&store, &operator(), &first.targets[4])?;
+        assert_eq!(page.candidates.len(), 25);
+        hosts.push((page.candidates[0].id.clone(), first.targets));
+    }
+    let (_, assets) = hosts
+        .into_iter()
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .ok_or("host")?;
+    let host = assets[0].clone();
+    let site = create(&store, &operator(), K::Site, "Selected site")?;
+    call(
+        &store,
+        &operator(),
+        Command::Relation(api::Relationship {
+            relation: Some(wire::Relation {
+                from: Some(host.clone()),
+                to: Some(site.clone()),
+                kind: wire::RelationKind::InstalledIn as i32,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+    )?;
+    let mut restricted = operator();
+    restricted.grants[0].scope = Scope::Targets(
+        assets
+            .iter()
+            .map(AssetRef::try_from)
+            .collect::<Result<Vec<_>, _>>()?,
+    );
+    restricted.grants.push(Grant {
+        scope: Scope::Kinds(vec![K::Container]),
+        read: Fields::All,
+        write: Fields::All,
+        writable: false,
+    });
+    let query = |actor: &Context, roots: Vec<wire::AssetRef>, cursor| {
+        store.workspace(
+            actor,
+            api::Request {
+                command: Some(Command::ContainerRecreations(
+                    api::ContainerRecreationQuery {
+                        cursor,
+                        ..Default::default()
+                    },
+                )),
+                working: Some(api::WorkingContext {
+                    roots,
+                    ..Default::default()
+                }),
+            },
+            100,
+        )
+    };
+    for (actor, roots) in [
+        (&operator(), vec![host]),
+        (&operator(), vec![site]),
+        (&restricted, vec![]),
+    ] {
+        let Reply::ContainerRecreationPage(first) = query(actor, roots.clone(), None)?
+            .result
+            .ok_or(Error::Corrupt)?
+        else {
+            return Err("first page".into());
+        };
+        assert_eq!(first.candidates.len(), 25);
+        let Reply::ContainerRecreationPage(second) = query(actor, roots, first.next)?
+            .result
+            .ok_or(Error::Corrupt)?
+        else {
+            return Err("second page".into());
+        };
+        assert_eq!(second.candidates.len(), 7);
+        assert!(second.next.is_none());
+    }
+    Ok(())
+}
+
+// Removing an adopted instance must reclaim its exact source-local workload
+// alias while retaining the other instance and its accepted workload identity.
+#[cfg(feature = "diagnostics")]
+#[test]
+fn compose_instance_removal_reclaims_workload_alias() -> TestResult {
+    use coordinode_core::graph::types::Value;
+    for discovered in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path(), policy())?;
+        let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+        let workload = &first.targets[4];
+        let instance = if discovered {
+            refresh_compose(&store, &first.targets[0], compose_report('b', 200))?;
+            let page = recreation_page(&store, &operator(), workload)?;
+            let Reply::Mutation(accepted) = store
+                .workspace(
+                    &operator(),
+                    api::Request {
+                        command: Some(Command::RecordContainer(api::ContainerRecording {
+                            discovery_candidate: Some(page.candidates[0].id.clone()),
+                            source: Some(workload.clone()),
+                            workload: Some(workload.clone()),
+                            ..Default::default()
+                        })),
+                        working: Some(api::WorkingContext {
+                            roots: vec![workload.clone()],
+                            expected: Some(page.revision),
+                            ..Default::default()
+                        }),
+                    },
+                    100,
+                )?
+                .result
+                .ok_or(Error::Corrupt)?
+            else {
+                return Err("recording".into());
+            };
+            accepted.targets[0].clone()
+        } else {
+            let second = accept(&store, &preview(&store, compose_report('b', 200))?)?;
+            assert_eq!(&second.targets[4], workload);
+            second.targets[5].clone()
+        };
+        let mut observation = compose_report('b', 200);
+        observation.report.as_mut().unwrap().observed_at = 300;
+        refresh_compose(&store, &first.targets[0], observation)?;
+        let workload_ref = AssetRef::try_from(workload)?;
+        assert!(!store.asset(workload_ref)?.observed.is_empty());
+        let mapping_count = || {
+            store
+                .diagnostic_database()
+                .execute_cypher_shared(
+                    "MATCH (n:OmRow {parent:$parent}) RETURN n.key AS key",
+                    Some(std::collections::HashMap::from([(
+                        "parent".into(),
+                        Value::String(format!("asset/{}/host-mappings", workload.asset_id)),
+                    )])),
+                    None,
+                    None,
+                    None,
+                )
+                .map(|result| result.rows.len())
+        };
+        assert_eq!(mapping_count()?, 2);
+        let Reply::Detail(detail) = call(
+            &store,
+            &operator(),
+            Command::Read(api::Read {
+                target: Some(instance.clone()),
+                ..Default::default()
+            }),
+        )?
+        else {
+            return Err("instance detail".into());
+        };
+        for relation in detail.relations {
+            call(
+                &store,
+                &operator(),
+                Command::Relation(api::Relationship {
+                    relation: Some(relation),
+                    remove: true,
+                }),
+            )?;
+        }
+        call(
+            &store,
+            &operator(),
+            Command::Bulk(api::Bulk {
+                targets: vec![instance],
+                expected: store.usage()?.revision,
+                remove: true,
+                ..Default::default()
+            }),
+        )?;
+        assert_eq!(mapping_count()?, 1);
+        assert!(store.asset(workload_ref)?.observed.is_empty());
+    }
+    Ok(())
+}
+
+// Detached former instances retain only their original mapping association.
+#[cfg(feature = "diagnostics")]
+#[test]
+fn compose_instance_cleanup_preserves_rebound_workload_mapping() -> TestResult {
+    use coordinode_core::graph::types::Value;
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let former = &first.targets[4];
+    let instance = &first.targets[5];
+    for target in [instance, former] {
+        let Reply::Detail(detail) = call(
+            &store,
+            &operator(),
+            Command::Read(api::Read {
+                target: Some(target.clone()),
+                ..Default::default()
+            }),
+        )?
+        else {
+            return Err("asset detail".into());
+        };
+        for relation in detail.relations {
+            call(
+                &store,
+                &operator(),
+                Command::Relation(api::Relationship {
+                    relation: Some(relation),
+                    remove: true,
+                }),
+            )?;
+        }
+    }
+    call(
+        &store,
+        &operator(),
+        Command::Bulk(api::Bulk {
+            targets: vec![former.clone()],
+            expected: store.usage()?.revision,
+            remove: true,
+            ..Default::default()
+        }),
+    )?;
+    let mut next = compose_report('a', 200);
+    next.selection.pop();
+    let rebound = accept(&store, &preview(&store, next)?)?;
+    let workload = rebound.targets.last().ok_or("workload")?;
+    assert_ne!(workload, former);
+    let mappings = || {
+        store
+            .diagnostic_database()
+            .execute_cypher_shared(
+                "MATCH (n:OmRow {parent:$parent}) RETURN n.key AS key",
+                Some(std::collections::HashMap::from([(
+                    "parent".into(),
+                    Value::String(format!("asset/{}/host-mappings", workload.asset_id)),
+                )])),
+                None,
+                None,
+                None,
+            )
+            .map(|result| result.rows.len())
+    };
+    assert_eq!(mappings()?, 1);
+    call(
+        &store,
+        &operator(),
+        Command::Bulk(api::Bulk {
+            targets: vec![instance.clone()],
+            expected: store.usage()?.revision,
+            remove: true,
+            ..Default::default()
+        }),
+    )?;
+    assert_eq!(mappings()?, 1);
+    Ok(())
+}
+
+// Restricted launch evidence cannot establish automatic workload continuity.
+#[test]
+fn compose_import_does_not_match_unreadable_directory() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let mut first = compose_report('a', 100);
+    first.report.as_mut().unwrap().findings[4]
+        .fields
+        .push(text_field("working_directory", "/first"));
+    accept(&store, &preview(&store, first)?)?;
+    let mut second = compose_report('b', 200);
+    second.report.as_mut().unwrap().findings[4]
+        .fields
+        .push(text_field("working_directory", "/second"));
+    let mut actor = operator();
+    actor.grants[0].scope = Scope::Kinds(vec![
+        K::Device,
+        K::SoftwareInstallation,
+        K::Interface,
+        K::Container,
+    ]);
+    actor.grants.push(Grant {
+        scope: Scope::Kinds(vec![K::Workload]),
+        read: Fields::Selected(
+            [
+                "name",
+                "workload_kind",
+                "compose_project",
+                "compose_service",
+                "relations",
+                "identity_evidence",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        ),
+        write: Fields::All,
+        writable: true,
+    });
+    let before = store.usage()?;
+    assert!(matches!(
+        call(&store, &actor, Command::HostImport(second)),
+        Err(Error::Denied)
+    ));
+    assert_eq!(store.usage()?, before);
+    Ok(())
+}
+
+// Hidden workload kind cannot establish a standalone name match.
+#[test]
+fn compose_review_excludes_hidden_workload_kind() -> TestResult {
+    restricted_launch_evidence("workload_kind")
+}
+
+// Restricted, contradictory launch directory evidence cannot be treated as absent.
+#[test]
+fn compose_review_excludes_hidden_working_directory() -> TestResult {
+    restricted_launch_evidence("working_directory")
+}
+
+fn restricted_launch_evidence(hidden: &str) -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let mut initial = compose_report('a', 100);
+    initial.report.as_mut().unwrap().findings[4]
+        .fields
+        .push(text_field("working_directory", "/first"));
+    let first = accept(&store, &preview(&store, initial)?)?;
+    let rejected = &first.targets[4];
+    let mut observation = compose_report('b', 200);
+    let fields = &mut observation.report.as_mut().unwrap().findings[4].fields;
+    if hidden == "workload_kind" {
+        *fields = vec![
+            text_field("name", "worker-a"),
+            text_field("workload_kind", "WORKLOAD_KIND_STANDALONE"),
+        ];
+    } else {
+        fields.push(text_field("working_directory", "/second"));
+    }
+    let Reply::Mutation(accepted) = call(
+        &store,
+        &operator(),
+        Command::Write(api::Write {
+            kind: K::Workload as i32,
+            parent: Some(first.targets[3].clone()),
+            changes: fields.clone(),
+            ..Default::default()
+        }),
+    )?
+    else {
+        return Err("workload".into());
+    };
+    let allowed = &accepted.targets[0];
+    refresh_compose(&store, &first.targets[0], observation)?;
+    let mut actor = operator();
+    actor.grants[0].scope = Scope::Kinds(vec![
+        K::Device,
+        K::SoftwareInstallation,
+        K::Interface,
+        K::Container,
+    ]);
+    actor.grants.push(Grant {
+        scope: Scope::Kinds(vec![K::Workload]),
+        read: Fields::Selected(
+            [
+                "name",
+                "workload_kind",
+                "compose_project",
+                "compose_service",
+                "working_directory",
+                "relations",
+                "identity_evidence",
+            ]
+            .into_iter()
+            .filter(|name| *name != hidden)
+            .map(str::to_owned)
+            .collect(),
+        ),
+        write: Fields::All,
+        writable: true,
+    });
+    actor.grants.push(Grant {
+        scope: Scope::Targets(vec![AssetRef::try_from(allowed)?]),
+        read: Fields::All,
+        write: Fields::All,
+        writable: true,
+    });
+    let page = recreation_page(&store, &operator(), allowed)?;
+    let reference = page.candidates[0].id.clone();
+    assert_eq!(
+        recreation_page(&store, &actor, allowed)?.candidates.len(),
+        1
+    );
+    assert!(
+        recreation_page(&store, &actor, rejected)?
+            .candidates
+            .is_empty()
+    );
+    let Reply::ContainerRecreationPage(indicators) = store
+        .workspace(
+            &actor,
+            api::Request {
+                command: Some(Command::ContainerRecreations(
+                    api::ContainerRecreationQuery {
+                        indicators_only: true,
+                        ..Default::default()
+                    },
+                )),
+                working: Some(api::WorkingContext {
+                    roots: vec![allowed.clone(), rejected.clone()],
+                    ..Default::default()
+                }),
+            },
+            100,
+        )?
+        .result
+        .ok_or(Error::Corrupt)?
+    else {
+        return Err("indicators".into());
+    };
+    assert_eq!(indicators.indicated_workloads, vec![allowed.clone()]);
+    let before = store.usage()?;
+    let denied = store.workspace(
+        &actor,
+        api::Request {
+            command: Some(Command::RecordContainer(api::ContainerRecording {
+                discovery_candidate: Some(reference),
+                source: Some(rejected.clone()),
+                workload: Some(rejected.clone()),
+                ..Default::default()
+            })),
+            working: Some(api::WorkingContext {
+                roots: vec![rejected.clone()],
+                expected: Some(before.revision),
+                ..Default::default()
+            }),
+        },
+        100,
+    );
+    assert!(matches!(denied, Err(Error::Rejected(error)) if matches!(*error, Error::Denied)));
+    assert_eq!(store.usage()?, before);
+    Ok(())
+}
+
+// Too many matching deployments cannot hide a separate, unambiguous proposal.
+#[test]
+fn compose_ambiguous_candidate_does_not_block_independent_review() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let runtime = &first.targets[3];
+    for service in std::iter::repeat_n("worker", 8).chain(["other"]) {
+        call(
+            &store,
+            &operator(),
+            Command::Write(api::Write {
+                kind: K::Workload as i32,
+                parent: Some(runtime.clone()),
+                changes: vec![
+                    text_field("name", "Additional deployment"),
+                    text_field("workload_kind", "WORKLOAD_KIND_COMPOSE"),
+                    text_field("compose_project", "project"),
+                    text_field("compose_service", service),
+                ],
+                ..Default::default()
+            }),
+        )?;
+    }
+    let mut report = compose_report('b', 200);
+    let mut other = compose_report('c', 200)
+        .report
+        .unwrap()
+        .findings
+        .split_off(4);
+    other[0]
+        .fields
+        .iter_mut()
+        .find(|field| field.name == "compose_service")
+        .unwrap()
+        .value = Some(wire::field::Value::Text("other".into()));
+    report.report.as_mut().unwrap().findings.extend(other);
+    refresh_compose(&store, &first.targets[0], report)?;
+    let page = recreation_page(&store, &operator(), runtime)?;
+    assert_eq!(page.candidates.len(), 2);
+    assert_eq!(
+        page.candidates
+            .iter()
+            .filter(|candidate| candidate.associations.is_empty())
+            .count(),
+        1
+    );
+    assert_eq!(
+        page.candidates
+            .iter()
+            .filter(|candidate| candidate.associations.len() == 1)
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+// An extensive set of former replicas must not hide a matching deployment
+// or prevent recording the current instance without changing former ones.
+#[test]
+fn compose_review_preserves_association_with_many_former_instances() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let workload = &first.targets[4];
+    for index in 0..25 {
+        let reply = store.workspace(
+            &operator(),
+            api::Request {
+                command: Some(Command::RecordContainer(api::ContainerRecording {
+                    source: Some(workload.clone()),
+                    workload: Some(workload.clone()),
+                    runtime: Some(first.targets[3].clone()),
+                    fields: vec![text_field("name", &format!("Replica {index}"))],
+                    ..Default::default()
+                })),
+                working: Some(api::WorkingContext {
+                    expected: Some(store.usage()?.revision),
+                    ..Default::default()
+                }),
+            },
+            100,
+        )?;
+        assert!(matches!(reply.result, Some(Reply::Mutation(_))));
+    }
+    refresh_compose(&store, &first.targets[0], compose_report('b', 200))?;
+    let replicas = || -> Result<Vec<api::Item>, Error> {
+        let Reply::Page(page) = call(
+            &store,
+            &operator(),
+            Command::Query(api::Query {
+                kinds: vec![K::Container as i32],
+                columns: [
+                    "name",
+                    "lifecycle",
+                    "runtime_object_id",
+                    "runtime_lifetime",
+                    "image_digest",
+                ]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+                limit: 100,
+                ..Default::default()
+            }),
+        )?
+        else {
+            return Err(Error::Corrupt);
+        };
+        Ok(page.items)
+    };
+    let before = replicas()?;
+    assert_eq!(before.len(), 26);
+    let page = recreation_page(&store, &operator(), workload)?;
+    let candidate = &page.candidates[0];
+    assert_eq!(candidate.associations.len(), 1);
+    assert!(candidate.associations[0].former_instances.is_empty());
+    assert!(candidate.dismiss_allowed);
+    let result = store.workspace(
+        &operator(),
+        api::Request {
+            command: Some(Command::RecordContainer(api::ContainerRecording {
+                discovery_candidate: Some(candidate.id.clone()),
+                source: Some(workload.clone()),
+                workload: Some(workload.clone()),
+                ..Default::default()
+            })),
+            working: Some(api::WorkingContext {
+                roots: vec![workload.clone()],
+                expected: Some(page.revision),
+                ..Default::default()
+            }),
+        },
+        100,
+    )?;
+    assert!(matches!(result.result, Some(Reply::Mutation(_))));
+    let after = replicas()?;
+    assert_eq!(after.len(), 27);
+    for previous in before {
+        assert_eq!(
+            after.iter().find(|item| item.target == previous.target),
+            Some(&previous)
+        );
+    }
+    Ok(())
+}
+
+// A selected deployment remains reviewable after its runtime grows beyond
+// the broad association budget. Other deployments cannot consume that bound.
+#[test]
+fn compose_review_selected_workload_precedes_runtime_bound() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let host = &first.targets[0];
+    let runtime = &first.targets[3];
+    let workload = &first.targets[4];
+    refresh_compose(&store, host, compose_report('b', 200))?;
+    for index in 0..128 {
+        call(
+            &store,
+            &operator(),
+            Command::Write(api::Write {
+                kind: K::Workload as i32,
+                parent: Some(runtime.clone()),
+                changes: vec![text_field("name", &format!("Unrelated deployment {index}"))],
+                ..Default::default()
+            }),
+        )?;
+    }
+    let page = recreation_page(&store, &operator(), workload)?;
+    assert_eq!(page.candidates.len(), 1);
+    assert_eq!(page.candidates[0].associations.len(), 1);
+    assert_eq!(
+        page.candidates[0].associations[0]
+            .workload
+            .as_ref()
+            .and_then(|item| item.target.as_ref()),
+        Some(workload)
+    );
+    // A new observation can still refresh the mapped source and retain its
+    // contextual evidence when the broad association budget is exhausted.
+    refresh_compose(&store, host, compose_report('c', 300))?;
+    let page = recreation_page(&store, &operator(), workload)?;
+    assert_eq!(page.candidates.len(), 1);
+    assert_eq!(page.candidates[0].observed_at, 300);
+    assert_eq!(page.candidates[0].associations.len(), 1);
+    assert_eq!(
+        page.candidates[0].associations[0]
+            .workload
+            .as_ref()
+            .and_then(|item| item.target.as_ref()),
+        Some(workload)
+    );
+    let result = store.workspace(
+        &operator(),
+        api::Request {
+            command: Some(Command::RecordContainer(api::ContainerRecording {
+                discovery_candidate: Some(page.candidates[0].id.clone()),
+                source: Some(workload.clone()),
+                workload: Some(workload.clone()),
+                ..Default::default()
+            })),
+            working: Some(api::WorkingContext {
+                roots: vec![workload.clone()],
+                expected: Some(page.revision),
+                ..Default::default()
+            }),
+        },
+        100,
+    )?;
+    assert!(matches!(result.result, Some(Reply::Mutation(_))));
+    Ok(())
+}
+
+// A caller that cannot review lifecycle cannot select a disposed former instance
+// for retirement, even if they can write that field.
+#[test]
+fn compose_review_cannot_retire_unreadable_disposed_instance() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let old = &first.targets[5];
+    let workload = &first.targets[4];
+    let revision = store.asset(AssetRef::try_from(old)?)?.revision;
+    call(
+        &store,
+        &operator(),
+        Command::Write(api::Write {
+            target: Some(old.clone()),
+            kind: K::Container as i32,
+            expected: Some(revision),
+            changes: vec![text_field("lifecycle", "ASSET_LIFECYCLE_DISPOSED")],
+            ..Default::default()
+        }),
+    )?;
+    refresh_compose(&store, &first.targets[0], compose_report('b', 200))?;
+    let mut actor = operator();
+    actor.grants[0].scope = Scope::Kinds(vec![
+        K::Device,
+        K::SoftwareInstallation,
+        K::Interface,
+        K::Workload,
+    ]);
+    actor.grants.push(Grant {
+        scope: Scope::Kinds(vec![K::Container]),
+        read: Fields::Selected(
+            [
+                "name",
+                "runtime_object_id",
+                "runtime_lifetime",
+                "image_digest",
+                "relations",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        ),
+        write: Fields::All,
+        writable: true,
+    });
+    let page = recreation_page(&store, &actor, workload)?;
+    assert_eq!(page.candidates.len(), 1);
+    assert!(
+        page.candidates[0].associations[0]
+            .former_instances
+            .is_empty()
+    );
+    let before = store.usage()?;
+    let result = store.workspace(
+        &actor,
+        api::Request {
+            command: Some(Command::RecordContainer(api::ContainerRecording {
+                discovery_candidate: Some(page.candidates[0].id.clone()),
+                source: Some(old.clone()),
+                workload: Some(workload.clone()),
+                retire_old: true,
+                ..Default::default()
+            })),
+            working: Some(api::WorkingContext {
+                roots: vec![workload.clone()],
+                expected: Some(page.revision),
+                ..Default::default()
+            }),
+        },
+        100,
+    );
+    assert!(matches!(result,Err(Error::Rejected(error)) if matches!(*error,Error::Conflict)));
+    assert_eq!(store.usage()?, before);
+    Ok(())
+}
+
+// A more restricted refresher cannot erase an earlier dismissal merely by
+// failing to see the associated workload in the same complete source report.
+#[test]
+fn compose_restricted_refresh_preserves_dismissal() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let host = &first.targets[0];
+    let workload = &first.targets[4];
+    refresh_compose(&store, host, compose_report('b', 200))?;
+    let page = recreation_page(&store, &operator(), workload)?;
+    store.workspace(
+        &operator(),
+        api::Request {
+            command: Some(Command::DismissContainerRecreation(
+                api::DismissContainerRecreation {
+                    candidate: page.candidates[0].id.clone(),
+                },
+            )),
+            working: Some(api::WorkingContext {
+                roots: vec![workload.clone()],
+                expected: Some(page.revision),
+                ..Default::default()
+            }),
+        },
+        100,
+    )?;
+    let mut restricted = operator();
+    restricted.grants[0].scope = Scope::Targets(
+        first.targets[..4]
+            .iter()
+            .map(AssetRef::try_from)
+            .collect::<Result<Vec<_>, _>>()?,
+    );
+    let mut same = compose_report('b', 200);
+    same.report.as_mut().unwrap().observed_at = 300;
+    refresh_compose_as(&store, &restricted, host, same.clone(), 100)?;
+    same.report.as_mut().unwrap().observed_at = 400;
+    refresh_compose(&store, host, same.clone())?;
+    assert!(
+        recreation_page(&store, &operator(), workload)?
+            .candidates
+            .is_empty()
+    );
+    let report = same.report.as_mut().unwrap();
+    report.observed_at = 500;
+    report.findings.last_mut().unwrap().fields[0] = text_field("name", "Updated evidence");
+    refresh_compose_as(&store, &restricted, host, same, 100)?;
+    let page = recreation_page(&store, &operator(), workload)?;
+    assert_eq!(page.candidates.len(), 1);
+    assert!(
+        page.candidates[0]
+            .fields
+            .contains(&text_field("name", "Updated evidence"))
+    );
+    Ok(())
+}
+
+// Discovery is a question until reviewed. Dismissal survives fresh equal
+// observations, and a material change can be accepted without a new workload.
+#[test]
+fn compose_refresh_review_dismissal_and_atomic_acceptance() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let host = &first.targets[0];
+    let workload = &first.targets[4];
+    let before = store.usage()?;
+    assert!(
+        recreation_page(&store, &operator(), workload)?
+            .candidates
+            .is_empty()
+    );
+    assert_eq!(store.usage()?, before);
+    refresh_compose(&store, host, compose_report('b', 200))?;
+    let page = recreation_page(&store, &operator(), workload)?;
+    assert_eq!(page.candidates.len(), 1);
+    let candidate = &page.candidates[0];
+    assert_eq!(
+        candidate.associations[0]
+            .workload
+            .as_ref()
+            .and_then(|item| item.target.as_ref()),
+        Some(workload)
+    );
+    assert_eq!(
+        candidate.associations[0].former_instances[0]
+            .target
+            .as_ref(),
+        Some(&first.targets[5])
+    );
+    let Reply::Page(containers) = call(
+        &store,
+        &operator(),
+        Command::Query(api::Query {
+            kinds: vec![K::Container as i32],
+            limit: 25,
+            ..Default::default()
+        }),
+    )?
+    else {
+        return Err("containers".into());
+    };
+    assert_eq!(containers.total, 1);
+    let working = api::WorkingContext {
+        roots: vec![workload.clone()],
+        expected: Some(page.revision),
+        ..Default::default()
+    };
+    store.workspace(
+        &operator(),
+        api::Request {
+            command: Some(Command::DismissContainerRecreation(
+                api::DismissContainerRecreation {
+                    candidate: candidate.id.clone(),
+                },
+            )),
+            working: Some(working),
+        },
+        100,
+    )?;
+    let mut same = compose_report('b', 200);
+    same.report.as_mut().unwrap().observed_at = 300;
+    refresh_compose(&store, host, same.clone())?;
+    assert!(
+        recreation_page(&store, &operator(), workload)?
+            .candidates
+            .is_empty()
+    );
+    same.report.as_mut().unwrap().observed_at = 400;
+    same.report
+        .as_mut()
+        .unwrap()
+        .findings
+        .last_mut()
+        .unwrap()
+        .fields[0] = text_field("name", "Worker updated");
+    refresh_compose(&store, host, same)?;
+    let page = recreation_page(&store, &operator(), workload)?;
+    assert_eq!(page.candidates.len(), 1);
+    let candidate = page.candidates[0].id.clone();
+    let mut denied = operator();
+    denied.grants[0].scope = Scope::Targets(vec![AssetRef::try_from(workload)?]);
+    assert!(
+        recreation_page(&store, &denied, workload)?
+            .candidates
+            .is_empty()
+    );
+    let request = api::Request {
+        command: Some(Command::RecordContainer(api::ContainerRecording {
+            discovery_candidate: Some(candidate),
+            source: Some(workload.clone()),
+            workload: Some(workload.clone()),
+            ..Default::default()
+        })),
+        working: Some(api::WorkingContext {
+            roots: vec![workload.clone()],
+            expected: Some(page.revision),
+            ..Default::default()
+        }),
+    };
+    let result = store.workspace(&operator(), request.clone(), 100)?;
+    assert!(
+        recreation_page(&store, &operator(), workload)?
+            .candidates
+            .is_empty()
+    );
+    drop(store);
+    let store = Store::open(dir.path(), policy())?;
+    let after = store.usage()?;
+    assert_eq!(store.workspace(&operator(), request.clone(), 100)?, result);
+    assert_eq!(store.usage()?, after);
+    let mut image = Vec::new();
+    store.export(&mut image)?;
+    let restored_dir = tempfile::tempdir()?;
+    let restored = Store::restore(restored_dir.path(), &image, policy(), image.len() as u64)?;
+    let restored_before = restored.usage()?;
+    assert_eq!(restored.workspace(&operator(), request, 100)?, result);
+    assert_eq!(restored.usage()?, restored_before);
+    Ok(())
+}
+
+// Manual and discovery recording share an identity claim. A stale proposal
+// cannot create a duplicate and a fresh review must select the existing asset.
+#[test]
+fn compose_review_reuses_manually_recorded_instance() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let workload = &first.targets[4];
+    refresh_compose(&store, &first.targets[0], compose_report('b', 200))?;
+    let page = recreation_page(&store, &operator(), workload)?;
+    let [candidate] = page.candidates.as_slice() else {
+        return Err("discovery candidate".into());
+    };
+    let mut discovery = api::Request {
+        command: Some(Command::RecordContainer(api::ContainerRecording {
+            discovery_candidate: Some(candidate.id.clone()),
+            source: Some(workload.clone()),
+            workload: Some(workload.clone()),
+            ..Default::default()
+        })),
+        working: Some(api::WorkingContext {
+            roots: vec![workload.clone()],
+            expected: Some(page.revision),
+            ..Default::default()
+        }),
+    };
+    let manual = store.workspace(
+        &operator(),
+        api::Request {
+            command: Some(Command::RecordContainer(api::ContainerRecording {
+                source: Some(workload.clone()),
+                workload: Some(workload.clone()),
+                runtime: candidate
+                    .runtime
+                    .as_ref()
+                    .and_then(|item| item.target.clone()),
+                fields: candidate.fields.clone(),
+                ..Default::default()
+            })),
+            working: Some(api::WorkingContext {
+                expected: Some(page.revision),
+                ..Default::default()
+            }),
+        },
+        100,
+    )?;
+    let Reply::Mutation(recorded) = manual.result.ok_or(Error::Corrupt)? else {
+        return Err("manual recording".into());
+    };
+    assert!(matches!(
+        store.workspace(&operator(), discovery.clone(), 100),
+        Err(Error::Conflict)
+    ));
+    let page = recreation_page(&store, &operator(), workload)?;
+    let [candidate] = page.candidates.as_slice() else {
+        return Err("current candidate".into());
+    };
+    let existing = candidate
+        .existing
+        .as_ref()
+        .and_then(|item| item.target.clone());
+    assert_eq!(existing.as_ref(), recorded.targets.first());
+    let Some(Command::RecordContainer(recording)) = discovery.command.as_mut() else {
+        return Err("recording".into());
+    };
+    recording.existing = existing;
+    discovery.working.as_mut().unwrap().expected = Some(page.revision);
+    let Reply::Mutation(accepted) = store
+        .workspace(&operator(), discovery, 100)?
+        .result
+        .ok_or(Error::Corrupt)?
+    else {
+        return Err("discovery recording".into());
+    };
+    assert_eq!(accepted.targets, recorded.targets);
+    assert!(
+        recreation_page(&store, &operator(), workload)?
+            .candidates
+            .is_empty()
+    );
     Ok(())
 }
 // Unselected parent identity is not replaced with a fabricated OS/device.

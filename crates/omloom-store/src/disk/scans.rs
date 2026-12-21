@@ -188,6 +188,7 @@ impl Store {
         if head.get("cursor").and_then(Value::as_str) != batch.prior_cursor.as_deref() {
             return Err(Error::Conflict);
         }
+        // This transaction only changes review rows owned by the scan source.
         let before = usage(&tx.root)?;
         let expires = now
             .checked_add(self.policy.review_age_ms)

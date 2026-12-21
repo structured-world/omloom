@@ -4093,6 +4093,38 @@ test('reload selection retries a failed query when its URL is unchanged', async 
   } finally { await server.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
+test('reload selection discards malformed saved navigation', async ({ page }) => {
+  // A damaged saved route must not prevent retrying the current inventory query.
+  const dir = await mkdtemp(join(tmpdir(), 'omloom-query-retry-'));
+  const server = await host(dir);
+  try {
+    const { m } = await workspaceClient(server.url);
+    const query = new URLSearchParams();
+    query.set('origin', '{');
+    query.append('trail', '[]');
+    query.append('trail', JSON.stringify({ search: 'previous', cursor: 'expired', origin: '{' }));
+    await page.goto(`${server.url}/#/?${query}`);
+    await expect(page.getByRole('heading', { name: 'Start with the infrastructure you know', exact: true })).toBeVisible();
+    const refresh = page.getByRole('button', { name: '↻ Refresh', exact: true });
+    await expect(refresh).toBeEnabled();
+    let queries = 0;
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if (request.command.oneofKind === 'query' && ++queries === 1) await route.abort('failed');
+      else await route.continue();
+    });
+    await refresh.click();
+    await expect(page.getByRole('alert')).toBeVisible();
+    await page.getByRole('button', { name: 'Reload selection', exact: true }).click();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Start with the infrastructure you know', exact: true })).toBeVisible();
+    const saved = new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
+    expect(saved.has('origin')).toBe(false);
+    expect(saved.getAll('trail').map(value => JSON.parse(value))).toEqual([{ search: 'previous' }]);
+    expect(queries).toBe(2);
+  } finally { await server.stop(); await rm(dir, { recursive: true, force: true }); }
+});
+
 test('saved view capacity refusal preserves desktop and phone startup', async ({ page }) => {
   // Startup must remain usable after a real durable save reaches metadata capacity.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-view-budget-'));

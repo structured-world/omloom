@@ -422,10 +422,9 @@ impl Store {
             if bytes.len() > MAX_CSV {
                 return Err(Error::Limit);
             }
-            tx.put(
+            tx.put_review_preview(
                 &key,
                 "workspace-previews",
-                Class::Review,
                 props([
                     ("owner", text(&context.actor)),
                     ("source", text(&request.source)),
@@ -436,10 +435,9 @@ impl Store {
                 ]),
             )?;
             for (external, row) in &rows {
-                tx.put(
+                tx.put_review_preview(
                     &format!("{key}/{}", row.row),
                     &key,
-                    Class::Review,
                     props([("object_id", text(external)), ("expires", int(expires)?)]),
                 )?;
             }

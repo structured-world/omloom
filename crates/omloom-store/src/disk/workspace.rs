@@ -333,6 +333,18 @@ impl Store {
                 working.as_ref().ok_or(Error::Invalid)?,
                 now,
             ),
+            C::ContainerRecreations(value) => self.workspace_container_recreations(
+                context,
+                value,
+                working.as_ref().ok_or(Error::Invalid)?,
+                now,
+            ),
+            C::DismissContainerRecreation(value) => self.workspace_dismiss_container_recreation(
+                context,
+                value,
+                working.as_ref().ok_or(Error::Invalid)?,
+                now,
+            ),
             C::CompareHostIdentity(value) => self.workspace_compare_host_identity(
                 context,
                 value,

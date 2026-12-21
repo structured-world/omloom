@@ -10,6 +10,9 @@ impl Store {
         working: &api::WorkingContext,
     ) -> Result<api::Reply> {
         let tx = self.begin()?;
+        if request.discovery_candidate.is_some() {
+            return Err(Error::Invalid);
+        }
         let mut review = tx.container_recording_review(context, &request, working, false)?;
         if let Some(workload) = &review.workload {
             let source = parse_target(workload.target.as_ref())?;
@@ -38,9 +41,11 @@ impl Store {
         let input = request.encode_to_vec();
         let source = parse_target(request.workload.as_ref())
             .map_err(|cause| Error::Rejected(Box::new(cause)))?;
+        let include_descendants = request.discovery_candidate.is_some();
         let outcome = || Outcome::Contextual {
             domain: "container-recording",
             source,
+            include_descendants,
         };
         let mut tx = self.begin()?;
         if let Some(result) = tx
@@ -58,9 +63,37 @@ impl Store {
         if number(&tx.root, "revision")? != expected {
             return Err(Error::Conflict);
         }
-        let targets = tx
-            .apply_container_recording(context, &mut request, working, now)
+        tx.prepare_discovered_recording(context, &mut request, working, now)
             .map_err(|cause| Error::Rejected(Box::new(cause)))?;
+        let contextual = request
+            .discovery_candidate
+            .as_ref()
+            .map(|_| api::WorkingContext {
+                roots: [
+                    request.source.as_ref(),
+                    request.workload.as_ref(),
+                    request.runtime.as_ref(),
+                    request.existing.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect(),
+                expected: working.expected,
+                ..Default::default()
+            });
+        let targets = tx
+            .apply_container_recording(
+                context,
+                &mut request,
+                contextual.as_ref().unwrap_or(working),
+                now,
+            )
+            .map_err(|cause| Error::Rejected(Box::new(cause)))?;
+        if request.discovery_candidate.is_some() {
+            tx.finish_discovered_recording(context, &request, parse_target(targets.first())?, now)
+                .map_err(|cause| Error::Rejected(Box::new(cause)))?;
+        }
         tx.save_creation_outcome(context, working, &input, &targets, now, outcome())
             .map_err(|cause| Error::Rejected(Box::new(cause)))?;
         Ok(mutation(tx.commit()?, targets))
@@ -344,7 +377,7 @@ impl Tx<'_> {
         Ok(item)
     }
 
-    fn container_binding(
+    pub(in crate::disk::workspace) fn container_binding(
         &self,
         context: &Context,
         target: AssetRef,
