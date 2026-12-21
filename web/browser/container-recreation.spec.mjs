@@ -138,6 +138,44 @@ test('confirm next, dismiss and recover an independent discovery result',async({
   });
 });
 
+// Accepted or uncertain recording results must refresh the current selection
+// even when navigation has removed the originating review panel.
+for(const interrupted of [false,true]) test(`recording refreshes the new scope after navigation (interrupted: ${interrupted})`,async({page})=>{
+  await withFieldHost(async url=>{
+    const {m,runtime,workload,containers}=await prepareRecreation(url,['b']);
+    const initial=(await containers()).page;
+    await page.goto(`${url}/#/?asset=${workload.assetId}&incarnation=${workload.incarnation}`);
+    await page.getByRole('button',{name:'Changes to clarify',exact:true}).click();
+    const dialog=page.getByRole('dialog',{name:'Discovered container changes'});
+    await dialog.getByRole('button',{name:'Possible recreation: worker-b',exact:true}).click();
+    let release, reached;
+    const gate=new Promise(resolve=>{release=resolve;});
+    const requested=new Promise(resolve=>{reached=resolve;});
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(request.command.oneofKind==='recordContainer'){
+        reached();
+        await gate;
+        const response=await route.fetch();
+        if(interrupted)await route.abort('failed');
+        else await route.fulfill({response});
+      }else await route.continue();
+    });
+    await dialog.getByRole('button',{name:'Confirm',exact:true}).click();
+    await requested;
+    try {
+      await page.evaluate(({assetId,incarnation})=>{location.hash=`#/?asset=${assetId}&incarnation=${incarnation}`;},runtime);
+      await expect(page.getByRole('region',{name:'Resource details'}).getByRole('heading',{name:'Docker runtime',exact:true})).toBeVisible();
+      await expect(page.getByText(`Current accepted state · revision ${initial.revision}`,{exact:true})).toHaveCount(1);
+    } finally {release();}
+    await expect.poll(async ()=>(await containers()).page.total).toBe(2n);
+    const current=(await containers()).page;
+    await expect(page.getByText(`Current accepted state · revision ${current.revision}`,{exact:true})).toHaveCount(1);
+    await expect(page.getByRole('region',{name:'Resource details'}).getByRole('heading',{name:'Docker runtime',exact:true})).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+  });
+});
+
 // Opening the current list's runtime owner must keep workload review actions live.
 test('workload indicator opens discovery review in runtime details',async({page})=>{
   await withFieldHost(async url=>{

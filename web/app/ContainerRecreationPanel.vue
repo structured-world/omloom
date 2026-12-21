@@ -3,8 +3,8 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import Dialog from './Dialog.vue';
 import { call, display, identityName, key, model, requestMessage, type AssetRef } from './api';
 
-const props = defineProps<{ working: model.WorkingContext; writable: boolean; visibleWorkloads: AssetRef[] }>();
-const emit = defineEmits<{ changed: []; refresh: []; open: [target: AssetRef]; indicators: [targets: AssetRef[], incomplete: boolean] }>();
+const props = defineProps<{ working: model.WorkingContext; writable: boolean; visibleWorkloads: AssetRef[]; refreshCurrent: () => Promise<void> }>();
+const emit = defineEmits<{ changed: []; open: [target: AssetRef]; indicators: [targets: AssetRef[], incomplete: boolean] }>();
 const page = ref<model.ContainerRecreationPage>();
 const pageCursor=ref<string>();
 const shown = ref(false);
@@ -109,8 +109,12 @@ async function decide(dismiss: boolean, next = false) {
       // this submission is active; a new revision would be a different action.
       result=await call(command,working);
     }
-    if (current !== generation) return;
     if (result.oneofKind !== 'mutation') throw Error('The review result is unavailable.');
+    if (current !== generation) {
+      // The inventory remains owned by the parent even after this panel unmounts.
+      void props.refreshCurrent();
+      return;
+    }
     const target = result.mutation.targets[0];
     clearSelection();
     if (!dismiss && !next && target) { shown.value = false; emit('open',target); }
@@ -118,9 +122,9 @@ async function decide(dismiss: boolean, next = false) {
     await load();
     if (current + 1 === generation && next && page.value?.candidates[0]) select(page.value.candidates[0]);
   } catch (failure) {
+    if(interruptedRecording(failure))void props.refreshCurrent();
     if (current !== generation) return;
     clearSelection();
-    if(interruptedRecording(failure))emit('refresh');
     await load();
     if (current + 1 === generation) error.value = requestMessage(failure);
   } finally { if (current === generation) busy.value = false; }
