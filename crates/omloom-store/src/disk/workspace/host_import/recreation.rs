@@ -65,6 +65,8 @@ struct CandidateEvidence {
 }
 
 type WorkloadFields = Vec<(AssetRef, Vec<wire::Field>)>;
+// None means the bounded association lookup could not establish a result.
+type WorkloadLookup = Option<WorkloadFields>;
 
 fn matching_workloads(
     workloads: &WorkloadFields,
@@ -291,7 +293,7 @@ impl Tx<'_> {
         context: &Context,
         evidence: &CandidateEvidence,
         roots: &[wire::AssetRef],
-        cached: &mut Option<(AssetRef, WorkloadFields)>,
+        cached: &mut Option<(AssetRef, WorkloadLookup)>,
     ) -> Result<Vec<AssetRef>> {
         if cached
             .as_ref()
@@ -311,7 +313,7 @@ impl Tx<'_> {
         }
         let (_, fields) = cached.as_ref().ok_or(Error::Corrupt)?;
         Ok(matching_workloads(
-            fields,
+            fields.as_ref().ok_or(Error::Limit)?,
             &evidence.report.findings[0],
             false,
         ))
@@ -456,7 +458,7 @@ impl Tx<'_> {
         working: &api::WorkingContext,
         row: &Properties,
         now: u64,
-        cached: &mut Option<(AssetRef, WorkloadFields)>,
+        cached: &mut Option<(AssetRef, WorkloadLookup)>,
     ) -> Result<Option<api::ContainerRecreationCandidate>> {
         let evidence = self.recreation_evidence(context, row, now)?;
         let workloads = match self.candidate_workloads(context, &evidence, &working.roots, cached) {
@@ -717,8 +719,8 @@ impl Tx<'_> {
                 continue;
             };
             // A known proposal can be reattested by its source even when the
-            // refresher cannot inspect the associated workload. New proposals
-            // still require a permitted association.
+            // refresher cannot inspect the associated workload. New evidence
+            // may remain unresolved when the association budget is exhausted.
             if !retained.contains(&candidate_key(&refresh.source_ref, &instance.key)) {
                 let fields = match runtime_workloads.entry(runtime) {
                     std::collections::btree_map::Entry::Occupied(value) => value.into_mut(),
@@ -726,7 +728,10 @@ impl Tx<'_> {
                         slot.insert(self.runtime_workload_fields(context, runtime, None)?)
                     }
                 };
-                if matching_workloads(fields, workload, false).is_empty() {
+                if fields
+                    .as_ref()
+                    .is_some_and(|fields| matching_workloads(fields, workload, false).is_empty())
+                {
                     continue;
                 }
             }
@@ -955,7 +960,9 @@ impl Tx<'_> {
             return Ok(Vec::new());
         }
         let matches = matching_workloads(
-            &self.runtime_workload_fields(context, runtime, None)?,
+            &self
+                .runtime_workload_fields(context, runtime, None)?
+                .ok_or(Error::Limit)?,
             node,
             compose_only,
         );
@@ -976,12 +983,12 @@ impl Tx<'_> {
         context: &Context,
         runtime: AssetRef,
         selected: Option<&[wire::AssetRef]>,
-    ) -> Result<WorkloadFields> {
+    ) -> Result<WorkloadLookup> {
         let runtime_row = self.visible_asset(context, runtime)?;
         if number(&runtime_row, "kind")? != K::SoftwareInstallation as u64
             || !context.field(runtime, K::SoftwareInstallation as i32, "relations", false)
         {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         }
         // A workload's owning runtime is its only structural parent. If the
         // runtime is outside the selection, only explicitly selected workloads
@@ -1006,7 +1013,7 @@ impl Tx<'_> {
         )?;
         let workloads = rows.iter().map(target).collect::<Result<BTreeSet<_>>>()?;
         if workloads.len() > MAX_IMPORT {
-            return Err(Error::Limit);
+            return Ok(None);
         }
         let names = [
             "workload_kind",
@@ -1025,7 +1032,7 @@ impl Tx<'_> {
             })
             .collect::<Vec<_>>();
         if keys.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         }
         let rows = self.query(
             "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 641",
@@ -1044,7 +1051,7 @@ impl Tx<'_> {
                 entries.push((workload, fields));
             }
         }
-        Ok(entries)
+        Ok(Some(entries))
     }
 }
 

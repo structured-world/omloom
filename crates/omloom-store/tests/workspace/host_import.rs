@@ -1194,6 +1194,20 @@ fn compose_review_selected_workload_precedes_runtime_bound() -> TestResult {
             .and_then(|item| item.target.as_ref()),
         Some(workload)
     );
+    // A new observation can still refresh the mapped source and retain its
+    // contextual evidence when the broad association budget is exhausted.
+    refresh_compose(&store, host, compose_report('c', 300))?;
+    let page = recreation_page(&store, &operator(), workload)?;
+    assert_eq!(page.candidates.len(), 1);
+    assert_eq!(page.candidates[0].observed_at, 300);
+    assert_eq!(page.candidates[0].associations.len(), 1);
+    assert_eq!(
+        page.candidates[0].associations[0]
+            .workload
+            .as_ref()
+            .and_then(|item| item.target.as_ref()),
+        Some(workload)
+    );
     let result = store.workspace(
         &operator(),
         api::Request {
