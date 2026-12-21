@@ -1161,6 +1161,60 @@ fn compose_ambiguous_candidate_does_not_block_independent_review() -> TestResult
     Ok(())
 }
 
+// A selected deployment remains reviewable after its runtime grows beyond
+// the broad association budget. Other deployments cannot consume that bound.
+#[test]
+fn compose_review_selected_workload_precedes_runtime_bound() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let host = &first.targets[0];
+    let runtime = &first.targets[3];
+    let workload = &first.targets[4];
+    refresh_compose(&store, host, compose_report('b', 200))?;
+    for index in 0..128 {
+        call(
+            &store,
+            &operator(),
+            Command::Write(api::Write {
+                kind: K::Workload as i32,
+                parent: Some(runtime.clone()),
+                changes: vec![text_field("name", &format!("Unrelated deployment {index}"))],
+                ..Default::default()
+            }),
+        )?;
+    }
+    let page = recreation_page(&store, &operator(), workload)?;
+    assert_eq!(page.candidates.len(), 1);
+    assert_eq!(page.candidates[0].associations.len(), 1);
+    assert_eq!(
+        page.candidates[0].associations[0]
+            .workload
+            .as_ref()
+            .and_then(|item| item.target.as_ref()),
+        Some(workload)
+    );
+    let result = store.workspace(
+        &operator(),
+        api::Request {
+            command: Some(Command::RecordContainer(api::ContainerRecording {
+                discovery_candidate: Some(page.candidates[0].id.clone()),
+                source: Some(workload.clone()),
+                workload: Some(workload.clone()),
+                ..Default::default()
+            })),
+            working: Some(api::WorkingContext {
+                roots: vec![workload.clone()],
+                expected: Some(page.revision),
+                ..Default::default()
+            }),
+        },
+        100,
+    )?;
+    assert!(matches!(result.result, Some(Reply::Mutation(_))));
+    Ok(())
+}
+
 // A caller that cannot review lifecycle cannot select a disposed former instance
 // for retirement, even if they can write that field.
 #[test]

@@ -297,12 +297,16 @@ impl Tx<'_> {
             .as_ref()
             .is_none_or(|(runtime, _)| *runtime != evidence.runtime)
         {
-            let mut fields = self.runtime_workload_fields(context, evidence.runtime)?;
-            if !roots.is_empty() && !fields.is_empty() {
-                let targets = fields.iter().map(|(target, _)| *target).collect::<Vec<_>>();
-                let permitted = self.owned_focuses(context, roots, &targets)?;
-                fields.retain(|(target, _)| permitted.contains(target));
-            }
+            let selected = if roots.is_empty()
+                || self
+                    .owned_focuses(context, roots, &[evidence.runtime])?
+                    .contains(&evidence.runtime)
+            {
+                None
+            } else {
+                Some(roots)
+            };
+            let fields = self.runtime_workload_fields(context, evidence.runtime, selected)?;
             *cached = Some((evidence.runtime, fields));
         }
         let (_, fields) = cached.as_ref().ok_or(Error::Corrupt)?;
@@ -719,7 +723,7 @@ impl Tx<'_> {
                 let fields = match runtime_workloads.entry(runtime) {
                     std::collections::btree_map::Entry::Occupied(value) => value.into_mut(),
                     std::collections::btree_map::Entry::Vacant(slot) => {
-                        slot.insert(self.runtime_workload_fields(context, runtime)?)
+                        slot.insert(self.runtime_workload_fields(context, runtime, None)?)
                     }
                 };
                 if matching_workloads(fields, workload, false).is_empty() {
@@ -951,7 +955,7 @@ impl Tx<'_> {
             return Ok(Vec::new());
         }
         let matches = matching_workloads(
-            &self.runtime_workload_fields(context, runtime)?,
+            &self.runtime_workload_fields(context, runtime, None)?,
             node,
             compose_only,
         );
@@ -971,6 +975,7 @@ impl Tx<'_> {
         &self,
         context: &Context,
         runtime: AssetRef,
+        selected: Option<&[wire::AssetRef]>,
     ) -> Result<WorkloadFields> {
         let runtime_row = self.visible_asset(context, runtime)?;
         if number(&runtime_row, "kind")? != K::SoftwareInstallation as u64
@@ -978,14 +983,28 @@ impl Tx<'_> {
         {
             return Ok(Vec::new());
         }
-        let mut workloads = BTreeSet::new();
-        for (_, child, relation) in
-            self.context_edges(context, &BTreeSet::from([asset_key(runtime)]), true)?
-        {
-            if number(&child, "kind")? == K::Workload as u64 && relation.kind == R::RunsOn as i32 {
-                workloads.insert(target(&child)?);
-            }
-        }
+        // A workload's owning runtime is its only structural parent. If the
+        // runtime is outside the selection, only explicitly selected workloads
+        // can match. Apply that selection before the retrieval bound.
+        let keys = match selected {
+            Some(roots) => roots
+                .iter()
+                .map(|root| parse_target(Some(root)).map(|target| text(asset_key(target))))
+                .collect::<Result<Vec<_>>>()?,
+            None => vec![text(asset_key(runtime))],
+        };
+        let mut values = HashMap::from([
+            ("keys".into(), Value::Array(keys)),
+            ("runtime".into(), text(asset_key(runtime))),
+            ("limit".into(), int((MAX_IMPORT + 1) as u64)?),
+        ]);
+        let owner = assets::browse_clause(context, &mut values, Some(true), &[K::Workload]);
+        let path = assets::ownership_path(selected.is_none(), true);
+        let rows = self.query(
+            &format!("UNWIND $keys AS key MATCH {path} WHERE p.key=$runtime AND a.parent='assets' AND a.adoption={} AND {owner} RETURN DISTINCT {{asset:a.asset,incarnation:a.incarnation}} AS p LIMIT $limit", wire::Adoption::Adopted as i32),
+            Some(values),
+        )?;
+        let workloads = rows.iter().map(target).collect::<Result<BTreeSet<_>>>()?;
         if workloads.len() > MAX_IMPORT {
             return Err(Error::Limit);
         }
