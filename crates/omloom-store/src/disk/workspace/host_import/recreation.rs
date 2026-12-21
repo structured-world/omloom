@@ -265,8 +265,9 @@ impl Tx<'_> {
         if number(row, "expires")? <= now {
             return Err(Error::Expired);
         }
-        let report =
+        let mut report =
             api::HostReport::decode(binary(row, "payload")?).map_err(|_| Error::Corrupt)?;
+        report.boot_basis = string(row, "vtext")?;
         let [workload, instance] = report.findings.as_slice() else {
             return Err(Error::Corrupt);
         };
@@ -915,7 +916,6 @@ impl Tx<'_> {
                 version: report.version,
                 platform: report.platform.clone(),
                 source_basis: report.source_basis.clone(),
-                boot_basis: report.boot_basis.clone(),
                 findings: vec![pair.workload.clone(), pair.instance.clone()],
                 ..Default::default()
             };
@@ -926,7 +926,6 @@ impl Tx<'_> {
             material.findings[1]
                 .fields
                 .sort_by(|a, b| a.name.cmp(&b.name));
-            material.boot_basis.clear();
             let digest = Sha256::digest(material.encode_to_vec()).to_vec();
             let prior = previous
                 .iter()
@@ -940,6 +939,33 @@ impl Tx<'_> {
                     return Err(Error::Conflict);
                 }
                 if binary(prior, "digest")? == digest && observed == report.observed_at {
+                    continue;
+                }
+                if binary(prior, "digest")? == digest
+                    && prior.get("action").and_then(Value::as_str) != Some("dismissed")
+                    && target(prior)? == pair.runtime
+                {
+                    // Fixed-width freshness properties use the engine's property delta path.
+                    // The charged size and the material payload stay unchanged.
+                    if let Some(capture) = &mut self.inverse {
+                        capture.record(&key, Some(prior), Class::Review)?;
+                    }
+                    self.store.db.execute_in_transaction(
+                        self.id.ok_or(Error::Corrupt)?,
+                        "MATCH (n:OmRow {key:$key}) SET n += $freshness",
+                        params([
+                            ("key", text(&key)),
+                            (
+                                "freshness",
+                                Value::Map(props([
+                                    ("observed", int(report.observed_at)?),
+                                    ("expires", int(expires)?),
+                                    ("vtext", text(&report.boot_basis)),
+                                ])),
+                            ),
+                        ]),
+                    )?;
+                    self.changed = true;
                     continue;
                 }
             }
@@ -958,6 +984,7 @@ impl Tx<'_> {
                 Class::Inventory
             } else {
                 row.insert("expires".into(), int(expires)?);
+                row.insert("vtext".into(), text(&report.boot_basis));
                 row.insert("payload".into(), Value::Binary(evidence.encode_to_vec()));
                 Class::Review
             };
@@ -1329,6 +1356,7 @@ impl Store {
         let parent = string(&row, "parent")?;
         row.remove("payload");
         row.remove("expires");
+        row.remove("vtext");
         row.insert("action".into(), text("dismissed"));
         operations::strip_envelope(&mut row);
         // The small current dismissal basis outlives disposable review detail,

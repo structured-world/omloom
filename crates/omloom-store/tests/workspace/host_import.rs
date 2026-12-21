@@ -608,6 +608,121 @@ fn compose_import_requires_authority_for_fresh_workload_mapping() -> TestResult 
     Ok(())
 }
 
+// Reattesting a pending discovery advances its observation window without
+// replacing the material report, even across a source reboot.
+#[cfg(feature = "diagnostics")]
+#[test]
+fn compose_pending_recreation_keeps_material_payload() -> TestResult {
+    use coordinode_core::graph::types::Value;
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    let host = &first.targets[0];
+    let workload = &first.targets[4];
+    let mut observation = compose_report('b', 200);
+    observation.report.as_mut().unwrap().findings[4]
+        .fields
+        .push(text_field(
+            "working_directory",
+            &format!("/{}", "x".repeat(200)),
+        ));
+    refresh_compose_at(&store, host, observation.clone(), 100)?;
+    let candidate = recreation_page(&store, &operator(), workload)?
+        .candidates
+        .into_iter()
+        .next()
+        .ok_or("candidate")?;
+    let payload = || -> std::result::Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let rows = store
+            .diagnostic_database()
+            .execute_cypher_shared(
+                "MATCH (n:OmRow {key:$key}) RETURN n.payload AS payload",
+                Some(std::collections::HashMap::from([(
+                    "key".into(),
+                    Value::String(candidate.id.clone()),
+                )])),
+                None,
+                None,
+                None,
+            )?
+            .rows;
+        let Some(Value::Binary(bytes)) = rows.first().and_then(|row| row.get("payload")) else {
+            return Err("candidate payload".into());
+        };
+        Ok(bytes.clone())
+    };
+    let original = payload()?;
+    observation.report.as_mut().unwrap().observed_at = 300;
+    observation.report.as_mut().unwrap().boot_basis = "c".repeat(64);
+    refresh_compose_at(&store, host, observation, 200)?;
+    let working = api::WorkingContext {
+        roots: vec![workload.clone()],
+        ..Default::default()
+    };
+    let now = 100 + policy().review_age_ms + 1;
+    let Reply::ContainerRecreationPage(page) = store
+        .workspace(
+            &operator(),
+            api::Request {
+                command: Some(Command::ContainerRecreations(
+                    api::ContainerRecreationQuery::default(),
+                )),
+                working: Some(working.clone()),
+            },
+            now,
+        )?
+        .result
+        .ok_or(Error::Corrupt)?
+    else {
+        return Err("recreation page".into());
+    };
+    let current = page.candidates.first().ok_or("current candidate")?;
+    assert_eq!(current.id, candidate.id);
+    assert_eq!(current.observed_at, 300);
+    assert_eq!(payload()?, original);
+    let Reply::Mutation(accepted) = store
+        .workspace(
+            &operator(),
+            api::Request {
+                command: Some(Command::RecordContainer(api::ContainerRecording {
+                    discovery_candidate: Some(candidate.id.clone()),
+                    source: Some(workload.clone()),
+                    workload: Some(workload.clone()),
+                    ..Default::default()
+                })),
+                working: Some(api::WorkingContext {
+                    expected: Some(page.revision),
+                    ..working
+                }),
+            },
+            now,
+        )?
+        .result
+        .ok_or(Error::Corrupt)?
+    else {
+        return Err("recording".into());
+    };
+    let rows = store
+        .diagnostic_database()
+        .execute_cypher_shared(
+            "MATCH (n:OmRow {parent:$parent}) RETURN n.vtext AS boot",
+            Some(std::collections::HashMap::from([(
+                "parent".into(),
+                Value::String(format!(
+                    "asset/{}/host-mappings",
+                    accepted.targets[0].asset_id
+                )),
+            )])),
+            None,
+            None,
+            None,
+        )?
+        .rows;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get("boot"), Some(&Value::String("c".repeat(64))));
+    Ok(())
+}
+
 fn refresh_compose(
     store: &Store,
     host: &wire::AssetRef,
