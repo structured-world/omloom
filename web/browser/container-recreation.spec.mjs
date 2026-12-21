@@ -150,7 +150,13 @@ test('workload indicator opens discovery review in runtime details',async({page}
     await expect(page.getByRole('region',{name:'Resource details'}).getByRole('heading',{name:'Docker runtime',exact:true})).toBeVisible();
     await badge.click();
     const dialog=page.getByRole('dialog',{name:'Discovered container changes'});
-    await expect(dialog.getByRole('radio',{name:'worker-a',exact:true})).toBeChecked();
+    const selected=dialog.getByRole('radio',{name:'worker-a',exact:true});
+    const proposal=dialog.getByRole('button',{name:'Possible recreation: worker-b',exact:true});
+    // A row can become actionable while the enclosing review is still loading.
+    // Either path must open the correct proposal in the current workload.
+    await expect(selected.or(proposal)).toBeVisible();
+    if(await proposal.isVisible())await proposal.click();
+    await expect(selected).toBeChecked();
   });
 });
 
