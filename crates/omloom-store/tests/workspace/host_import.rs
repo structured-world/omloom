@@ -967,6 +967,64 @@ fn compose_refresh_continues_when_shared_review_budget_is_full() -> TestResult {
     Ok(())
 }
 
+// Reclaiming disposable discovery detail must leave scan custody and cleanup consistent.
+#[test]
+fn scan_review_accounting_survives_discovery_reclamation() -> TestResult {
+    use omloom_contracts::ids::{CandidateId, ConnectionId, SourceId};
+    let dir = tempfile::tempdir()?;
+    let mut policy = policy();
+    policy.classes[Class::Review as usize].rows = 2;
+    let store = Store::open(dir.path(), policy)?;
+    let first = accept(&store, &preview(&store, compose_report('a', 100))?)?;
+    refresh_compose(&store, &first.targets[0], compose_report('b', 200))?;
+    assert_eq!(store.usage()?.rows[Class::Review as usize], 1);
+    let connection = ConnectionId::generate();
+    let scan = store.start_scan(connection, None)?;
+    let batch = wire::ScanBatch {
+        scan_id: scan.scan.to_string(),
+        connection_id: connection.to_string(),
+        cursor: "page".into(),
+        completeness: wire::ScanCompleteness::Partial as i32,
+        candidates: vec![wire::ScanCandidate {
+            candidate_id: CandidateId::generate().to_string(),
+            source: Some(wire::SourceObject {
+                object_kind: "qemu".into(),
+                object_id: "vm".into(),
+                ..Default::default()
+            }),
+            kind: K::VirtualMachine as i32,
+            evidence: Some(wire::Evidence {
+                source_id: SourceId::generate().to_string(),
+                observed_at_ms: 100,
+                valid_until_ms: 1000,
+                fields: vec![text_field("name", "review")],
+                ..Default::default()
+            }),
+        }],
+        ..Default::default()
+    };
+    store.ingest_scan(&admit(wire::record::Body::Scan(batch)), 100)?;
+    let scan = store.scan_state(connection)?;
+    let usage = store.usage()?;
+    assert_eq!(scan.review_rows, 2);
+    assert_eq!(scan.review_rows, usage.rows[Class::Review as usize]);
+    assert_eq!(scan.review_bytes, usage.bytes[Class::Review as usize]);
+    assert_eq!(
+        store.candidate(connection, "qemu", "vm", 100)?.kind,
+        K::VirtualMachine as i32
+    );
+    let mut cursor = None;
+    loop {
+        cursor = store.cleanup_reviews(1000, cursor.as_deref())?.cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let scan = store.scan_state(connection)?;
+    assert_eq!((scan.review_rows, scan.review_bytes), (0, 0));
+    Ok(())
+}
+
 // Reattesting a pending discovery advances its observation window without
 // replacing the material report, even across a source reboot.
 #[cfg(feature = "diagnostics")]

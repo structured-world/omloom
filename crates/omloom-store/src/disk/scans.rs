@@ -1,4 +1,5 @@
 use super::*;
+use crate::Budget;
 use omloom_contracts::ids::{ConnectionId, ScanId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,7 +189,12 @@ impl Store {
         if head.get("cursor").and_then(Value::as_str) != batch.prior_cursor.as_deref() {
             return Err(Error::Conflict);
         }
-        let before = usage(&tx.root)?;
+        // Account for this source's rows directly. Required review writes can
+        // reclaim disposable discovery rows belonging to other sources.
+        let mut review = Budget {
+            rows: number(&head, "review_rows")?,
+            bytes: number(&head, "review_bytes")?,
+        };
         let expires = now
             .checked_add(self.policy.review_age_ms)
             .ok_or(Error::Invalid)?;
@@ -218,6 +224,7 @@ impl Store {
                     .and_then(Value::as_str)
                     .ok_or(Error::Corrupt)?;
                 if !keep.contains(name) {
+                    update_scan_review_usage(&mut review, Some(p), None)?;
                     tx.delete(&string(p, "key")?)?;
                 }
             }
@@ -245,11 +252,13 @@ impl Store {
                 ("valid", int(evidence.valid_until_ms)?),
                 ("expires", int(expires)?),
             ]);
-            tx.put(
+            let old = tx.get(&candidate_key)?;
+            tx.put_scan_review(
                 &candidate_key,
                 &format!("review/{}", batch.connection_id),
-                Class::Review,
                 p,
+                old.as_ref(),
+                &mut review,
             )?;
             for field in &evidence.fields {
                 let old = by_field.get(field.name.as_str()).copied();
@@ -261,16 +270,22 @@ impl Store {
                     ("connection", text(&batch.connection_id)),
                     ("expires", int(expires)?),
                 ]));
-                tx.put_against(
+                tx.put_scan_review(
                     &format!("{candidate_key}/{}", field.name),
                     &candidate_key,
-                    Class::Review,
                     p,
                     old,
+                    &mut review,
                 )?;
             }
         }
-        update_review_scope(&mut head, &before, &usage(&tx.root)?, &self.policy)?;
+        if review.rows > self.policy.review_per_source.rows
+            || review.bytes > self.policy.review_per_source.bytes
+        {
+            return Err(Error::Limit);
+        }
+        head.insert("review_rows".into(), int(review.rows)?);
+        head.insert("review_bytes".into(), int(review.bytes)?);
         head.insert("cursor".into(), text(&batch.cursor));
         head.insert("digest".into(), digest_value(digest));
         head.insert("completeness".into(), Value::Int(batch.completeness.into()));
@@ -345,30 +360,44 @@ impl Store {
     }
 }
 
-fn update_review_scope(
-    head: &mut Properties,
-    before: &Usage,
-    after: &Usage,
-    policy: &Policy,
+fn update_scan_review_usage(
+    review: &mut Budget,
+    old: Option<&Properties>,
+    new: Option<&Properties>,
 ) -> Result<()> {
-    let index = Class::Review as usize;
-    let rows = number(head, "review_rows")?
-        .checked_add(after.rows[index])
-        .and_then(|v| v.checked_sub(before.rows[index]))
-        .ok_or(Error::Corrupt)?;
-    let bytes = number(head, "review_bytes")?
-        .checked_add(after.bytes[index])
-        .and_then(|v| v.checked_sub(before.bytes[index]))
-        .ok_or(Error::Corrupt)?;
-    if rows > policy.review_per_source.rows || bytes > policy.review_per_source.bytes {
-        return Err(Error::Limit);
+    if let Some(old) = old {
+        review.rows = review.rows.checked_sub(1).ok_or(Error::Corrupt)?;
+        review.bytes = review
+            .bytes
+            .checked_sub(number(old, "size")?)
+            .ok_or(Error::Corrupt)?;
     }
-    head.insert("review_rows".into(), int(rows)?);
-    head.insert("review_bytes".into(), int(bytes)?);
+    if let Some(new) = new {
+        review.rows = review.rows.checked_add(1).ok_or(Error::Limit)?;
+        review.bytes = review
+            .bytes
+            .checked_add(number(new, "size")?)
+            .ok_or(Error::Limit)?;
+    }
     Ok(())
 }
 
 impl Tx<'_> {
+    fn put_scan_review(
+        &mut self,
+        key: &str,
+        parent: &str,
+        data: Properties,
+        old: Option<&Properties>,
+        review: &mut Budget,
+    ) -> Result<()> {
+        let data = charged_row(key, parent, Class::Review, data)?;
+        update_scan_review_usage(review, old, Some(&data))?;
+        self.put_charged_projection_if_capacity(key, Class::Review, data, old, true)?
+            .ok_or(Error::Limit)?;
+        Ok(())
+    }
+
     pub(super) fn review_removed(&mut self, connection: &str, rows: u64, bytes: u64) -> Result<()> {
         let key = head_key(connection);
         let mut p = self.get(&key)?.ok_or(Error::Corrupt)?;
