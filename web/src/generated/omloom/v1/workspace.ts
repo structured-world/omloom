@@ -6623,6 +6623,14 @@ export interface ContainerRecording {
      * @generated from protobuf field: bool retire_old = 6
      */
     retireOld: boolean;
+    /**
+     * Selected current native discovery candidate. When present, runtime and
+     * instance facts are loaded from the server; the caller reviews the workload,
+     * former-instance disposition and any exact existing instance.
+     *
+     * @generated from protobuf field: optional string discovery_candidate = 7
+     */
+    discoveryCandidate?: string;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.ContainerRecordingReview
@@ -6671,6 +6679,151 @@ export interface ContainerRecordingReview {
      * @generated from protobuf field: repeated omloom.workspace.v1.Item recent_recordings = 7
      */
     recentRecordings: Item[];
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.ContainerRecreationQuery
+ */
+export interface ContainerRecreationQuery {
+    /**
+     * Server-issued continuation for the same working selection and revision.
+     *
+     * @generated from protobuf field: optional string cursor = 1
+     */
+    cursor?: string;
+    /**
+     * Request only indicators for the explicit workload roots on a visible
+     * inventory page. The server inspects a bounded candidate batch.
+     *
+     * @generated from protobuf field: bool indicators_only = 2
+     */
+    indicatorsOnly: boolean;
+    /**
+     * Number of candidate details requested, between 1 and 25 (default 25).
+     * A launcher requests one to establish availability. Omit for indicators.
+     *
+     * @generated from protobuf field: optional uint32 page_size = 3
+     */
+    pageSize?: number;
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.ContainerRecreationAssociation
+ */
+export interface ContainerRecreationAssociation {
+    /**
+     * Permitted current deployment considered for this instance.
+     *
+     * @generated from protobuf field: omloom.workspace.v1.Item workload = 1
+     */
+    workload?: Item;
+    /**
+     * Permitted former instances of this deployment. A list does not assert
+     * that any instance stopped or that a replica slot is known.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.Item former_instances = 2
+     */
+    formerInstances: Item[];
+    /**
+     * Material observed evidence supporting this possible association.
+     *
+     * @generated from protobuf field: repeated string reasons = 3
+     */
+    reasons: string[];
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.ContainerRecreationCandidate
+ */
+export interface ContainerRecreationCandidate {
+    /**
+     * Server-owned source-scoped review reference, never an authorization grant.
+     *
+     * @generated from protobuf field: string id = 1
+     */
+    id: string;
+    /**
+     * Actual observation instant in Unix milliseconds from the native package.
+     *
+     * @generated from protobuf field: uint64 observed_at = 2
+     */
+    observedAt: bigint;
+    /**
+     * Permitted runtime that supplied the instance's actual identity context.
+     *
+     * @generated from protobuf field: omloom.workspace.v1.Item runtime = 3
+     */
+    runtime?: Item;
+    /**
+     * Selected current instance facts from the source; no accepted asset implied.
+     *
+     * @generated from protobuf field: repeated omloom.v1.Field fields = 4
+     */
+    fields: Field[];
+    /**
+     * Bounded permitted workload alternatives; multiple entries require a choice.
+     * Empty when the proposal exceeds the review bound; narrow the selection.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.ContainerRecreationAssociation associations = 5
+     */
+    associations: ContainerRecreationAssociation[];
+    /**
+     * Exact existing runtime instance, where currently readable. Confirmation
+     * must explicitly select it to avoid an unintended duplicate or association.
+     *
+     * @generated from protobuf field: optional omloom.workspace.v1.Item existing = 6
+     */
+    existing?: Item;
+    /**
+     * Display name of the accepted import source that supplied these facts.
+     *
+     * @generated from protobuf field: string source = 7
+     */
+    source: string;
+    /**
+     * Whether the caller may dismiss the current source's proposal.
+     *
+     * @generated from protobuf field: bool dismiss_allowed = 8
+     */
+    dismissAllowed: boolean;
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.ContainerRecreationPage
+ */
+export interface ContainerRecreationPage {
+    /**
+     * Application revision under which these candidate facts were reviewed.
+     *
+     * @generated from protobuf field: uint64 revision = 1
+     */
+    revision: bigint;
+    /**
+     * A bounded page of current, permitted, undismissed candidates.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.ContainerRecreationCandidate candidates = 2
+     */
+    candidates: ContainerRecreationCandidate[];
+    /**
+     * Continuation of the same scoped review. Absence establishes no hidden count.
+     *
+     * @generated from protobuf field: optional string next = 3
+     */
+    next?: string;
+    /**
+     * Workloads with permitted pending proposals in the inspected batch, when
+     * indicators_only was requested. A continuation means coverage is incomplete.
+     *
+     * @generated from protobuf field: repeated omloom.v1.AssetRef indicated_workloads = 4
+     */
+    indicatedWorkloads: AssetRef[];
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.DismissContainerRecreation
+ */
+export interface DismissContainerRecreation {
+    /**
+     * Current reviewed candidate to decline for this material evidence basis.
+     *
+     * @generated from protobuf field: string candidate = 1
+     */
+    candidate: string;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.Request
@@ -7018,6 +7171,22 @@ export interface Request {
          */
         recordContainer: ContainerRecording;
     } | {
+        oneofKind: "containerRecreations";
+        /**
+         * Read bounded native recreation candidates in the current selection.
+         *
+         * @generated from protobuf field: omloom.workspace.v1.ContainerRecreationQuery container_recreations = 43
+         */
+        containerRecreations: ContainerRecreationQuery;
+    } | {
+        oneofKind: "dismissContainerRecreation";
+        /**
+         * Decline one current association basis without changing inventory.
+         *
+         * @generated from protobuf field: omloom.workspace.v1.DismissContainerRecreation dismiss_container_recreation = 44
+         */
+        dismissContainerRecreation: DismissContainerRecreation;
+    } | {
         oneofKind: undefined;
     };
 }
@@ -7262,6 +7431,14 @@ export interface Reply {
          * @generated from protobuf field: omloom.workspace.v1.ContainerRecordingReview container_recording_review = 29
          */
         containerRecordingReview: ContainerRecordingReview;
+    } | {
+        oneofKind: "containerRecreationPage";
+        /**
+         * Current authorized discovery review page, without writing state.
+         *
+         * @generated from protobuf field: omloom.workspace.v1.ContainerRecreationPage container_recreation_page = 30
+         */
+        containerRecreationPage: ContainerRecreationPage;
     } | {
         oneofKind: undefined;
     };
@@ -11207,7 +11384,8 @@ class ContainerRecording$Type extends MessageType<ContainerRecording> {
             { no: 3, name: "runtime", kind: "message", T: () => AssetRef },
             { no: 4, name: "existing", kind: "message", T: () => AssetRef },
             { no: 5, name: "fields", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => Field },
-            { no: 6, name: "retire_old", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+            { no: 6, name: "retire_old", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 7, name: "discovery_candidate", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
         ]);
     }
 }
@@ -11233,6 +11411,80 @@ class ContainerRecordingReview$Type extends MessageType<ContainerRecordingReview
  * @generated MessageType for protobuf message omloom.workspace.v1.ContainerRecordingReview
  */
 export const ContainerRecordingReview = new ContainerRecordingReview$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class ContainerRecreationQuery$Type extends MessageType<ContainerRecreationQuery> {
+    constructor() {
+        super("omloom.workspace.v1.ContainerRecreationQuery", [
+            { no: 1, name: "cursor", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 2, name: "indicators_only", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 3, name: "page_size", kind: "scalar", opt: true, T: 13 /*ScalarType.UINT32*/ }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.ContainerRecreationQuery
+ */
+export const ContainerRecreationQuery = new ContainerRecreationQuery$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class ContainerRecreationAssociation$Type extends MessageType<ContainerRecreationAssociation> {
+    constructor() {
+        super("omloom.workspace.v1.ContainerRecreationAssociation", [
+            { no: 1, name: "workload", kind: "message", T: () => Item },
+            { no: 2, name: "former_instances", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => Item },
+            { no: 3, name: "reasons", kind: "scalar", repeat: 2 /*RepeatType.UNPACKED*/, T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.ContainerRecreationAssociation
+ */
+export const ContainerRecreationAssociation = new ContainerRecreationAssociation$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class ContainerRecreationCandidate$Type extends MessageType<ContainerRecreationCandidate> {
+    constructor() {
+        super("omloom.workspace.v1.ContainerRecreationCandidate", [
+            { no: 1, name: "id", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 2, name: "observed_at", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 3, name: "runtime", kind: "message", T: () => Item },
+            { no: 4, name: "fields", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => Field },
+            { no: 5, name: "associations", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => ContainerRecreationAssociation },
+            { no: 6, name: "existing", kind: "message", T: () => Item },
+            { no: 7, name: "source", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 8, name: "dismiss_allowed", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.ContainerRecreationCandidate
+ */
+export const ContainerRecreationCandidate = new ContainerRecreationCandidate$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class ContainerRecreationPage$Type extends MessageType<ContainerRecreationPage> {
+    constructor() {
+        super("omloom.workspace.v1.ContainerRecreationPage", [
+            { no: 1, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 2, name: "candidates", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => ContainerRecreationCandidate },
+            { no: 3, name: "next", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 4, name: "indicated_workloads", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => AssetRef }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.ContainerRecreationPage
+ */
+export const ContainerRecreationPage = new ContainerRecreationPage$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class DismissContainerRecreation$Type extends MessageType<DismissContainerRecreation> {
+    constructor() {
+        super("omloom.workspace.v1.DismissContainerRecreation", [
+            { no: 1, name: "candidate", kind: "scalar", T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.DismissContainerRecreation
+ */
+export const DismissContainerRecreation = new DismissContainerRecreation$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class Request$Type extends MessageType<Request> {
     constructor() {
@@ -11278,7 +11530,9 @@ class Request$Type extends MessageType<Request> {
             { no: 39, name: "segment_interfaces", kind: "message", oneof: "command", T: () => SegmentInterfaces },
             { no: 40, name: "host_sources", kind: "message", oneof: "command", T: () => HostSources },
             { no: 41, name: "prepare_container_recording", kind: "message", oneof: "command", T: () => ContainerRecording },
-            { no: 42, name: "record_container", kind: "message", oneof: "command", T: () => ContainerRecording }
+            { no: 42, name: "record_container", kind: "message", oneof: "command", T: () => ContainerRecording },
+            { no: 43, name: "container_recreations", kind: "message", oneof: "command", T: () => ContainerRecreationQuery },
+            { no: 44, name: "dismiss_container_recreation", kind: "message", oneof: "command", T: () => DismissContainerRecreation }
         ]);
     }
 }
@@ -11318,7 +11572,8 @@ class Reply$Type extends MessageType<Reply> {
             { no: 26, name: "segment_membership_page", kind: "message", oneof: "result", T: () => SegmentMembershipPage },
             { no: 27, name: "host_source_options", kind: "message", oneof: "result", T: () => HostSourceOptions },
             { no: 28, name: "owner_request_preparation", kind: "message", oneof: "result", T: () => OwnerRequestPreparation },
-            { no: 29, name: "container_recording_review", kind: "message", oneof: "result", T: () => ContainerRecordingReview }
+            { no: 29, name: "container_recording_review", kind: "message", oneof: "result", T: () => ContainerRecordingReview },
+            { no: 30, name: "container_recreation_page", kind: "message", oneof: "result", T: () => ContainerRecreationPage }
         ]);
     }
 }

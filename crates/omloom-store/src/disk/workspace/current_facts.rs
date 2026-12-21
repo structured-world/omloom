@@ -24,7 +24,20 @@ impl Tx<'_> {
             &format!("{}/host-mappings", asset_key(target)),
             MAX_CHILDREN,
         )? {
-            self.delete(&string(&row, "key")?)?;
+            let key = string(&row, "key")?;
+            if row.contains_key("caller") {
+                self.retire_source_recreations(&key)?;
+            }
+            if let Some(alias) = row.get("owner").and_then(Value::as_str) {
+                self.retire_instance_workload_mapping(alias)?;
+            }
+            self.delete(&key)?;
+        }
+        if self.get(&asset_key(target))?.is_some_and(|row| {
+            row.get("kind").and_then(Value::as_int)
+                == Some(wire::AssetKind::SoftwareInstallation as i64)
+        }) {
+            self.retire_runtime_recreations(target)?;
         }
         for (family, parts) in [
             (

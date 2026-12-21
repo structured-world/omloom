@@ -1277,6 +1277,7 @@ fn contextual_container_recording_reviews_retired_match() -> TestResult {
         ],
         retire_old: true,
         existing: Some(retired.clone()),
+        ..Default::default()
     };
     let before = store.usage()?;
     let Reply::ContainerRecordingReview(review) = call(

@@ -1,6 +1,7 @@
 //! Reviewed native input reuses current inventory and observation rows. Only
 //! selected proposals survive in bounded, expiring review custody until acceptance.
 use super::*;
+pub(super) mod recreation;
 mod refresh;
 #[cfg(test)]
 mod tests;
@@ -185,6 +186,28 @@ fn validate_parts(report: &api::HostReport, refresh: bool) -> Result<()> {
 }
 
 impl Tx<'_> {
+    fn put_host_mapping(
+        &mut self,
+        key: &str,
+        target: AssetRef,
+        kind: wire::AssetKind,
+        data: Properties,
+        old: Option<&Properties>,
+    ) -> Result<()> {
+        let parent = format!("{}/host-mappings", asset_key(target));
+        if kind == wire::AssetKind::Workload && old.is_none() {
+            let rows = self.raw(
+                "MATCH (n:OmRow {parent:$parent}) RETURN count(n) AS count",
+                HashMap::from([("parent".into(), text(&parent))]),
+            )?;
+            if number(rows.first().ok_or(Error::Corrupt)?, "count")? >= MAX_CHILDREN as u64 {
+                return Err(Error::Limit);
+            }
+        }
+        self.put_projection(key, &parent, Class::Inventory, data, old)?;
+        Ok(())
+    }
+
     fn apply_host(
         &mut self,
         context: &Context,
@@ -304,7 +327,24 @@ impl Tx<'_> {
             if explicit.is_some() && prior.is_some() && explicit != prior {
                 return Err(Error::Conflict);
             }
-            let existing = explicit.or(prior);
+            let parent = node
+                .parent
+                .as_deref()
+                .map(|parent| self.host_parent(context, request, parent, &importer, &resolved))
+                .transpose()?;
+            let mut existing = explicit.or(prior);
+            if request.refresh.is_none()
+                && existing.is_none()
+                && !report.source_basis.is_empty()
+                && let Some(runtime) = parent
+            {
+                let alternatives = self.recreation_workloads(context, runtime, node, true)?;
+                match alternatives.as_slice() {
+                    [] => (),
+                    [workload] => existing = Some(*workload),
+                    _ => return Err(Error::Conflict),
+                }
+            }
             if let Some(members) = &refresh_members
                 && !members.contains(&existing.ok_or(Error::Conflict)?)
             {
@@ -343,11 +383,6 @@ impl Tx<'_> {
                 }
                 None
             };
-            let parent = node
-                .parent
-                .as_deref()
-                .map(|parent| self.host_parent(context, request, parent, &importer, &resolved))
-                .transpose()?;
             let local = if existing.is_none() && parent.is_some() {
                 api::WorkingContext {
                     roots: working.roots.clone(),
@@ -369,7 +404,8 @@ impl Tx<'_> {
                 },
             };
             let keep_fields = accepted_fields
-                || (node.kind == wire::AssetKind::Unspecified as i32 && existing.is_some());
+                || (node.kind == wire::AssetKind::Unspecified as i32 && existing.is_some())
+                || (recreation::docker_workload(node) && existing.is_some());
             let mut evidence_source = old
                 .as_ref()
                 .and_then(|row| row.get("authority"))
@@ -392,8 +428,15 @@ impl Tx<'_> {
                 previous_fields = previous;
                 target
             } else if keep_fields {
+                let target = existing.ok_or(Error::Corrupt)?;
+                if old.is_none() && recreation::docker_workload(node) {
+                    // A fresh mapping is an admission even when it preserves the workload's intent.
+                    self.selection(context, working, true)?
+                        .contains(target, self)?;
+                    self.require_changes(context, target, kind, &change.changes)?;
+                }
                 change.changes.clear();
-                existing.ok_or(Error::Corrupt)?
+                target
             } else {
                 self.context_write(context, change.clone(), &local, now)?
             };
@@ -515,10 +558,30 @@ impl Tx<'_> {
             data.insert("observed".into(), int(report.observed_at)?);
             data.insert("digest".into(), Value::Binary(digest));
             data.insert("vtext".into(), text(&report.boot_basis));
-            self.put_projection(
+            if !report.source_basis.is_empty() && kind == wire::AssetKind::Container as i32 {
+                if let Some(parent) = node
+                    .parent
+                    .as_deref()
+                    .and_then(|key| report.findings.iter().find(|finding| finding.key == key))
+                    .filter(|parent| recreation::docker_instance(node, parent))
+                {
+                    data.insert(
+                        "owner".into(),
+                        text(mapping(
+                            &importer,
+                            &request.source,
+                            &report.source_basis,
+                            &parent.key,
+                        )),
+                    );
+                } else if let Some(owner) = old.as_ref().and_then(|row| row.get("owner")) {
+                    data.insert("owner".into(), owner.clone());
+                }
+            }
+            self.put_host_mapping(
                 &key,
-                &format!("{}/host-mappings", asset_key(target)),
-                Class::Inventory,
+                target,
+                wire::AssetKind::try_from(kind).map_err(|_| Error::Invalid)?,
                 data,
                 old.as_ref(),
             )?;
@@ -633,6 +696,7 @@ impl Tx<'_> {
                 self.accept_native_network(&selected, &format!("{base}/{suffix}"))?;
             }
         }
+        self.capture_recreations(context, request, &importer, now)?;
         Ok((rows, targets))
     }
 }
@@ -713,6 +777,13 @@ impl Store {
             let tx = self.begin()?;
             request.source = tx.refresh_source(context, &request, working)?.0;
         }
+        let review_context = if request.refresh.is_some() {
+            let tx = self.begin()?;
+            let (_, importer) = tx.refresh_source(context, &request, working)?;
+            tx.recreation_context_keys(context, &request, &importer)?
+        } else {
+            BTreeSet::new()
+        };
         let report = request.report.as_mut().ok_or(Error::Invalid)?;
         let parts: BTreeSet<_> = request.network_parts.iter().copied().collect();
         if parts.len() != request.network_parts.len()
@@ -753,7 +824,9 @@ impl Store {
         // Only selected proposals enter review custody. The original file and
         // unselected findings are never stored as a second inventory.
         let keys: BTreeSet<_> = request.selection.iter().map(|v| v.key.as_str()).collect();
-        report.findings.retain(|v| keys.contains(v.key.as_str()));
+        report
+            .findings
+            .retain(|v| keys.contains(v.key.as_str()) || review_context.contains(&v.key));
         report.binds.retain(|v| keys.contains(v.owner.as_str()));
         let tx = self.begin()?;
         tx.selection(context, working, true)?;
