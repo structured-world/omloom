@@ -19,9 +19,14 @@ function report(m, instance, observedAt) {
     ]});
 }
 
-async function prepareRecreation(url, instances) {
+async function prepareRecreation(url, instances, extraWorkloads=0) {
   const {m,rpc,read}=await workspaceClient(url);
   const first=report(m,'a',100n);
+  for(let index=0;index<extraWorkloads;index++){
+    const workload=report(m,(index+1).toString(16).padStart(64,'0'),100n).findings[3];
+    workload.fields=workload.fields.map(value=>value.name==='name'?field('name',`Deployment ${index}`):value.name==='compose_service'?field('compose_service',`other-${index}`):value);
+    first.findings.push(workload);
+  }
   const preview=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({source:'Local observations',report:first,selection:first.findings.map(item=>({key:item.key}))})});
   const accepted=await rpc({oneofKind:'hostImport',hostImport:m.HostImport.create({preview:preview.preview.id})});
   const [host,,runtime,workload,old]=accepted.mutation.targets;
@@ -142,15 +147,23 @@ test('confirm next, dismiss and recover an independent discovery result',async({
 // even when navigation has removed the originating review panel.
 for(const interrupted of [false,true]) test(`recording refreshes the new scope after navigation (interrupted: ${interrupted})`,async({page})=>{
   await withFieldHost(async url=>{
-    const {m,runtime,workload,containers}=await prepareRecreation(url,['b']);
+    const {m,runtime,workload,containers}=await prepareRecreation(url,['b'],interrupted?0:25);
     const initial=(await containers()).page;
-    await page.goto(`${url}/#/?asset=${workload.assetId}&incarnation=${workload.incarnation}`);
+    const origin=()=>JSON.parse(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('origin'));
+    if(interrupted){
+      await page.goto(`${url}/#/?asset=${workload.assetId}&incarnation=${workload.incarnation}`);
+    }else{
+      await page.goto(`${url}/#/?scope=${runtime.assetId}&scopeInc=${runtime.incarnation}`);
+      await page.getByRole('button',{name:'Next page →'}).click();
+      await page.getByRole('button',{name:'worker-a',exact:true}).click();
+    }
     await page.getByRole('button',{name:'Changes to clarify',exact:true}).click();
     const dialog=page.getByRole('dialog',{name:'Discovered container changes'});
     await dialog.getByRole('button',{name:'Possible recreation: worker-b',exact:true}).click();
-    let release, reached;
+    let release, reached, completed;
     const gate=new Promise(resolve=>{release=resolve;});
     const requested=new Promise(resolve=>{reached=resolve;});
+    const delivered=new Promise(resolve=>{completed=resolve;});
     await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
       const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
       if(request.command.oneofKind==='recordContainer'){
@@ -159,20 +172,38 @@ for(const interrupted of [false,true]) test(`recording refreshes the new scope a
         const response=await route.fetch();
         if(interrupted)await route.abort('failed');
         else await route.fulfill({response});
+        completed();
       }else await route.continue();
     });
     await dialog.getByRole('button',{name:'Confirm',exact:true}).click();
     await requested;
     try {
-      await page.evaluate(({assetId,incarnation})=>{location.hash=`#/?asset=${assetId}&incarnation=${incarnation}`;},runtime);
+      if(interrupted){
+        await page.evaluate(({assetId,incarnation})=>{location.hash=`#/?asset=${assetId}&incarnation=${incarnation}`;},runtime);
+      }else{
+        await page.goBack();
+        await expect(page.getByRole('region',{name:'Resource details'})).toHaveCount(0);
+        await expect(page.getByRole('button',{name:'worker-a',exact:true})).toBeVisible();
+        await page.getByRole('button',{name:'Open owner Docker runtime'}).click();
+      }
       await expect(page.getByRole('region',{name:'Resource details'}).getByRole('heading',{name:'Docker runtime',exact:true})).toBeVisible();
       await expect(page.getByText(`Current accepted state · revision ${initial.revision}`,{exact:true})).toHaveCount(1);
+      if(!interrupted)expect(origin().cursor).toBeTruthy();
     } finally {release();}
-    await expect.poll(async ()=>(await containers()).page.total).toBe(2n);
+    await delivered;
     const current=(await containers()).page;
+    expect(current.total).toBe(2n);
     await expect(page.getByText(`Current accepted state · revision ${current.revision}`,{exact:true})).toHaveCount(1);
     await expect(page.getByRole('region',{name:'Resource details'}).getByRole('heading',{name:'Docker runtime',exact:true})).toBeVisible();
     await expect(dialog).toHaveCount(0);
+    if(!interrupted){
+      expect(origin().cursor).toBeUndefined();
+      await page.getByRole('button',{name:'Enclosing selection',exact:true}).click();
+      await expect(page.getByRole('region',{name:'Resource details'})).toHaveCount(0);
+      await expect(page.getByRole('button',{name:'Deployment 0',exact:true})).toBeVisible();
+      await expect(page.getByRole('button',{name:'Reload selection'})).toHaveCount(0);
+      await expect(page.getByRole('button',{name:'Next page →'})).toBeEnabled();
+    }
   });
 });
 

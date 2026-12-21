@@ -607,6 +607,13 @@ function withoutContinuation(selection: LocationQuery, origin = true): LocationQ
   if (origin && typeof next.origin === 'string') next.origin = JSON.stringify(withoutContinuation(selectionState(next.origin), false));
   return next;
 }
+function currentSelectionWithoutContinuation(): LocationQuery {
+  const next=withoutContinuation(route.query);
+  const trail=parameters('trail');
+  if(trail.length)next.trail=trail.map(value=>JSON.stringify(withoutContinuation(selectionState(value))));
+  if(returnQuery)returnQuery=withoutContinuation(returnQuery);
+  return next;
+}
 async function saved(target?: AssetRef) {
   const source = route.fullPath;
   const turn = generation;
@@ -614,10 +621,7 @@ async function saved(target?: AssetRef) {
   editor.value = ''; notice.value = 'Changes saved to local storage.';
   refreshNetworkNavigation();
   try {
-    const next = withoutContinuation(route.query);
-    const trail = parameters('trail');
-    if (trail.length) next.trail = trail.map(value => JSON.stringify(withoutContinuation(selectionState(value))));
-    if (returnQuery) returnQuery = withoutContinuation(returnQuery);
+    const next = currentSelectionWithoutContinuation();
     await metadata();
     if (source !== route.fullPath || turn !== generation) return;
     if (target && key(target) !== key(detail.value?.item?.target)) await open(target, next);
@@ -635,9 +639,13 @@ async function saved(target?: AssetRef) {
 async function reloadSelection() {
   refreshNetworkNavigation();
   if (savedLayoutBlocked.value) layoutHistory.value++;
-  const cursor = route.query.asset ? 'localCursor' : 'cursor';
-  if (route.query[cursor] !== undefined) await change({ cursor: undefined });
-  else await load();
+  const source=route.fullPath;
+  const turn=generation;
+  try{
+    const next=currentSelectionWithoutContinuation();
+    if(router.resolve({path:'/',query:next}).fullPath!==route.fullPath)await router.replace({path:'/',query:next});
+    else await load();
+  }catch(e){if(source===route.fullPath&&turn===generation){error.value=String(e);loading.value=false;}}
 }
 async function refreshSelection() {
   if (page.value.revision >= latestExportRevision.value) {
