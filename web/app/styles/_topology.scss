@@ -53,7 +53,14 @@
 .network-topology-stage path { fill: none; stroke: #638991; stroke-width: 2; }
 .network-topology-stage path.membership { stroke-dasharray: 5 4; }
 .network-topology-stage path.highlighted { stroke: var(--ink); stroke-width: 5; }
-.network-topology-node.link-end { outline: 3px double currentColor; outline-offset: 3px; }
+.network-topology-node.link-end::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 3px double currentColor;
+  border-radius: inherit;
+  pointer-events: none;
+}
 .network-link-highlight { border-block: 1px solid var(--line); }
 .network-topology-tools label { display: grid; gap: t.$space; min-width: 0; }
 .network-topology-tools select { max-width: 100%; }

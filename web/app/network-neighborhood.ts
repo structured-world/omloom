@@ -145,7 +145,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       return;
     }
     const signature = JSON.stringify([key(root.value), scope.value.roots.map(key), key(scope.value.focus), sites.value.map(key), unplaced.value]);
-    if (signature !== context || (root.value && basis.value === undefined && !error.value) || (basis.value !== undefined && revision.value !== 0n && basis.value !== revision.value)) {
+    if (signature !== context || (root.value && basis.value === undefined && !request && !error.value) || (basis.value !== undefined && revision.value !== 0n && basis.value !== revision.value)) {
       context = signature;
       refresh();
     }

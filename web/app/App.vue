@@ -211,6 +211,7 @@ const sites = computed((): AssetRef[] => {
 const topologyMode = computed(() => Number(route.query.view) === model.View.NETWORK && route.query.networkTable !== '1');
 const topology = computed(() => topologyMode.value && !route.query.asset);
 const neighborhoodRoot = computed((): AssetRef | undefined => {
+  if (Number(route.query.view) !== model.View.NETWORK) return undefined;
   const { networkRoot, networkRootInc } = route.query;
   return typeof networkRoot === 'string' && typeof networkRootInc === 'string'
     ? { assetId: networkRoot, incarnation: networkRootInc } : undefined;
@@ -394,7 +395,12 @@ function remainingScope(id: ScopeRestriction) {
   return scopeRestrictions.value.filter(value => value.id !== id).map(value => value.name).join(' · ') || 'All permitted resources and locations';
 }
 let scopeRequest: AbortController | undefined;
-watch(() => route.fullPath, () => { scopeRequest?.abort(); scopeRequest = undefined; scopeBusy.value = false; scopeProbe.value = new Map(); });
+watch([() => route.fullPath, () => page.value.revision], () => {
+  scopeRequest?.abort();
+  scopeRequest = undefined;
+  scopeBusy.value = false;
+  scopeProbe.value = new Map();
+});
 async function checkScopeFilters() {
   scopeRequest?.abort();
   const operation = new AbortController(); scopeRequest = operation; scopeBusy.value = true;
@@ -518,6 +524,9 @@ let loadedQuery = '';
 let detailRefresh: Promise<void> = Promise.resolve();
 let inventoryRequest: AbortController | undefined;
 const topologyFailed = ref(false);
+// An exact neighborhood has its own authorized read, independent of list pagination.
+const topologyVisible = computed(() => !route.query.asset &&
+  (!!neighborhoodRoot.value || (topologyMode.value && !loading.value && !topologyFailed.value)));
 async function load() {
   const refreshingMembers = refreshSelectionOnLoad;
   refreshSelectionOnLoad = undefined;
@@ -937,7 +946,7 @@ onMounted(async () => {
   <button v-if="scopeRestrictions.length > 1" :disabled="scopeBusy" @click="checkScopeFilters">Check filters</button>
 </section>
 <div v-if="scopeUndo?.applied === route.fullPath" class="selection" role="status">Network selection adjusted.<button @click="undoScopeRelaxation">Undo</button></div>
-<KeepAlive><NetworkTopology v-if="topologyMode || (query.view === model.View.NETWORK && neighborhoodRoot)" v-show="!route.query.asset && !loading && (topologyMode ? !topologyFailed : !error)" :page="topologyMode ? topologyPage : page" :table="!topologyMode" :name="resourceName" :pins="pins" :selected="detail?.item?.target" :root="neighborhoodRoot" :scope="neighborhoodScope" :sites="sites" :unplaced="unknownSite" :visible="!route.query.asset && !loading && (topologyMode ? !topologyFailed : !error)" @open="open" @boundary="openNetworkBoundary" @close-neighborhood="closeNeighborhood" @show-map="change({ networkTable: undefined })" @pin="pin" @clear="clearPins" /></KeepAlive>
+<KeepAlive><NetworkTopology v-if="topologyMode || (query.view === model.View.NETWORK && neighborhoodRoot)" v-show="topologyVisible" :page="topologyMode ? topologyPage : page" :table="!topologyMode" :name="resourceName" :pins="pins" :selected="detail?.item?.target" :root="neighborhoodRoot" :scope="neighborhoodScope" :sites="sites" :unplaced="unknownSite" :visible="topologyVisible" @open="open" @boundary="openNetworkBoundary" @close-neighborhood="closeNeighborhood" @show-map="change({ networkTable: undefined })" @pin="pin" @clear="clearPins" /></KeepAlive>
 <template v-if="!topology">
 <div v-if="selected.length" class="selection"><span>{{ selected.length }} selected</span>
 <button class="primary" :disabled="loading || exportBusy || selectionStale" @click="exportCsv(true)">Download selected ({{ selected.length }})</button>

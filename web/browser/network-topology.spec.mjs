@@ -29,6 +29,10 @@ for (const width of [1440,390]) test(`expand and locate a recorded neighborhood 
     await carries.click();
     await expect(graph.locator('svg path.highlighted')).toHaveCount(1);
     await expect(graph.locator('.network-topology-node.link-end')).toHaveCount(2);
+    // Both endpoints stay marked, but only the keyboard target has a focus ring.
+    await page.keyboard.press('Tab');
+    await root.focus();
+    await expect(root).toHaveCSS('outline-style','solid');
     await graph.getByRole('button',{name:'Show Differently named peer',exact:true}).click();
     await graph.getByRole('button',{name:'Clear highlight',exact:true}).press('Enter');
     await expect(carries).toBeFocused();
@@ -48,7 +52,13 @@ for (const width of [1440,390]) test(`expand and locate a recorded neighborhood 
     await page.getByRole('button',{name:'Table',exact:true}).click();
     await expect(graph.getByRole('list',{name:'Neighborhood resources'}).getByRole('button',{name:'Differently named peer',exact:true})).toBeVisible();
     await expect(carries).toBeVisible();
-    await page.getByRole('button',{name:'Topology',exact:true}).click();
+    // Locating either endpoint from the table must bring back the diagram.
+    await carries.click();
+    await expect(root).toBeInViewport();
+    await page.getByRole('button',{name:'Table',exact:true}).click();
+    await graph.getByRole('button',{name:'Show Differently named peer',exact:true}).click();
+    await expect(peer).toBeInViewport();
+    await graph.getByRole('button',{name:'Clear highlight',exact:true}).click();
     await expect(peer).toBeVisible();
     expect(await root.evaluate(node=>[node.style.left,node.style.top])).toEqual(position);
     await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Root port'});
@@ -747,6 +757,12 @@ test('site and project intersect and obsolete scope requests cannot restore node
     await expect(recovery).toBeVisible();
     await recovery.getByRole('button',{name:'Check filters'}).click();
     await expect(recovery.getByText('Matching resources available',{exact:false})).toHaveCount(2);
+    // A same-route refresh must retire hints from an older inventory revision.
+    await create(m.AssetKind.DEVICE, 'Another host');
+    await page.getByRole('button', { name: 'More', exact: true }).click();
+    await page.getByRole('button', { name: 'Refresh inventory' }).click();
+    await expect(recovery).toBeVisible();
+    await expect(recovery.getByText('Matching resources available')).toHaveCount(0);
     await recovery.getByRole('button',{name:/Remove site/}).click();
     await expect(northNode).toBeVisible();
     await page.getByRole('button',{name:'Undo',exact:true}).click();
@@ -758,6 +774,33 @@ test('site and project intersect and obsolete scope requests cannot restore node
     await page.getByRole('button',{name:'Topology',exact:true}).click();
     await expect(southNode).toBeVisible();
     await expect(northNode).toHaveCount(0);
+  });
+});
+
+// A retained root must not suppress guidance in a different inventory view.
+test('leaving a neighborhood restores empty results', async ({ page }) => {
+  await withFieldHost(async url => {
+    const { m, rpc } = await workspaceClient(url);
+    const [root] = (await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.9' }) })).mutation.targets;
+    await page.goto(`${url}/#/?view=1&search=absent&networkRoot=${root.assetId}&networkRootInc=${root.incarnation}`);
+    await expect(page.locator('.network-topology-node')).toHaveCount(1);
+    const empty = page.getByRole('heading', { name: 'No resources match this selection' });
+    await expect(empty).toHaveCount(0);
+    await page.getByRole('navigation', { name: 'Views' }).getByText('Software & services').click();
+    await expect(empty).toBeVisible();
+  });
+});
+
+// An expired inventory continuation must not prevent an independent exact read.
+test('a neighborhood survives a refused inventory page', async ({ page }) => {
+  await withFieldHost(async url => {
+    const { m, rpc } = await workspaceClient(url);
+    const [root] = (await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.9' }) })).mutation.targets;
+    await page.goto(`${url}/#/?view=1&cursor=expired&networkRoot=${root.assetId}&networkRootInc=${root.incarnation}`);
+    await expect(page.locator('p.error').first()).toBeVisible();
+    await expect(page.locator('.network-topology-node')).toHaveCount(1);
+    await page.getByRole('button', { name: 'Refresh neighborhood' }).click();
+    await expect(page.locator('.network-topology-node')).toHaveCount(1);
   });
 });
 

@@ -135,22 +135,31 @@ const linkCaptions = computed(() => {
   }
   return names;
 });
+const pendingEndpoint = ref('');
 function jump(id: string) {
+  pendingEndpoint.value = id;
+  if (props.table) emit('showMap');
+}
+// Table navigation mounts the scroll container only after the route changes.
+watch([pendingEndpoint, scroll, () => props.visible, () => props.table], ([id, viewport, visible, table]) => {
+  if (!id || !viewport || !visible || table) return;
+  pendingEndpoint.value = '';
   const node = nodes.value.find(node => node.id === id);
-  if (!node || !scroll.value) return;
+  if (!node || !activeLink.value) return;
   const x = (node.point.x + offset.value.x + CARD_WIDTH/2)*zoom.value;
   const y = (node.point.y + offset.value.y + CARD_HEIGHT/2)*zoom.value;
-  scroll.value.scrollTo({ left: Math.max(0, x-scroll.value.clientWidth/2), top: Math.max(0, y-scroll.value.clientHeight/2) });
-}
-async function showLink(id: string) {
+  viewport.scrollTo({ left: Math.max(0, x-viewport.clientWidth/2), top: Math.max(0, y-viewport.clientHeight/2) });
+  caption.value?.scrollIntoView({block:'nearest'});
+  viewport.scrollIntoView({block:'nearest'});
+}, { flush: 'post' });
+function showLink(id: string) {
   highlighted.value = id;
   announcement.value = '';
   if (activeLink.value) jump(activeLink.value.from);
-  await nextTick();
-  caption.value?.scrollIntoView({block:'nearest'});
 }
 async function clearHighlight() {
   const id = highlighted.value;
+  pendingEndpoint.value = '';
   highlighted.value = '';
   await nextTick();
   const row = linkList.value?.querySelector<HTMLElement>(`[data-relation-id="${CSS.escape(id)}"]`);
@@ -158,6 +167,7 @@ async function clearHighlight() {
 }
 watch(links, () => {
   if (highlighted.value && !activeLink.value) {
+    pendingEndpoint.value = '';
     highlighted.value = '';
     announcement.value = 'This link is no longer shown in this view.';
   }
@@ -281,7 +291,7 @@ function inspect(target?: AssetRef) {
       <summary>{{ root ? 'Recorded neighborhood links' : 'Recorded links on this page' }}</summary>
       <ul v-if="linksOpen">
         <li v-for="{ edge } in links" :key="edge.relationId">
-          <button :data-relation-id="edge.relationId" :aria-pressed="edge.relationId === highlighted" @click="showLink(edge.relationId); if (table) emit('showMap')">{{ edge.relationId === highlighted ? 'Selected' : 'Show on map' }} · {{ linkCaptions.get(edge.relationId) }}</button>
+          <button :data-relation-id="edge.relationId" :aria-pressed="edge.relationId === highlighted" @click="showLink(edge.relationId)">{{ edge.relationId === highlighted ? 'Selected' : 'Show on map' }} · {{ linkCaptions.get(edge.relationId) }}</button>
         </li>
       </ul>
     </details>
