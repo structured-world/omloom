@@ -1070,7 +1070,8 @@ If the source or shared review capacity is full, the import preview reports omit
 proposals while selected current observations remain refreshable. A required
 review preview may reclaim disposable pending proposals when necessary. Current
 dismissal evidence retains its ordinary source lifecycle, and the preview
-remains subject to its own admission budget.
+remains subject to its own admission budget. Source-scoped scan ingestion
+retains its own quota admission and leaves unrelated discovery proposals intact.
 Visible workloads have their own bounded indicator lookup. Opening a workload
 indicator reviews that workload's proposals. **Check for changes** offers the
 same scoped review if the indicator lookup could not inspect all candidates.

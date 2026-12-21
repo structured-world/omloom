@@ -916,10 +916,9 @@ impl Store {
         // Previous source claims can exceed the incoming package's size. Admit
         // the complete response before storing custody the operator cannot read.
         let response = preview_reply(preview)?;
-        tx.put(
+        tx.put_review_preview(
             &format!("preview/{id}"),
             "workspace-previews",
-            Class::Review,
             props([
                 ("owner", text(&context.actor)),
                 (

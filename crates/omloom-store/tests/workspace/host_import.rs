@@ -967,9 +967,9 @@ fn compose_refresh_continues_when_shared_review_budget_is_full() -> TestResult {
     Ok(())
 }
 
-// Reclaiming disposable discovery detail must leave scan custody and cleanup consistent.
+// Source-scoped scan admission cannot discard an unrelated discovery proposal.
 #[test]
-fn scan_review_accounting_survives_discovery_reclamation() -> TestResult {
+fn scan_review_preserves_unrelated_discovery_at_capacity() -> TestResult {
     use omloom_contracts::ids::{CandidateId, ConnectionId, SourceId};
     let dir = tempfile::tempdir()?;
     let mut policy = policy();
@@ -1003,7 +1003,20 @@ fn scan_review_accounting_survives_discovery_reclamation() -> TestResult {
         }],
         ..Default::default()
     };
-    store.ingest_scan(&admit(wire::record::Body::Scan(batch)), 100)?;
+    let before = store.usage()?;
+    let proposals = recreation_page(&store, &operator(), &first.targets[4])?.candidates;
+    let page = admit(wire::record::Body::Scan(batch));
+    assert!(matches!(store.ingest_scan(&page, 100), Err(Error::Limit)));
+    assert_eq!(store.usage()?, before);
+    assert_eq!(store.scan_state(connection)?, scan);
+    assert_eq!(
+        recreation_page(&store, &operator(), &first.targets[4])?.candidates,
+        proposals
+    );
+    let mut complete = compose_report('a', 100);
+    complete.report.as_mut().unwrap().observed_at = 300;
+    refresh_compose(&store, &first.targets[0], complete)?;
+    store.ingest_scan(&page, 100)?;
     let scan = store.scan_state(connection)?;
     let usage = store.usage()?;
     assert_eq!(scan.review_rows, 2);
