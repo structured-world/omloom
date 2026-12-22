@@ -19,6 +19,215 @@ fn graph_query() -> api::Query {
     }
 }
 
+fn neighborhood(
+    store: &Store,
+    actor: &Context,
+    query: api::NetworkNeighborhoodQuery,
+    working: api::WorkingContext,
+) -> Result<api::NetworkNeighborhood, Error> {
+    match store
+        .workspace(
+            actor,
+            api::Request {
+                command: Some(C::NetworkNeighborhood(query)),
+                working: Some(working),
+            },
+            100,
+        )?
+        .result
+    {
+        Some(R::NetworkNeighborhood(page)) => Ok(page),
+        _ => Err(Error::Corrupt),
+    }
+}
+
+// Off-page prefix labels come from permitted network facts, even without an asset name.
+#[test]
+fn neighborhood_address_labels_respect_field_access() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let Some(R::Mutation(saved)) = store
+        .workspace(
+            &actor,
+            api::Request {
+                working: Some(api::WorkingContext {
+                    expected: Some(store.usage()?.revision),
+                    ..Default::default()
+                }),
+                command: Some(C::Address(api::Address {
+                    address: Some("192.0.2.9/24".into()),
+                    create_prefix: true,
+                    ..Default::default()
+                })),
+            },
+            100,
+        )?
+        .result
+    else {
+        panic!("address")
+    };
+    let read = |actor: &Context, root: &wire::AssetRef| {
+        neighborhood(
+            &store,
+            actor,
+            api::NetworkNeighborhoodQuery {
+                root: Some(root.clone()),
+                ..Default::default()
+            },
+            api::WorkingContext::default(),
+        )
+    };
+    let page = read(&actor, &saved.targets[0])?;
+    let prefix = page.neighbors[0].item.as_ref().unwrap();
+    assert_eq!(prefix.kind, K::Prefix as i32);
+    assert!(prefix.fields.contains(&text_field("cidr", "192.0.2.0/24")));
+    let target = prefix.target.as_ref().unwrap();
+    let reverse = read(&actor, target)?;
+    assert_eq!(reverse.root.unwrap().fields, prefix.fields);
+    let mut restricted = operator();
+    restricted.grants[0].read = Fields::Selected(vec!["name".into(), "relations".into()]);
+    let hidden = read(&restricted, target)?;
+    assert!(hidden.root.unwrap().fields.iter().all(|f| f.name != "cidr"));
+    Ok(())
+}
+
+// Exact root expansion is independent of page/search and preserves individual link identities.
+#[test]
+fn neighborhood_pages_preserve_exact_peers_and_authorized_links() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    #[cfg(feature = "diagnostics")]
+    let mut store = store;
+    let actor = operator();
+    let site = create(&store, &actor, K::Site, "East")?;
+    let host = child(&store, &actor, &site, K::Device, "Host")?;
+    let port = child(&store, &actor, &host, K::Port, "Root port")?;
+    let interface = child(&store, &actor, &port, K::Interface, "Different name")?;
+    let connect = |from: &wire::AssetRef, to: &wire::AssetRef, kind: wire::RelationKind| {
+        call(
+            &store,
+            &actor,
+            C::Relation(api::Relationship {
+                relation: Some(wire::Relation {
+                    from: Some(from.clone()),
+                    to: Some(to.clone()),
+                    kind: kind as i32,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+        )
+    };
+    connect(&port, &interface, wire::RelationKind::Carries)?;
+    let mut segments = Vec::new();
+    for index in 0..27 {
+        let segment = create(&store, &actor, K::L2Domain, &format!("Segment {index:02}"))?;
+        connect(&interface, &segment, wire::RelationKind::On)?;
+        segments.push(segment);
+    }
+    let mut filtered = graph_query();
+    filtered.search = "Root port".into();
+    let inventory = graph(&store, &actor, filtered)?;
+    assert_eq!(inventory.items.len(), 1);
+    assert!(inventory.topology.unwrap().edges.is_empty());
+    let before = store.usage()?;
+    let query = api::NetworkNeighborhoodQuery {
+        root: Some(port.clone()),
+        ..Default::default()
+    };
+    let expanded = neighborhood(
+        &store,
+        &actor,
+        query.clone(),
+        api::WorkingContext::default(),
+    )?;
+    assert_eq!(expanded.neighbors.len(), 2); // host and interface
+    let parallel = expanded
+        .edges
+        .iter()
+        .filter(|edge| edge.to.as_ref() == Some(&interface))
+        .collect::<Vec<_>>();
+    assert_eq!(parallel.len(), 2);
+    assert_ne!(parallel[0].relation_id, parallel[1].relation_id);
+    let mut next = api::NetworkNeighborhoodQuery {
+        root: Some(interface.clone()),
+        kinds: vec![wire::RelationKind::On as i32],
+        direction: api::NetworkDirection::Outgoing as i32,
+        sites: vec![site],
+        ..Default::default()
+    };
+    #[cfg(feature = "diagnostics")]
+    store.set_diagnostic_query_check(|db, statement| {
+        if statement.contains("r.parent='relations' AND r.key>$after") {
+            let plan = db
+                .explain_plan(statement, None)
+                .expect("neighborhood plan")
+                .explain();
+            assert!(
+                plan.contains("IndexScan(p:OmRow ON omloom_key(key))"),
+                "{plan}"
+            );
+        }
+    });
+    let first = neighborhood(&store, &actor, next.clone(), api::WorkingContext::default())?;
+    #[cfg(feature = "diagnostics")]
+    store.set_diagnostic_query_check(|_, _| {});
+    assert_eq!(first.edges.len(), 25);
+    assert!(first.neighbors.iter().all(|peer| peer.outside_scope));
+    let mut samples = Vec::with_capacity(30);
+    for _ in 0..30 {
+        let start = std::time::Instant::now();
+        let page = neighborhood(&store, &actor, next.clone(), api::WorkingContext::default())?;
+        samples.push(start.elapsed());
+        assert_eq!(page, first);
+    }
+    samples.sort_unstable();
+    println!(
+        "Neighborhood with 27 recorded memberships: 25-link page, 30 reads, p95 {:?}, p99 {:?}",
+        samples[28], samples[29]
+    );
+    next.cursor = first.next;
+    assert!(next.cursor.is_some());
+    let last = neighborhood(&store, &actor, next.clone(), api::WorkingContext::default())?;
+    assert_eq!(last.edges.len(), 2);
+    assert!(last.next.is_none());
+    assert!(last.edges.iter().all(|edge| {
+        !first
+            .edges
+            .iter()
+            .any(|prior| prior.relation_id == edge.relation_id)
+    }));
+    assert!(segments.iter().all(|segment| {
+        first
+            .neighbors
+            .iter()
+            .chain(&last.neighbors)
+            .any(|peer| peer.item.as_ref().and_then(|item| item.target.as_ref()) == Some(segment))
+    }));
+    let mut restricted = operator();
+    restricted.grants[0].scope =
+        Scope::Targets(vec![AssetRef::try_from(&port)?, AssetRef::try_from(&host)?]);
+    let page = neighborhood(&store, &restricted, query, api::WorkingContext::default())?;
+    assert!(
+        page.neighbors.iter().all(
+            |peer| peer.item.as_ref().and_then(|item| item.target.as_ref()) != Some(&interface)
+        )
+    );
+    assert!(
+        page.edges
+            .iter()
+            .all(|edge| edge.to.as_ref() != Some(&interface))
+    );
+    assert_eq!(store.usage()?, before);
+    create(&store, &actor, K::Vrf, "Changed basis")?;
+    assert!(matches!(
+        neighborhood(&store, &actor, next, api::WorkingContext::default()),
+        Err(Error::Expired)
+    ));
+    Ok(())
+}
+
 // Links and their continuation share a current cut with the permitted node page.
 #[test]
 fn topology_projects_known_links_without_disclosing_denied_endpoints() -> TestResult {
@@ -170,6 +379,24 @@ fn topology_intersects_sites_with_independent_selection() -> TestResult {
     assert_eq!(page.items[0].target.as_ref(), Some(&east_port));
     selector.roots = vec![west_port, unplaced];
     assert_eq!(graph(&store, &actor, selector.clone())?.total, 0);
+    let before = store.usage()?;
+    let presence = |query: api::Query| match call(&store, &actor, C::QueryPresence(query))? {
+        R::QueryPresence(result) => Ok::<_, Error>(result),
+        _ => Err(Error::Corrupt),
+    };
+    assert!(!presence(selector.clone())?.present);
+    let mut without_site = selector.clone();
+    without_site
+        .network
+        .as_mut()
+        .ok_or("network")?
+        .sites
+        .clear();
+    assert!(presence(without_site)?.present);
+    let mut without_project = selector.clone();
+    without_project.roots.clear();
+    assert!(presence(without_project)?.present);
+    assert_eq!(store.usage()?, before);
     let mut denied = operator();
     denied.grants[0].scope = Scope::Kinds(vec![K::Interface]);
     assert!(matches!(
@@ -756,8 +983,38 @@ fn topology_projects_authorized_membership_assignments() -> TestResult {
         .into_iter()
         .find(|edge| edge.kind == wire::RelationKind::AssignedTo as i32)
         .ok_or("assignment link missing")?;
-    assert_eq!(edge.from, Some(address));
-    assert_eq!(edge.to, Some(interface));
+    assert_eq!(edge.from.as_ref(), Some(&address));
+    assert_eq!(edge.to.as_ref(), Some(&interface));
+    // Assignment peers can expose a permitted CIDR without disclosing a private name.
+    let mut reader = operator();
+    reader.grants[0].read =
+        Fields::Selected(vec!["relations".into(), "network".into(), "cidr".into()]);
+    let page = neighborhood(
+        &store,
+        &reader,
+        api::NetworkNeighborhoodQuery {
+            root: Some(interface.clone()),
+            ..Default::default()
+        },
+        api::WorkingContext::default(),
+    )?;
+    let item = page.neighbors[0].item.as_ref().unwrap();
+    assert_eq!(item.target.as_ref(), Some(&address));
+    assert_eq!(item.fields, vec![text_field("cidr", "192.0.2.3/24")]);
+    for root in [&address, &interface] {
+        let neighbors = neighborhood(
+            &store,
+            &actor,
+            api::NetworkNeighborhoodQuery {
+                root: Some(root.clone()),
+                kinds: vec![wire::RelationKind::AssignedTo as i32],
+                ..Default::default()
+            },
+            api::WorkingContext::default(),
+        )?;
+        assert_eq!(neighbors.edges, vec![edge.clone()]);
+        assert_eq!(neighbors.neighbors.len(), 1);
+    }
     let mut reader = operator();
     reader.grants[0].read = Fields::Selected(vec!["name".into(), "relations".into()]);
     assert!(
@@ -857,6 +1114,25 @@ fn topology_batches_shared_address_group_validation() -> TestResult {
         group_reads, 1,
         "validate all group owners with one scalar projection"
     );
+    let expanded = neighborhood(
+        &store,
+        &actor,
+        api::NetworkNeighborhoodQuery {
+            root: Some(interface.clone()),
+            kinds: vec![wire::RelationKind::AssignedTo as i32],
+            ..Default::default()
+        },
+        api::WorkingContext::default(),
+    )?;
+    for owner in [&first, &second, &owner] {
+        assert!(
+            expanded
+                .edges
+                .iter()
+                .any(|edge| edge.from.as_ref() == Some(owner)
+                    && edge.to.as_ref() == Some(&interface))
+        );
+    }
     let mut limited = operator();
     limited.grants[0].scope = Scope::Kinds(vec![K::IpAddress, K::Interface]);
     let page = graph(&store, &limited, graph_query())?
@@ -865,6 +1141,20 @@ fn topology_batches_shared_address_group_validation() -> TestResult {
     assert!(
         page.edges.is_empty(),
         "a hidden group cannot disclose its memberships"
+    );
+    assert!(
+        neighborhood(
+            &store,
+            &limited,
+            api::NetworkNeighborhoodQuery {
+                root: Some(interface),
+                kinds: vec![wire::RelationKind::AssignedTo as i32],
+                ..Default::default()
+            },
+            api::WorkingContext::default()
+        )?
+        .edges
+        .is_empty()
     );
     Ok(())
 }

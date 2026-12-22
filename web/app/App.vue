@@ -43,7 +43,7 @@ import AddressBinding from './AddressBinding.vue';
 import SelectionEditor from './SelectionEditor.vue';
 import ExportDialog from './ExportDialog.vue';
 import { downloadCsv } from './csv-download';
-import { call, model, label, display, resourceName as resourceTitle, identityName as identityTitle, key, kinds, enumLabel, AssetKind as K, RelationKind, text, isAccessFailure, type AssetRef } from './api';
+import { call, model, label, display, resourceName as resourceTitle, identityName as identityTitle, key, kinds, enumLabel, AssetKind as K, RelationKind, text, isAccessFailure, requestMessage, type AssetRef } from './api';
 const router = useRouter(); const route = useRoute();
 const identity = ref<model.Identity>(); const definitions = ref<model.Definition[]>([]); const views = ref<model.SavedView[]>([]);
 const ownerRequestContext = ref<{account?: AssetRef; target?: AssetRef}>();
@@ -210,6 +210,12 @@ const sites = computed((): AssetRef[] => {
 });
 const topologyMode = computed(() => Number(route.query.view) === model.View.NETWORK && route.query.networkTable !== '1');
 const topology = computed(() => topologyMode.value && !route.query.asset);
+const neighborhoodRoot = computed((): AssetRef | undefined => {
+  if (Number(route.query.view) !== model.View.NETWORK) return undefined;
+  const { networkRoot, networkRootInc } = route.query;
+  return typeof networkRoot === 'string' && typeof networkRootInc === 'string'
+    ? { assetId: networkRoot, incarnation: networkRootInc } : undefined;
+});
 const navigatorOpen = ref(false);
 const navigatorRefresh = ref(0);
 const branch = computed((): AssetRef | undefined => {
@@ -217,6 +223,20 @@ const branch = computed((): AssetRef | undefined => {
   return Number(route.query.view) === model.View.NETWORK && typeof branch === 'string' && typeof branchInc === 'string'
     ? { assetId: branch, incarnation: branchInc } : undefined;
 });
+const neighborhoodScope = computed(() => model.WorkingContext.create({ roots: roots(), focus: branch.value }));
+async function exploreNeighborhood(target?: AssetRef) {
+  if (!target) return;
+  await change({ view: String(model.View.NETWORK), networkTable: undefined, asset: undefined, incarnation: undefined,
+    trail: undefined, networkRoot: target.assetId, networkRootInc: target.incarnation });
+}
+async function closeNeighborhood() {
+  await change({ networkRoot: undefined, networkRootInc: undefined });
+}
+async function openNetworkBoundary(target: AssetRef) {
+  const selection: LocationQuery = { ...route.query, scope: [target.assetId], scopeInc: [target.incarnation] };
+  for (const field of ['site','siteInc','unknownSite','project','branch','branchInc','search','kind','filter','cursor','networkRoot','networkRootInc']) delete selection[field];
+  await open(target, selection, route.query);
+}
 const treeQuery = computed(() => model.Query.create({
   view: model.View.OVERVIEW, roots: roots(), levelOnly: true, columns: ['name'], sort: 'name', limit: 25,
   omitHostLocal: true,
@@ -353,6 +373,68 @@ const query = computed(() => model.Query.create({
     && (!!route.query.asset || (Number(route.query.view) !== model.View.NETWORK && !sites.value.length && !unknownSite.value))),
   responsibility: parseResponsibility(),
 }));
+type ScopeRestriction = 'site' | 'project' | 'branch';
+const scopeRestrictions = computed(() => {
+  const result: { id: ScopeRestriction; name: string }[] = [];
+  if (sites.value.length || unknownSite.value) result.push({ id: 'site', name: unknownSite.value ? 'No known site' : sites.value.map(site => identityName(siteOptions.value.find(item => key(item.target) === key(site))) || 'Selected site').join(', ') });
+  if (query.value.roots.length) result.push({ id: 'project', name: views.value.find(view => view.id === route.query.project)?.name || 'Selected resources' });
+  if (branch.value) result.push({ id: 'branch', name: resourceName(branchItem.value) || 'Selected branch' });
+  return result;
+});
+const scopeProbe = ref(new Map<ScopeRestriction, string>());
+const scopeBusy = ref(false);
+const scopeUndo = shallowRef<{ previous: LocationQuery; applied: string }>();
+function relaxedQuery(id: ScopeRestriction) {
+  const next = model.Query.create({ ...query.value, cursor: undefined });
+  if (id === 'site' && next.network) next.network = model.NetworkSelection.create({ ...next.network, sites: [], unplaced: false });
+  if (id === 'project') next.roots = [];
+  if (id === 'branch') next.focus = undefined;
+  return next;
+}
+function remainingScope(id: ScopeRestriction) {
+  return scopeRestrictions.value.filter(value => value.id !== id).map(value => value.name).join(' · ') || 'All permitted resources and locations';
+}
+let scopeRequest: AbortController | undefined;
+watch([() => route.fullPath, () => page.value.revision], () => {
+  scopeRequest?.abort();
+  scopeRequest = undefined;
+  scopeBusy.value = false;
+  scopeProbe.value = new Map();
+});
+async function checkScopeFilters() {
+  scopeRequest?.abort();
+  const operation = new AbortController(); scopeRequest = operation; scopeBusy.value = true;
+  const results = new Map<ScopeRestriction,string>();
+  const options = scopeRestrictions.value.map(value => ({id:value.id,query:relaxedQuery(value.id)}));
+  for (const option of options) {
+    try {
+      const answer = await call({ oneofKind:'queryPresence', queryPresence:option.query }, undefined, operation.signal);
+      if (scopeRequest !== operation) return;
+      if (answer.oneofKind !== 'queryPresence' || answer.queryPresence.revision !== page.value.revision) results.set(option.id,'Inventory changed; refresh selection.');
+      else results.set(option.id,answer.queryPresence.present ? 'Matching resources available' : 'Still empty');
+    } catch (failure) { if (scopeRequest !== operation) return; results.set(option.id,requestMessage(failure)); }
+  }
+  if (scopeRequest === operation) { scopeProbe.value = results; scopeBusy.value = false; scopeRequest = undefined; }
+}
+async function relaxScope(id: ScopeRestriction) {
+  const previous = {...route.query};
+  const next = {...previous};
+  const fields = id === 'site' ? ['site','siteInc','unknownSite'] : id === 'project' ? ['project','scope','scopeInc'] : ['branch','branchInc'];
+  for (const field of [...fields,'cursor']) delete next[field];
+  const operation = new AbortController(); scopeRequest?.abort(); scopeRequest=operation; scopeBusy.value=true;
+  try {
+    const checked = await call({ oneofKind:'queryPresence', queryPresence:relaxedQuery(id) }, undefined, operation.signal);
+    if (scopeRequest !== operation) return;
+    if (checked.oneofKind !== 'queryPresence' || checked.queryPresence.revision !== page.value.revision) throw Error('Inventory changed; refresh the current selection.');
+    await router.push({path:'/',query:next});
+    scopeUndo.value={previous,applied:route.fullPath};
+  } catch (failure) { if (scopeRequest === operation) error.value=requestMessage(failure); }
+  finally { if (scopeRequest === operation) {scopeBusy.value=false;scopeRequest=undefined;} }
+}
+async function undoScopeRelaxation() {
+  const prior=scopeUndo.value;scopeUndo.value=undefined;
+  if (prior) await router.push({path:'/',query:prior.previous});
+}
 const working = computed(() => model.WorkingContext.create({ roots: query.value.roots, focus: query.value.focus, expected: page.value.revision }));
 const visibleRecreationWorkloads=computed(()=>page.value.items.flatMap(item=>item.kind===K.WORKLOAD&&item.target?[item.target]:[]));
 function setRecreationIndicators(targets:AssetRef[], incomplete:boolean) {
@@ -442,6 +524,9 @@ let loadedQuery = '';
 let detailRefresh: Promise<void> = Promise.resolve();
 let inventoryRequest: AbortController | undefined;
 const topologyFailed = ref(false);
+// An exact neighborhood has its own authorized read, independent of list pagination.
+const topologyVisible = computed(() => !route.query.asset &&
+  (!!neighborhoodRoot.value || (topologyMode.value && !loading.value && !topologyFailed.value)));
 async function load() {
   const refreshingMembers = refreshSelectionOnLoad;
   refreshSelectionOnLoad = undefined;
@@ -549,12 +634,14 @@ async function filters(predicates: model.Predicate[],responsibility?:model.Respo
 }
 async function open(target: AssetRef | undefined, selection: LocationQuery = route.query, parent: LocationQuery = selection) {
   if (!target) return;
-  if (key(detail.value?.item?.target) === key(target)) { detailHeading.value?.focus({ preventScroll: true }); return; }
+  // The inspected selection can outlive its route while the list reloads.
+  const fromDetail = typeof parent.asset === 'string' && typeof parent.incarnation === 'string';
+  if (fromDetail && parent.asset === target.assetId && parent.incarnation === target.incarnation && key(detail.value?.item?.target) === key(target)) { detailHeading.value?.focus({ preventScroll: true }); return; }
   loading.value = true;
-  if (!detail.value) { returnQuery = { ...selection }; listScroll = window.scrollY; listQuery = loadedQuery; listSelection = { members: [...members.value], revision: selectionRevision.value }; listFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined; }
+  if (!fromDetail) { returnQuery = { ...parent }; listScroll = window.scrollY; listQuery = loadedQuery; listSelection = { members: [...members.value], revision: selectionRevision.value }; listFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined; }
   const trail = selection.trail === undefined ? [] : Array.isArray(selection.trail) ? selection.trail.map(String) : [String(selection.trail)];
-  if (detail.value?.item?.target && key(detail.value.item.target) !== key(target)) trail.push(JSON.stringify({ ...parent, trail: undefined }));
-  await router.push({ path: '/', query: { ...selection, origin: selection.asset ? selection.origin : JSON.stringify({...selection,origin:undefined}), localSearch: undefined, localKind: undefined, localFilter: undefined, localCursor: undefined, trail: trail.length ? trail : undefined, asset: target.assetId, incarnation: target.incarnation } });
+  if (fromDetail && (parent.asset !== target.assetId || parent.incarnation !== target.incarnation)) trail.push(JSON.stringify({ ...parent, trail: undefined }));
+  await router.push({ path: '/', query: { ...selection, origin: selection.asset ? selection.origin : JSON.stringify({...parent,origin:undefined}), localSearch: undefined, localKind: undefined, localFilter: undefined, localCursor: undefined, trail: trail.length ? trail : undefined, asset: target.assetId, incarnation: target.incarnation } });
 }
 async function openTargetInOwnScope(target: AssetRef) {
   const selection: LocationQuery = { ...route.query, scope: [target.assetId], scopeInc: [target.incarnation] };
@@ -854,7 +941,14 @@ onMounted(async () => {
 </div>
 <div class="table-meta"><span>{{ page.total.toString() }} resources<span v-if="loading"> · Loading…</span></span><div><button v-if="!topology" @click="editor = 'columns'">Columns</button><button @click="editor = 'view'">Save view</button><button v-if="activeView" @click="useView(activeView)">Reset adjustments</button><button v-if="identity?.writable && query.view === model.View.NETWORK && actions.allocations.length" @click="allocate">Allocate IP / prefix</button></div></div>
 <div v-if="query.predicates.length||query.responsibility" class="selection"><span v-for="(p, index) in query.predicates" :key="index" class="chip">{{ definitions.find(d => d.id === p.field)?.name ?? p.field }} = {{ display(p.value) }}<button :aria-label="`Remove filter ${index + 1}`" @click="filters(query.predicates.filter((_, i) => i !== index),query.responsibility)">×</button></span><span v-if="query.responsibility" class="chip">{{model.ResponsibilityFacet[query.responsibility.facet]?.toLowerCase().replaceAll('_',' ')}}: {{query.responsibility.issuer}} / {{query.responsibility.subject}}<button aria-label="Remove responsibility filter" @click="filters(query.predicates)">×</button></span></div>
-<NetworkTopology v-if="topologyMode" v-show="topology && !loading && !topologyFailed" :page="topologyPage" :name="resourceName" :pins="pins" :selected="detail?.item?.target" @open="open" @pin="pin" @clear="clearPins" />
+<section v-if="query.view === model.View.NETWORK && !route.query.asset && !loading && !error && page.total === 0n && scopeRestrictions.length" class="network-topology-links" aria-label="Recover empty network selection">
+  <h3>No matching resources in the current selection</h3>
+  <p>Remove one restriction while retaining the other filters.</p>
+  <ul><li v-for="restriction in scopeRestrictions" :key="restriction.id"><button :disabled="scopeBusy" @click="relaxScope(restriction.id)">Remove {{ restriction.id }}: {{ restriction.name }}</button><span> · Keep {{ remainingScope(restriction.id) }}</span><small v-if="scopeProbe.has(restriction.id)" role="status"> · {{ scopeProbe.get(restriction.id) }}</small></li></ul>
+  <button v-if="scopeRestrictions.length > 1" :disabled="scopeBusy" @click="checkScopeFilters">Check filters</button>
+</section>
+<div v-if="scopeUndo?.applied === route.fullPath" class="selection" role="status">Network selection adjusted.<button @click="undoScopeRelaxation">Undo</button></div>
+<KeepAlive><NetworkTopology v-if="topologyMode || (query.view === model.View.NETWORK && neighborhoodRoot)" v-show="topologyVisible" :page="topologyMode ? topologyPage : page" :table="!topologyMode" :name="resourceName" :pins="pins" :selected="detail?.item?.target" :root="neighborhoodRoot" :scope="neighborhoodScope" :sites="sites" :unplaced="unknownSite" :visible="topologyVisible" @open="open" @boundary="openNetworkBoundary" @close-neighborhood="closeNeighborhood" @show-map="change({ networkTable: undefined })" @pin="pin" @clear="clearPins" /></KeepAlive>
 <template v-if="!topology">
 <div v-if="selected.length" class="selection"><span>{{ selected.length }} selected</span>
 <button class="primary" :disabled="loading || exportBusy || selectionStale" @click="exportCsv(true)">Download selected ({{ selected.length }})</button>
@@ -873,9 +967,10 @@ onMounted(async () => {
 <button v-if="c.id==='name'&&i.target&&i.kind===K.WORKLOAD&&recreationPanel&&(recreationIndicators.has(key(i.target))||recreationIndicatorsIncomplete)" type="button" class="resource-owner" @click="recreationPanel.showFor(i.target)" :aria-label="`${recreationIndicators.has(key(i.target))?'Changes to clarify':'Check for changes'} for ${resourceName(i)}`">{{ recreationIndicators.has(key(i.target))?'Changes to clarify':'Check for changes' }}</button>
 </td><td><button class="identity-link" @click="open(i.target)">{{ i.target?.assetId.slice(-8) }} ↗</button></td></tr></template></tbody></table></div>
 </template>
-<div v-if="!page.items.length && !loading && !error" class="empty"><span aria-hidden="true">▦</span><h2>{{ initialEmpty ? 'Start with the infrastructure you know' : query.levelOnly ? 'No resources at this level in this view' : 'No resources match this selection' }}</h2><p>{{ initialEmpty ? 'Create a resource or preview a CSV import. Each object keeps its own stable identity.' : query.levelOnly ? 'Choose another view or open an enclosing resource to inspect its contents. Nested resources are shown inside their owners.' : 'Try another term or change the scope. Search only includes fields you may read.' }}</p><button v-if="identity?.writable" class="primary" @click="create">Create resource</button></div>
+<div v-if="!page.items.length && !loading && !error && !neighborhoodRoot" class="empty"><span aria-hidden="true">▦</span><h2>{{ initialEmpty ? 'Start with the infrastructure you know' : query.levelOnly ? 'No resources at this level in this view' : 'No resources match this selection' }}</h2><p>{{ initialEmpty ? 'Create a resource or preview a CSV import. Each object keeps its own stable identity.' : query.levelOnly ? 'Choose another view or open an enclosing resource to inspect its contents. Nested resources are shown inside their owners.' : 'Try another term or change the scope. Search only includes fields you may read.' }}</p><button v-if="identity?.writable" class="primary" @click="create">Create resource</button></div>
 <footer class="pagination"><span>Current accepted state · revision {{ page.revision.toString() }}</span><div><button v-if="query.cursor" @click="change({ cursor: undefined })">First page</button><button :disabled="!page.next" @click="change({ cursor: page.next })">Next page →</button></div></footer></div></div></section>
 <section v-if="detail?.item" class="detail" aria-label="Resource details"><button class="back-to-list" @click="closeDetail">{{ parameters('trail').length ? 'Back to parent' : 'Back to inventory' }}</button><header><div><p class="eyebrow">{{ label(detail.item.kind) }}</p><h2 ref="detailHeading" tabindex="-1">{{ detailName || 'Resource details' }}</h2></div><div class="actions"><button @click="change({ scope: detail.item.target?.assetId, scopeInc: detail.item.target?.incarnation, asset: undefined, incarnation: undefined, trail: undefined })">Use as scope</button><button v-if="identity?.writable" @click="edit">Edit resource</button><button aria-label="Close resource details" @click="closeDetail">×</button></div></header><dl><template v-for="f in detail.item.fields" :key="f.name"><dt>{{ definitions.find(d => d.id === f.name)?.name ?? f.name.replaceAll('_',' ') }}</dt><dd>{{ display(f) }}</dd></template><dt>Stable identity</dt><dd class="mono">{{ detail.item.target?.assetId }}</dd><dt>Incarnation</dt><dd class="mono">{{ detail.item.target?.incarnation }}</dd><dt>Accepted revision</dt><dd>{{ detail.item.revision.toString() }}</dd></dl>
+<button v-if="detail.item.target" @click="exploreNeighborhood(detail.item.target)">Explore recorded connections</button>
 <section class="phone-context" aria-label="Local resources"><label for="local-perspective">Resource perspective</label><select id="local-perspective" :value="query.view" @change="change({ view: ($event.target as HTMLSelectElement).value, kind: undefined })"><option v-for="v in presentations" :key="v.id" :value="v.id">{{ v.name }}</option></select><div class="actions"><button v-if="identity?.writable && actions.creations.length" class="primary" @click="create">+ Create resource</button><button v-if="identity?.writable && query.view === model.View.NETWORK && actions.allocations.length" @click="allocate">Allocate IP / prefix</button></div><ul><li v-for="item in page.items.filter(i => key(i.target) !== key(detail?.item?.target))" :key="key(item.target)"><button @click="open(item.target)">{{ resourceName(item) || item.target?.assetId.slice(-8) }}</button><span>{{ label(item.kind) }}</span></li></ul><button v-if="page.next" @click="change({ cursor: page.next })">Next local resources</button></section>
 <section v-if="[K.IP_ADDRESS, K.PREFIX, K.VLAN, K.ADDRESS_GROUP].includes(detail.item.kind)"><div class="section-title"><h3>{{ detail.item.kind === K.PREFIX ? 'Prefix details' : 'Address allocation' }}</h3><button v-if="identity?.writable" @click="editing = detail.item; editor = 'network'">Review network settings</button><button v-if="identity?.writable && [K.IP_ADDRESS, K.ADDRESS_GROUP].includes(detail.item.kind)" @click="editor = 'member'">Assign participant</button></div><p v-if="detail.group">Shared group: <button @click="open(detail.group.target)">{{ display(detail.group.fields.find(f => f.name === 'name')) }} · {{ detail.group.target?.assetId.slice(-8) }}</button></p><p v-if="!detail.participantsComplete" class="hint">Participant coverage is restricted. Missing participants do not prove the allocation is free.</p><ul><li v-for="p in detail.participants" :key="key(p.interface)"><button @click="open(p.interface)">Interface {{ p.interface?.assetId.slice(-8) }}</button><span v-if="p.priority !== undefined"> · Intended priority {{ p.priority }}</span><button v-if="identity?.writable" @click="removeParticipant(p)">Remove participant</button></li></ul></section>
 <button v-if="detail.item.kind === K.ADDRESS_REFERENCE && identity?.writable" @click="editor = 'binding'">Resolve address in broader scope</button>

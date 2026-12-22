@@ -422,6 +422,9 @@ same selection with columns, bulk actions and ordinary list navigation. **Site**
 and **Project / selection** are independent. Choose one or more permitted sites,
 or **No known site**, and intersect that choice with a saved resource selection.
 An empty result keeps both filters in place.
+When no resources match, remove a single restriction while retaining the other
+filters, or explicitly check which relaxed selections contain readable resources.
+Undo restores the previous selection.
 
 Open **Resource navigator** to browse entities by ownership. Expanding a row
 fetches that level and leaves other branches open. Selecting a container scopes
@@ -435,6 +438,18 @@ ordinary inventory editor. The recorded link type describes the evidence.
 Missing links, partial observations and disconnected cards do not establish
 network reachability. On a phone, opening a card leads to the full detail
 screen with a return action.
+
+**Explore recorded connections** opens an exact resource's neighborhood, including
+permitted peers beyond the inventory page or search term. Expand a resource by
+relationship type and direction, load additional pages, and collapse its expansion.
+Shared peers and pinned resources stay in the scene. The recorded-link list selects
+one relationship and outlines its endpoints. Endpoint jumps and clearing the
+highlight work with keyboard and touch. Permitted peers outside the current scope
+can be opened explicitly. Loose cable ends, unknown attachments, filtered links,
+and unloaded pages have distinct meanings. Each expansion loads up to 25 links;
+the scene is bounded to 128 resources, 256 links, 32 expansions, and 512 KiB of
+accumulated responses. A changed inventory revision requires refreshing the scene.
+Exploration and scope presence checks do not change inventory.
 
 **Arrange** enables dragging or arrow-key movement of cards. **Save view**
 stores only explicitly arranged positions and the chosen presentation.

@@ -208,7 +208,7 @@ impl Tx<'_> {
             ..proposed
         })
     }
-    pub(super) fn cable_ends(
+    pub(in crate::disk::workspace) fn cable_ends(
         &self,
         context: &Context,
         value: api::PhysicalCableEnds,

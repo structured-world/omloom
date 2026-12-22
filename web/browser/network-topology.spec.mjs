@@ -2,6 +2,124 @@ import { test, expect } from '@playwright/test';
 import { withFieldHost } from './field-host.mjs';
 import { workspaceClient } from './workspace-client.mjs';
 
+for (const width of [1440,390]) test(`expand and locate a recorded neighborhood at ${width}px`, async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc,revision}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Host');
+    const port=await create(m.AssetKind.PORT,'Root port',host);
+    const iface=await create(m.AssetKind.INTERFACE,'Differently named peer',port);
+    const segment=await create(m.AssetKind.L2_DOMAIN,'Remote segment');
+    await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from:port,to:iface,kind:m.RelationKind.CARRIES}})});
+    await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from:iface,to:segment,kind:m.RelationKind.ON}})});
+    const before=await revision();
+    await page.setViewportSize({width,height:900});
+    await page.goto(`${url}/#/?view=1&search=Root%20port`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const root=graph.getByRole('button',{name:'Root port, port',exact:true});
+    await expect(root).toBeVisible();
+    await expect(graph.getByRole('button',{name:'Differently named peer, interface',exact:true})).toHaveCount(0);
+    await root.click();
+    await page.getByRole('button',{name:'Explore recorded connections'}).click();
+    const peer=graph.getByRole('button',{name:'Differently named peer, interface',exact:true});
+    await expect(peer).toBeVisible();
+    const position=await root.evaluate(node=>[node.style.left,node.style.top]);
+    await graph.getByText('Recorded neighborhood links',{exact:true}).click();
+    const carries=graph.getByRole('button',{name:/Show on map · Root port · carries · Differently named peer/});
+    await carries.click();
+    await expect(graph.locator('svg path.highlighted')).toHaveCount(1);
+    await expect(graph.locator('.network-topology-node.link-end')).toHaveCount(2);
+    // Both endpoints stay marked, but only the keyboard target has a focus ring.
+    await page.keyboard.press('Tab');
+    await root.focus();
+    await expect(root).toHaveCSS('outline-style','solid');
+    await expect(root).toHaveCSS('outline-width','3px');
+    if (width === 1440) {
+      // On desktop the diagram returns before the inventory clears the inspected
+      // selection. Keyboard focus must remain distinct on that selected endpoint.
+      await peer.click();
+      const close = page.getByRole('button', {name:'Close resource details'});
+      await expect(close).toBeVisible();
+      let release;
+      const held = new Promise(resolve => { release = resolve; });
+      await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+        const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+        if (command.oneofKind === 'query' && !command.query.focus) await held;
+        await route.continue();
+      });
+      try {
+        await close.click();
+        await expect(peer).toHaveAttribute('aria-current','true');
+        await expect(peer).toBeVisible();
+        await page.keyboard.press('Tab');
+        await root.focus();
+        await expect(peer).toHaveCSS('outline-style','none');
+        const selection = await peer.evaluate(node => getComputedStyle(node).boxShadow);
+        expect(selection).toContain('0px 0px 0px 2px');
+        await peer.focus();
+        await expect(peer).toHaveCSS('box-shadow',selection);
+        await expect(peer).toHaveCSS('outline-width','3px');
+        await expect(peer).toHaveCSS('outline-offset','3px');
+        // A retained selection during loading must never become a detail parent.
+        await root.click();
+      } finally {
+        release();
+        await page.unrouteAll({behavior:'wait'});
+      }
+      const details = page.getByRole('region',{name:'Resource details'});
+      await expect(details.getByRole('heading',{name:'Root port',exact:true})).toBeVisible();
+      await close.click();
+      await expect(details).toBeHidden();
+      await expect(peer).toBeVisible();
+      await expect(peer).not.toHaveAttribute('aria-current','true');
+    }
+    await graph.getByRole('button',{name:'Show Differently named peer',exact:true}).click();
+    await graph.getByRole('button',{name:'Clear highlight',exact:true}).press('Enter');
+    await expect(carries).toBeFocused();
+    await expect(graph.locator('svg path.highlighted')).toHaveCount(0);
+    await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Differently named peer'});
+    await graph.getByRole('button',{name:'Expand',exact:true}).click();
+    const remote=graph.getByRole('button',{name:'Remote segment, l2 domain',exact:true});
+    await expect(remote).toBeVisible();
+    await graph.getByRole('button',{name:'Collapse',exact:true}).click();
+    await expect(remote).toHaveCount(0);
+    await expect(peer).toBeVisible();
+    expect(await root.evaluate(node=>[node.style.left,node.style.top])).toEqual(position);
+    await peer.click();
+    await page.getByRole('region',{name:'Resource details'}).getByRole('button',{name:'Close resource details'}).click();
+    await expect(peer).toBeVisible();
+    expect(await root.evaluate(node=>[node.style.left,node.style.top])).toEqual(position);
+    await page.getByRole('button',{name:'Table',exact:true}).click();
+    await expect(graph.getByRole('list',{name:'Neighborhood resources'}).getByRole('button',{name:'Differently named peer',exact:true})).toBeVisible();
+    await expect(carries).toBeVisible();
+    // Locating either endpoint from the table must bring back the diagram.
+    await carries.click();
+    await expect(root).toBeInViewport();
+    await page.getByRole('button',{name:'Table',exact:true}).click();
+    await graph.getByRole('button',{name:'Show Differently named peer',exact:true}).click();
+    await expect(peer).toBeInViewport();
+    await graph.getByRole('button',{name:'Clear highlight',exact:true}).click();
+    await expect(peer).toBeVisible();
+    expect(await root.evaluate(node=>[node.style.left,node.style.top])).toEqual(position);
+    await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Root port'});
+    await graph.getByRole('combobox',{name:'Relationship type'}).selectOption(String(m.RelationKind.CARRIES));
+    await graph.getByRole('button',{name:'Expand',exact:true}).click();
+    await expect(graph.locator('svg path')).toHaveCount(1);
+    await expect(peer).toBeVisible();
+    await carries.click();
+    await graph.getByRole('combobox',{name:'Relationship direction'}).selectOption(String(m.NetworkDirection.INCOMING));
+    await graph.getByRole('button',{name:'Expand',exact:true}).click();
+    await expect(graph.locator('svg path')).toHaveCount(0);
+    await expect(graph.getByText('This link is no longer shown in this view.')).toBeVisible();
+    await expect(graph.locator('.network-topology-node.link-end')).toHaveCount(0);
+    await expect(root).toBeVisible();
+    await graph.getByRole('button',{name:/Root port.*incoming.*Clear filter/}).click();
+    await expect(carries).toBeVisible();
+    expect(await revision()).toBe(before);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  });
+});
+
 for (const width of [1440, 390]) test(`known topology supports inspect, arrange and table at ${width}px`, async ({ page }) => {
   // The diagram reads recorded links, and local presentation edits only write on explicit save.
   await withFieldHost(async url => {
@@ -618,8 +736,10 @@ test('site and project intersect and obsolete scope requests cannot restore node
     const south = await create(m.AssetKind.SITE, 'South site');
     const northHost = await create(m.AssetKind.DEVICE, 'North host', north);
     const southHost = await create(m.AssetKind.DEVICE, 'South host', south);
-    await create(m.AssetKind.INTERFACE, 'North uplink', northHost);
+    const northPort = await create(m.AssetKind.INTERFACE, 'North uplink', northHost);
     await create(m.AssetKind.INTERFACE, 'South uplink', southHost);
+    const boundary = await create(m.AssetKind.L2_DOMAIN, 'External segment');
+    await rpc({ oneofKind: 'relation', relation: m.Relationship.create({ relation: { from: northPort, to: boundary, kind: m.RelationKind.ON } }) });
     const project = (await rpc({ oneofKind: 'saveView', saveView: m.SaveView.create({
       view: { name: 'North project', query: m.Query.create({ view: m.View.NETWORK, roots: [northHost], limit: 25 }) },
     }) })).views.items[0];
@@ -631,6 +751,16 @@ test('site and project intersect and obsolete scope requests cannot restore node
     const northNode = graph.getByRole('button', { name: 'North uplink, interface', exact: true });
     const southNode = graph.getByRole('button', { name: 'South uplink, interface', exact: true });
     await projectPicker.selectOption(project.id);
+    await expect(northNode).toBeVisible();
+    await northNode.click();
+    await page.getByRole('button', { name: 'Explore recorded connections' }).click();
+    await graph.getByRole('button', { name: 'Open External segment in its context' }).click();
+    const externalDetail = page.getByRole('region', { name: 'Resource details' });
+    await expect(externalDetail.getByRole('heading', { name: 'External segment', exact: true })).toBeVisible();
+    await externalDetail.getByRole('button', { name: 'Close resource details' }).click();
+    await expect(graph.getByRole('button', { name: 'Open External segment in its context' })).toBeVisible();
+    await expect(projectPicker).toHaveValue(project.id);
+    await graph.getByRole('button', { name: 'Return to network' }).click();
     await expect(northNode).toBeVisible();
 
     let release;
@@ -663,9 +793,91 @@ test('site and project intersect and obsolete scope requests cannot restore node
     await site.selectOption({ label: 'South site' });
     await expect(page.getByRole('heading', { name: 'No resources match this selection' })).toBeVisible();
     await expect(southNode).toHaveCount(0);
-    await projectPicker.selectOption('');
+    const recovery=page.getByRole('region',{name:'Recover empty network selection'});
+    await expect(recovery).toBeVisible();
+    await recovery.getByRole('button',{name:'Check filters'}).click();
+    await expect(recovery.getByText('Matching resources available',{exact:false})).toHaveCount(2);
+    // A same-route refresh must retire hints from an older inventory revision.
+    await create(m.AssetKind.DEVICE, 'Another host');
+    await page.getByRole('button', { name: 'More', exact: true }).click();
+    await page.getByRole('button', { name: 'Refresh inventory' }).click();
+    await expect(recovery).toBeVisible();
+    await expect(recovery.getByText('Matching resources available')).toHaveCount(0);
+    await recovery.getByRole('button',{name:/Remove site/}).click();
+    await expect(northNode).toBeVisible();
+    await page.getByRole('button',{name:'Undo',exact:true}).click();
+    await expect(recovery).toBeVisible();
+    await page.getByRole('button',{name:'Table',exact:true}).click();
+    await expect(recovery).toBeVisible();
+    await recovery.getByRole('button',{name:/Remove project/}).click();
+    await expect(page.getByRole('table').getByRole('button',{name:'South uplink',exact:true})).toBeVisible();
+    await page.getByRole('button',{name:'Topology',exact:true}).click();
     await expect(southNode).toBeVisible();
     await expect(northNode).toHaveCount(0);
+  });
+});
+
+// A retained root must not suppress guidance in a different inventory view.
+test('leaving a neighborhood restores empty results', async ({ page }) => {
+  await withFieldHost(async url => {
+    const { m, rpc } = await workspaceClient(url);
+    const [root] = (await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.9' }) })).mutation.targets;
+    await page.goto(`${url}/#/?view=1&search=absent&networkRoot=${root.assetId}&networkRootInc=${root.incarnation}`);
+    await expect(page.locator('.network-topology-node')).toHaveCount(1);
+    const empty = page.getByRole('heading', { name: 'No resources match this selection' });
+    await expect(empty).toHaveCount(0);
+    await page.getByRole('navigation', { name: 'Views' }).getByText('Software & services').click();
+    await expect(empty).toBeVisible();
+  });
+});
+
+// The first graph response may already be obsolete when the inventory finishes.
+test('a late neighborhood cannot replace a newer inventory revision', async ({ page }) => {
+  await withFieldHost(async url => {
+    const { m, rpc } = await workspaceClient(url);
+    const address = value => rpc({ oneofKind: 'address', address: m.Address.create({ address: value }) });
+    const [root] = (await address('192.0.2.9')).mutation.targets;
+    let updated, release;
+    const ready = new Promise(resolve => { updated = resolve; });
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+      const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if (command.oneofKind === 'query' && command.query.view === m.View.NETWORK) await ready;
+      if (command.oneofKind !== 'networkNeighborhood') return route.continue();
+      const response = await route.fetch();
+      await address('192.0.2.10');
+      updated();
+      await held;
+      await route.fulfill({ response });
+    });
+    try {
+      await page.goto(`${url}/#/?view=1&networkRoot=${root.assetId}&networkRootInc=${root.incarnation}`);
+      await expect(page.locator('.table-meta')).toContainText('2 resources');
+    } finally {
+      updated();
+      release();
+      await page.unrouteAll({behavior:'wait'});
+    }
+    await expect(page.getByText('Inventory changed. Refresh the neighborhood.')).toBeVisible();
+    await expect(page.locator('.network-topology-node')).toHaveCount(0);
+    await page.getByRole('button', {name:'Refresh neighborhood'}).click();
+    await expect(page.locator('.network-topology-node')).toHaveCount(1);
+  });
+});
+
+// An expired inventory continuation must not prevent an independent exact read.
+test('a neighborhood survives a refused inventory page', async ({ page }) => {
+  await withFieldHost(async url => {
+    const { m, rpc } = await workspaceClient(url);
+    const [root] = (await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.9/24', createPrefix: true }) })).mutation.targets;
+    await page.goto(`${url}/#/?view=1&cursor=expired&networkRoot=${root.assetId}&networkRootInc=${root.incarnation}`);
+    await expect(page.locator('p.error').first()).toBeVisible();
+    await expect(page.locator('.network-topology-node')).toHaveCount(2);
+    const prefix = page.getByRole('button', {name:'192.0.2.0/24, prefix', exact:true});
+    await expect(prefix).toBeVisible();
+    await page.getByRole('button', { name: 'Refresh neighborhood' }).click();
+    await expect(page.locator('.network-topology-node')).toHaveCount(2);
+    await expect(prefix).toBeVisible();
   });
 });
 
@@ -714,5 +926,27 @@ test('dense topology bounds browser work and keeps the neighborhood inspectable'
     const detail = page.getByRole('region', { name: 'Resource details' });
     await expect(detail.getByRole('heading', { name: 'Fabric segment 0', exact: true })).toBeVisible();
     await expect(detail.getByRole('button', { name: 'on · Fabric port 0', exact: true })).toBeVisible();
+    await detail.getByRole('button', { name: 'Explore recorded connections' }).click();
+    const subject = graph.getByRole('combobox', { name: 'Expansion subject' });
+    const expand = graph.getByRole('button', { name: 'Expand', exact: true });
+    const shared = graph.getByRole('button', { name: 'Fabric segment 1, l2 domain', exact: true });
+    await expect(graph.getByRole('button', { name: 'Fabric port 0, interface', exact: true })).toBeVisible();
+    const started = Date.now();
+    await subject.selectOption({ label: 'Fabric port 0' });
+    await expand.click();
+    await expect(shared).toBeVisible();
+    const firstExpansion = Date.now() - started;
+    const sharedPosition = await shared.evaluate(node => [node.style.left, node.style.top]);
+    await subject.selectOption({ label: 'Fabric port 1' });
+    await expand.click();
+    await expect(graph.getByRole('button', { name: 'Load more connections' })).toHaveCount(0);
+    await expect(graph.locator('svg path')).toHaveCount(34);
+    await subject.selectOption({ label: 'Fabric port 0' });
+    await graph.getByRole('button', { name: 'Collapse', exact: true }).click();
+    await expect(shared).toHaveCount(1);
+    expect(await shared.evaluate(node => [node.style.left, node.style.top])).toEqual(sharedPosition);
+    await cdp.send('HeapProfiler.collectGarbage');
+    const neighborhoodHeap = await cdp.send('Runtime.getHeapUsage');
+    console.log(`Expanded Chromium neighborhood: ${firstExpansion} ms first expansion, JS heap ${neighborhoodHeap.usedSize} bytes after collapsing one shared expansion`);
   });
 });
