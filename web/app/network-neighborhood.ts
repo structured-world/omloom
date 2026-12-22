@@ -18,6 +18,11 @@ type Expansion = {
 };
 type ReplayQuery = readonly [id: string, query: model.NetworkNeighborhoodQuery, pages: number, expanded: boolean];
 
+function temporaryReadFailure(failure: unknown) {
+  return failure instanceof Error && 'code' in failure
+    && ['UNAVAILABLE', 'DEADLINE_EXCEEDED', 'INTERNAL'].includes(String(failure.code));
+}
+
 function appendPage(query: model.NetworkNeighborhoodQuery, page: model.NetworkNeighborhood, prior?: Expansion): Expansion {
   const entry: Expansion = {
     query: { ...query, cursor: undefined }, root: page.root!,
@@ -46,7 +51,8 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
   const error = ref('');
   let request: AbortController | undefined;
   let context = '';
-  let pendingReplay: ReplayQuery[] | undefined;
+  const pendingReplay = shallowRef<ReplayQuery[]>();
+  const recovering = computed(() => pendingReplay.value !== undefined);
 
   function cancel() {
     request?.abort();
@@ -80,9 +86,9 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       boundaries: [...boundaries.values()].filter(peer => !items.has(key(peer.item?.target))),
     };
   });
-  function reset() {
+  function reset(replay?: ReplayQuery[]) {
     cancel();
-    pendingReplay = undefined;
+    pendingReplay.value = replay;
     expansions.value = new Map();
     retained.value = new Map();
     rootItem.value = undefined;
@@ -152,8 +158,8 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
     error.value = '';
   }
   function refresh() {
-    if (pendingReplay) {
-      void revalidate(pendingReplay);
+    if (pendingReplay.value) {
+      void revalidate(pendingReplay.value);
       return;
     }
     reset();
@@ -188,7 +194,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       ...retainedQueries];
     let revisionChanged = false;
     try {
-      for (const [id, query, pages, expanded] of queries) {
+      replayQueries: for (const [id, query, pages, expanded] of queries) {
         if (id !== rootId && !expanded && collect(next, keep, freshRoot).items.has(id)) continue;
         let entry: Expansion | undefined;
         for (let index = 0; index < pages; index++) {
@@ -201,8 +207,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
             if (request !== operation) return;
             revisionChanged = failure instanceof Error && 'code' in failure
               && ['FAILED_PRECONDITION', 'ABORTED'].includes(String(failure.code));
-            const temporary = failure instanceof Error && 'code' in failure
-              && ['UNAVAILABLE', 'DEADLINE_EXCEEDED', 'INTERNAL'].includes(String(failure.code));
+            const temporary = temporaryReadFailure(failure);
             if (id === rootId ? !entry || !temporary : !isAccessFailure(failure) && !temporary) throw failure;
             // Temporary continuation failures leave already authorized pages usable.
             if (!temporary || !entry) {
@@ -220,12 +225,24 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
             throw Error('Inventory changed. Refresh the neighborhood.');
           }
           expected = page.revision;
-          entry = appendPage(query, page, entry);
-          if (id === rootId) freshRoot = entry.root;
-          if (expanded) next.set(id, entry);
-          else if (id !== rootId) keep.set(id, entry.root);
-          const collected = collect(next, keep, freshRoot);
-          if (!fits(next, collected.items.size + collected.boundaries.size, collected.links.size, keep)) throw Error('Neighborhood limit reached. Refresh or narrow the expansion.');
+          const candidate = appendPage(query, page, entry);
+          const candidateRoot = id === rootId ? candidate.root : freshRoot;
+          if (expanded) next.set(id, candidate);
+          else if (id !== rootId) keep.set(id, candidate.root);
+          const collected = collect(next, keep, candidateRoot);
+          if (!fits(next, collected.items.size + collected.boundaries.size, collected.links.size, keep)) {
+            const message = 'Neighborhood limit reached. Collapse an expansion or choose a narrower relationship type.';
+            // Roll back only the oversized candidate. Previously accepted pages
+            // retain the same revision and stay inside all scene limits.
+            if (!freshRoot) throw Error(message);
+            if (expanded && entry) next.set(id, entry);
+            else next.delete(id);
+            if (!expanded && id !== rootId) keep.delete(id);
+            error.value = message;
+            break replayQueries;
+          }
+          entry = candidate;
+          freshRoot = candidateRoot;
           if (!entry.next) break;
         }
       }
@@ -233,12 +250,12 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       retained.value = keep;
       rootItem.value = freshRoot;
       basis.value = expected;
-      pendingReplay = undefined;
+      pendingReplay.value = undefined;
     } catch (failure) {
       if (request !== operation) return;
-      reset();
-      // Only query intent survives a revision conflict, never prior read results or cursors.
-      if (revisionChanged) pendingReplay = queries;
+      // Only bounded query intent survives an interrupted read, without stale
+      // results or cursors. A refused root discards that intent as well.
+      reset(revisionChanged || temporaryReadFailure(failure) ? queries : undefined);
       error.value = requestMessage(failure);
     } finally {
       if (request === operation) {busy.value = false; revalidating.value = false; request = undefined;}
@@ -251,7 +268,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
     }
     const signature = JSON.stringify([key(root.value), scope.value.roots.map(key), key(scope.value.focus), sites.value.map(key), unplaced.value]);
     if (signature !== context || (root.value && basis.value === undefined && !request && !error.value)) {
-      if (signature !== context) pendingReplay = undefined;
+      if (signature !== context) pendingReplay.value = undefined;
       context = signature;
       refresh();
     } else if (basis.value !== undefined && basis.value < revision.value) {
@@ -260,5 +277,5 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
   }, { immediate: true });
   onDeactivated(cancel);
   onUnmounted(cancel);
-  return { expansions, projection, busy, revalidating, error, expand, collapse, refresh };
+  return { expansions, projection, busy, revalidating, recovering, error, expand, collapse, refresh };
 }

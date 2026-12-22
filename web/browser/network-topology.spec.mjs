@@ -920,19 +920,26 @@ for (const failure of ['denied','unavailable']) test(`a ${failure} retained card
   });
 });
 
-test('a concurrent revision change preserves the queries for a fresh replay', async ({page}) => {
+for(const retryUnavailable of [false,true])test(`a conflict replay preserves queries and positions (temporary retry failure: ${retryUnavailable})`, async ({page}) => {
   await withFieldHost(async url => {
     const {m,rpc}=await workspaceClient(url);
     const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
     const host=await create(m.AssetKind.DEVICE,'Replay host');
     const port=await create(m.AssetKind.PORT,'Replay port',host);
     await create(m.AssetKind.INTERFACE,'Replay interface',port);
+    const second=await create(m.AssetKind.PORT,'Second replay port',host);
+    await create(m.AssetKind.INTERFACE,'Second replay interface',second);
     await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
     const graph=page.getByRole('region',{name:'Current network topology'});
     const peer=graph.getByRole('button',{name:'Replay interface, interface',exact:true});
+    const secondPeer=graph.getByRole('button',{name:'Second replay interface, interface',exact:true});
+    await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Second replay port'});
+    await graph.getByRole('button',{name:'Expand',exact:true}).click();
+    await expect(secondPeer).toBeVisible();
     await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Replay port'});
     await graph.getByRole('button',{name:'Expand',exact:true}).click();
     await expect(peer).toBeVisible();
+    const positions=await Promise.all([peer,secondPeer].map(card=>card.evaluate(node=>[node.style.left,node.style.top])));
     await create(m.AssetKind.DEVICE,'First inventory change');
     let updated=false;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route=>{
@@ -947,8 +954,48 @@ test('a concurrent revision change preserves the queries for a fresh replay', as
     await expect(graph.locator('.network-topology-node')).toHaveCount(0);
     await expect(graph.locator('p.hint')).toContainText(/changed|revision|expired/i);
     await page.unrouteAll({behavior:'wait'});
+    if(retryUnavailable){
+      await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+        const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+        if(command.oneofKind==='networkNeighborhood')return route.fulfill({status:503,body:'Temporary service failure'});
+        await route.continue();
+      });
+      await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
+      await expect(graph.locator('p.hint')).toContainText(/unavailable/i);
+      await expect(graph.locator('.network-topology-node')).toHaveCount(0);
+      await page.unrouteAll({behavior:'wait'});
+    }
     await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
     await expect(peer).toBeVisible();
+    await expect(secondPeer).toBeVisible();
+    expect(await Promise.all([peer,secondPeer].map(card=>card.evaluate(node=>[node.style.left,node.style.top])))).toEqual(positions);
+  });
+});
+
+test('scene growth preserves earlier pages within the scene budget', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Growing host');
+    const ports=[];
+    for(let i=0;i<7;i++){
+      const port=await create(m.AssetKind.PORT,`Growing port ${i}`,host);ports.push(port);
+      for(let j=0;j<17;j++)await create(m.AssetKind.INTERFACE,`Growing interface ${i}-${j}`,port);
+    }
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    for(let i=0;i<7;i++){
+      await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:`Growing port ${i}`});
+      await graph.getByRole('button',{name:'Expand',exact:true}).click();
+      await expect(graph.locator('.network-topology-node')).toHaveCount(8+17*(i+1));
+    }
+    await create(m.AssetKind.INTERFACE,'Growth first',ports[0]);
+    await create(m.AssetKind.INTERFACE,'Growth second',ports[6]);
+    await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    await expect(graph.locator('p.hint').filter({hasText:/Neighborhood limit reached/})).toBeVisible();
+    await expect(graph.getByRole('button',{name:'Growing host, device',exact:true})).toBeVisible();
+    await expect(graph.getByRole('button',{name:'Growth first, interface',exact:true})).toBeVisible();
+    expect(await graph.locator('.network-topology-node').count()).toBeLessThanOrEqual(128);
   });
 });
 

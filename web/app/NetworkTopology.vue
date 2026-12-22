@@ -57,7 +57,9 @@ watch([() => props.visible, () => props.loading, neighborhood.busy], async () =>
   (card ?? scene.value)?.focus({preventScroll:true});
 }, {flush:'post'});
 watch(activeEntry, entry => { if (entry) { relationKind.value = entry.query.kinds[0] ?? 0; direction.value = entry.query.direction; } });
-watch(expandedItems, items => { if (props.root && !items.some(item => key(item.target) === active.value)) active.value = key(props.root); });
+watch([expandedItems, neighborhood.recovering], ([items, recovering]) => {
+  if (props.root && !recovering && !items.some(item => key(item.target) === active.value)) active.value = key(props.root);
+});
 const relationKinds = [RelationKind.MEMBER_OF, RelationKind.ON, RelationKind.ASSIGNED_TO, RelationKind.CONTAINS, RelationKind.HAS_PORT, RelationKind.CARRIES, RelationKind.CONNECTED_TO, RelationKind.USES];
 function relationLabel(kind: number) { return RelationKind[kind]?.replaceAll('_', ' ').toLowerCase(); }
 function expandActive(more = false) {
@@ -84,7 +86,9 @@ function place(reset = false) {
   }
   position.value = next;
 }
-watch(order, () => place(), { immediate: true });
+watch([order, neighborhood.recovering], ([items, recovering]) => {
+  if (!recovering || items.length) place();
+}, { immediate: true });
 const pins = computed(() => new Map(props.pins.map(pin => [key(pin.target), pin])));
 const prefixTitles = computed(() => new Map(props.page.contexts.map(context => [key(context.target), context.prefixCidr])));
 const labels = computed(() => {
