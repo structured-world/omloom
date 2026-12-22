@@ -920,6 +920,66 @@ for (const failure of ['denied','unavailable']) test(`a ${failure} retained card
   });
 });
 
+test('a concurrent revision change preserves the queries for a fresh replay', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Replay host');
+    const port=await create(m.AssetKind.PORT,'Replay port',host);
+    await create(m.AssetKind.INTERFACE,'Replay interface',port);
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const peer=graph.getByRole('button',{name:'Replay interface, interface',exact:true});
+    await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Replay port'});
+    await graph.getByRole('button',{name:'Expand',exact:true}).click();
+    await expect(peer).toBeVisible();
+    await create(m.AssetKind.DEVICE,'First inventory change');
+    let updated=false;
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route=>{
+      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(!updated&&command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.root?.assetId===port.assetId){
+        updated=true;
+        await create(m.AssetKind.DEVICE,'Concurrent inventory change');
+      }
+      await route.continue();
+    });
+    await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    await expect(graph.locator('.network-topology-node')).toHaveCount(0);
+    await expect(graph.locator('p.hint')).toContainText(/changed|revision|expired/i);
+    await page.unrouteAll({behavior:'wait'});
+    await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
+    await expect(peer).toBeVisible();
+  });
+});
+
+test('a failed root continuation keeps its freshly authorized first page', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Paged host');
+    for(let i=0;i<27;i++)await create(m.AssetKind.PORT,`Paged port ${i}`,host);
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const root=graph.getByRole('button',{name:'Paged host, device',exact:true});
+    const more=graph.getByRole('button',{name:'Load more connections',exact:true});
+    await more.click();
+    await expect(graph.locator('.network-topology-node')).toHaveCount(28);
+    await create(m.AssetKind.DEVICE,'Inventory change');
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.cursor)return route.fulfill({status:503,body:'Temporary service failure'});
+      await route.continue();
+    });
+    await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    await expect(graph.locator('p.hint').filter({hasText:/unavailable/i})).toBeVisible();
+    await expect(root).toBeVisible();
+    await expect(graph.locator('.network-topology-node')).toHaveCount(26);
+    await page.unrouteAll({behavior:'wait'});
+    await more.click();
+    await expect(graph.locator('.network-topology-node')).toHaveCount(28);
+  });
+});
+
 test('dense topology bounds browser work and keeps the neighborhood inspectable', async ({ page }) => {
   // A bipartite cyclic graph with 25 nodes and 144 recorded links exceeds the edge budget.
   await withFieldHost(async url => {
