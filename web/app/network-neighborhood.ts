@@ -13,8 +13,33 @@ type Expansion = {
   edges: Map<string, model.NetworkLink>;
   next?: string;
   bytes: number;
+  pages: number;
   cableEnds?: model.NetworkCableEnds;
 };
+type ReplayQuery = readonly [id: string, query: model.NetworkNeighborhoodQuery, pages: number, expanded: boolean];
+
+function temporaryReadFailure(failure: unknown) {
+  return failure instanceof Error && 'code' in failure
+    && ['UNAVAILABLE', 'DEADLINE_EXCEEDED', 'INTERNAL'].includes(String(failure.code));
+}
+
+function appendPage(query: model.NetworkNeighborhoodQuery, page: model.NetworkNeighborhood, prior?: Expansion): Expansion {
+  const entry: Expansion = {
+    query: { ...query, cursor: undefined }, root: page.root!,
+    peers: new Map(prior?.peers), edges: new Map(prior?.edges),
+    next: page.next, bytes: (prior?.bytes ?? 0) + model.NetworkNeighborhood.toBinary(page).length,
+    pages: (prior?.pages ?? 0) + 1, cableEnds: page.cableEnds,
+  };
+  for (const peer of page.neighbors) if (peer.item?.target) entry.peers.set(key(peer.item.target), peer);
+  for (const edge of page.edges) entry.edges.set(edge.relationId, edge);
+  return entry;
+}
+
+function fits(entries: Map<string, Expansion>, items: number, links: number, keep: Map<string, model.Item>) {
+  const bytes = [...entries.values()].reduce((total, entry) => total + entry.bytes, 0)
+    + [...keep.values()].reduce((total, item) => total + model.Item.toBinary(item).length, 0);
+  return items <= MAX_NODES && links <= MAX_LINKS && bytes <= MAX_BYTES;
+}
 
 export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: Ref<model.WorkingContext>, sites: Ref<AssetRef[]>, unplaced: Ref<boolean>, visible: Ref<boolean>, revision: Ref<bigint>, pins: Ref<model.NetworkPin[]>, selected: Ref<AssetRef | undefined>) {
   const expansions = shallowRef(new Map<string, Expansion>());
@@ -22,21 +47,25 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
   const rootItem = shallowRef<model.Item>();
   const basis = ref<bigint>();
   const busy = ref(false);
+  const revalidating = ref(false);
   const error = ref('');
   let request: AbortController | undefined;
   let context = '';
+  const pendingReplay = shallowRef<ReplayQuery[]>();
+  const recovering = computed(() => pendingReplay.value !== undefined);
 
   function cancel() {
     request?.abort();
     request = undefined;
     busy.value = false;
+    revalidating.value = false;
   }
 
-  function collect(entries: Map<string, Expansion>, keep = retained.value) {
+  function collect(entries: Map<string, Expansion>, keep = retained.value, selectedRoot = rootItem.value) {
     const items = new Map<string, model.Item>();
     const links = new Map<string, model.NetworkLink>();
     const boundaries = new Map<string, model.NetworkNeighbor>();
-    if (rootItem.value) items.set(key(rootItem.value.target), rootItem.value);
+    if (selectedRoot) items.set(key(selectedRoot.target), selectedRoot);
     for (const [id, item] of keep) items.set(id, item);
     for (const entry of entries.values()) {
       items.set(key(entry.root.target), entry.root);
@@ -57,8 +86,9 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       boundaries: [...boundaries.values()].filter(peer => !items.has(key(peer.item?.target))),
     };
   });
-  function reset() {
+  function reset(replay?: ReplayQuery[]) {
     cancel();
+    pendingReplay.value = replay;
     expansions.value = new Map();
     retained.value = new Map();
     rootItem.value = undefined;
@@ -99,20 +129,11 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
         error.value = 'Inventory changed. Refresh the neighborhood.';
         return;
       }
-      const entry: Expansion = {
-        query: { ...query, cursor: undefined }, root: page.root!,
-        peers: new Map(more ? prior?.peers : undefined), edges: new Map(more ? prior?.edges : undefined),
-        next: page.next, bytes: (more ? prior?.bytes ?? 0 : 0) + model.NetworkNeighborhood.toBinary(page).length,
-        cableEnds: page.cableEnds,
-      };
-      for (const peer of page.neighbors) if (peer.item?.target) entry.peers.set(key(peer.item.target), peer);
-      for (const edge of page.edges) entry.edges.set(edge.relationId, edge);
+      const entry = appendPage(query, page, more ? prior : undefined);
       const next = new Map(expansions.value).set(id, entry);
       const keep = preservedItems();
       const collected = collect(next, keep);
-      const bytes = [...next.values()].reduce((total, value) => total + value.bytes, 0)
-        + [...keep.values()].reduce((total, item) => total + model.Item.toBinary(item).length, 0);
-      if (collected.items.size + collected.boundaries.size > MAX_NODES || collected.links.size > MAX_LINKS || bytes > MAX_BYTES) {
+      if (!fits(next, collected.items.size + collected.boundaries.size, collected.links.size, keep)) {
         error.value = 'Neighborhood limit reached. Collapse an expansion or choose a narrower relationship type.';
         return;
       }
@@ -137,8 +158,108 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
     error.value = '';
   }
   function refresh() {
+    if (pendingReplay.value) {
+      void revalidate(pendingReplay.value);
+      return;
+    }
     reset();
     if (root.value) void expand(root.value, [], model.NetworkDirection.BOTH);
+  }
+  // Reopen the same bounded expansion queries at one fresh revision. Never reuse
+  // an old continuation or a label from the earlier authorization snapshot.
+  async function revalidate(retry?: ReplayQuery[]) {
+    const subject = root.value;
+    if (!subject) return;
+    cancel();
+    const operation = new AbortController();
+    request = operation;
+    busy.value = true;
+    error.value = '';
+    const old = expansions.value;
+    revalidating.value = true;
+    const next = new Map<string, Expansion>();
+    const keep = new Map<string, model.Item>();
+    let freshRoot: model.Item | undefined;
+    let expected: bigint | undefined;
+    const rootId = key(subject);
+    const rootQuery = old.get(rootId)?.query ?? model.NetworkNeighborhoodQuery.create({
+      root: subject, sites: sites.value, unplaced: unplaced.value,
+    });
+    const retainedQueries = [...retained.value].filter(([id]) => id !== rootId && !old.has(id))
+      .map(([id,item]) => [id, model.NetworkNeighborhoodQuery.create({
+        root: item.target, sites: sites.value, unplaced: unplaced.value,
+      }), 1, false] as const);
+    const queries: ReplayQuery[] = retry ?? [[rootId, rootQuery, old.get(rootId)?.pages ?? 1, old.has(rootId)] as const,
+      ...[...old].filter(([id]) => id !== rootId).map(([id, entry]) => [id, entry.query, entry.pages, true] as const),
+      ...retainedQueries];
+    let revisionChanged = false;
+    try {
+      replayQueries: for (const [id, query, pages, expanded] of queries) {
+        if (id !== rootId && !expanded && collect(next, keep, freshRoot).items.has(id)) continue;
+        let entry: Expansion | undefined;
+        for (let index = 0; index < pages; index++) {
+          const current = {...query, cursor: entry?.next};
+          let reply;
+          try {
+            reply = await call({oneofKind:'networkNeighborhood', networkNeighborhood:current},
+              model.WorkingContext.create({...scope.value, expected}), operation.signal);
+          } catch (failure) {
+            if (request !== operation) return;
+            revisionChanged = failure instanceof Error && 'code' in failure
+              && ['FAILED_PRECONDITION', 'ABORTED'].includes(String(failure.code));
+            const temporary = temporaryReadFailure(failure);
+            if (id === rootId ? !entry || !temporary : !isAccessFailure(failure) && !temporary) throw failure;
+            // Temporary continuation failures leave already authorized pages usable.
+            if (!temporary || !entry) {
+              next.delete(id);
+              keep.delete(id);
+            }
+            error.value = requestMessage(failure);
+            break;
+          }
+          if (request !== operation) return;
+          if (reply.oneofKind !== 'networkNeighborhood' || !reply.networkNeighborhood.root) throw Error('Neighborhood unavailable.');
+          const page = reply.networkNeighborhood;
+          if (page.revision < revision.value || (expected !== undefined && expected !== page.revision)) {
+            revisionChanged = true;
+            throw Error('Inventory changed. Refresh the neighborhood.');
+          }
+          expected = page.revision;
+          const candidate = appendPage(query, page, entry);
+          const candidateRoot = id === rootId ? candidate.root : freshRoot;
+          if (expanded) next.set(id, candidate);
+          else if (id !== rootId) keep.set(id, candidate.root);
+          const collected = collect(next, keep, candidateRoot);
+          if (!fits(next, collected.items.size + collected.boundaries.size, collected.links.size, keep)) {
+            const message = 'Neighborhood limit reached. Collapse an expansion or choose a narrower relationship type.';
+            // Roll back only the oversized candidate. Previously accepted pages
+            // retain the same revision and stay inside all scene limits.
+            if (!freshRoot) throw Error(message);
+            if (expanded && entry) next.set(id, entry);
+            else next.delete(id);
+            if (!expanded && id !== rootId) keep.delete(id);
+            error.value = message;
+            break replayQueries;
+          }
+          entry = candidate;
+          freshRoot = candidateRoot;
+          if (!entry.next) break;
+        }
+      }
+      expansions.value = next;
+      retained.value = keep;
+      rootItem.value = freshRoot;
+      basis.value = expected;
+      pendingReplay.value = undefined;
+    } catch (failure) {
+      if (request !== operation) return;
+      // Only bounded query intent survives an interrupted read, without stale
+      // results or cursors. A refused root discards that intent as well.
+      reset(revisionChanged || temporaryReadFailure(failure) ? queries : undefined);
+      error.value = requestMessage(failure);
+    } finally {
+      if (request === operation) {busy.value = false; revalidating.value = false; request = undefined;}
+    }
   }
   watch([root, scope, sites, unplaced, visible, revision], () => {
     if (!visible.value) {
@@ -146,12 +267,15 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       return;
     }
     const signature = JSON.stringify([key(root.value), scope.value.roots.map(key), key(scope.value.focus), sites.value.map(key), unplaced.value]);
-    if (signature !== context || (root.value && basis.value === undefined && !request && !error.value) || (basis.value !== undefined && basis.value < revision.value)) {
+    if (signature !== context || (root.value && basis.value === undefined && !request && !error.value)) {
+      if (signature !== context) pendingReplay.value = undefined;
       context = signature;
       refresh();
+    } else if (basis.value !== undefined && basis.value < revision.value) {
+      void revalidate();
     }
   }, { immediate: true });
   onDeactivated(cancel);
   onUnmounted(cancel);
-  return { expansions, projection, busy, error, expand, collapse, refresh };
+  return { expansions, projection, busy, revalidating, recovering, error, expand, collapse, refresh };
 }

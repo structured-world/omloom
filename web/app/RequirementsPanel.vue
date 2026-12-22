@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import {ref,computed,watch,onBeforeUnmount,nextTick} from 'vue';
+import {ref,computed,watch,onBeforeUnmount,onMounted,nextTick} from 'vue';
 import {call,model,enumLabel,key,AssetKind,type AssetRef} from './api';
 import AssetEditor from './AssetEditor.vue';
 import RequirementQuestion from './RequirementQuestion.vue';
-const props=defineProps<{target:AssetRef;kind:AssetKind;working:model.WorkingContext;plan?:boolean;revision?:bigint;refreshing?:boolean;ownerActionDisabled?:boolean;view?:model.View;refresh?:()=>Promise<void>}>();
-const emit=defineEmits<{configure:[query:model.EvaluateRequirements];review:[conditions:model.FieldRequirement[]];ownerRequest:[account:AssetRef]}>();
+const props=defineProps<{target:AssetRef;kind:AssetKind;working:model.WorkingContext;plan?:boolean;revision?:bigint;refreshing?:boolean;ownerActionDisabled?:boolean;view?:model.View;refresh?:()=>Promise<void>;initialQuestion?:{query:model.EvaluateRequirements; label:string}}>();
+const emit=defineEmits<{configure:[query:model.EvaluateRequirements];review:[conditions:model.FieldRequirement[]];ownerRequest:[account:AssetRef];question:[value:{query:model.EvaluateRequirements;label:string}|undefined]}>();
 const busy=ref(false);const error=ref('');
 const result=ref<model.RequirementEvaluation>();
-const question=ref<model.EvaluateRequirements>();
+const question=ref<model.EvaluateRequirements|undefined>(props.initialQuestion?.query);
 const refinement=ref<{item:model.Item;field:string;question:string}>();
 const saveNotice=ref('');
 const resultHeading=ref<HTMLElement>();const checkButton=ref<InstanceType<typeof RequirementQuestion>>();
@@ -20,7 +20,10 @@ watch(()=>props.revision,invalidate);
 watch(()=>props.refreshing,refreshing=>{if(refreshing)invalidate();});
 watch(contextKey,()=>{invalidate();question.value=undefined;refinement.value=undefined;});
 const stateTitle=computed(()=>result.value?.state===model.RequirementState.SATISFIED?'Recorded evidence matches':result.value?.state===model.RequirementState.FAILED?'Requirement not satisfied':'Requirement not established');
-const questionLabel=ref('');
+const questionLabel=ref(props.initialQuestion?.label ?? '');
+const initialExpression=props.initialQuestion?.query.nodes[0]?.expression;
+const initiallyOpen=!!props.initialQuestion;
+onMounted(()=>{if(question.value&&!props.refreshing)void evaluate(question.value);});
 function reviewFindings(){
   const fields=question.value?.nodes.flatMap(node=>node.expression.oneofKind==='field'?[node.expression.field]:[])??[];
   if(fields.length)emit('review',fields);
@@ -75,6 +78,7 @@ async function recheck(saved=false,retainInput=false){
 }
 function changed(){
   invalidate();question.value=undefined;saveNotice.value='';
+  emit('question',undefined);
 }
 async function check(condition:Omit<model.FieldRequirement,'target'>,label:string){
   if(props.refreshing)return;
@@ -84,15 +88,16 @@ async function check(condition:Omit<model.FieldRequirement,'target'>,label:strin
     questionLabel.value=label;
     if(props.plan){emit('configure',query);return;}
     question.value=query;saveNotice.value='';
+    emit('question',{query,label});
     await evaluate(query);
   }catch(e){error.value=String(e);}
 }
 </script>
 <template>
-<details class="requirements-panel">
+<details class="requirements-panel" :open="initiallyOpen || undefined">
 <summary>{{plan?'Configure a postcondition':'Check recorded requirements'}}</summary>
 <p>{{plan?'Select the condition evaluated after reported work. Dated samples need qualified post-effect evidence; an old successful sample cannot verify this step.':'Inspect current evidence for this resource. Matching conditions do not authorize an operation, verify a live path or certify physical fit.'}}</p>
-<RequirementQuestion ref="checkButton" :kind="kind" :busy="busy" :disabled="refreshing" :plan="plan" @check="check" @change="changed" />
+<RequirementQuestion ref="checkButton" :kind="kind" :busy="busy" :disabled="refreshing" :plan="plan" :initial="initialExpression?.oneofKind==='field' ? initialExpression.field : undefined" @check="check" @change="changed" />
 <p v-if="error" role="alert">{{error}}</p>
 <p v-if="saveNotice" role="status">{{saveNotice}}</p>
 <button v-if="question&&!result&&!busy" type="button" :disabled="refreshing" @click="recheck()">Retry check</button>

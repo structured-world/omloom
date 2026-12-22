@@ -224,6 +224,17 @@ const branch = computed((): AssetRef | undefined => {
     ? { assetId: branch, incarnation: branchInc } : undefined;
 });
 const neighborhoodScope = computed(() => model.WorkingContext.create({ roots: roots(), focus: branch.value }));
+const neighborhoodQuestionContext = computed(() => JSON.stringify([key(neighborhoodRoot.value), roots().map(key), key(branch.value), sites.value.map(key), route.query.unknownSite === '1']));
+const neighborhoodQuestion = shallowRef<{context:string; query:model.EvaluateRequirements; label:string}>();
+watch(neighborhoodQuestionContext,()=>{neighborhoodQuestion.value=undefined;});
+const initialNeighborhoodQuestion = computed(() => {
+  const saved = neighborhoodQuestion.value;
+  return neighborhoodRoot.value && saved?.context === neighborhoodQuestionContext.value
+    && key(saved.query.anchor) === key(detail.value?.item?.target) ? saved : undefined;
+});
+function rememberNeighborhoodQuestion(value: {query:model.EvaluateRequirements;label:string}|undefined) {
+  if (neighborhoodRoot.value) neighborhoodQuestion.value = value ? {...value, context:neighborhoodQuestionContext.value} : undefined;
+}
 async function exploreNeighborhood(target?: AssetRef) {
   if (!target) return;
   await change({ view: String(model.View.NETWORK), networkTable: undefined, asset: undefined, incarnation: undefined,
@@ -948,7 +959,7 @@ onMounted(async () => {
   <button v-if="scopeRestrictions.length > 1" :disabled="scopeBusy" @click="checkScopeFilters">Check filters</button>
 </section>
 <div v-if="scopeUndo?.applied === route.fullPath" class="selection" role="status">Network selection adjusted.<button @click="undoScopeRelaxation">Undo</button></div>
-<KeepAlive><NetworkTopology v-if="topologyMode || (query.view === model.View.NETWORK && neighborhoodRoot)" v-show="topologyVisible" :page="topologyMode ? topologyPage : page" :table="!topologyMode" :name="resourceName" :pins="pins" :selected="detail?.item?.target" :root="neighborhoodRoot" :scope="neighborhoodScope" :sites="sites" :unplaced="unknownSite" :visible="topologyVisible" @open="open" @boundary="openNetworkBoundary" @close-neighborhood="closeNeighborhood" @show-map="change({ networkTable: undefined })" @pin="pin" @clear="clearPins" /></KeepAlive>
+<KeepAlive><NetworkTopology v-if="topologyMode || (query.view === model.View.NETWORK && neighborhoodRoot)" v-show="topologyVisible" :page="topologyMode ? topologyPage : page" :table="!topologyMode" :name="resourceName" :pins="pins" :selected="detail?.item?.target" :root="neighborhoodRoot" :scope="neighborhoodScope" :sites="sites" :unplaced="unknownSite" :visible="topologyVisible" :loading="loading" @open="open" @boundary="openNetworkBoundary" @close-neighborhood="closeNeighborhood" @show-map="change({ networkTable: undefined })" @pin="pin" @clear="clearPins" /></KeepAlive>
 <template v-if="!topology">
 <div v-if="selected.length" class="selection"><span>{{ selected.length }} selected</span>
 <button class="primary" :disabled="loading || exportBusy || selectionStale" @click="exportCsv(true)">Download selected ({{ selected.length }})</button>
@@ -981,7 +992,7 @@ onMounted(async () => {
 <HostIdentityEvidence :observations="detail.identity" />
 <SegmentPanel v-if="detail.item.target && !loading && [K.VIRTUAL_MACHINE,K.L2_DOMAIN].includes(detail.item.kind)" :key="'segments/'+key(detail.item.target)+'/'+detail.item.revision" :item="detail.item" :working="working" :recordable="actions.recordSegment" @open="openTargetInOwnScope" @edit="recordSegment" />
 <p v-if="detailStale" role="status">Showing the previous resource read. Refresh before relying on these details.</p>
-<RequirementsPanel v-if="detail.item.target&&[K.DEVICE,K.PROVIDER_ACCOUNT].includes(detail.item.kind)" :key="key(detail.item.target)" :target="detail.item.target" :kind="detail.item.kind" :revision="detail.item.revision" :refreshing="detailLoading" :owner-action-disabled="loading||detailStale" :working="working" :view="query.view" :refresh="saved" @review="reviewFindings" @owner-request="ownerRequestContext={account:$event}" />
+<RequirementsPanel v-if="detail.item.target&&[K.DEVICE,K.PROVIDER_ACCOUNT].includes(detail.item.kind)" :key="key(detail.item.target)" :target="detail.item.target" :kind="detail.item.kind" :revision="detail.item.revision" :refreshing="detailLoading" :owner-action-disabled="loading||detailStale" :working="working" :view="query.view" :refresh="saved" :initial-question="initialNeighborhoodQuestion" @question="rememberNeighborhoodQuestion" @review="reviewFindings" @owner-request="ownerRequestContext={account:$event}" />
 <PhysicalFacts v-if="detail.item.target&&!loading&&[K.SITE,K.RACK,K.DEVICE,K.PORT,K.CABLE,K.LOCATION,K.PHYSICAL_COMPONENT,K.PHYSICAL_POSITION,K.POWER_FEED].includes(detail.item.kind)" :key="key(detail.item.target)+'/'+detail.item.revision" :target="detail.item.target" :kind="detail.item.kind" :working="working" :reveal="powerCorrection === key(detail.item.target)" @equipment="edit" @saved="notice='Physical facts saved.'; load()" />
 <PowerPathsPanel v-if="detail.item.target&&!loading&&[K.RACK,K.DEVICE,K.PORT,K.PHYSICAL_COMPONENT,K.POWER_FEED].includes(detail.item.kind)" :key="'power/'+key(detail.item.target)+'/'+detail.item.revision" :target="detail.item.target" :anchor="detail.item" :working="working" :restore="restoredPower" @remember="rememberPower" @inspect="inspectPower" />
 <!-- Keep drafts mounted across navigation. Planning explicitly enters the enclosing selection, preserving its roots rather than the card focus. -->
