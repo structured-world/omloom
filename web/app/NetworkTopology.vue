@@ -14,6 +14,7 @@ const props = defineProps<{
   sites: AssetRef[];
   unplaced: boolean;
   visible: boolean;
+  loading: boolean;
   name: (item: model.Item) => string;
 }>();
 const emit = defineEmits<{ open: [target: AssetRef]; boundary: [target: AssetRef]; closeNeighborhood: []; showMap: []; pin: [pin: model.NetworkPin]; clear: [] }>();
@@ -24,6 +25,7 @@ const scroll = ref<HTMLElement>();
 const stage = ref<HTMLElement>();
 const position = ref(new Map<string, number>());
 const inspected = shallowRef<AssetRef>();
+const scene = ref<HTMLElement>();
 const neighborhood = useNetworkNeighborhood(toRef(props, 'root'), toRef(props, 'scope'), toRef(props, 'sites'), toRef(props, 'unplaced'), toRef(props, 'visible'), computed(() => props.page.revision), toRef(props, 'pins'), inspected);
 const active = ref('');
 const relationKind = ref(0);
@@ -33,14 +35,27 @@ const filteredExpansions = computed(() => [...neighborhood.expansions.value.valu
 const expandedItems = computed(() => props.root ? neighborhood.projection.value.items : props.page.items);
 const activeItem = computed(() => expandedItems.value.find(item => key(item.target) === active.value));
 let layoutRoot = '';
+let returnFocus = false;
 watch([() => key(props.root), () => props.visible], ([id, visible]) => {
   if (!visible || id === layoutRoot) return;
   layoutRoot = id;
+  returnFocus = false;
   active.value = id;
   inspected.value = undefined;
   position.value = new Map();
 }, { immediate: true });
 watch(() => props.selected, target => { if (target && props.root) { active.value = key(target); inspected.value = target; } });
+watch(() => props.visible, (visible, wasVisible) => {
+  if (!visible && wasVisible && inspected.value) returnFocus = true;
+});
+watch([() => props.visible, () => props.loading, neighborhood.busy], async () => {
+  if (!returnFocus || !props.visible || props.loading || neighborhood.busy.value) return;
+  await nextTick();
+  if (!returnFocus || !props.visible || props.loading || neighborhood.busy.value) return;
+  const card = scene.value?.querySelector<HTMLButtonElement>(`[data-network-node="${CSS.escape(key(inspected.value))}"]`);
+  returnFocus = false;
+  (card ?? scene.value)?.focus({preventScroll:true});
+}, {flush:'post'});
 watch(activeEntry, entry => { if (entry) { relationKind.value = entry.query.kinds[0] ?? 0; direction.value = entry.query.direction; } });
 watch(expandedItems, items => { if (props.root && !items.some(item => key(item.target) === active.value)) active.value = key(props.root); });
 const relationKinds = [RelationKind.MEMBER_OF, RelationKind.ON, RelationKind.ASSIGNED_TO, RelationKind.CONTAINS, RelationKind.HAS_PORT, RelationKind.CARRIES, RelationKind.CONNECTED_TO, RelationKind.USES];
@@ -209,7 +224,7 @@ function moveWithKey(event: KeyboardEvent, node: typeof nodes.value[number]) {
   move(node, node.point.x + delta[0]!, node.point.y + delta[1]!);
 }
 function inspect(target?: AssetRef) {
-  if (!arrange.value && target) {
+  if ((!arrange.value || props.table) && target) {
     if (props.root) { active.value = key(target); inspected.value = target; }
     emit('open', target);
   }
@@ -217,7 +232,7 @@ function inspect(target?: AssetRef) {
 </script>
 
 <template>
-  <section class="network-topology" aria-label="Current network topology">
+  <section ref="scene" tabindex="-1" class="network-topology" aria-label="Current network topology">
     <div class="network-topology-tools">
       <div><h2>{{ root ? 'Recorded neighborhood' : 'Known network' }}</h2><p>{{ root ? 'Recorded relationships around the selected object. Expand to load more permitted context.' : 'Recorded relationships on this page. Missing links do not establish isolation or reachability.' }}</p></div>
       <div v-if="nodes.length && !table" class="actions">
@@ -228,7 +243,7 @@ function inspect(target?: AssetRef) {
         <button v-if="arrange" @click="place(true); emit('clear')">Reset positions</button>
       </div>
     </div>
-    <div v-if="root" class="network-topology-tools">
+    <div v-if="root" v-show="!neighborhood.revalidating.value" class="network-topology-tools">
       <div class="actions">
         <label>From <select v-model="active" aria-label="Expansion subject"><option v-for="node in nodes" :key="node.id" :value="node.id">{{ labels.get(node.id) }}</option></select></label>
         <label>Relation <select v-model.number="relationKind" aria-label="Relationship type"><option :value="0">All recorded types</option><option v-for="kind in relationKinds" :key="kind" :value="kind">{{ relationLabel(kind) }}</option></select></label>
@@ -241,6 +256,7 @@ function inspect(target?: AssetRef) {
     </div>
     <p v-if="root && neighborhood.busy.value" class="hint" role="status">Loading recorded connections…</p>
     <p v-if="root && neighborhood.error.value" class="hint" role="status">{{ neighborhood.error.value }}</p>
+    <div v-show="!neighborhood.revalidating.value">
     <div v-if="root && filteredExpansions.length" class="actions" aria-label="Active relationship filters">
       <button v-for="entry in filteredExpansions" :key="key(entry.root.target)" :disabled="neighborhood.busy.value" @click="neighborhood.expand(entry.root.target!, [], model.NetworkDirection.BOTH)">
         {{ labels.get(key(entry.root.target)) }} · {{ entry.query.kinds.map(relationLabel).join(', ') || 'All types' }} · {{ model.NetworkDirection[entry.query.direction].toLowerCase() }} · Clear filter
@@ -263,7 +279,7 @@ function inspect(target?: AssetRef) {
       <div class="actions"><button @click="jump(activeLink.from)">Show {{ labels.get(activeLink.from) }}</button><button @click="jump(activeLink.to)">Show {{ labels.get(activeLink.to) }}</button><button @click="clearHighlight">Clear highlight</button></div>
     </div>
     <ul v-if="table && root" aria-label="Neighborhood resources" class="network-topology-links">
-      <li v-for="node in nodes" :key="node.id"><button @click="emit('open', node.item.target!)">{{ labels.get(node.id) }}</button> · {{ label(node.item.kind) }}</li>
+      <li v-for="node in nodes" :key="node.id"><button :data-network-node="node.id" @click="inspect(node.item.target!)">{{ labels.get(node.id) }}</button> · {{ label(node.item.kind) }}</li>
     </ul>
     <div v-if="nodes.length && !table" ref="scroll" class="network-topology-scroll" tabindex="0" aria-label="Scrollable network diagram">
       <div class="network-topology-frame" :style="{ width: width * zoom + 'px', height: height * zoom + 'px' }">
@@ -274,6 +290,7 @@ function inspect(target?: AssetRef) {
               :class="{ membership: [RelationKind.ON, RelationKind.MEMBER_OF].includes(link.edge.kind), highlighted: link.edge.relationId === highlighted }" />
           </svg>
           <button v-for="node in nodes" :key="node.id" class="network-topology-node"
+            :data-network-node="node.id"
             :aria-label="`${labels.get(node.id)}, ${label(node.item.kind)}`"
             :title="prefixTitles.get(node.id)"
             :style="{ left: node.point.x + 'px', top: node.point.y + 'px', translate: `${offset.x}px ${offset.y}px`, width: CARD_WIDTH + 'px', height: CARD_HEIGHT + 'px' }"
@@ -295,5 +312,6 @@ function inspect(target?: AssetRef) {
         </li>
       </ul>
     </details>
+    </div>
   </section>
 </template>

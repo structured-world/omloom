@@ -24,6 +24,69 @@ async function fillExact(dialog, number) {
   await dialog.getByLabel('Exact drive bays', { exact: true }).fill(number);
   await dialog.getByLabel('Evidence basis for drive bays', { exact: true }).fill('Counted physical bays');
 }
+for (const width of [1440,390]) test(`clarify from an expanded neighborhood at ${width}px`, async ({ page }) => {
+  await withFieldHost(async url => {
+    const { m, rpc } = await workspaceClient(url);
+    async function create(kind, name, parent) {
+      return (await rpc({ oneofKind:'write', write:m.Write.create({
+        kind, parent, changes:[{name:'name',value:{oneofKind:'text',text:name}}],
+      }) }, parent)).mutation.targets[0];
+    }
+    const device = await create(m.AssetKind.DEVICE,'Measured device');
+    const port = await create(m.AssetKind.PORT,'Measured port',device);
+    await create(m.AssetKind.INTERFACE,'Expanded interface',port);
+    await page.setViewportSize({width,height:900});
+    await page.goto(`${url}/#/?view=1&networkRoot=${device.assetId}&networkRootInc=${device.incarnation}`);
+    const graph = page.getByRole('region',{name:'Current network topology'});
+    const root = graph.getByRole('button',{name:'Measured device, device',exact:true});
+    const peer = graph.getByRole('button',{name:'Expanded interface, interface',exact:true});
+    await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Measured port'});
+    await graph.getByRole('button',{name:'Expand',exact:true}).click();
+    await expect(peer).toBeVisible();
+    const position = await peer.evaluate(node=>[node.style.left,node.style.top]);
+    await root.click();
+    const panel = page.locator('.requirements-panel');
+    await panel.getByText('Check recorded requirements',{exact:true}).click();
+    await panel.getByRole('combobox',{name:'Required fact',exact:true}).selectOption('drive_bays');
+    await panel.getByRole('combobox',{name:'Required comparison',exact:true}).selectOption(String(m.RequirementComparison.MINIMUM));
+    await panel.getByRole('textbox',{name:'Required value (count)',exact:true}).fill('10');
+    await panel.getByRole('button',{name:'Check requirement',exact:true}).click();
+    await panel.getByRole('button',{name:'Clarify this fact',exact:true}).click();
+    const dialog = page.getByRole('dialog',{name:'Clarify recorded fact',exact:true});
+    let writes = 0;
+    let fail = width === 390;
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+      const {command} = request(m,route);
+      if (command.oneofKind==='write') writes++;
+      if (command.oneofKind==='evaluateRequirements' && fail) return route.abort('connectionreset');
+      await route.continue();
+    });
+    await fillExact(dialog,'8');
+    await dialog.getByRole('button',{name:'Save and recheck',exact:true}).click();
+    if (fail) {
+      await expect(panel).toContainText('Fact saved.');
+      await expect(panel.getByRole('alert')).toBeVisible();
+      fail = false;
+      await panel.getByRole('button',{name:'Retry check',exact:true}).click();
+    }
+    await expect(panel.getByRole('heading',{name:'Requirement not satisfied',exact:true})).toBeVisible();
+    expect(writes).toBe(1);
+    await page.getByRole('button',{name:'Close resource details'}).click();
+    await expect(peer).toBeVisible();
+    expect(await peer.evaluate(node=>[node.style.left,node.style.top])).toEqual(position);
+    await expect(root).toBeFocused();
+    await root.press('Enter');
+    await expect(panel.getByRole('textbox',{name:'Required value (count)',exact:true})).toHaveValue('10');
+    await expect(panel.getByRole('heading',{name:'Requirement not satisfied',exact:true})).toBeVisible();
+    await panel.getByRole('button',{name:'Review these findings',exact:true}).click();
+    const review = page.getByRole('dialog',{name:'Check selected devices',exact:true});
+    await expect(review.locator('.fact-review-row')).toHaveCount(1);
+    await expect(review.locator('.fact-review-row')).toContainText('Measured device');
+    await review.getByRole('button',{name:'Close dialog',exact:true}).click();
+    await expect(panel.getByRole('heading',{name:'Requirement not satisfied',exact:true})).toBeVisible();
+    expect(writes).toBe(1);
+  });
+});
 for (const width of [1440, 390]) test(`one fact returns to its unchanged question at ${width}px`, async ({ page }) => {
   // Exercise real storage, focused reads, one-field writes, ranges, no-op and keyboard return.
   await withFieldHost(async url => {

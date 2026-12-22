@@ -448,8 +448,17 @@ highlight work with keyboard and touch. Permitted peers outside the current scop
 can be opened explicitly. Loose cable ends, unknown attachments, filtered links,
 and unloaded pages have distinct meanings. Each expansion loads up to 25 links;
 the scene is bounded to 128 resources, 256 links, 32 expansions, and 512 KiB of
-accumulated responses. A changed inventory revision requires refreshing the scene.
+accumulated responses. A changed inventory revision refreshes the opened
+expansions with new continuation cursors and current access checks.
 Exploration and scope presence checks do not change inventory.
+
+Open a device in the neighborhood and check a recorded requirement. **Clarify
+this fact** opens the same field editor with the original question. Saving an
+accepted value performs a separate read-only recheck. If that read is unavailable,
+**Retry check** keeps the saved fact and evaluates the existing question.
+Returning to the neighborhood preserves its authorized expansions, positions
+and selected card. Reopening the same device restores the question and checks
+current evidence again.
 
 **Arrange** enables dragging or arrow-key movement of cards. **Save view**
 stores only explicitly arranged positions and the chosen presentation.

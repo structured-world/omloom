@@ -610,9 +610,9 @@ dependencies = [
 
 [[package]]
 name = "cipher"
-version = "0.5.2"
+version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
+checksum = "45b4c992923b8e9b6bbf40cbc26a6e531c07c128d8baf2ec9ff67fddbfaf88b5"
 dependencies = [
  "block-buffer",
  "crypto-common",
@@ -673,9 +673,9 @@ checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
 
 [[package]]
 name = "coordinode-cluster"
-version = "0.14.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ad15c982d8fa6a5a0869da023315a95f13ae26f6b16657be866cc5e6304262f"
+checksum = "0537a8e79b145dad7fe83d823d6be2064d608f970dc13c7bdc09114677d5b81d"
 dependencies = [
  "coordinode-storage",
  "parking_lot 0.13.0",
@@ -688,9 +688,9 @@ dependencies = [
 
 [[package]]
 name = "coordinode-core"
-version = "0.14.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06c132ba6105287b2a3bff5a5e2713ca4ad88df430ea325ff64dfda72ddd4f53"
+checksum = "d2f52cdcafc1a09a387c16762c964076f1ed55f6866dd7432b5918ca2cde4ee5"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -710,9 +710,9 @@ dependencies = [
 
 [[package]]
 name = "coordinode-embed"
-version = "0.14.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a988a406a6c87e8d851b6d028c59509e9a438c67a6434a1e6321e63c565dc0eb"
+checksum = "a3249fa6768f59e4c869c837b9ba23a15cd7b2d10db7299111a773bb0004acbe"
 dependencies = [
  "coordinode-core",
  "coordinode-lsm-tree",
@@ -736,9 +736,9 @@ dependencies = [
 
 [[package]]
 name = "coordinode-lsm-tree"
-version = "8.1.2"
+version = "8.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f50bc26bf756f9799e560d02ea788f19a94334c9e1ea91029bbcc31ad0458ec2"
+checksum = "ad481d391fffe79fef5b1d6ebe40593a81289ef22347a0828c9b9d21d69b1fae"
 dependencies = [
  "arc-swap",
  "cpufeatures",
@@ -763,9 +763,9 @@ dependencies = [
 
 [[package]]
 name = "coordinode-modality"
-version = "0.14.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac722a083b02597e8e80db88ecd1871a1be9b700369572a7e286d394afbb9e76"
+checksum = "d49e3bb4b00acdd5b67a9636f23351f7f5bede18d27fa548beacd958e55c56c5"
 dependencies = [
  "bytes",
  "coordinode-core",
@@ -783,9 +783,9 @@ dependencies = [
 
 [[package]]
 name = "coordinode-query"
-version = "0.14.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "142fc2683ba01c2bb4e4ec8532938c0df07b9b469212915e58a6c87a8535827c"
+checksum = "c0b92e7a56dd05c0696eaae3406f77a0c8edfb06dbee9f9fdf395ab4a6578b63"
 dependencies = [
  "coordinode-cluster",
  "coordinode-core",
@@ -816,9 +816,9 @@ dependencies = [
 
 [[package]]
 name = "coordinode-replicate"
-version = "0.14.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8e61606cb0d4376c2b5888cfc9dba174e8c1ef2612af601e0116a4f5dea77c1"
+checksum = "62ebbe115c51c2b401435fed995cb9b08882d4971be87df84178308f271f98a5"
 dependencies = [
  "coordinode-core",
  "coordinode-storage",
@@ -832,14 +832,14 @@ dependencies = [
 
 [[package]]
 name = "coordinode-search"
-version = "0.14.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b279c482a848ccd7824f6f51a64ed6f618bc2c4087ee55660bb01a0add641ba"
+checksum = "a0c8be4638f97d9cbc73433c02b7d9021c487a6bb231acc2947f245de861182e"
 dependencies = [
  "aes-gcm",
  "coordinode-core",
  "coordinode-storage",
- "frostem 2.20261218.0",
+ "frostem 3.20261221.0",
  "hmac",
  "rand 0.10.5",
  "serde",
@@ -852,9 +852,9 @@ dependencies = [
 
 [[package]]
 name = "coordinode-storage"
-version = "0.14.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b1d04eb08b1f0b59d88d27e03e0932b7b622578bfc2a6548789294af745cb9b"
+checksum = "5e6ccf1c10cad358aefd5d7cf482737c75f739dec98d2b5ee6bdd10e67188ecb"
 dependencies = [
  "bytes",
  "coordinode-core",
@@ -884,9 +884,9 @@ dependencies = [
 
 [[package]]
 name = "coordinode-vector"
-version = "0.14.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61797f995d267a6d0dbaa8d51c8ab9a385661f53e93875069b0d3af4fd0154e2"
+checksum = "8c20a8d8f4c8219a2c9d20e2e8ac10a4cbc54d9c3b24237767785d7656484d6b"
 dependencies = [
  "coordinode-core",
  "coordinode-storage",
@@ -1536,9 +1536,9 @@ checksum = "9e2488a10218a17366ce6bd38b6d081b4387a9548d350029db9feddc9bb44d6d"
 
 [[package]]
 name = "frostem"
-version = "2.20261218.0"
+version = "3.20261221.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05bf3ef9eb2664c40765b84f1a2110a46be259ad22df5c8d20d2081827c728da"
+checksum = "703c57608856303b3a667b0b523917b91925a4c2f5fb46882c2d042880f7a237"
 
 [[package]]
 name = "fs4"
@@ -3942,15 +3942,15 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.6"
+version = "1.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
+checksum = "78fc28619c8989d5a51b5e9d2aa50debdfbb0ede0659b117f31a1bf800072f51"
 dependencies = [
  "bitflags",
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -4377,8 +4377,8 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sid-authn"
-version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
+version = "0.2.99"
+source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
 dependencies = [
  "arc-swap",
  "argon2",
@@ -4439,8 +4439,8 @@ dependencies = [
 
 [[package]]
 name = "sid-authz"
-version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
+version = "0.2.99"
+source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
 dependencies = [
  "async-trait",
  "cedar-policy",
@@ -4457,8 +4457,8 @@ dependencies = [
 
 [[package]]
 name = "sid-core"
-version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
+version = "0.2.99"
+source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
 dependencies = [
  "group",
  "hex",
@@ -4481,8 +4481,8 @@ dependencies = [
 
 [[package]]
 name = "sid-crypto"
-version = "0.1.6"
-source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
+version = "0.1.7"
+source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
 dependencies = [
  "aead",
  "aes-gcm",
@@ -4513,8 +4513,8 @@ dependencies = [
 
 [[package]]
 name = "sid-fed"
-version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
+version = "0.2.99"
+source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4565,8 +4565,8 @@ dependencies = [
 
 [[package]]
 name = "sid-keys"
-version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
+version = "0.2.99"
+source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
 dependencies = [
  "async-trait",
  "secrecy",
@@ -4603,8 +4603,8 @@ dependencies = [
 
 [[package]]
 name = "sid-org-crypto"
-version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
+version = "0.2.99"
+source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -4619,7 +4619,7 @@ dependencies = [
 [[package]]
 name = "sid-pake-core"
 version = "0.1.0"
-source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
+source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
 dependencies = [
  "argon2",
  "digest",
@@ -4643,8 +4643,8 @@ dependencies = [
 
 [[package]]
 name = "sid-plugin"
-version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
+version = "0.2.99"
+source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
 dependencies = [
  "async-trait",
  "jiff 1.1.1",
@@ -4667,8 +4667,8 @@ dependencies = [
 
 [[package]]
 name = "sid-proto"
-version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
+version = "0.2.99"
+source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
 dependencies = [
  "glob",
  "jiff 1.1.1",
@@ -4683,8 +4683,8 @@ dependencies = [
 
 [[package]]
 name = "sid-proto-build"
-version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
+version = "0.2.99"
+source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
 dependencies = [
  "heck",
  "prost-reflect",
@@ -4692,8 +4692,8 @@ dependencies = [
 
 [[package]]
 name = "sid-storage"
-version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
+version = "0.2.99"
+source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
 dependencies = [
  "async-trait",
  "coordinode-core",
@@ -4966,8 +4966,8 @@ dependencies = [
 
 [[package]]
 name = "structured-id"
-version = "0.2.94"
-source = "git+https://github.com/structured-id/sid?rev=45524539ff7ac9a516eadbc51c522855d24081a8#45524539ff7ac9a516eadbc51c522855d24081a8"
+version = "0.2.99"
+source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
 dependencies = [
  "arc-swap",
  "argon2",
@@ -5018,9 +5018,9 @@ dependencies = [
 
 [[package]]
 name = "structured-public-domains"
-version = "0.0.82"
+version = "0.0.83"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4dad480c4ddeac6516ad3a80cbdd74ac159e2a439096d29bf0488d72dcac597"
+checksum = "44e4ed4a3f483077e87bc61fdceb7ce0d5cc4ae4ce5c0986d2fbe10683bfe03e"
 
 [[package]]
 name = "structured-webauthn"

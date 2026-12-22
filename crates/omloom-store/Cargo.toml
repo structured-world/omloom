@@ -13,8 +13,8 @@ std = ["dep:coordinode-embed", "dep:coordinode-core", "dep:omloom-contracts", "d
 diagnostics = ["std"]
 
 [dependencies]
-coordinode-embed = { version = "0.14", optional = true }
-coordinode-core = { version = "0.14", optional = true }
+coordinode-embed = { version = "0.18", optional = true }
+coordinode-core = { version = "0.18", optional = true }
 omloom-contracts = { path = "../omloom-contracts", optional = true }
 sha2 = { version = "0.11", optional = true }
 base16ct = { version = "1", features = ["alloc"], optional = true }
@@ -24,13 +24,13 @@ ipnet = { version = "2.12", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 structured-email-address = { version = "0.0.22", default-features = false, features = ["alloc"], optional = true }
-structured-public-domains = { version = "0.0.82", default-features = false, features = ["alloc"], optional = true }
+structured-public-domains = { version = "0.0.83", default-features = false, features = ["alloc"], optional = true }
 phonenumber = { version = "0.3.10", optional = true }
 idna = { version = "1.1", optional = true }
 url = { version = "2.5", optional = true }
 
 [dev-dependencies]
-coordinode-storage = "0.14"
+coordinode-storage = "0.18"
 tempfile = "3"
 prost.workspace = true
 criterion = "0.8"

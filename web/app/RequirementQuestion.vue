@@ -3,10 +3,20 @@ import { computed, ref } from 'vue';
 import { model, AssetKind } from './api';
 import { equipmentFields } from './equipment-fields';
 import type { Field } from '../src/generated/omloom/v1/contracts';
-const props = defineProps<{ kind: AssetKind; busy: boolean; disabled?: boolean; plan?: boolean }>();
+const props = defineProps<{ kind: AssetKind; busy: boolean; disabled?: boolean; plan?: boolean; initial?: model.FieldRequirement }>();
 const emit = defineEmits<{ check: [condition: Omit<model.FieldRequirement, 'target'>, label: string]; change: [] }>();
-const field = ref(''); const value = ref(''); const comparison = ref(model.RequirementComparison.EQUAL);
-const layer = ref(model.RequirementLayer.ACCEPTED); const error = ref('');
+const field = ref(props.initial?.expected?.name ?? '');
+const initialValue = props.initial?.expected?.value;
+const value = ref(initialValue?.oneofKind === 'integer' ? String(initialValue.integer) : initialValue?.oneofKind === 'text' ? initialValue.text : '');
+if (initialValue?.oneofKind === 'equipment' && initialValue.equipment.assertion.oneofKind === 'quantity') {
+  const {lower,scale} = initialValue.equipment.assertion.quantity;
+  if (lower !== undefined) {
+    const digits = lower.toString().padStart(scale + 1,'0');
+    value.value = scale ? digits.slice(0,-scale) + '.' + digits.slice(-scale) : digits;
+  }
+}
+const comparison = ref(props.initial?.comparison ?? model.RequirementComparison.EQUAL);
+const layer = ref(props.initial?.layer ?? model.RequirementLayer.ACCEPTED); const error = ref('');
 const checkButton = ref<HTMLButtonElement>();
 defineExpose({ focusCheck: () => checkButton.value?.focus() });
 const units: Record<string, string> = { drive_bays: 'count', height: 'mm', width: 'mm', depth: 'mm', weight: 'g', power_rating: 'W' };
