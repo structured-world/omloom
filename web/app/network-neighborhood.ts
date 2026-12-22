@@ -191,8 +191,13 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
               model.WorkingContext.create({...scope.value, expected}), operation.signal);
           } catch (failure) {
             if (request !== operation) return;
-            if (id === rootId || !isAccessFailure(failure)) throw failure;
+            const temporary = failure instanceof Error && 'code' in failure
+              && ['UNAVAILABLE', 'DEADLINE_EXCEEDED', 'INTERNAL'].includes(String(failure.code));
+            if (id === rootId || (!isAccessFailure(failure) && !temporary)) throw failure;
+            // A failed secondary read cannot invalidate other reads at the same revision.
             next.delete(id);
+            keep.delete(id);
+            error.value = requestMessage(failure);
             break;
           }
           if (request !== operation) return;

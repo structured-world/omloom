@@ -881,6 +881,45 @@ test('a neighborhood survives a refused inventory page', async ({ page }) => {
   });
 });
 
+for (const failure of ['denied','unavailable']) test(`a ${failure} retained card is removed with a visible explanation`, async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Retained host');
+    const port=await create(m.AssetKind.PORT,'Retained port',host);
+    const iface=await create(m.AssetKind.INTERFACE,'Retained interface',port);
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const root=graph.getByRole('button',{name:'Retained host, device',exact:true});
+    const peer=graph.getByRole('button',{name:'Retained interface, interface',exact:true});
+    const subject=graph.getByRole('combobox',{name:'Expansion subject'});
+    await subject.selectOption({label:'Retained port'});
+    await graph.getByRole('button',{name:'Expand',exact:true}).click();
+    await peer.click();
+    await page.getByRole('button',{name:'Close resource details'}).click();
+    await subject.selectOption({label:'Retained port'});
+    await graph.getByRole('button',{name:'Collapse',exact:true}).click();
+    await expect(peer).toBeVisible();
+    const other=await create(m.AssetKind.DEVICE,'Unrelated scope');
+    // Exercise the server's scoped-read rejection for the retained card only.
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route=>{
+      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(request.command.oneofKind!=='networkNeighborhood'||request.command.networkNeighborhood.root?.assetId!==iface.assetId)return route.continue();
+      if(failure==='unavailable')return route.fulfill({status:503,body:'Temporary service failure'});
+      request.working.focus=other;
+      const bytes=m.Request.toBinary(request);
+      const frame=Buffer.alloc(bytes.length+5);
+      frame.writeUInt32BE(bytes.length,1);frame.set(bytes,5);
+      await route.continue({postData:frame});
+    });
+    await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    await expect(peer).toHaveCount(0);
+    await expect(root).toBeVisible();
+    await expect(graph.locator('p.hint').filter({hasText:failure==='denied'?'This request is unavailable or outside your current permissions.':/503|unavailable|Temporary service failure/i})).toBeVisible();
+  });
+});
+
 test('dense topology bounds browser work and keeps the neighborhood inspectable', async ({ page }) => {
   // A bipartite cyclic graph with 25 nodes and 144 recorded links exceeds the edge budget.
   await withFieldHost(async url => {
