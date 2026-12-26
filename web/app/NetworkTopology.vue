@@ -235,10 +235,11 @@ function moveWithKey(event: KeyboardEvent, node: typeof nodes.value[number]) {
   move(node, node.point.x + delta[0]!, node.point.y + delta[1]!);
 }
 function inspect(target?: AssetRef) {
-  if ((!arrange.value || props.table) && target) {
-    if (props.root) { active.value = key(target); inspected.value = target; }
-    emit('open', target);
-  }
+  if ((!arrange.value || props.table) && target) openDetails(target);
+}
+function openDetails(target: AssetRef) {
+  if (props.root) { active.value = key(target); inspected.value = target; }
+  emit('open', target);
 }
 </script>
 
@@ -263,7 +264,11 @@ function inspect(target?: AssetRef) {
         <button :disabled="!activeEntry" @click="collapseActive">Collapse</button>
         <button v-if="activeEntry?.next" :disabled="neighborhood.busy.value" @click="expandActive(true)">Load more connections</button>
       </div>
-      <div class="actions"><button @click="neighborhood.refresh()">Refresh neighborhood</button><button @click="emit('closeNeighborhood')">Return to network</button></div>
+      <div class="actions">
+        <button @click="neighborhood.refresh()">Refresh neighborhood</button>
+        <button v-if="neighborhood.recovering.value && !neighborhood.busy.value" @click="neighborhood.startFromRoot()">Start from root</button>
+        <button @click="emit('closeNeighborhood')">Return to network</button>
+      </div>
     </div>
     <p v-if="root && neighborhood.busy.value" class="hint" role="status">Loading recorded connections…</p>
     <p v-if="root && neighborhood.error.value" class="hint" role="status">{{ neighborhood.error.value }}</p>
@@ -277,7 +282,7 @@ function inspect(target?: AssetRef) {
       <h3>Cable ends</h3>
       <p v-if="!activeEntry.cableEnds.ends.length">Far ends are not recorded.</p>
       <ul><li v-for="end in activeEntry.cableEnds.ends" :key="end.key">{{ end.name }} · {{ end.attachment.oneofKind === 'loose' ? 'Loose end' : end.attachment.oneofKind === 'connected' ? 'Recorded attachment' : 'Unknown or unavailable endpoint' }}</li></ul>
-      <button v-if="activeEntry.cableEnds.more && activeItem?.target" @click="emit('open',activeItem.target)">More named ends in resource details</button>
+      <button v-if="activeEntry.cableEnds.more && activeItem?.target" @click="openDetails(activeItem.target)">More named ends in resource details</button>
     </div>
     <div v-if="root && neighborhood.projection.value.boundaries.length" class="network-topology-links">
       <h3>Outside selected scope</h3><ul><li v-for="peer in neighborhood.projection.value.boundaries" :key="key(peer.item?.target)"><button v-if="peer.item?.target" @click="emit('boundary', peer.item.target)">Open {{ name(peer.item) || label(peer.item.kind) }} in its context</button></li></ul>

@@ -162,6 +162,9 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       void revalidate(pendingReplay.value);
       return;
     }
+    startFromRoot();
+  }
+  function startFromRoot() {
     reset();
     if (root.value) void expand(root.value, [], model.NetworkDirection.BOTH);
   }
@@ -271,8 +274,8 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       if (signature !== context) pendingReplay.value = undefined;
       context = signature;
       refresh();
-    } else if (pendingReplay.value && request && previous[5] !== undefined && revision.value > previous[5]) {
-      // A retry has no published basis yet. Restart only on a newer inventory.
+    } else if (pendingReplay.value && (!request || (previous[5] !== undefined && revision.value > previous[5]))) {
+      // Resume an interrupted read on return, or supersede a retry on newer inventory.
       refresh();
     } else if (basis.value !== undefined && basis.value < revision.value) {
       void revalidate();
@@ -280,5 +283,5 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
   }, { immediate: true });
   onDeactivated(cancel);
   onUnmounted(cancel);
-  return { expansions, projection, busy, revalidating, recovering, error, expand, collapse, refresh };
+  return { expansions, projection, busy, revalidating, recovering, error, expand, collapse, refresh, startFromRoot };
 }

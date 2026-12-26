@@ -920,7 +920,7 @@ for (const failure of ['denied','unavailable']) test(`a ${failure} retained card
   });
 });
 
-for(const retry of ['normal','unavailable','new revision'])test(`a conflict replay preserves queries and positions (${retry})`, async ({page}) => {
+for(const retry of ['normal','unavailable','new revision','idle revision','root only'])test(`a conflict replay preserves queries and positions (${retry})`, async ({page}) => {
   await withFieldHost(async url => {
     const {m,rpc}=await workspaceClient(url);
     const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
@@ -954,6 +954,17 @@ for(const retry of ['normal','unavailable','new revision'])test(`a conflict repl
     await expect(graph.locator('.network-topology-node')).toHaveCount(0);
     await expect(graph.locator('p.hint')).toContainText(/changed|revision|expired/i);
     await page.unrouteAll({behavior:'wait'});
+    if(retry==='root only'){
+      await graph.getByRole('button',{name:'Start from root',exact:true}).click();
+      await expect(graph.getByRole('button',{name:'Replay host, device',exact:true})).toBeVisible();
+      await expect(graph.locator('.network-topology-node')).toHaveCount(3);
+      await expect(peer).toHaveCount(0);
+      return;
+    }
+    if(retry==='idle revision'){
+      await create(m.AssetKind.DEVICE,'Change after interrupted replay');
+      await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    }
     if(retry==='unavailable'){
       await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
         const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
@@ -991,10 +1002,45 @@ for(const retry of ['normal','unavailable','new revision'])test(`a conflict repl
         release();
         await page.unrouteAll({behavior:'wait'});
       }
-    }else await refresh.click();
+    }else if(retry!=='idle revision') await refresh.click();
     await expect(peer).toBeVisible();
     await expect(secondPeer).toBeVisible();
     expect(await Promise.all([peer,secondPeer].map(card=>card.evaluate(node=>[node.style.left,node.style.top])))).toEqual(positions);
+  });
+});
+
+test('returning from named cable ends focuses the selected cable', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const [cable]=(await rpc({oneofKind:'write',write:m.Write.create({
+      kind:m.AssetKind.CABLE,changes:[{name:'name',value:{oneofKind:'text',text:'Named cable'}}],
+    })})).mutation.targets;
+    for(let i=0;i<26;i++)await rpc({oneofKind:'physical',physical:m.Physical.create({
+      action:{oneofKind:'cableEnd',cableEnd:{cable,end:{key:String(i),name:`End ${i}`,basis:'Observed labels'}}},
+    })});
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(`${url}/#/?view=1&networkRoot=${cable.assetId}&networkRootInc=${cable.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const opener=graph.getByRole('button',{name:'More named ends in resource details'});
+    await opener.click();
+    const detail=page.getByRole('region',{name:'Resource details'});
+    await expect(detail).toBeVisible();
+    let release;
+    const held=new Promise(resolve=>{release=resolve;});
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(command.oneofKind==='prepare')await held;
+      await route.continue();
+    });
+    try{
+      await detail.getByRole('button',{name:'Close resource details'}).click();
+      await expect(detail).toBeHidden();
+      await expect(opener).toBeVisible();
+    }finally{
+      release();
+      await page.unrouteAll({behavior:'wait'});
+    }
+    await expect(graph.getByRole('button',{name:'Named cable, cable',exact:true})).toBeFocused();
   });
 });
 

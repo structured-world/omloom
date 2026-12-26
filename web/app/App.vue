@@ -643,13 +643,17 @@ async function filters(predicates: model.Predicate[],responsibility?:model.Respo
   if (!json || typeof json !== 'object' || Array.isArray(json)) throw Error('Invalid query definition');
   editor.value = ''; await change({ filter: predicates.length ? JSON.stringify(json.predicates) : undefined, responsibility:responsibility ? JSON.stringify(model.ResponsibilityFilter.toJson(responsibility)) : undefined });
 }
-async function open(target: AssetRef | undefined, selection: LocationQuery = route.query, parent: LocationQuery = selection) {
+function openFromTopology(target: AssetRef) {
+  // The neighborhood restores focus to its selected card after revalidation.
+  return open(target, route.query, route.query, neighborhoodRoot.value ? null : document.activeElement);
+}
+async function open(target: AssetRef | undefined, selection: LocationQuery = route.query, parent: LocationQuery = selection, opener: Element | null = document.activeElement) {
   if (!target) return;
   // The inspected selection can outlive its route while the list reloads.
   const fromDetail = typeof parent.asset === 'string' && typeof parent.incarnation === 'string';
   if (fromDetail && parent.asset === target.assetId && parent.incarnation === target.incarnation && key(detail.value?.item?.target) === key(target)) { detailHeading.value?.focus({ preventScroll: true }); return; }
   loading.value = true;
-  if (!fromDetail) { returnQuery = { ...parent }; listScroll = window.scrollY; listQuery = loadedQuery; listSelection = { members: [...members.value], revision: selectionRevision.value }; listFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined; }
+  if (!fromDetail) { returnQuery = { ...parent }; listScroll = window.scrollY; listQuery = loadedQuery; listSelection = { members: [...members.value], revision: selectionRevision.value }; listFocus = opener instanceof HTMLElement ? opener : undefined; }
   const trail = selection.trail === undefined ? [] : Array.isArray(selection.trail) ? selection.trail.map(String) : [String(selection.trail)];
   if (fromDetail && (parent.asset !== target.assetId || parent.incarnation !== target.incarnation)) trail.push(JSON.stringify({ ...parent, trail: undefined }));
   await router.push({ path: '/', query: { ...selection, origin: selection.asset ? selection.origin : JSON.stringify({...parent,origin:undefined}), localSearch: undefined, localKind: undefined, localFilter: undefined, localCursor: undefined, trail: trail.length ? trail : undefined, asset: target.assetId, incarnation: target.incarnation } });
@@ -959,7 +963,7 @@ onMounted(async () => {
   <button v-if="scopeRestrictions.length > 1" :disabled="scopeBusy" @click="checkScopeFilters">Check filters</button>
 </section>
 <div v-if="scopeUndo?.applied === route.fullPath" class="selection" role="status">Network selection adjusted.<button @click="undoScopeRelaxation">Undo</button></div>
-<KeepAlive><NetworkTopology v-if="topologyMode || (query.view === model.View.NETWORK && neighborhoodRoot)" v-show="topologyVisible" :page="topologyMode ? topologyPage : page" :table="!topologyMode" :name="resourceName" :pins="pins" :selected="detail?.item?.target" :root="neighborhoodRoot" :scope="neighborhoodScope" :sites="sites" :unplaced="unknownSite" :visible="topologyVisible" :loading="loading" @open="open" @boundary="openNetworkBoundary" @close-neighborhood="closeNeighborhood" @show-map="change({ networkTable: undefined })" @pin="pin" @clear="clearPins" /></KeepAlive>
+<KeepAlive><NetworkTopology v-if="topologyMode || (query.view === model.View.NETWORK && neighborhoodRoot)" v-show="topologyVisible" :page="topologyMode ? topologyPage : page" :table="!topologyMode" :name="resourceName" :pins="pins" :selected="detail?.item?.target" :root="neighborhoodRoot" :scope="neighborhoodScope" :sites="sites" :unplaced="unknownSite" :visible="topologyVisible" :loading="loading" @open="openFromTopology" @boundary="openNetworkBoundary" @close-neighborhood="closeNeighborhood" @show-map="change({ networkTable: undefined })" @pin="pin" @clear="clearPins" /></KeepAlive>
 <template v-if="!topology">
 <div v-if="selected.length" class="selection"><span>{{ selected.length }} selected</span>
 <button class="primary" :disabled="loading || exportBusy || selectionStale" @click="exportCsv(true)">Download selected ({{ selected.length }})</button>
