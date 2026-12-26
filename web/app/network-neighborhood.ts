@@ -194,7 +194,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       ...retainedQueries];
     let revisionChanged = false;
     try {
-      replayQueries: for (const [id, query, pages, expanded] of queries) {
+      for (const [id, query, pages, expanded] of queries) {
         if (id !== rootId && !expanded && collect(next, keep, freshRoot).items.has(id)) continue;
         let entry: Expansion | undefined;
         for (let index = 0; index < pages; index++) {
@@ -239,7 +239,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
             else next.delete(id);
             if (!expanded && id !== rootId) keep.delete(id);
             error.value = message;
-            break replayQueries;
+            break;
           }
           entry = candidate;
           freshRoot = candidateRoot;
@@ -261,7 +261,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       if (request === operation) {busy.value = false; revalidating.value = false; request = undefined;}
     }
   }
-  watch([root, scope, sites, unplaced, visible, revision], () => {
+  watch([root, scope, sites, unplaced, visible, revision], (_, previous) => {
     if (!visible.value) {
       cancel();
       return;
@@ -270,6 +270,9 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
     if (signature !== context || (root.value && basis.value === undefined && !request && !error.value)) {
       if (signature !== context) pendingReplay.value = undefined;
       context = signature;
+      refresh();
+    } else if (pendingReplay.value && request && previous[5] !== undefined && revision.value > previous[5]) {
+      // A retry has no published basis yet. Restart only on a newer inventory.
       refresh();
     } else if (basis.value !== undefined && basis.value < revision.value) {
       void revalidate();

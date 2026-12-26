@@ -24,7 +24,7 @@ async function fillExact(dialog, number) {
   await dialog.getByLabel('Exact drive bays', { exact: true }).fill(number);
   await dialog.getByLabel('Evidence basis for drive bays', { exact: true }).fill('Counted physical bays');
 }
-for (const width of [1440,390]) test(`clarify from an expanded neighborhood at ${width}px`, async ({ page }) => {
+for (const [width,moveFocus] of [[1440,false],[390,false],[1440,true]]) test(`clarify from an expanded neighborhood at ${width}px${moveFocus?' with intervening focus':''}`, async ({ page }) => {
   await withFieldHost(async url => {
     const { m, rpc } = await workspaceClient(url);
     async function create(kind, name, parent) {
@@ -71,7 +71,29 @@ for (const width of [1440,390]) test(`clarify from an expanded neighborhood at $
     }
     await expect(panel.getByRole('heading',{name:'Requirement not satisfied',exact:true})).toBeVisible();
     expect(writes).toBe(1);
-    await page.getByRole('button',{name:'Close resource details'}).click();
+    const close=page.getByRole('button',{name:'Close resource details'});
+    if(moveFocus){
+      let release;
+      const held=new Promise(resolve=>{release=resolve;});
+      await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+        if(request(m,route).command.oneofKind==='networkNeighborhood')await held;
+        await route.continue();
+      });
+      const search=page.getByRole('textbox',{name:'Search inventory',exact:true});
+      try{
+        await close.click();
+        await expect(graph.getByText('Loading recorded connections…')).toBeVisible();
+        await expect(page.locator('.topbar button')).toBeEnabled();
+        await search.fill('New search');
+      }finally{
+        release();
+        await page.unrouteAll({behavior:'wait'});
+      }
+      await expect(peer).toBeVisible();
+      await expect(search).toBeFocused();
+      return;
+    }
+    await close.click();
     await expect(peer).toBeVisible();
     expect(await peer.evaluate(node=>[node.style.left,node.style.top])).toEqual(position);
     await expect(root).toBeFocused();

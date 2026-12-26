@@ -48,8 +48,15 @@ watch(() => props.selected, target => { if (target && props.root) { active.value
 watch(() => props.visible, (visible, wasVisible) => {
   if (!visible && wasVisible && inspected.value) returnFocus = true;
 });
-watch([() => props.visible, () => props.loading, neighborhood.busy], async () => {
-  if (!returnFocus || !props.visible || props.loading || neighborhood.busy.value) return;
+watch([() => props.visible, () => props.loading, neighborhood.busy], async (_, __, onCleanup) => {
+  if (!returnFocus || !props.visible) return;
+  if (props.loading || neighborhood.busy.value) {
+    // A new focus choice supersedes the deferred return from the inspector.
+    const cancelReturn = () => { returnFocus = false; };
+    document.addEventListener('focusin', cancelReturn, {once:true});
+    onCleanup(() => document.removeEventListener('focusin', cancelReturn));
+    return;
+  }
   await nextTick();
   if (!returnFocus || !props.visible || props.loading || neighborhood.busy.value) return;
   const card = scene.value?.querySelector<HTMLButtonElement>(`[data-network-node="${CSS.escape(key(inspected.value))}"]`);
