@@ -81,8 +81,13 @@ const order = computed(() => networkOrder(expandedItems.value.map(item => key(it
 function place(reset = false) {
   const next = new Map<string, number>();
   // Reserve the previous scene's slots while only the fresh root page is shown.
+  // Its cards come first in the map. The count bounds growth across interrupted
+  // replays; a slot number may exceed the card limit in a full scene.
   if (!reset && (neighborhood.recovering.value || neighborhood.revalidating.value)) {
-    for (const [id, slot] of position.value) if (slot < MAX_NODES) next.set(id, slot);
+    for (const [id, slot] of position.value) {
+      if (next.size === MAX_NODES) break;
+      next.set(id, slot);
+    }
   }
   if (!reset) for (const id of order.value) {
     const slot = position.value.get(id);
@@ -195,8 +200,9 @@ async function clearHighlight() {
   const row = linkList.value?.querySelector<HTMLElement>(`[data-relation-id="${CSS.escape(id)}"]`);
   (row ?? linkList.value?.querySelector<HTMLElement>('summary'))?.focus();
 }
-watch(links, () => {
-  if (highlighted.value && !activeLink.value) {
+watch([links, neighborhood.busy], ([, busy]) => {
+  // A pending read may still return the link. Decide on the completed scene.
+  if (!busy && highlighted.value && !activeLink.value) {
     pendingEndpoint.value = '';
     highlighted.value = '';
     announcement.value = 'This link is no longer shown in this view.';

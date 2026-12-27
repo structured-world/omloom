@@ -452,7 +452,8 @@ accumulated responses. A changed inventory revision refreshes the opened
 expansions with new continuation cursors and current access checks.
 If inventory changes while restoring expansions after a successful root read,
 the map fetches a fresh root page. **Refresh neighborhood** retries the previous
-expansions. Changing the map or choosing **Start from root** replaces those choices.
+expansions, including any that were temporarily unavailable. Changing the map
+or choosing **Start from root** replaces those choices.
 Exploration and scope presence checks do not change inventory.
 
 Open a device in the neighborhood and check a recorded requirement. **Clarify
