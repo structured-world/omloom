@@ -35,10 +35,10 @@ function appendPage(query: model.NetworkNeighborhoodQuery, page: model.NetworkNe
   return entry;
 }
 
-function fits(entries: Map<string, Expansion>, items: number, links: number, keep: Map<string, model.Item>, root?: model.Item) {
+function fits(entries: Map<string, Expansion>, items: number, links: number, keep: Map<string, model.Item>, root?: model.Item, reservedBytes = 0) {
   // An expanded root is already included in its serialized page.
   const rootBytes = root && !entries.has(key(root.target)) ? model.Item.toBinary(root).length : 0;
-  const bytes = [...entries.values()].reduce((total, entry) => total + entry.bytes, 0)
+  const bytes = [...entries.values()].reduce((total, entry) => total + entry.bytes, reservedBytes)
     + [...keep.values()].reduce((total, item) => total + model.Item.toBinary(item).length, rootBytes);
   return items <= MAX_NODES && links <= MAX_LINKS && bytes <= MAX_BYTES;
 }
@@ -111,6 +111,21 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
     }
     return keep;
   }
+  // Another page continues an earlier choice. Record it in the interrupted plan
+  // and finish the recovery once the scene holds everything the plan asks for.
+  function continuedReplay(id: string, entry: Expansion, entries: Map<string, Expansion>, items: Map<string, model.Item>) {
+    const plan = pendingReplay.value?.map((planned): ReplayQuery => {
+      const [plannedId, query, pages, expanded] = planned;
+      if (plannedId !== id || (!expanded && id !== key(root.value))) return planned;
+      const same = model.NetworkNeighborhoodQuery.equals(query, entry.query);
+      return [id, entry.query, same ? Math.max(pages, entry.pages) : entry.pages, true];
+    });
+    const restored = plan?.every(([plannedId,, pages, expanded]) => {
+      const loaded = entries.get(plannedId);
+      return expanded ? loaded && (loaded.pages >= pages || !loaded.next) : items.has(plannedId);
+    });
+    return restored ? undefined : plan;
+  }
   async function expand(target: AssetRef, kinds: number[], direction: model.NetworkDirection, more = false, recoveringRoot = false) {
     const id = key(target);
     const prior = expansions.value.get(id);
@@ -132,7 +147,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       const page = result.networkNeighborhood;
       // The independent list may finish while the first expansion is in flight.
       if (page.revision < revision.value || (basis.value !== undefined && basis.value !== page.revision)) {
-        reset(recoveringRoot ? pendingReplay.value : undefined);
+        reset(recoveringRoot || more ? pendingReplay.value : undefined);
         error.value = 'Inventory changed. Refresh the neighborhood.';
         return;
       }
@@ -150,12 +165,12 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       expansions.value = next;
       // Only the request that published this page may change recovery state.
       if (recoveringRoot) error.value = 'Inventory changed. Refresh neighborhood to restore the previous expansions.';
-      else pendingReplay.value = undefined;
+      else pendingReplay.value = more ? continuedReplay(id, entry, next, collected.items) : undefined;
     } catch (failure) {
       if (request !== operation) return;
       if (isAccessFailure(failure)) reset();
       else if (failure instanceof Error && 'code' in failure && ['FAILED_PRECONDITION', 'ABORTED'].includes(String(failure.code))) {
-        reset(recoveringRoot ? pendingReplay.value : undefined);
+        reset(recoveringRoot || more ? pendingReplay.value : undefined);
       }
       error.value = requestMessage(failure);
     } finally {
@@ -204,28 +219,37 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
     });
     // A card inspected after expansion may lose its page on replay. Keep only
     // its identity for a scoped read if the refreshed pages omit it.
-    const targets = new Map([...retained.value].map(([id, item]) => [id, item.target]));
-    // A retry also owes the cards that the interrupted replay could not restore.
-    for (const [id, query,, expanded] of retry ?? []) if (!expanded) targets.set(id, query.root);
-    const visibleCards = pins.value.length ? collect(old).items : undefined;
+    const targets = new Map<string, AssetRef | undefined>();
+    const oldCards = collect(old).items;
+    if (selected.value) targets.set(key(selected.value), selected.value);
     for (const pin of pins.value) {
       const id = key(pin.target);
-      if (visibleCards?.has(id)) targets.set(id, pin.target);
+      if (oldCards.has(id)) targets.set(id, pin.target);
     }
-    if (selected.value) targets.set(key(selected.value), selected.value);
+    for (const [id, item] of retained.value) targets.set(id, item.target);
+    // A retry also owes the cards that the interrupted replay could not restore.
+    for (const [id, query,, expanded] of retry ?? []) if (!expanded) targets.set(id, query.root);
+    targets.delete(rootId);
     // An expanded card needs this read too: its expansion may fail or not fit.
-    const retainedQueries = [...targets].filter(([id]) => id !== rootId)
-      .map(([id,target]) => [id, model.NetworkNeighborhoodQuery.create({
+    // Current choices come first when cards owed by earlier retries exceed the scene.
+    const retainedQueries = [...targets].slice(0, MAX_NODES - 1)
+      .map(([id,target]): ReplayQuery => [id, model.NetworkNeighborhoodQuery.create({
         root: target, sites: sites.value, unplaced: unplaced.value,
-      }), 1, false] as const);
+      }), 1, false]);
+    const reservedCards = new Map(retainedQueries.map(([id]) => {
+      const item = oldCards.get(id);
+      return [id, item ? model.Item.toBinary(item).length : 0];
+    }));
     const planned: ReplayQuery[] = retry?.filter(([id,,, expanded]) => id === rootId || expanded) ?? [[rootId, rootQuery, old.get(rootId)?.pages ?? 1, old.has(rootId)] as const,
       ...[...old].filter(([id]) => id !== rootId).map(([id, entry]) => [id, entry.query, entry.pages, true] as const)];
     // Card reads follow the expansions, which usually make them unnecessary.
     const queries = [...planned, ...retainedQueries];
+    const refused = new Set<ReplayQuery>();
+    const unavailable = new Set<ReplayQuery>();
     let revisionChanged = false;
-    let incomplete = false;
     try {
-      for (const [id, query, pages, expanded] of queries) {
+      for (const planned of queries) {
+        const [id, query, pages, expanded] = planned;
         if (id !== rootId && !expanded && collect(next, keep, freshRoot).items.has(id)) continue;
         let entry: Expansion | undefined;
         for (let index = 0; index < pages; index++) {
@@ -240,7 +264,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
               && ['FAILED_PRECONDITION', 'ABORTED'].includes(String(failure.code));
             const temporary = temporaryReadFailure(failure);
             if (id === rootId ? !entry || !temporary : !isAccessFailure(failure) && !temporary) throw failure;
-            if (temporary) incomplete = true;
+            (temporary ? unavailable : refused).add(planned);
             // Temporary continuation failures leave already authorized pages usable.
             if (!temporary || !entry) {
               next.delete(id);
@@ -262,7 +286,16 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
           if (expanded) next.set(id, candidate);
           else if (id !== rootId) keep.set(id, candidate.root);
           const collected = collect(next, keep, candidateRoot);
-          if (!fits(next, collected.items.size + collected.boundaries.size, collected.links.size, keep, candidateRoot)) {
+          let reserved = 0;
+          let reservedBytes = 0;
+          // Growth must leave room for the cards read after the expansions. The
+          // first root page is exempt: without it there is no scene to keep.
+          if (expanded && freshRoot) for (const [cardId, bytes] of reservedCards) {
+            if (collected.items.has(cardId)) continue;
+            reserved++;
+            reservedBytes += bytes;
+          }
+          if (!fits(next, collected.items.size + collected.boundaries.size + reserved, collected.links.size, keep, candidateRoot, reservedBytes)) {
             const message = 'Neighborhood limit reached. Collapse an expansion or choose a narrower relationship type.';
             // Roll back only the oversized candidate. Previously accepted pages
             // retain the same revision and stay inside all scene limits.
@@ -284,12 +317,14 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       rootItem.value = freshRoot;
       basis.value = expected;
       // The next refresh retries temporarily unavailable branches with the rest.
-      pendingReplay.value = incomplete ? queries : undefined;
+      // Cards already read are retained by the scene; refused ones are settled.
+      pendingReplay.value = unavailable.size ? queries.filter(planned =>
+        unavailable.has(planned) || (!refused.has(planned) && (planned[3] || planned[0] === rootId))) : undefined;
     } catch (failure) {
       if (request !== operation) return;
       // Only bounded query intent survives an interrupted read, without stale
       // results or cursors. A refused root discards that intent as well.
-      reset(revisionChanged || temporaryReadFailure(failure) ? queries : undefined);
+      reset(revisionChanged || temporaryReadFailure(failure) ? queries.filter(planned => !refused.has(planned)) : undefined);
       if (revisionChanged && freshRoot) {
         // A later page conflicted. Fetch only the root at a fresh revision,
         // keeping the original queries for an explicit full replay.
