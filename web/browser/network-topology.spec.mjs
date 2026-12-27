@@ -920,7 +920,7 @@ for (const failure of ['denied','unavailable']) test(`a ${failure} retained card
   });
 });
 
-for(const retry of ['normal','unavailable','new revision','idle revision','root only','cancel replay','superseded','edited'])test(`a conflict replay preserves queries and positions (${retry})`, async ({page}) => {
+for(const retry of ['normal','unavailable','new revision','idle revision','root only','cancel replay','superseded','edited','slow branch','second conflict'])test(`a conflict replay preserves queries and positions (${retry})`, async ({page}) => {
   await withFieldHost(async url => {
     const {m,rpc}=await workspaceClient(url);
     const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
@@ -948,7 +948,16 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
       const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
       if(!updated&&command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.root?.assetId===port.assetId){
         updated=true;
-        await create(m.AssetKind.PORT,'Concurrent inventory change',host);
+        if(retry==='slow branch'){rootStarted();await held;}
+        else await create(m.AssetKind.PORT,'Concurrent inventory change',host);
+      }else if(updated&&retry==='second conflict'&&command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.root?.assetId===host.assetId){
+        // Force a real revision refusal on the recovery read.
+        const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+        request.working.expected=1n;
+        const bytes=m.Request.toBinary(request);
+        const frame=Buffer.alloc(bytes.length+5);
+        frame.writeUInt32BE(bytes.length,1);frame.set(bytes,5);
+        return route.continue({postData:frame});
       }else if(updated&&retry==='superseded'&&command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.root?.assetId===host.assetId){
         rootStarted();
         await held;
@@ -956,6 +965,28 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
       await route.continue();
     });
     await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    if(retry==='slow branch'){
+      try{
+        await rootPending;
+        await expect(graph.getByRole('button',{name:'Replay host, device',exact:true})).toBeVisible();
+        await expect(peer).toHaveCount(0);
+      }finally{
+        release();
+        await page.unrouteAll({behavior:'wait'});
+      }
+      await expect(peer).toBeVisible();
+      await expect(secondPeer).toBeVisible();
+      return;
+    }
+    if(retry==='second conflict'){
+      await expect(graph.locator('p.hint')).toContainText(/changed|revision|expired/i);
+      await expect(graph.locator('.network-topology-node')).toHaveCount(0);
+      await page.unrouteAll({behavior:'wait'});
+      await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
+      await expect(peer).toBeVisible();
+      await expect(secondPeer).toBeVisible();
+      return;
+    }
     if(retry==='superseded'){
       // Supersede the interrupted root read while its replacement is still pending.
       try{
@@ -1108,7 +1139,7 @@ test('returning from named cable ends focuses the selected cable', async ({page}
   });
 });
 
-for(const mode of ['retained','selected','expanded'])test(`scene growth preserves earlier pages within the scene budget (${mode})`, async ({page}) => {
+for(const mode of ['retained','selected','expanded','pinned'])test(`scene growth preserves earlier pages within the scene budget (${mode})`, async ({page}) => {
   await withFieldHost(async url => {
     const {m,rpc}=await workspaceClient(url);
     const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
@@ -1152,18 +1183,23 @@ for(const mode of ['retained','selected','expanded'])test(`scene growth preserve
       await expect(graph.locator('.network-topology-node')).toHaveCount(127);
     }
     const selected=graph.getByRole('button',{name:mode==='expanded'?'Growing port 6, port':'Growing interface 6-0, interface',exact:true});
-    if(mode!=='retained')await selected.click();
+    if(mode==='pinned'){
+      await graph.getByRole('button',{name:'Arrange',exact:true}).click();
+      await selected.press('ArrowRight');
+      await graph.getByRole('button',{name:'Done arranging'}).click();
+    }else if(mode!=='retained')await selected.click();
     await create(m.AssetKind.INTERFACE,'Growth first',ports[0]);
     await create(m.AssetKind.INTERFACE,'Growth second',ports[6]);
     if(mode==='expanded')await create(m.AssetKind.INTERFACE,'Growth third',ports[6]);
-    if(mode!=='retained')await page.getByRole('button',{name:'Close resource details'}).click();
+    if(mode==='selected'||mode==='expanded')await page.getByRole('button',{name:'Close resource details'}).click();
     else await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
     await expect(graph.locator('p.hint').filter({hasText:/Neighborhood limit reached/})).toBeVisible();
     await expect(graph.getByRole('button',{name:'Growing host, device',exact:true})).toBeVisible();
     await expect(graph.getByRole('button',{name:'Growth first, interface',exact:true})).toBeVisible();
     await expect(retained).toBeVisible();
     expect(await graph.locator('.network-topology-node').count()).toBeLessThanOrEqual(128);
-    if(mode!=='retained')await expect(selected).toBeFocused();
+    if(mode==='pinned')await expect(selected).toBeVisible();
+    else if(mode!=='retained')await expect(selected).toBeFocused();
   });
 });
 

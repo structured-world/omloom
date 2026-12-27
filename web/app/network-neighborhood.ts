@@ -47,6 +47,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
   const expansions = shallowRef(new Map<string, Expansion>());
   const retained = shallowRef(new Map<string, model.Item>());
   const rootItem = shallowRef<model.Item>();
+  const firstPage = shallowRef<Expansion>();
   const basis = ref<bigint>();
   const busy = ref(false);
   const revalidating = ref(false);
@@ -57,6 +58,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
   const recovering = computed(() => pendingReplay.value !== undefined);
 
   function cancel() {
+    firstPage.value = undefined;
     request?.abort();
     request = undefined;
     busy.value = false;
@@ -81,7 +83,9 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
     return { items, links, boundaries };
   }
   const projection = computed(() => {
-    const { items, links, boundaries } = collect(expansions.value);
+    const { items, links, boundaries } = firstPage.value
+      ? collect(new Map([[key(firstPage.value.root.target), firstPage.value]]), new Map(), firstPage.value.root)
+      : collect(expansions.value);
     return {
       items: [...items.values()],
       edges: [...links.values()].filter(edge => items.has(key(edge.from)) && items.has(key(edge.to))),
@@ -128,7 +132,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       const page = result.networkNeighborhood;
       // The independent list may finish while the first expansion is in flight.
       if (page.revision < revision.value || (basis.value !== undefined && basis.value !== page.revision)) {
-        reset();
+        reset(recoveringRoot ? pendingReplay.value : undefined);
         error.value = 'Inventory changed. Refresh the neighborhood.';
         return;
       }
@@ -149,7 +153,10 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       else pendingReplay.value = undefined;
     } catch (failure) {
       if (request !== operation) return;
-      if (isAccessFailure(failure) || (failure instanceof Error && 'code' in failure && ['FAILED_PRECONDITION', 'ABORTED'].includes(String(failure.code)))) reset();
+      if (isAccessFailure(failure)) reset();
+      else if (failure instanceof Error && 'code' in failure && ['FAILED_PRECONDITION', 'ABORTED'].includes(String(failure.code))) {
+        reset(recoveringRoot ? pendingReplay.value : undefined);
+      }
       error.value = requestMessage(failure);
     } finally {
       if (request === operation) { busy.value = false; request = undefined; }
@@ -198,6 +205,12 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
     // A card inspected after expansion may lose its page on replay. Keep only
     // its identity for a scoped read if the refreshed pages omit it.
     const targets = new Map([...retained.value].map(([id, item]) => [id, item.target]));
+    const visibleCards = projection.value.items;
+    for (const pin of pins.value) {
+      if (pin.target && visibleCards.some(item => key(item.target) === key(pin.target))) {
+        targets.set(key(pin.target), pin.target);
+      }
+    }
     if (selected.value) targets.set(key(selected.value), selected.value);
     const retainedQueries = [...targets].filter(([id]) => id !== rootId && (!old.has(id) || id === key(selected.value)))
       .map(([id,target]) => [id, model.NetworkNeighborhoodQuery.create({
@@ -256,6 +269,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
             break;
           }
           entry = candidate;
+          if (id === rootId && !freshRoot) firstPage.value = candidate;
           freshRoot = candidateRoot;
           if (!entry.next) break;
         }
@@ -278,7 +292,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
         error.value = requestMessage(failure);
       }
     } finally {
-      if (request === operation) {busy.value = false; revalidating.value = false; request = undefined;}
+      if (request === operation) {firstPage.value = undefined; busy.value = false; revalidating.value = false; request = undefined;}
     }
   }
   watch([root, scope, sites, unplaced, visible, revision], (_, previous) => {
@@ -300,5 +314,5 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
   }, { immediate: true });
   onDeactivated(cancel);
   onUnmounted(cancel);
-  return { expansions, projection, busy, revalidating, recovering, error, expand, collapse, refresh, startFromRoot };
+  return { expansions, projection, firstPage, busy, revalidating, recovering, error, expand, collapse, refresh, startFromRoot };
 }

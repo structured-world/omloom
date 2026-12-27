@@ -30,7 +30,7 @@ const neighborhood = useNetworkNeighborhood(toRef(props, 'root'), toRef(props, '
 const active = ref('');
 const relationKind = ref(0);
 const direction = ref(model.NetworkDirection.BOTH);
-const activeEntry = computed(() => neighborhood.expansions.value.get(active.value));
+const activeEntry = computed(() => neighborhood.revalidating.value ? undefined : neighborhood.expansions.value.get(active.value));
 const filteredExpansions = computed(() => [...neighborhood.expansions.value.values()].filter(entry => entry.query.kinds.length || entry.query.direction !== model.NetworkDirection.BOTH));
 const expandedItems = computed(() => props.root ? neighborhood.projection.value.items : props.page.items);
 const activeItem = computed(() => expandedItems.value.find(item => key(item.target) === active.value));
@@ -65,7 +65,7 @@ watch([() => props.visible, () => props.loading, neighborhood.busy], async (_, _
 }, {flush:'post'});
 watch(activeEntry, entry => { if (entry) { relationKind.value = entry.query.kinds[0] ?? 0; direction.value = entry.query.direction; } });
 watch([expandedItems, neighborhood.recovering], ([items, recovering]) => {
-  if (props.root && !recovering && !items.some(item => key(item.target) === active.value)) active.value = key(props.root);
+  if (props.root && !recovering && !neighborhood.revalidating.value && !items.some(item => key(item.target) === active.value)) active.value = key(props.root);
 });
 const relationKinds = [RelationKind.MEMBER_OF, RelationKind.ON, RelationKind.ASSIGNED_TO, RelationKind.CONTAINS, RelationKind.HAS_PORT, RelationKind.CARRIES, RelationKind.CONNECTED_TO, RelationKind.USES];
 function relationLabel(kind: number) { return RelationKind[kind]?.replaceAll('_', ' ').toLowerCase(); }
@@ -81,7 +81,7 @@ const order = computed(() => networkOrder(expandedItems.value.map(item => key(it
 function place(reset = false) {
   const next = new Map<string, number>();
   // Reserve the previous scene's slots while only the fresh root page is shown.
-  if (!reset && neighborhood.recovering.value) {
+  if (!reset && (neighborhood.recovering.value || neighborhood.revalidating.value)) {
     for (const [id, slot] of position.value) if (slot < MAX_NODES) next.set(id, slot);
   }
   if (!reset) for (const id of order.value) {
@@ -276,8 +276,8 @@ function openDetails(target: AssetRef) {
     </div>
     <p v-if="root && neighborhood.busy.value" class="hint" role="status">Loading recorded connections…</p>
     <p v-if="root && neighborhood.error.value" class="hint" role="status">{{ neighborhood.error.value }}</p>
-    <div v-show="!neighborhood.revalidating.value">
-    <div v-if="root && filteredExpansions.length" class="actions" aria-label="Active relationship filters">
+    <div v-show="!neighborhood.revalidating.value || neighborhood.firstPage.value">
+    <div v-if="root && !neighborhood.revalidating.value && filteredExpansions.length" class="actions" aria-label="Active relationship filters">
       <button v-for="entry in filteredExpansions" :key="key(entry.root.target)" :disabled="neighborhood.busy.value" @click="neighborhood.expand(entry.root.target!, [], model.NetworkDirection.BOTH)">
         {{ labels.get(key(entry.root.target)) }} · {{ entry.query.kinds.map(relationLabel).join(', ') || 'All types' }} · {{ model.NetworkDirection[entry.query.direction].toLowerCase() }} · Clear filter
       </button>
