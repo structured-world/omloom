@@ -107,7 +107,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
     }
     return keep;
   }
-  async function expand(target: AssetRef, kinds: number[], direction: model.NetworkDirection, more = false) {
+  async function expand(target: AssetRef, kinds: number[], direction: model.NetworkDirection, more = false, recoveringRoot = false) {
     const id = key(target);
     const prior = expansions.value.get(id);
     if (more && !prior?.next) return;
@@ -144,6 +144,9 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       basis.value = page.revision;
       retained.value = keep;
       expansions.value = next;
+      // Only the request that published this page may change recovery state.
+      if (recoveringRoot) error.value = 'Inventory changed. Refresh neighborhood to restore the previous expansions.';
+      else pendingReplay.value = undefined;
     } catch (failure) {
       if (request !== operation) return;
       if (isAccessFailure(failure) || (failure instanceof Error && 'code' in failure && ['FAILED_PRECONDITION', 'ABORTED'].includes(String(failure.code)))) reset();
@@ -154,6 +157,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
   }
   function collapse(target: AssetRef) {
     cancel();
+    pendingReplay.value = undefined;
     const next = new Map(expansions.value);
     next.delete(key(target));
     retained.value = preservedItems();
@@ -269,10 +273,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       if (revisionChanged && freshRoot) {
         // A later page conflicted. Fetch only the root at a fresh revision,
         // keeping the original queries for an explicit full replay.
-        await expand(subject, [], model.NetworkDirection.BOTH);
-        if (pendingReplay.value === queries && !error.value) {
-          error.value = 'Inventory changed. Refresh neighborhood to restore the previous expansions.';
-        }
+        await expand(subject, [], model.NetworkDirection.BOTH, false, true);
       } else {
         error.value = requestMessage(failure);
       }

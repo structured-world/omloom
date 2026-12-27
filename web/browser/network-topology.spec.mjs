@@ -920,7 +920,7 @@ for (const failure of ['denied','unavailable']) test(`a ${failure} retained card
   });
 });
 
-for(const retry of ['normal','unavailable','new revision','idle revision','root only','cancel replay'])test(`a conflict replay preserves queries and positions (${retry})`, async ({page}) => {
+for(const retry of ['normal','unavailable','new revision','idle revision','root only','cancel replay','superseded','edited'])test(`a conflict replay preserves queries and positions (${retry})`, async ({page}) => {
   await withFieldHost(async url => {
     const {m,rpc}=await workspaceClient(url);
     const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
@@ -941,16 +941,37 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
     await expect(peer).toBeVisible();
     const positions=await Promise.all([peer,secondPeer].map(card=>card.evaluate(node=>[node.style.left,node.style.top])));
     await create(m.AssetKind.DEVICE,'First inventory change');
-    let updated=false;
+    let updated=false, release, rootStarted;
+    const held=new Promise(resolve=>{release=resolve;});
+    const rootPending=new Promise(resolve=>{rootStarted=resolve;});
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route=>{
       const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
       if(!updated&&command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.root?.assetId===port.assetId){
         updated=true;
         await create(m.AssetKind.PORT,'Concurrent inventory change',host);
+      }else if(updated&&retry==='superseded'&&command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.root?.assetId===host.assetId){
+        rootStarted();
+        await held;
       }
       await route.continue();
     });
     await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    if(retry==='superseded'){
+      // Supersede the interrupted root read while its replacement is still pending.
+      try{
+        await rootPending;
+        await expect(graph.getByText('Loading recorded connections…')).toBeVisible();
+        await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
+        await expect(graph.getByText('Loading recorded connections…')).toBeVisible();
+        await expect(graph.getByText(/restore the previous expansions/)).toHaveCount(0);
+      }finally{
+        release();
+        await page.unrouteAll({behavior:'wait'});
+      }
+      await expect(peer).toBeVisible();
+      await expect(graph.getByText(/restore the previous expansions/)).toHaveCount(0);
+      return;
+    }
     // The conflict must discard both staged branches and fetch the new root
     // without waiting for another inventory refresh or a manual retry.
     await expect(graph.getByRole('button',{name:'Concurrent inventory change, port',exact:true})).toBeVisible();
@@ -959,6 +980,18 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
     await expect(secondPeer).toHaveCount(0);
     await expect(graph.locator('p.hint')).toContainText(/changed|revision|expired/i);
     await page.unrouteAll({behavior:'wait'});
+    if(retry==='edited'){
+      // A new expansion supersedes the earlier interrupted choices.
+      await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Replay port'});
+      await graph.getByRole('button',{name:'Expand',exact:true}).click();
+      await expect(peer).toBeVisible();
+      await create(m.AssetKind.PORT,'Later port',host);
+      await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+      await expect(graph.getByRole('button',{name:'Later port, port',exact:true})).toBeVisible();
+      await expect(peer).toBeVisible();
+      await expect(secondPeer).toHaveCount(0);
+      return;
+    }
     if(retry==='cancel replay'){
       // Hold an optional response until the root-only scene is usable.
       let release,received;
