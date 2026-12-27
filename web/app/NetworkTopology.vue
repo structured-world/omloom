@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, shallowRef, toRef, watch } from 'vue';
 import { key, label, model, RelationKind, type AssetRef } from './api';
 import { CARD_HEIGHT, CARD_WIDTH, networkOrder, networkPath, networkPosition, type Point } from './network-layout';
-import { useNetworkNeighborhood } from './network-neighborhood';
+import { MAX_NODES, useNetworkNeighborhood } from './network-neighborhood';
 
 const props = defineProps<{
   page: model.Page;
@@ -80,6 +80,10 @@ const links = computed(() => (props.root ? neighborhood.projection.value.edges :
 const order = computed(() => networkOrder(expandedItems.value.map(item => key(item.target)), links.value));
 function place(reset = false) {
   const next = new Map<string, number>();
+  // Reserve the previous scene's slots while only the fresh root page is shown.
+  if (!reset && neighborhood.recovering.value) {
+    for (const [id, slot] of position.value) if (slot < MAX_NODES) next.set(id, slot);
+  }
   if (!reset) for (const id of order.value) {
     const slot = position.value.get(id);
     if (slot !== undefined && (props.root || slot < order.value.length)) next.set(id, slot);

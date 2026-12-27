@@ -450,6 +450,9 @@ and unloaded pages have distinct meanings. Each expansion loads up to 25 links;
 the scene is bounded to 128 resources, 256 links, 32 expansions, and 512 KiB of
 accumulated responses. A changed inventory revision refreshes the opened
 expansions with new continuation cursors and current access checks.
+If inventory changes again during an expansion, the map reads a fresh root
+page. **Refresh neighborhood** retries the previous expansions. **Start from
+root** discards them.
 Exploration and scope presence checks do not change inventory.
 
 Open a device in the neighborhood and check a recorded requirement. **Clarify

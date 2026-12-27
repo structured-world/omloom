@@ -1,7 +1,7 @@
 import { computed, onDeactivated, onUnmounted, ref, shallowRef, watch, type Ref } from 'vue';
 import { call, isAccessFailure, key, model, requestMessage, type AssetRef } from './api';
 
-const MAX_NODES = 128;
+export const MAX_NODES = 128;
 const MAX_LINKS = 256;
 const MAX_BYTES = 512 * 1024;
 const MAX_EXPANSIONS = 32;
@@ -266,7 +266,16 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       // Only bounded query intent survives an interrupted read, without stale
       // results or cursors. A refused root discards that intent as well.
       reset(revisionChanged || temporaryReadFailure(failure) ? queries : undefined);
-      error.value = requestMessage(failure);
+      if (revisionChanged && freshRoot) {
+        // A later page conflicted. Fetch only the root at a fresh revision,
+        // keeping the original queries for an explicit full replay.
+        await expand(subject, [], model.NetworkDirection.BOTH);
+        if (pendingReplay.value === queries && !error.value) {
+          error.value = 'Inventory changed. Refresh neighborhood to restore the previous expansions.';
+        }
+      } else {
+        error.value = requestMessage(failure);
+      }
     } finally {
       if (request === operation) {busy.value = false; revalidating.value = false; request = undefined;}
     }

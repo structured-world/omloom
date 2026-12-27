@@ -946,12 +946,17 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
       const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
       if(!updated&&command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.root?.assetId===port.assetId){
         updated=true;
-        await create(m.AssetKind.DEVICE,'Concurrent inventory change');
+        await create(m.AssetKind.PORT,'Concurrent inventory change',host);
       }
       await route.continue();
     });
     await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
-    await expect(graph.locator('.network-topology-node')).toHaveCount(0);
+    // The conflict must discard both staged branches and fetch the new root
+    // without waiting for another inventory refresh or a manual retry.
+    await expect(graph.getByRole('button',{name:'Concurrent inventory change, port',exact:true})).toBeVisible();
+    await expect(graph.locator('.network-topology-node')).toHaveCount(4);
+    await expect(peer).toHaveCount(0);
+    await expect(secondPeer).toHaveCount(0);
     await expect(graph.locator('p.hint')).toContainText(/changed|revision|expired/i);
     await page.unrouteAll({behavior:'wait'});
     if(retry==='cancel replay'){
@@ -976,14 +981,14 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
         release();
         await page.unrouteAll({behavior:'wait'});
       }
-      await expect(graph.locator('.network-topology-node')).toHaveCount(3);
+      await expect(graph.locator('.network-topology-node')).toHaveCount(4);
       await expect(peer).toHaveCount(0);
       return;
     }
     if(retry==='root only'){
       await graph.getByRole('button',{name:'Start from root',exact:true}).click();
       await expect(graph.getByRole('button',{name:'Replay host, device',exact:true})).toBeVisible();
-      await expect(graph.locator('.network-topology-node')).toHaveCount(3);
+      await expect(graph.locator('.network-topology-node')).toHaveCount(4);
       await expect(peer).toHaveCount(0);
       return;
     }
