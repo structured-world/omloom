@@ -1076,9 +1076,18 @@ for(const mode of ['retained','selected','expanded'])test(`scene growth preserve
     const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
     const host=await create(m.AssetKind.DEVICE,'Growing host');
     const ports=[];
+    // Keep the 128-card boundary while preparing each port in one reviewed batch.
     for(let i=0;i<7;i++){
       const port=await create(m.AssetKind.PORT,`Growing port ${i}`,host);ports.push(port);
-      for(let j=0;j<(i===6?16:17);j++)await create(m.AssetKind.INTERFACE,`Growing interface ${i}-${j}`,port);
+      const count=i===6?16:17;
+      const rows=Array.from({length:count},(_,j)=>`${i}-${j},Growing interface ${i}-${j}`);
+      const preview=(await rpc({oneofKind:'import',import:m.Import.create({
+        source:'Scene growth',kind:m.AssetKind.INTERFACE,parent:port,
+        csv:['external_id,name',...rows].join('\n'),mappings:[{source:'name',field:'name'}],
+      })},port)).preview;
+      expect(preview.id).toBeTruthy();
+      const applied=await rpc({oneofKind:'import',import:m.Import.create({preview:preview.id})},port);
+      expect(applied.mutation.targets).toHaveLength(count);
     }
     const retainedPort=await create(m.AssetKind.PORT,'Retained branch',host);
     await create(m.AssetKind.INTERFACE,'Retained card',retainedPort);
