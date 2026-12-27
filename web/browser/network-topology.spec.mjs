@@ -920,7 +920,7 @@ for (const failure of ['denied','unavailable']) test(`a ${failure} retained card
   });
 });
 
-for(const retry of ['normal','unavailable','new revision','idle revision','root only'])test(`a conflict replay preserves queries and positions (${retry})`, async ({page}) => {
+for(const retry of ['normal','unavailable','new revision','idle revision','root only','cancel replay'])test(`a conflict replay preserves queries and positions (${retry})`, async ({page}) => {
   await withFieldHost(async url => {
     const {m,rpc}=await workspaceClient(url);
     const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
@@ -954,6 +954,32 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
     await expect(graph.locator('.network-topology-node')).toHaveCount(0);
     await expect(graph.locator('p.hint')).toContainText(/changed|revision|expired/i);
     await page.unrouteAll({behavior:'wait'});
+    if(retry==='cancel replay'){
+      // Hold an optional response until the root-only scene is usable.
+      let release,received;
+      const held=new Promise(resolve=>{release=resolve;});
+      const ready=new Promise(resolve=>{received=resolve;});
+      await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+        const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+        if(command.oneofKind!=='networkNeighborhood'||command.networkNeighborhood.root?.assetId!==port.assetId)return route.continue();
+        const response=await route.fetch();
+        received();
+        await held;
+        await route.fulfill({response});
+      });
+      try{
+        await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
+        await ready;
+        await graph.getByRole('button',{name:'Start from root',exact:true}).click({timeout:5000});
+        await expect(graph.getByRole('button',{name:'Replay host, device',exact:true})).toBeVisible();
+      }finally{
+        release();
+        await page.unrouteAll({behavior:'wait'});
+      }
+      await expect(graph.locator('.network-topology-node')).toHaveCount(3);
+      await expect(peer).toHaveCount(0);
+      return;
+    }
     if(retry==='root only'){
       await graph.getByRole('button',{name:'Start from root',exact:true}).click();
       await expect(graph.getByRole('button',{name:'Replay host, device',exact:true})).toBeVisible();
@@ -1044,7 +1070,7 @@ test('returning from named cable ends focuses the selected cable', async ({page}
   });
 });
 
-test('scene growth preserves earlier pages within the scene budget', async ({page}) => {
+for(const inspect of [false,true])test(`scene growth preserves earlier pages within the scene budget (${inspect?'selected':'retained'})`, async ({page}) => {
   await withFieldHost(async url => {
     const {m,rpc}=await workspaceClient(url);
     const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
@@ -1072,14 +1098,18 @@ test('scene growth preserves earlier pages within the scene budget', async ({pag
       await graph.getByRole('button',{name:'Expand',exact:true}).click();
       await expect(graph.locator('.network-topology-node')).toHaveCount(10+17*(i+1)-(i===6?1:0));
     }
+    const selected=graph.getByRole('button',{name:'Growing interface 6-0, interface',exact:true});
+    if(inspect)await selected.click();
     await create(m.AssetKind.INTERFACE,'Growth first',ports[0]);
     await create(m.AssetKind.INTERFACE,'Growth second',ports[6]);
-    await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    if(inspect)await page.getByRole('button',{name:'Close resource details'}).click();
+    else await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
     await expect(graph.locator('p.hint').filter({hasText:/Neighborhood limit reached/})).toBeVisible();
     await expect(graph.getByRole('button',{name:'Growing host, device',exact:true})).toBeVisible();
     await expect(graph.getByRole('button',{name:'Growth first, interface',exact:true})).toBeVisible();
     await expect(retained).toBeVisible();
     expect(await graph.locator('.network-topology-node').count()).toBeLessThanOrEqual(128);
+    if(inspect)await expect(selected).toBeFocused();
   });
 });
 

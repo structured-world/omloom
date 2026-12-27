@@ -109,6 +109,39 @@ for (const [width,moveFocus] of [[1440,false],[390,false],[1440,true]]) test(`cl
     expect(writes).toBe(1);
   });
 });
+test('editing another device does not clear the checked neighborhood question', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=>(await rpc({oneofKind:'write',write:m.Write.create({
+      kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}],
+    })},parent)).mutation.targets[0];
+    const root=await create(m.AssetKind.DEVICE,'First device');
+    await create(m.AssetKind.DEVICE,'Second device',root);
+    await page.goto(`${url}/#/?view=1&networkRoot=${root.assetId}&networkRootInc=${root.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const panel=page.locator('.requirements-panel');
+    const close=page.getByRole('button',{name:'Close resource details'});
+    const first=graph.getByRole('button',{name:'First device, device',exact:true});
+    const field=panel.getByRole('combobox',{name:'Required fact',exact:true});
+    const value=panel.getByRole('textbox',{name:'Required value (count)',exact:true});
+    await first.click();
+    await panel.getByText('Check recorded requirements',{exact:true}).click();
+    await field.selectOption('drive_bays');
+    await value.fill('10');
+    await panel.getByRole('button',{name:'Check requirement',exact:true}).click();
+    await expect(panel.getByRole('heading',{name:'Requirement not established'})).toBeVisible();
+    await close.click();
+    await graph.getByRole('button',{name:'Second device, device',exact:true}).click();
+    await panel.getByText('Check recorded requirements',{exact:true}).click();
+    await field.selectOption('drive_bays');
+    await value.fill('20');
+    await close.click();
+    await first.click();
+    await expect(value).toBeVisible();
+    await expect(value).toHaveValue('10');
+    await expect(panel.getByRole('heading',{name:'Requirement not established'})).toBeVisible();
+  });
+});
 for (const width of [1440, 390]) test(`one fact returns to its unchanged question at ${width}px`, async ({ page }) => {
   // Exercise real storage, focused reads, one-field writes, ranges, no-op and keyboard return.
   await withFieldHost(async url => {

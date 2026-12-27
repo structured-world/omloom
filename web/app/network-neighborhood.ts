@@ -188,9 +188,13 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
     const rootQuery = old.get(rootId)?.query ?? model.NetworkNeighborhoodQuery.create({
       root: subject, sites: sites.value, unplaced: unplaced.value,
     });
-    const retainedQueries = [...retained.value].filter(([id]) => id !== rootId && !old.has(id))
-      .map(([id,item]) => [id, model.NetworkNeighborhoodQuery.create({
-        root: item.target, sites: sites.value, unplaced: unplaced.value,
+    // A card inspected after expansion may lose its page on replay. Keep only
+    // its identity for a scoped read if the refreshed pages omit it.
+    const targets = new Map([...retained.value].map(([id, item]) => [id, item.target]));
+    if (selected.value) targets.set(key(selected.value), selected.value);
+    const retainedQueries = [...targets].filter(([id]) => id !== rootId && !old.has(id))
+      .map(([id,target]) => [id, model.NetworkNeighborhoodQuery.create({
+        root: target, sites: sites.value, unplaced: unplaced.value,
       }), 1, false] as const);
     const queries: ReplayQuery[] = retry ?? [[rootId, rootQuery, old.get(rootId)?.pages ?? 1, old.has(rootId)] as const,
       ...[...old].filter(([id]) => id !== rootId).map(([id, entry]) => [id, entry.query, entry.pages, true] as const),

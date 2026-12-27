@@ -255,8 +255,8 @@ function openDetails(target: AssetRef) {
         <button v-if="arrange" @click="place(true); emit('clear')">Reset positions</button>
       </div>
     </div>
-    <div v-if="root" v-show="!neighborhood.revalidating.value" class="network-topology-tools">
-      <div class="actions">
+    <div v-if="root" class="network-topology-tools">
+      <div v-show="!neighborhood.revalidating.value" class="actions">
         <label>From <select v-model="active" aria-label="Expansion subject"><option v-for="node in nodes" :key="node.id" :value="node.id">{{ labels.get(node.id) }}</option></select></label>
         <label>Relation <select v-model.number="relationKind" aria-label="Relationship type"><option :value="0">All recorded types</option><option v-for="kind in relationKinds" :key="kind" :value="kind">{{ relationLabel(kind) }}</option></select></label>
         <label>Direction <select v-model.number="direction" aria-label="Relationship direction"><option :value="model.NetworkDirection.BOTH">Both</option><option :value="model.NetworkDirection.OUTGOING">Outgoing</option><option :value="model.NetworkDirection.INCOMING">Incoming</option></select></label>
@@ -265,8 +265,8 @@ function openDetails(target: AssetRef) {
         <button v-if="activeEntry?.next" :disabled="neighborhood.busy.value" @click="expandActive(true)">Load more connections</button>
       </div>
       <div class="actions">
-        <button @click="neighborhood.refresh()">Refresh neighborhood</button>
-        <button v-if="neighborhood.recovering.value && !neighborhood.busy.value" @click="neighborhood.startFromRoot()">Start from root</button>
+        <button v-if="!neighborhood.revalidating.value" @click="neighborhood.refresh()">Refresh neighborhood</button>
+        <button v-if="neighborhood.revalidating.value || (neighborhood.recovering.value && !neighborhood.busy.value)" @click="neighborhood.startFromRoot()">Start from root</button>
         <button @click="emit('closeNeighborhood')">Return to network</button>
       </div>
     </div>

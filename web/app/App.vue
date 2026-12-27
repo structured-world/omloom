@@ -233,7 +233,9 @@ const initialNeighborhoodQuestion = computed(() => {
     && key(saved.query.anchor) === key(detail.value?.item?.target) ? saved : undefined;
 });
 function rememberNeighborhoodQuestion(value: {query:model.EvaluateRequirements;label:string}|undefined) {
-  if (neighborhoodRoot.value) neighborhoodQuestion.value = value ? {...value, context:neighborhoodQuestionContext.value} : undefined;
+  if (!neighborhoodRoot.value) return;
+  if (value) neighborhoodQuestion.value = {...value, context:neighborhoodQuestionContext.value};
+  else if (initialNeighborhoodQuestion.value) neighborhoodQuestion.value = undefined;
 }
 async function exploreNeighborhood(target?: AssetRef) {
   if (!target) return;
