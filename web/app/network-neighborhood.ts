@@ -35,9 +35,11 @@ function appendPage(query: model.NetworkNeighborhoodQuery, page: model.NetworkNe
   return entry;
 }
 
-function fits(entries: Map<string, Expansion>, items: number, links: number, keep: Map<string, model.Item>) {
+function fits(entries: Map<string, Expansion>, items: number, links: number, keep: Map<string, model.Item>, root?: model.Item) {
+  // An expanded root is already included in its serialized page.
+  const rootBytes = root && !entries.has(key(root.target)) ? model.Item.toBinary(root).length : 0;
   const bytes = [...entries.values()].reduce((total, entry) => total + entry.bytes, 0)
-    + [...keep.values()].reduce((total, item) => total + model.Item.toBinary(item).length, 0);
+    + [...keep.values()].reduce((total, item) => total + model.Item.toBinary(item).length, rootBytes);
   return items <= MAX_NODES && links <= MAX_LINKS && bytes <= MAX_BYTES;
 }
 
@@ -99,6 +101,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
     const old = collect(expansions.value).items;
     const keep = new Map<string, model.Item>();
     for (const id of [key(selected.value), ...pins.value.map(pin => key(pin.target))]) {
+      if (id === key(root.value)) continue;
       const item = old.get(id);
       if (item) keep.set(id, item);
     }
@@ -133,7 +136,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       const next = new Map(expansions.value).set(id, entry);
       const keep = preservedItems();
       const collected = collect(next, keep);
-      if (!fits(next, collected.items.size + collected.boundaries.size, collected.links.size, keep)) {
+      if (!fits(next, collected.items.size + collected.boundaries.size, collected.links.size, keep, rootItem.value)) {
         error.value = 'Neighborhood limit reached. Collapse an expansion or choose a narrower relationship type.';
         return;
       }
@@ -192,7 +195,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
     // its identity for a scoped read if the refreshed pages omit it.
     const targets = new Map([...retained.value].map(([id, item]) => [id, item.target]));
     if (selected.value) targets.set(key(selected.value), selected.value);
-    const retainedQueries = [...targets].filter(([id]) => id !== rootId && !old.has(id))
+    const retainedQueries = [...targets].filter(([id]) => id !== rootId && (!old.has(id) || id === key(selected.value)))
       .map(([id,target]) => [id, model.NetworkNeighborhoodQuery.create({
         root: target, sites: sites.value, unplaced: unplaced.value,
       }), 1, false] as const);
@@ -237,7 +240,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
           if (expanded) next.set(id, candidate);
           else if (id !== rootId) keep.set(id, candidate.root);
           const collected = collect(next, keep, candidateRoot);
-          if (!fits(next, collected.items.size + collected.boundaries.size, collected.links.size, keep)) {
+          if (!fits(next, collected.items.size + collected.boundaries.size, collected.links.size, keep, candidateRoot)) {
             const message = 'Neighborhood limit reached. Collapse an expansion or choose a narrower relationship type.';
             // Roll back only the oversized candidate. Previously accepted pages
             // retain the same revision and stay inside all scene limits.

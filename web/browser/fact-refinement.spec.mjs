@@ -109,6 +109,48 @@ for (const [width,moveFocus] of [[1440,false],[390,false],[1440,true]]) test(`cl
     expect(writes).toBe(1);
   });
 });
+test('a quick neighborhood reopen restores the question after the fresh detail read', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const device=(await rpc({oneofKind:'write',write:m.Write.create({
+      kind:m.AssetKind.DEVICE,changes:[{name:'name',value:{oneofKind:'text',text:'Quick reopen'}}],
+    })})).mutation.targets[0];
+    await page.goto(`${url}/#/?view=1&networkRoot=${device.assetId}&networkRootInc=${device.incarnation}`);
+    const card=page.getByRole('button',{name:'Quick reopen, device',exact:true});
+    const panel=page.locator('.requirements-panel');
+    const answer=panel.getByRole('heading',{name:'Requirement not established'});
+    await card.click();
+    await panel.getByText('Check recorded requirements',{exact:true}).click();
+    await panel.getByRole('combobox',{name:'Required fact'}).selectOption('drive_bays');
+    await panel.getByRole('textbox',{name:'Required value (count)'}).fill('10');
+    await panel.getByRole('button',{name:'Check requirement',exact:true}).click();
+    await expect(answer).toBeVisible();
+    // Keep the old detail mounted across both route transitions.
+    let release,readStarted;
+    const held=new Promise(resolve=>{release=resolve;});
+    const reading=new Promise(resolve=>{readStarted=resolve;});
+    let checks=0;
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const {command}=request(m,route);
+      if(command.oneofKind==='query')await held;
+      if(command.oneofKind==='read'){readStarted();await held;}
+      if(command.oneofKind==='evaluateRequirements')checks++;
+      await route.continue();
+    });
+    try{
+      await page.getByRole('button',{name:'Close resource details'}).click();
+      await card.click();
+      await reading;
+      await expect(answer).toHaveCount(0);
+      expect(checks).toBe(0);
+    }finally{
+      release();
+      await page.unrouteAll({behavior:'wait'});
+    }
+    await expect(answer).toBeVisible();
+    await expect(panel.getByRole('textbox',{name:'Required value (count)'})).toHaveValue('10');
+  });
+});
 test('editing another device does not clear the checked neighborhood question', async ({page}) => {
   await withFieldHost(async url => {
     const {m,rpc}=await workspaceClient(url);

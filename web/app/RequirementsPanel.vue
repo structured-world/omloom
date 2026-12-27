@@ -17,13 +17,29 @@ const contextKey=computed(()=>model.WorkingContext.toJsonString(model.WorkingCon
 function invalidate(){generation++;result.value=undefined;error.value='';busy.value=false;}
 watch(()=>props.revision,invalidate);
 // Observation values and freshness can change without an accepted-state revision.
-watch(()=>props.refreshing,refreshing=>{if(refreshing)invalidate();});
-watch(contextKey,()=>{invalidate();question.value=undefined;refinement.value=undefined;});
+let restorePending=!!props.initialQuestion;
+function restoreQuestion(){
+  if(!restorePending||props.refreshing||!question.value)return;
+  restorePending=false;
+  void evaluate(question.value);
+}
+watch(()=>props.refreshing,refreshing=>{
+  if(refreshing)invalidate();
+  else restoreQuestion();
+});
+watch(contextKey,()=>{
+  invalidate();
+  refinement.value=undefined;
+  // A quick return can reuse the panel before the enclosing list clears it.
+  question.value=key(props.working.focus)===key(props.target)?props.initialQuestion?.query:undefined;
+  restorePending=!!question.value;
+  restoreQuestion();
+});
 const stateTitle=computed(()=>result.value?.state===model.RequirementState.SATISFIED?'Recorded evidence matches':result.value?.state===model.RequirementState.FAILED?'Requirement not satisfied':'Requirement not established');
 const questionLabel=ref(props.initialQuestion?.label ?? '');
 const initialExpression=props.initialQuestion?.query.nodes[0]?.expression;
 const initiallyOpen=!!props.initialQuestion;
-onMounted(()=>{if(question.value&&!props.refreshing)void evaluate(question.value);});
+onMounted(restoreQuestion);
 function reviewFindings(){
   const fields=question.value?.nodes.flatMap(node=>node.expression.oneofKind==='field'?[node.expression.field]:[])??[];
   if(fields.length)emit('review',fields);
@@ -77,6 +93,7 @@ async function recheck(saved=false,retainInput=false){
   if(!disposed&&question.value===query&&contextKey.value===context)await evaluate(query,true);
 }
 function changed(){
+  restorePending=false;
   invalidate();question.value=undefined;saveNotice.value='';
   emit('question',undefined);
 }
