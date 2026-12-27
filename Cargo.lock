@@ -4389,8 +4389,8 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sid-authn"
-version = "0.2.123"
-source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
+version = "0.2.124"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.124#3881022a7a371d1b5fcbf80cb9063f4852279389"
 dependencies = [
  "arc-swap",
  "argon2",
@@ -4451,8 +4451,8 @@ dependencies = [
 
 [[package]]
 name = "sid-authz"
-version = "0.2.123"
-source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
+version = "0.2.124"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.124#3881022a7a371d1b5fcbf80cb9063f4852279389"
 dependencies = [
  "async-trait",
  "cedar-policy",
@@ -4469,8 +4469,8 @@ dependencies = [
 
 [[package]]
 name = "sid-core"
-version = "0.2.123"
-source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
+version = "0.2.124"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.124#3881022a7a371d1b5fcbf80cb9063f4852279389"
 dependencies = [
  "group",
  "hex",
@@ -4494,7 +4494,7 @@ dependencies = [
 [[package]]
 name = "sid-crypto"
 version = "0.1.7"
-source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.124#3881022a7a371d1b5fcbf80cb9063f4852279389"
 dependencies = [
  "aead",
  "aes-gcm",
@@ -4525,8 +4525,8 @@ dependencies = [
 
 [[package]]
 name = "sid-fed"
-version = "0.2.123"
-source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
+version = "0.2.124"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.124#3881022a7a371d1b5fcbf80cb9063f4852279389"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4577,8 +4577,8 @@ dependencies = [
 
 [[package]]
 name = "sid-keys"
-version = "0.2.123"
-source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
+version = "0.2.124"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.124#3881022a7a371d1b5fcbf80cb9063f4852279389"
 dependencies = [
  "async-trait",
  "secrecy",
@@ -4615,8 +4615,8 @@ dependencies = [
 
 [[package]]
 name = "sid-org-crypto"
-version = "0.2.123"
-source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
+version = "0.2.124"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.124#3881022a7a371d1b5fcbf80cb9063f4852279389"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -4631,7 +4631,7 @@ dependencies = [
 [[package]]
 name = "sid-pake-core"
 version = "0.1.0"
-source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.124#3881022a7a371d1b5fcbf80cb9063f4852279389"
 dependencies = [
  "argon2",
  "digest",
@@ -4655,8 +4655,8 @@ dependencies = [
 
 [[package]]
 name = "sid-plugin"
-version = "0.2.123"
-source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
+version = "0.2.124"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.124#3881022a7a371d1b5fcbf80cb9063f4852279389"
 dependencies = [
  "async-trait",
  "jiff 1.1.1",
@@ -4679,8 +4679,8 @@ dependencies = [
 
 [[package]]
 name = "sid-proto"
-version = "0.2.123"
-source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
+version = "0.2.124"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.124#3881022a7a371d1b5fcbf80cb9063f4852279389"
 dependencies = [
  "glob",
  "jiff 1.1.1",
@@ -4695,8 +4695,8 @@ dependencies = [
 
 [[package]]
 name = "sid-proto-build"
-version = "0.2.123"
-source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
+version = "0.2.124"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.124#3881022a7a371d1b5fcbf80cb9063f4852279389"
 dependencies = [
  "heck",
  "prost-reflect",
@@ -4704,8 +4704,8 @@ dependencies = [
 
 [[package]]
 name = "sid-storage"
-version = "0.2.123"
-source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
+version = "0.2.124"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.124#3881022a7a371d1b5fcbf80cb9063f4852279389"
 dependencies = [
  "async-trait",
  "coordinode-core",
@@ -4952,9 +4952,9 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "structured-asn1"
-version = "0.34.6"
+version = "0.34.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8186eef8b5a6c7285105e2898bece43b867783d662ba7e42636c14a852c5b6af"
+checksum = "e696a2fd70a390eb7600a5cd74042f7729fd2892fdfe31a52ab2535426ce5345"
 dependencies = [
  "allocator-api2 0.2.22",
  "allocator-api2 0.4.0",
@@ -4978,8 +4978,8 @@ dependencies = [
 
 [[package]]
 name = "structured-id"
-version = "0.2.123"
-source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
+version = "0.2.124"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.124#3881022a7a371d1b5fcbf80cb9063f4852279389"
 dependencies = [
  "arc-swap",
  "argon2",
@@ -5017,9 +5017,9 @@ dependencies = [
 
 [[package]]
 name = "structured-pkix"
-version = "0.34.6"
+version = "0.34.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05c4e4c5b54310d4e1ccc0d51ab8cfef46b300f0c24a63b46f894420f02777e2"
+checksum = "9b982a531bd1efca8805c61a0c3f2b6ec1f924b27da99f505734c462704d7080"
 dependencies = [
  "structured-asn1",
  "structured-email-address",

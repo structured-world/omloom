@@ -9,11 +9,9 @@ The [local development host](inventory.md) instead supplies explicitly selected
 synthetic contexts for test-owned data. These qualify application projection
 without claiming identity-provider enforcement.
 
-The backend pins CoordiNode Git revision
-`1d0e00f714d669c092879fd3494a8b67f361556f` and a consumer lockfile. This source
-revision includes nullable Boolean, correlated lookup and edge-orientation
-corrections required by inventory queries. It is not a published embedded release. Its
-filesystem capability requires the `std` feature. Policy types also compile
+The backend uses the published CoordiNode crates. The workspace lockfile
+records the exact release shared by inventory and the optional embedded SID
+host. Filesystem access requires the `std` feature. Policy types also compile
 without default features on a bare-metal target. A host can supply a supported
 replicated Database instead of opening a local directory. Never concurrently
 open one directory as independent databases.
@@ -230,9 +228,8 @@ same input ceiling before buffering a file or network response.
 
 The pinned provider is not independently qualified here for a hard
 total-owned-file ceiling. Earlier consumer tests reproduced a physical cap
-failure on registry 0.9.0; changing the source pin does not establish that
-guarantee. The Git dependency graph includes the workspace development helper
-and its `alloca`/C build path, unlike the registry package. No pure-Rust closure,
+failure on registry 0.9.0; changing the release does not establish that
+guarantee. No pure-Rust closure,
 SD-card support, power-loss
 certification or production deployment support matrix is claimed.
 
