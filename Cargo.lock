@@ -166,9 +166,9 @@ dependencies = [
 
 [[package]]
 name = "async-trait"
-version = "0.1.92"
+version = "0.1.95"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
+checksum = "1e479a42d1e9018dfd6bc42c7c719078ec5a9f697a53520cbdf076569af6fcf9"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -403,7 +403,7 @@ checksum = "7b8a07831e6b0d9038b116b052b6534bfb96d7a2363c77dcb3a141368bec7b42"
 dependencies = [
  "darling",
  "ident_case",
- "prettyplease 0.3.0",
+ "prettyplease 0.3.1",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
@@ -454,9 +454,9 @@ checksum = "37b2a672a2cb129a2e41c10b1224bb368f9f37a2b16b612598138befd7b37eb5"
 
 [[package]]
 name = "cc"
-version = "1.15.0"
+version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
+checksum = "7739e4728d64ba8d226aaa7b43327ae0f9c96845bd55e846e2611132900b3be4"
 dependencies = [
  "find-msvc-tools",
  "shlex",
@@ -673,9 +673,9 @@ checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
 
 [[package]]
 name = "coordinode-cluster"
-version = "0.18.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0537a8e79b145dad7fe83d823d6be2064d608f970dc13c7bdc09114677d5b81d"
+checksum = "7ef8b2724840bc608b6afbccc19de06e2f70ac7e807ba76eba3601bd6d2983aa"
 dependencies = [
  "coordinode-storage",
  "parking_lot 0.13.0",
@@ -688,9 +688,9 @@ dependencies = [
 
 [[package]]
 name = "coordinode-core"
-version = "0.18.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2f52cdcafc1a09a387c16762c964076f1ed55f6866dd7432b5918ca2cde4ee5"
+checksum = "bae8193de41ccd4e40d3075626355ac01c226175c06cc21776b375da130624e4"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -710,9 +710,9 @@ dependencies = [
 
 [[package]]
 name = "coordinode-embed"
-version = "0.18.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a3249fa6768f59e4c869c837b9ba23a15cd7b2d10db7299111a773bb0004acbe"
+checksum = "b67cf6e348cb015fe15d3913acf7702475c6044e2ac209ff8341d1f80de59d2e"
 dependencies = [
  "coordinode-core",
  "coordinode-lsm-tree",
@@ -736,9 +736,9 @@ dependencies = [
 
 [[package]]
 name = "coordinode-lsm-tree"
-version = "8.1.3"
+version = "8.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad481d391fffe79fef5b1d6ebe40593a81289ef22347a0828c9b9d21d69b1fae"
+checksum = "883f4b5ac821b6c29f872793c3f6ea213c39f52170ff01511707508e33de0494"
 dependencies = [
  "arc-swap",
  "cpufeatures",
@@ -763,9 +763,9 @@ dependencies = [
 
 [[package]]
 name = "coordinode-modality"
-version = "0.18.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d49e3bb4b00acdd5b67a9636f23351f7f5bede18d27fa548beacd958e55c56c5"
+checksum = "e75222afebe66469921a6a17b18365d0376af51798bb86d50f55802afe0e7c49"
 dependencies = [
  "bytes",
  "coordinode-core",
@@ -783,9 +783,9 @@ dependencies = [
 
 [[package]]
 name = "coordinode-query"
-version = "0.18.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0b92e7a56dd05c0696eaae3406f77a0c8edfb06dbee9f9fdf395ab4a6578b63"
+checksum = "3121fa74fcf1975044171f4b9a7db153e6a3fb95325e8bdd9a86d0428cd7dfeb"
 dependencies = [
  "coordinode-cluster",
  "coordinode-core",
@@ -816,9 +816,9 @@ dependencies = [
 
 [[package]]
 name = "coordinode-replicate"
-version = "0.18.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62ebbe115c51c2b401435fed995cb9b08882d4971be87df84178308f271f98a5"
+checksum = "16bcc1518fbb615c63149256140775cd07e10ac445c90ef8a1480b4b26cd3263"
 dependencies = [
  "coordinode-core",
  "coordinode-storage",
@@ -832,15 +832,16 @@ dependencies = [
 
 [[package]]
 name = "coordinode-search"
-version = "0.18.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0c8be4638f97d9cbc73433c02b7d9021c487a6bb231acc2947f245de861182e"
+checksum = "0c741726443190bf034796943d4f1ce56ff4031608dfe4f904b97023b94a14c5"
 dependencies = [
  "aes-gcm",
  "coordinode-core",
  "coordinode-storage",
- "frostem 3.20261221.0",
+ "frostem 3.20261223.1",
  "hmac",
+ "parking_lot 0.13.0",
  "rand 0.10.5",
  "serde",
  "sha2",
@@ -852,15 +853,16 @@ dependencies = [
 
 [[package]]
 name = "coordinode-storage"
-version = "0.18.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e6ccf1c10cad358aefd5d7cf482737c75f739dec98d2b5ee6bdd10e67188ecb"
+checksum = "b301623732e167ced636ad61dfdf7fae69807ce7138aecca6076044d653e8f35"
 dependencies = [
  "bytes",
  "coordinode-core",
  "coordinode-lsm-tree",
  "crc32c",
  "crc32fast",
+ "file-id",
  "flume",
  "fs4 1.1.1",
  "log",
@@ -884,9 +886,9 @@ dependencies = [
 
 [[package]]
 name = "coordinode-vector"
-version = "0.18.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c20a8d8f4c8219a2c9d20e2e8ac10a4cbc54d9c3b24237767785d7656484d6b"
+checksum = "a6989c596f0c8d520e025ae94532b154565574e2660490fada145b6a15ee36f5"
 dependencies = [
  "coordinode-core",
  "coordinode-storage",
@@ -1116,9 +1118,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.1.0"
+version = "5.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
+checksum = "6c9d0676e79dd3ef3a892be92b0f85c903a7a26b8ddd51f6af3eee884bfcdb57"
 dependencies = [
  "cfg-if",
  "cpufeatures",
@@ -1475,6 +1477,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
+name = "file-id"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1fc6a637b6dc58414714eddd9170ff187ecb0933d4c7024d1abbd23a3cc26e9"
+dependencies = [
+ "windows-sys 0.60.2",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1536,9 +1547,9 @@ checksum = "9e2488a10218a17366ce6bd38b6d081b4387a9548d350029db9feddc9bb44d6d"
 
 [[package]]
 name = "frostem"
-version = "3.20261221.0"
+version = "3.20261223.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "703c57608856303b3a667b0b523917b91925a4c2f5fb46882c2d042880f7a237"
+checksum = "b0e4c068a86b0cdb49c2560ab6cde3d95e18dd2ac6e014fa59d51ecba6223c0f"
 
 [[package]]
 name = "fs4"
@@ -2200,9 +2211,9 @@ dependencies = [
 
 [[package]]
 name = "inventory"
-version = "0.3.27"
+version = "0.3.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e1441be27a32db5bbd5cc938e6f105fb6b3b89a00b89640c85faed43d1287fe"
+checksum = "788ca6fc4011e5807409aa60950a718845b4e834e6d6aa65163a23a576bc6a41"
 dependencies = [
  "rustversion",
 ]
@@ -2417,12 +2428,13 @@ dependencies = [
 
 [[package]]
 name = "js-sys"
-version = "0.3.107"
+version = "0.3.108"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8dc09d2154098bbf4ef54eab6b117a3c24cbbffe94046b16ee6d6d4510584d3a"
+checksum = "33915f1f0a132c7128a9498205a2a52446ad796544e3e3b95dda059c48b7a849"
 dependencies = [
  "cfg-if",
  "futures-util",
+ "tokio",
  "wasm-bindgen",
 ]
 
@@ -2654,9 +2666,9 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "maxminddb"
-version = "0.34.0"
+version = "0.34.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c9e49a0173dbb414d493b4120723a2a833829d7f8bf71fd80b0466fdcd17a16"
+checksum = "50e2112ecc37812c977be0f9312bd570335b8b933497d2d6a1f35e51ffd63f0c"
 dependencies = [
  "ipnetwork",
  "memchr",
@@ -3427,9 +3439,9 @@ dependencies = [
 
 [[package]]
 name = "prettyplease"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bfe0f4c752e450fc2faf62654f1c134747922825d5b04ca717b8874f41a40c0"
+checksum = "8028fe432c062400a200c8de24e184a5ef286b7430d4405f5bbf99d03bb1d642"
 dependencies = [
  "proc-macro2",
  "syn 3.0.10",
@@ -3464,9 +3476,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.107"
+version = "1.0.112"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+checksum = "98498feb02bb59e43915480cf71e8e2f2fa2e787c29705f563aab7b4a7916263"
 dependencies = [
  "unicode-ident",
 ]
@@ -3492,7 +3504,7 @@ dependencies = [
  "log",
  "multimap",
  "petgraph",
- "prettyplease 0.3.0",
+ "prettyplease 0.3.1",
  "prost",
  "prost-types",
  "pulldown-cmark",
@@ -3568,9 +3580,9 @@ dependencies = [
 
 [[package]]
 name = "psl"
-version = "2.1.282"
+version = "2.1.284"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bf7811e8f288c4e51712d00e1955e7eae0088155411f0c546bef88d11d00485"
+checksum = "c1efa97a61df3b3d545f834703de3e5557f9f3669f7795e66c7bbac012a89afe"
 dependencies = [
  "psl-types",
 ]
@@ -4377,8 +4389,8 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sid-authn"
-version = "0.2.99"
-source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
+version = "0.2.123"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
 dependencies = [
  "arc-swap",
  "argon2",
@@ -4439,8 +4451,8 @@ dependencies = [
 
 [[package]]
 name = "sid-authz"
-version = "0.2.99"
-source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
+version = "0.2.123"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
 dependencies = [
  "async-trait",
  "cedar-policy",
@@ -4457,8 +4469,8 @@ dependencies = [
 
 [[package]]
 name = "sid-core"
-version = "0.2.99"
-source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
+version = "0.2.123"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
 dependencies = [
  "group",
  "hex",
@@ -4482,7 +4494,7 @@ dependencies = [
 [[package]]
 name = "sid-crypto"
 version = "0.1.7"
-source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
 dependencies = [
  "aead",
  "aes-gcm",
@@ -4513,8 +4525,8 @@ dependencies = [
 
 [[package]]
 name = "sid-fed"
-version = "0.2.99"
-source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
+version = "0.2.123"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4565,8 +4577,8 @@ dependencies = [
 
 [[package]]
 name = "sid-keys"
-version = "0.2.99"
-source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
+version = "0.2.123"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
 dependencies = [
  "async-trait",
  "secrecy",
@@ -4603,8 +4615,8 @@ dependencies = [
 
 [[package]]
 name = "sid-org-crypto"
-version = "0.2.99"
-source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
+version = "0.2.123"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -4619,7 +4631,7 @@ dependencies = [
 [[package]]
 name = "sid-pake-core"
 version = "0.1.0"
-source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
 dependencies = [
  "argon2",
  "digest",
@@ -4643,8 +4655,8 @@ dependencies = [
 
 [[package]]
 name = "sid-plugin"
-version = "0.2.99"
-source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
+version = "0.2.123"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
 dependencies = [
  "async-trait",
  "jiff 1.1.1",
@@ -4667,8 +4679,8 @@ dependencies = [
 
 [[package]]
 name = "sid-proto"
-version = "0.2.99"
-source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
+version = "0.2.123"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
 dependencies = [
  "glob",
  "jiff 1.1.1",
@@ -4683,8 +4695,8 @@ dependencies = [
 
 [[package]]
 name = "sid-proto-build"
-version = "0.2.99"
-source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
+version = "0.2.123"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
 dependencies = [
  "heck",
  "prost-reflect",
@@ -4692,8 +4704,8 @@ dependencies = [
 
 [[package]]
 name = "sid-storage"
-version = "0.2.99"
-source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
+version = "0.2.123"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
 dependencies = [
  "async-trait",
  "coordinode-core",
@@ -4797,9 +4809,9 @@ dependencies = [
 
 [[package]]
 name = "siphasher"
-version = "1.0.5"
+version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
+checksum = "cec46f711611ccc34f2e73b2c8a1ae785dc993c84467a374c7f9f70cc30acfb5"
 
 [[package]]
 name = "sketches-ddsketch"
@@ -4940,9 +4952,9 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "structured-asn1"
-version = "0.34.5"
+version = "0.34.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd6d91bd7076ac4c1184bab923ef24f6e3666b52a3e439be522c39aed58953f9"
+checksum = "8186eef8b5a6c7285105e2898bece43b867783d662ba7e42636c14a852c5b6af"
 dependencies = [
  "allocator-api2 0.2.22",
  "allocator-api2 0.4.0",
@@ -4966,8 +4978,8 @@ dependencies = [
 
 [[package]]
 name = "structured-id"
-version = "0.2.99"
-source = "git+https://github.com/structured-id/sid?rev=497f57f937f11ae4b8e7da02637dfebea7de820d#497f57f937f11ae4b8e7da02637dfebea7de820d"
+version = "0.2.123"
+source = "git+https://github.com/structured-id/sid?tag=v0.2.123#53ec8f653f8c697fd1bdf2fa8c4429723ab76f7c"
 dependencies = [
  "arc-swap",
  "argon2",
@@ -5005,9 +5017,9 @@ dependencies = [
 
 [[package]]
 name = "structured-pkix"
-version = "0.34.5"
+version = "0.34.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23e4f02e9c6f53b990d124b7d0eaf8462b7221c22fb340c80721a8879acc930d"
+checksum = "05c4e4c5b54310d4e1ccc0d51ab8cfef46b300f0c24a63b46f894420f02777e2"
 dependencies = [
  "structured-asn1",
  "structured-email-address",
@@ -5018,9 +5030,9 @@ dependencies = [
 
 [[package]]
 name = "structured-public-domains"
-version = "0.0.83"
+version = "0.0.85"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44e4ed4a3f483077e87bc61fdceb7ce0d5cc4ae4ce5c0986d2fbe10683bfe03e"
+checksum = "25705906113f10dd08b1018c6b1d75bbd4db76f414d393239503bc164b3d070f"
 
 [[package]]
 name = "structured-webauthn"
@@ -5298,18 +5310,18 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.21"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
 dependencies = [
  "thiserror-impl",
 ]
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.21"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5804,9 +5816,9 @@ checksum = "aa04c955db05429d464c74d495c1ee677e1866e783a4c3747f9c0cef7756cabf"
 
 [[package]]
 name = "unicode-security"
-version = "0.1.3"
+version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a23f3d0a5f302dbfdc8c5303c943c325e67cb478611bf1f44fb4c1520c64eb7"
+checksum = "d77c56c18e64402692271d77b6cd686a24aa9d3f66eaf185ca507858cae42d7d"
 dependencies = [
  "unicode-normalization",
  "unicode-script",
@@ -5888,9 +5900,9 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "uuid"
-version = "1.29.3"
+version = "1.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
+checksum = "22fba122fa19a06b197404c06a270ca3f71336b6be37e3caacbb1f8060bd844b"
 dependencies = [
  "getrandom 0.4.4",
  "js-sys",
@@ -5947,9 +5959,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen"
-version = "0.2.130"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0181c14ddd6c7b8b0b0132a5f1ea2f32be0d893cd3ea97b6e3b28886b8a3d1c"
+checksum = "18e5f814917065b8ddd19846d13f505774b4a5467eecb0bbe8d4b09212855868"
 dependencies = [
  "cfg-if",
  "rustversion",
@@ -5959,20 +5971,19 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-futures"
-version = "0.4.80"
+version = "0.4.81"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e14e0327cb5368ad60ccb22d04a9827a693c95a926d8d125e9fa39e0baec501"
+checksum = "251b574f4957d9436b8af2536b4a26570593b4d752187881b07d9e231d5e608c"
 dependencies = [
  "js-sys",
- "tokio",
  "wasm-bindgen",
 ]
 
 [[package]]
 name = "wasm-bindgen-macro"
-version = "0.2.130"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e931a02a39abdbf66966fc35902b5ed58344750a70885bed4ebb3d8eaf28ed9"
+checksum = "d872aa2e0562d356030319721e531a8ed7d9a5993665fdbec34164f39b91b1a8"
 dependencies = [
  "quote",
  "wasm-bindgen-macro-support",
@@ -5980,9 +5991,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-macro-support"
-version = "0.2.130"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ca4b54280e455bd831e33a6b8e734baf432fe63fbc35c42ac14ce67a043a53a"
+checksum = "7ee02243e690d838d8614750216a99a50c90d06273916bfe0fc863c708b95fe1"
 dependencies = [
  "bumpalo",
  "proc-macro2",
@@ -5993,18 +6004,18 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-shared"
-version = "0.2.130"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
+checksum = "dade1fafdb9d96e4fe7a4797eab844745770c213fed7782d44f9315167bc87b4"
 dependencies = [
  "unicode-ident",
 ]
 
 [[package]]
 name = "web-sys"
-version = "0.3.107"
+version = "0.3.108"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7d179596ff5ec0f6de4db64d54011bde6289cc49603d3a6e4ce3f329207ab88"
+checksum = "9c9d4be7b2cd23cc3846041f92aad9858065ac34a8c384770c82e5f6a5a2f937"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
@@ -6145,7 +6156,7 @@ version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
 dependencies = [
- "windows-targets",
+ "windows-targets 0.52.6",
 ]
 
 [[package]]
@@ -6154,7 +6165,16 @@ version = "0.59.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
 dependencies = [
- "windows-targets",
+ "windows-targets 0.52.6",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.60.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2f500e4d28234f72040990ec9d39e3a6b950f9f22d3dba18416c35882612bcb"
+dependencies = [
+ "windows-targets 0.53.5",
 ]
 
 [[package]]
@@ -6181,14 +6201,31 @@ version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b724f72796e036ab90c1021d4780d4d3d648aca59e491e6b98e725b84e99973"
 dependencies = [
- "windows_aarch64_gnullvm",
- "windows_aarch64_msvc",
- "windows_i686_gnu",
- "windows_i686_gnullvm",
- "windows_i686_msvc",
- "windows_x86_64_gnu",
- "windows_x86_64_gnullvm",
- "windows_x86_64_msvc",
+ "windows_aarch64_gnullvm 0.52.6",
+ "windows_aarch64_msvc 0.52.6",
+ "windows_i686_gnu 0.52.6",
+ "windows_i686_gnullvm 0.52.6",
+ "windows_i686_msvc 0.52.6",
+ "windows_x86_64_gnu 0.52.6",
+ "windows_x86_64_gnullvm 0.52.6",
+ "windows_x86_64_msvc 0.52.6",
+]
+
+[[package]]
+name = "windows-targets"
+version = "0.53.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4945f9f551b88e0d65f3db0bc25c33b8acea4d9e41163edf90dcd0b19f9069f3"
+dependencies = [
+ "windows-link 0.2.1",
+ "windows_aarch64_gnullvm 0.53.1",
+ "windows_aarch64_msvc 0.53.1",
+ "windows_i686_gnu 0.53.1",
+ "windows_i686_gnullvm 0.53.1",
+ "windows_i686_msvc 0.53.1",
+ "windows_x86_64_gnu 0.53.1",
+ "windows_x86_64_gnullvm 0.53.1",
+ "windows_x86_64_msvc 0.53.1",
 ]
 
 [[package]]
@@ -6198,10 +6235,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a4622180e7a0ec044bb555404c800bc9fd9ec262ec147edd5989ccd0c02cd3"
 
 [[package]]
+name = "windows_aarch64_gnullvm"
+version = "0.53.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9d8416fa8b42f5c947f8482c43e7d89e73a173cead56d044f6a56104a6d1b53"
+
+[[package]]
 name = "windows_aarch64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09ec2a7bb152e2252b53fa7803150007879548bc709c039df7627cabbd05d469"
+
+[[package]]
+name = "windows_aarch64_msvc"
+version = "0.53.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9d782e804c2f632e395708e99a94275910eb9100b2114651e04744e9b125006"
 
 [[package]]
 name = "windows_i686_gnu"
@@ -6210,10 +6259,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8e9b5ad5ab802e97eb8e295ac6720e509ee4c243f69d781394014ebfe8bbfa0b"
 
 [[package]]
+name = "windows_i686_gnu"
+version = "0.53.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "960e6da069d81e09becb0ca57a65220ddff016ff2d6af6a223cf372a506593a3"
+
+[[package]]
 name = "windows_i686_gnullvm"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0eee52d38c090b3caa76c563b86c3a4bd71ef1a819287c19d586d7334ae8ed66"
+
+[[package]]
+name = "windows_i686_gnullvm"
+version = "0.53.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa7359d10048f68ab8b09fa71c3daccfb0e9b559aed648a8f95469c27057180c"
 
 [[package]]
 name = "windows_i686_msvc"
@@ -6222,10 +6283,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "240948bc05c5e7c6dabba28bf89d89ffce3e303022809e73deaefe4f6ec56c66"
 
 [[package]]
+name = "windows_i686_msvc"
+version = "0.53.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e7ac75179f18232fe9c285163565a57ef8d3c89254a30685b57d83a38d326c2"
+
+[[package]]
 name = "windows_x86_64_gnu"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "147a5c80aabfbf0c7d901cb5895d1de30ef2907eb21fbbab29ca94c5b08b1a78"
+
+[[package]]
+name = "windows_x86_64_gnu"
+version = "0.53.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c3842cdd74a865a8066ab39c8a7a473c0778a3f29370b5fd6b4b9aa7df4a499"
 
 [[package]]
 name = "windows_x86_64_gnullvm"
@@ -6234,10 +6307,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d"
 
 [[package]]
+name = "windows_x86_64_gnullvm"
+version = "0.53.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ffa179e2d07eee8ad8f57493436566c7cc30ac536a3379fdf008f47f6bb7ae1"
+
+[[package]]
 name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "windows_x86_64_msvc"
+version = "0.53.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650"
 
 [[package]]
 name = "wit-bindgen"
