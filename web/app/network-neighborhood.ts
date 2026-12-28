@@ -18,9 +18,14 @@ type Expansion = {
 };
 type ReplayQuery = readonly [id: string, query: model.NetworkNeighborhoodQuery, pages: number, expanded: boolean];
 
-function temporaryReadFailure(failure: unknown) {
+function isRevisionConflict(failure: unknown) {
   return failure instanceof Error && 'code' in failure
-    && ['UNAVAILABLE', 'DEADLINE_EXCEEDED', 'INTERNAL'].includes(String(failure.code));
+    && ['FAILED_PRECONDITION', 'ABORTED'].includes(String(failure.code));
+}
+// Only a refusal or a newer revision says anything about the recorded resource.
+// Any other failed call, such as one to a busy host, leaves the choice to retry.
+function isRetryableReadFailure(failure: unknown) {
+  return failure instanceof Error && 'code' in failure && !isAccessFailure(failure) && !isRevisionConflict(failure);
 }
 
 function appendPage(query: model.NetworkNeighborhoodQuery, page: model.NetworkNeighborhood, prior?: Expansion): Expansion {
@@ -169,9 +174,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
     } catch (failure) {
       if (request !== operation) return;
       if (isAccessFailure(failure)) reset();
-      else if (failure instanceof Error && 'code' in failure && ['FAILED_PRECONDITION', 'ABORTED'].includes(String(failure.code))) {
-        reset(recoveringRoot || more ? pendingReplay.value : undefined);
-      }
+      else if (isRevisionConflict(failure)) reset(recoveringRoot || more ? pendingReplay.value : undefined);
       error.value = requestMessage(failure);
     } finally {
       if (request === operation) { busy.value = false; request = undefined; }
@@ -262,14 +265,13 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
               model.WorkingContext.create({...scope.value, expected}), operation.signal);
           } catch (failure) {
             if (request !== operation) return;
-            revisionChanged = failure instanceof Error && 'code' in failure
-              && ['FAILED_PRECONDITION', 'ABORTED'].includes(String(failure.code));
-            const temporary = temporaryReadFailure(failure);
-            if (id === rootId ? !entry || !temporary : !isAccessFailure(failure) && !temporary) throw failure;
-            if (temporary) unavailable.add(planned);
+            revisionChanged = isRevisionConflict(failure);
+            const retryable = isRetryableReadFailure(failure);
+            if (id === rootId ? !entry || !retryable : !isAccessFailure(failure) && !retryable) throw failure;
+            if (retryable) unavailable.add(planned);
             else refused.add(id);
-            // Temporary continuation failures leave already authorized pages usable.
-            if (!temporary || !entry) {
+            // Retryable continuation failures leave already authorized pages usable.
+            if (!retryable || !entry) {
               next.delete(id);
               keep.delete(id);
             }
@@ -327,7 +329,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       if (request !== operation) return;
       // Only bounded query intent survives an interrupted read, without stale
       // results or cursors. A refused root discards that intent as well.
-      reset(revisionChanged || temporaryReadFailure(failure) ? queries.filter(([id]) => !refused.has(id)) : undefined);
+      reset(revisionChanged || isRetryableReadFailure(failure) ? queries.filter(([id]) => !refused.has(id)) : undefined);
       if (revisionChanged && freshRoot) {
         // A later page conflicted. Fetch only the root at a fresh revision,
         // keeping the original queries for an explicit full replay.

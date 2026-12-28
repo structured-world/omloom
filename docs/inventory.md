@@ -453,11 +453,12 @@ expansions with new continuation cursors and current access checks.
 If inventory changes while restoring expansions after a successful root read,
 the map fetches a fresh root page. **Refresh neighborhood** reads the current
 expansions and retained cards again under current permissions, including any that
-were temporarily unavailable. Opening a card interrupts a running refresh; it
-resumes when the map is shown again. **Load more connections** continues the
-current choices. Opening another expansion, collapsing one or choosing **Start
-from root** replaces them. When a refresh reaches the scene limits, selected,
-pinned and retained cards take precedence over further pages of connections.
+were temporarily unavailable, for example because the host was busy. Opening a
+card interrupts a running refresh; it resumes when the map is shown again. **Load
+more connections** continues the current choices. Opening another expansion,
+collapsing one or choosing **Start from root** replaces them. When a refresh
+reaches the scene limits, selected, pinned and retained cards take precedence
+over further pages of connections.
 Exploration and scope presence checks do not change inventory.
 
 Open a device in the neighborhood and check a recorded requirement. **Clarify

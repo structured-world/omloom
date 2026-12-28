@@ -1533,6 +1533,43 @@ test('loading more connections keeps an unavailable branch for the next refresh'
   });
 });
 
+// A busy host refuses reads it could serve a moment later. That must not discard
+// the root it already returned, nor the choices the next refresh restores.
+for(const busy of ['branch','root'])test(`a busy host keeps the neighborhood choices for the next refresh (${busy})`, async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Busy host');
+    const port=await create(m.AssetKind.PORT,'Busy port',host);
+    await create(m.AssetKind.INTERFACE,'Busy interface',port);
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const root=graph.getByRole('button',{name:'Busy host, device',exact:true});
+    const peer=graph.getByRole('button',{name:'Busy interface, interface',exact:true});
+    const refresh=graph.getByRole('button',{name:'Refresh neighborhood'});
+    const message='The local host is busy. Retry this request.';
+    await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Busy port'});
+    await graph.getByRole('button',{name:'Expand',exact:true}).click();
+    await expect(peer).toBeVisible();
+    const target=busy==='root'?host:port;
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(command.oneofKind!=='networkNeighborhood'||command.networkNeighborhood.root?.assetId!==target.assetId)return route.continue();
+      await route.fulfill({status:200,headers:{'content-type':'application/grpc-web+proto','grpc-status':'8','grpc-message':encodeURIComponent(message)},body:''});
+    });
+    await refresh.click();
+    await expect(graph.getByText(message)).toBeVisible();
+    await expect(graph.getByText('Loading recorded connections…')).toHaveCount(0);
+    // Without a fresh root there is nothing current to show, only a plan to retry.
+    await expect(root).toHaveCount(busy==='root'?0:1);
+    await page.unrouteAll({behavior:'wait'});
+    await refresh.click();
+    await expect(root).toBeVisible();
+    await expect(peer).toBeVisible();
+    await expect(graph.getByText(message)).toHaveCount(0);
+  });
+});
+
 // A refused card is settled. Another failing branch must not repeat its read.
 test('a refused card is not read again while another branch is unavailable', async ({page}) => {
   await withFieldHost(async url => {
