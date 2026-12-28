@@ -881,6 +881,953 @@ test('a neighborhood survives a refused inventory page', async ({ page }) => {
   });
 });
 
+for (const failure of ['denied','unavailable']) test(`a ${failure} retained card is removed with a visible explanation`, async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Retained host');
+    const port=await create(m.AssetKind.PORT,'Retained port',host);
+    const iface=await create(m.AssetKind.INTERFACE,'Retained interface',port);
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const root=graph.getByRole('button',{name:'Retained host, device',exact:true});
+    const peer=graph.getByRole('button',{name:'Retained interface, interface',exact:true});
+    const subject=graph.getByRole('combobox',{name:'Expansion subject'});
+    await subject.selectOption({label:'Retained port'});
+    await graph.getByRole('button',{name:'Expand',exact:true}).click();
+    await peer.click();
+    await page.getByRole('button',{name:'Close resource details'}).click();
+    await subject.selectOption({label:'Retained port'});
+    await graph.getByRole('button',{name:'Collapse',exact:true}).click();
+    await expect(peer).toBeVisible();
+    const other=await create(m.AssetKind.DEVICE,'Unrelated scope');
+    // Exercise the server's scoped-read rejection for the retained card only.
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route=>{
+      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(request.command.oneofKind!=='networkNeighborhood'||request.command.networkNeighborhood.root?.assetId!==iface.assetId)return route.continue();
+      if(failure==='unavailable')return route.fulfill({status:503,body:'Temporary service failure'});
+      request.working.focus=other;
+      const bytes=m.Request.toBinary(request);
+      const frame=Buffer.alloc(bytes.length+5);
+      frame.writeUInt32BE(bytes.length,1);frame.set(bytes,5);
+      await route.continue({postData:frame});
+    });
+    await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    await expect(peer).toHaveCount(0);
+    await expect(root).toBeVisible();
+    await expect(graph.locator('p.hint').filter({hasText:failure==='denied'?'This request is unavailable or outside your current permissions.':/503|unavailable|Temporary service failure/i})).toBeVisible();
+    if(failure==='unavailable'){
+      // Selecting another card must not cancel the retry of the missing one.
+      await root.click();
+      await page.getByRole('button',{name:'Close resource details'}).click();
+      await expect(root).toBeVisible();
+      await page.unrouteAll({behavior:'wait'});
+      await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
+      await expect(peer).toBeVisible();
+    }
+  });
+});
+
+for(const retry of ['normal','unavailable','new revision','idle revision','root only','cancel replay','superseded','edited','slow branch','second conflict','partial branch','partial selection'])test(`a conflict replay preserves queries and positions (${retry})`, async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Replay host');
+    const port=await create(m.AssetKind.PORT,'Replay port',host);
+    await create(m.AssetKind.INTERFACE,'Replay interface',port);
+    const second=await create(m.AssetKind.PORT,'Second replay port',host);
+    await create(m.AssetKind.INTERFACE,'Second replay interface',second);
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const peer=graph.getByRole('button',{name:'Replay interface, interface',exact:true});
+    const secondPeer=graph.getByRole('button',{name:'Second replay interface, interface',exact:true});
+    await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Second replay port'});
+    await graph.getByRole('button',{name:'Expand',exact:true}).click();
+    await expect(secondPeer).toBeVisible();
+    await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Replay port'});
+    await graph.getByRole('button',{name:'Expand',exact:true}).click();
+    await expect(peer).toBeVisible();
+    const positions=await Promise.all([peer,secondPeer].map(card=>card.evaluate(node=>[node.style.left,node.style.top])));
+    await create(m.AssetKind.DEVICE,'First inventory change');
+    let updated=false, release, rootStarted;
+    const held=new Promise(resolve=>{release=resolve;});
+    const rootPending=new Promise(resolve=>{rootStarted=resolve;});
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route=>{
+      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(!updated&&command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.root?.assetId===port.assetId){
+        updated=true;
+        if(retry==='slow branch'){rootStarted();await held;}
+        else await create(m.AssetKind.PORT,'Concurrent inventory change',host);
+      }else if(updated&&retry==='second conflict'&&command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.root?.assetId===host.assetId){
+        // Force a real revision refusal on the recovery read.
+        const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+        request.working.expected=1n;
+        const bytes=m.Request.toBinary(request);
+        const frame=Buffer.alloc(bytes.length+5);
+        frame.writeUInt32BE(bytes.length,1);frame.set(bytes,5);
+        return route.continue({postData:frame});
+      }else if(updated&&retry==='superseded'&&command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.root?.assetId===host.assetId){
+        rootStarted();
+        await held;
+      }
+      await route.continue();
+    });
+    await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    if(retry==='slow branch'){
+      try{
+        await rootPending;
+        await expect(graph.getByRole('button',{name:'Replay host, device',exact:true})).toBeVisible();
+        await expect(peer).toHaveCount(0);
+      }finally{
+        release();
+        await page.unrouteAll({behavior:'wait'});
+      }
+      await expect(peer).toBeVisible();
+      await expect(secondPeer).toBeVisible();
+      return;
+    }
+    if(retry==='second conflict'){
+      await expect(graph.locator('p.hint')).toContainText(/changed|revision|expired/i);
+      await expect(graph.locator('.network-topology-node')).toHaveCount(0);
+      await page.unrouteAll({behavior:'wait'});
+      await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
+      await expect(peer).toBeVisible();
+      await expect(secondPeer).toBeVisible();
+      expect(await Promise.all([peer,secondPeer].map(card=>card.evaluate(node=>[node.style.left,node.style.top])))).toEqual(positions);
+      return;
+    }
+    if(retry==='superseded'){
+      // Supersede the interrupted root read while its replacement is still pending.
+      try{
+        await rootPending;
+        await expect(graph.getByText('Loading recorded connections…')).toBeVisible();
+        await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
+        await expect(graph.getByText('Loading recorded connections…')).toBeVisible();
+        await expect(graph.getByText(/restore the previous expansions/)).toHaveCount(0);
+      }finally{
+        release();
+        await page.unrouteAll({behavior:'wait'});
+      }
+      await expect(peer).toBeVisible();
+      await expect(graph.getByText(/restore the previous expansions/)).toHaveCount(0);
+      return;
+    }
+    // The conflict must discard both staged branches and fetch the new root
+    // without waiting for another inventory refresh or a manual retry.
+    await expect(graph.getByRole('button',{name:'Concurrent inventory change, port',exact:true})).toBeVisible();
+    await expect(graph.locator('.network-topology-node')).toHaveCount(4);
+    await expect(peer).toHaveCount(0);
+    await expect(secondPeer).toHaveCount(0);
+    await expect(graph.locator('p.hint')).toContainText(/changed|revision|expired/i);
+    await page.unrouteAll({behavior:'wait'});
+    if(retry==='edited'){
+      // A new expansion supersedes the earlier interrupted choices.
+      await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Replay port'});
+      await graph.getByRole('button',{name:'Expand',exact:true}).click();
+      await expect(peer).toBeVisible();
+      await create(m.AssetKind.PORT,'Later port',host);
+      await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+      await expect(graph.getByRole('button',{name:'Later port, port',exact:true})).toBeVisible();
+      await expect(peer).toBeVisible();
+      await expect(secondPeer).toHaveCount(0);
+      return;
+    }
+    if(retry==='cancel replay'){
+      // Hold an optional response until the root-only scene is usable.
+      let release,received;
+      const held=new Promise(resolve=>{release=resolve;});
+      const ready=new Promise(resolve=>{received=resolve;});
+      await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+        const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+        if(command.oneofKind!=='networkNeighborhood'||command.networkNeighborhood.root?.assetId!==port.assetId)return route.continue();
+        const response=await route.fetch();
+        received();
+        await held;
+        await route.fulfill({response});
+      });
+      try{
+        await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
+        await ready;
+        await graph.getByRole('button',{name:'Start from root',exact:true}).click({timeout:5000});
+        await expect(graph.getByRole('button',{name:'Replay host, device',exact:true})).toBeVisible();
+      }finally{
+        release();
+        await page.unrouteAll({behavior:'wait'});
+      }
+      await expect(graph.locator('.network-topology-node')).toHaveCount(4);
+      await expect(peer).toHaveCount(0);
+      return;
+    }
+    if(retry==='root only'){
+      await graph.getByRole('button',{name:'Start from root',exact:true}).click();
+      await expect(graph.getByRole('button',{name:'Replay host, device',exact:true})).toBeVisible();
+      await expect(graph.locator('.network-topology-node')).toHaveCount(4);
+      await expect(peer).toHaveCount(0);
+      return;
+    }
+    if(retry==='idle revision'){
+      await create(m.AssetKind.DEVICE,'Change after interrupted replay');
+      await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    }
+    if(retry==='unavailable'){
+      await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+        const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+        if(command.oneofKind==='networkNeighborhood')return route.fulfill({status:503,body:'Temporary service failure'});
+        await route.continue();
+      });
+      await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
+      await expect(graph.locator('p.hint')).toContainText(/unavailable/i);
+      await expect(graph.locator('.network-topology-node')).toHaveCount(0);
+      await page.unrouteAll({behavior:'wait'});
+    }
+    const refresh=graph.getByRole('button',{name:'Refresh neighborhood'});
+    if(retry==='partial branch'||retry==='partial selection'){
+      // One branch stays unavailable while the other one recovers. The next
+      // refresh must retry the missing branch without dropping the recovered one.
+      let unavailable=port;
+      await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+        const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+        const query=command.oneofKind==='networkNeighborhood'?command.networkNeighborhood:undefined;
+        if(query?.root?.assetId===unavailable.assetId)return route.fulfill({status:503,body:'Temporary service failure'});
+        await route.continue();
+      });
+      await refresh.click();
+      await expect(secondPeer).toBeVisible();
+      await expect(peer).toHaveCount(0);
+      await expect(graph.locator('p.hint')).toContainText(/unavailable/i);
+      if(retry==='partial selection'){
+        // Returning from the inspector resumes the replay. A card selected after
+        // the interruption stays visible even if its own branch now fails.
+        await secondPeer.click();
+        await expect(page.getByRole('region',{name:'Resource details'})).toBeVisible();
+        unavailable=second;
+        await page.getByRole('button',{name:'Close resource details'}).click();
+        await expect(peer).toBeVisible();
+        await expect(secondPeer).toBeVisible();
+        await page.unrouteAll({behavior:'wait'});
+        return;
+      }
+      await page.unrouteAll({behavior:'wait'});
+    }
+    if(retry==='new revision'){
+      let release,received;
+      const held=new Promise(resolve=>{release=resolve;});
+      const ready=new Promise(resolve=>{received=resolve;});
+      let first=true;
+      await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+        const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+        if(!first||command.oneofKind!=='networkNeighborhood')return route.continue();
+        first=false;
+        const response=await route.fetch();
+        received();
+        await held;
+        await route.fulfill({response});
+      });
+      try{
+        await refresh.click();
+        await ready;
+        await create(m.AssetKind.DEVICE,'Change during replay');
+        const inventory=page.locator('.topbar').getByRole('button',{name:/Refresh/});
+        await inventory.click();
+        await expect(inventory).toBeEnabled();
+      }finally{
+        release();
+        await page.unrouteAll({behavior:'wait'});
+      }
+    }else if(retry!=='idle revision') await refresh.click();
+    await expect(peer).toBeVisible();
+    await expect(secondPeer).toBeVisible();
+    expect(await Promise.all([peer,secondPeer].map(card=>card.evaluate(node=>[node.style.left,node.style.top])))).toEqual(positions);
+  });
+});
+
+// The first page of a replay omits links from later expansions. Only the completed
+// scene can establish that the highlighted link was removed.
+test('a refresh keeps a highlighted link until the completed scene omits it', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Linked host');
+    const port=await create(m.AssetKind.PORT,'Linked port',host);
+    await create(m.AssetKind.INTERFACE,'Linked interface',port);
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const peer=graph.getByRole('button',{name:'Linked interface, interface',exact:true});
+    const highlighted=graph.locator('svg path.highlighted');
+    const removed=graph.getByText('This link is no longer shown in this view.');
+    const inventory=page.locator('.topbar').getByRole('button',{name:/Refresh/});
+    await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Linked port'});
+    await graph.getByRole('button',{name:'Expand',exact:true}).click();
+    await expect(peer).toBeVisible();
+    await graph.getByText('Recorded neighborhood links',{exact:true}).click();
+    await graph.getByRole('button',{name:/Show on map.*Linked interface/}).click();
+    await expect(highlighted).toHaveCount(1);
+    await create(m.AssetKind.PORT,'Later port',host);
+    await inventory.click();
+    await expect(graph.getByRole('button',{name:'Later port, port',exact:true})).toBeVisible();
+    await expect(peer).toBeVisible();
+    await expect(highlighted).toHaveCount(1);
+    await expect(removed).toHaveCount(0);
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.root?.assetId===port.assetId)return route.fulfill({status:503,body:'Temporary service failure'});
+      await route.continue();
+    });
+    await create(m.AssetKind.PORT,'Last port',host);
+    await inventory.click();
+    await expect(removed).toBeVisible();
+    await expect(highlighted).toHaveCount(0);
+    await page.unrouteAll({behavior:'wait'});
+    // A later response restores the link, but not the cleared highlight.
+    await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
+    await expect(peer).toBeVisible();
+    await expect(highlighted).toHaveCount(0);
+  });
+});
+
+// A failed expansion must not take its own pinned card with it.
+test('a pinned expansion root survives a failed refresh of its connections', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Pinned host');
+    const port=await create(m.AssetKind.PORT,'Pinned port',host);
+    const iface=await create(m.AssetKind.INTERFACE,'Pinned interface',port);
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const subject=graph.getByRole('combobox',{name:'Expansion subject'});
+    const expand=graph.getByRole('button',{name:'Expand',exact:true});
+    const collapse=graph.getByRole('button',{name:'Collapse',exact:true});
+    const pinned=graph.getByRole('button',{name:'Pinned interface, interface',exact:true});
+    await subject.selectOption({label:'Pinned port'});
+    await expand.click();
+    await expect(pinned).toBeVisible();
+    await subject.selectOption({label:'Pinned interface'});
+    await expand.click();
+    await expect(collapse).toBeEnabled();
+    await graph.getByRole('button',{name:'Arrange',exact:true}).click();
+    await pinned.press('ArrowRight');
+    await graph.getByRole('button',{name:'Done arranging'}).click();
+    const position=await pinned.evaluate(node=>[node.style.left,node.style.top]);
+    await subject.selectOption({label:'Pinned port'});
+    await collapse.click();
+    await expect(pinned).toBeVisible();
+    await create(m.AssetKind.DEVICE,'Inventory change');
+    let failed=false;
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(failed||command.oneofKind!=='networkNeighborhood'||command.networkNeighborhood.root?.assetId!==iface.assetId)return route.continue();
+      failed=true;
+      await route.fulfill({status:503,body:'Temporary service failure'});
+    });
+    await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    await expect(graph.locator('p.hint').filter({hasText:/unavailable/i})).toBeVisible();
+    await expect(pinned).toBeVisible();
+    expect(await pinned.evaluate(node=>[node.style.left,node.style.top])).toEqual(position);
+  });
+});
+
+// In a full scene a new first-page card gets a slot beyond the card limit, because
+// the previous cards keep theirs. A later refresh must not move that card.
+test('a full scene keeps the position of a card that moves to a later page', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc,revision}=await workspaceClient(url);
+    const create=async(kind,name)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Full host');
+    const item=(target,kind,name)=>({target,kind,revision:1n,fields:[{name:'name',value:{oneofKind:'text',text:name}}]});
+    const range=Array.from({length:127},(_,i)=>`Peer ${i}`);
+    let peers=range;
+    let current=await revision();
+    // Control page membership exactly. The real store decides its own link order.
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(command.oneofKind!=='networkNeighborhood')return route.continue();
+      const start=Number(command.networkNeighborhood.cursor??0);
+      const end=start+25;
+      const bytes=m.Reply.toBinary(m.Reply.create({result:{oneofKind:'networkNeighborhood',networkNeighborhood:{
+        root:item(host,m.AssetKind.DEVICE,'Full host'),
+        neighbors:peers.slice(start,end).map(name=>({outsideScope:false,item:item({...host,assetId:name},m.AssetKind.PORT,name)})),
+        edges:[],next:end<peers.length?String(end):undefined,revision:current,
+      }}}));
+      const data=Buffer.alloc(bytes.length+5);
+      data.writeUInt32BE(bytes.length,1);data.set(bytes,5);
+      const status=Buffer.from('grpc-status:0\r\n');
+      const trailer=Buffer.alloc(status.length+5);
+      trailer[0]=0x80;trailer.writeUInt32BE(status.length,1);trailer.set(status,5);
+      await route.fulfill({contentType:'application/grpc-web+proto',body:Buffer.concat([data,trailer])});
+    });
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const nodes=graph.locator('.network-topology-node');
+    for(let count=26;count<128;count=Math.min(128,count+25)){
+      await expect(nodes).toHaveCount(count);
+      await graph.getByRole('button',{name:'Load more connections',exact:true}).click();
+    }
+    await expect(nodes).toHaveCount(128);
+    const moved=graph.getByRole('button',{name:'Moved peer, port',exact:true});
+    const refresh=async next=>{
+      peers=next;
+      await create(m.AssetKind.DEVICE,'Inventory change');
+      current=await revision();
+      await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    };
+    await refresh(['Moved peer',...range.slice(0,126)]);
+    await expect(moved).toBeVisible();
+    await expect(nodes).toHaveCount(128);
+    const position=await moved.evaluate(node=>[node.style.left,node.style.top]);
+    await refresh([...range.slice(0,125),'Moved peer','Last peer']);
+    await expect(graph.getByRole('button',{name:'Last peer, port',exact:true})).toBeVisible();
+    await expect(nodes).toHaveCount(128);
+    expect(await moved.evaluate(node=>[node.style.left,node.style.top])).toEqual(position);
+  });
+});
+
+// Refresh rechecks the whole scene even without an inventory change or a pending
+// retry. Only Start from root discards the operator's choices.
+test('refreshing a settled neighborhood rechecks it without losing choices', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Settled host');
+    const port=await create(m.AssetKind.PORT,'Open port',host);
+    await create(m.AssetKind.INTERFACE,'Open interface',port);
+    const closed=await create(m.AssetKind.PORT,'Closed port',host);
+    await create(m.AssetKind.INTERFACE,'Kept interface',closed);
+    const other=await create(m.AssetKind.DEVICE,'Unrelated scope');
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const nodes=graph.locator('.network-topology-node');
+    const subject=graph.getByRole('combobox',{name:'Expansion subject'});
+    const refresh=graph.getByRole('button',{name:'Refresh neighborhood'});
+    const peer=graph.getByRole('button',{name:'Open interface, interface',exact:true});
+    const kept=graph.getByRole('button',{name:'Kept interface, interface',exact:true});
+    for(const [label,card] of [['Closed port',kept],['Open port',peer]]){
+      await subject.selectOption({label});
+      await graph.getByRole('button',{name:'Expand',exact:true}).click();
+      await expect(card).toBeVisible();
+    }
+    await kept.click();
+    await page.getByRole('button',{name:'Close resource details'}).click();
+    await expect(kept).toBeFocused();
+    await subject.selectOption({label:'Closed port'});
+    await graph.getByRole('button',{name:'Collapse',exact:true}).click();
+    await expect(nodes).toHaveCount(5);
+    const place=()=>Promise.all([peer,kept].map(card=>card.evaluate(node=>[node.style.left,node.style.top])));
+    const positions=await place();
+    let reads=0,refuse=false;
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(request.command.oneofKind!=='networkNeighborhood'||request.command.networkNeighborhood.root?.assetId!==port.assetId)return route.continue();
+      reads++;
+      if(!refuse)return route.continue();
+      request.working.focus=other;
+      const bytes=m.Request.toBinary(request);
+      const frame=Buffer.alloc(bytes.length+5);
+      frame.writeUInt32BE(bytes.length,1);frame.set(bytes,5);
+      await route.continue({postData:frame});
+    });
+    await refresh.click();
+    await expect.poll(()=>reads).toBe(1);
+    await expect(peer).toBeVisible();
+    await expect(kept).toBeVisible();
+    await expect(nodes).toHaveCount(5);
+    expect(await place()).toEqual(positions);
+    // The same action applies current permissions to the expanded branch.
+    refuse=true;
+    await refresh.click();
+    await expect(peer).toHaveCount(0);
+    await expect(kept).toBeVisible();
+    await expect(nodes).toHaveCount(4);
+    await graph.getByRole('button',{name:'Start from root',exact:true}).click();
+    await expect(kept).toHaveCount(0);
+    await expect(nodes).toHaveCount(3);
+  });
+});
+
+// Opening a card cancels the running refresh. Returning must finish the check, not
+// present the earlier scene as current: access may have narrowed since.
+test('a refresh interrupted by opening a card resumes on return', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Interrupted host');
+    const port=await create(m.AssetKind.PORT,'Interrupted port',host);
+    await create(m.AssetKind.INTERFACE,'Interrupted interface',port);
+    const other=await create(m.AssetKind.DEVICE,'Unrelated scope');
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const root=graph.getByRole('button',{name:'Interrupted host, device',exact:true});
+    const peer=graph.getByRole('button',{name:'Interrupted interface, interface',exact:true});
+    await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Interrupted port'});
+    await graph.getByRole('button',{name:'Expand',exact:true}).click();
+    await expect(peer).toBeVisible();
+    let reads=0,release;
+    const held=new Promise(resolve=>{release=resolve;});
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(request.command.oneofKind!=='networkNeighborhood'||request.command.networkNeighborhood.root?.assetId!==port.assetId)return route.continue();
+      if(++reads===1){await held;return route.continue();}
+      // Access to the branch ends without a new inventory revision.
+      request.working.focus=other;
+      const bytes=m.Request.toBinary(request);
+      const frame=Buffer.alloc(bytes.length+5);
+      frame.writeUInt32BE(bytes.length,1);frame.set(bytes,5);
+      await route.continue({postData:frame});
+    });
+    try{
+      await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
+      await expect.poll(()=>reads).toBe(1);
+      await expect(root).toBeVisible();
+      await expect(peer).toHaveCount(0);
+      await root.click();
+      await page.getByRole('button',{name:'Close resource details'}).click();
+      await expect.poll(()=>reads).toBe(2);
+      await expect(graph.getByText('Loading recorded connections…')).toHaveCount(0);
+      await expect(root).toBeVisible();
+      await expect(peer).toHaveCount(0);
+    }finally{
+      release();
+      await page.unrouteAll({behavior:'wait'});
+    }
+  });
+});
+
+// One refusal settles a card, whether its expansion or the card itself was read.
+test('a refused expansion does not repeat the read for its own card', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Refusing host');
+    const port=await create(m.AssetKind.PORT,'Refusing port',host);
+    const iface=await create(m.AssetKind.INTERFACE,'Refused interface',port);
+    const other=await create(m.AssetKind.DEVICE,'Unrelated scope');
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const subject=graph.getByRole('combobox',{name:'Expansion subject'});
+    const expand=graph.getByRole('button',{name:'Expand',exact:true});
+    const collapse=graph.getByRole('button',{name:'Collapse',exact:true});
+    const card=graph.getByRole('button',{name:'Refused interface, interface',exact:true});
+    await subject.selectOption({label:'Refusing port'});
+    await expand.click();
+    await expect(card).toBeVisible();
+    // The selected card is expanded, but no other page contains it.
+    await card.click();
+    await page.getByRole('button',{name:'Close resource details'}).click();
+    await expect(card).toBeFocused();
+    await expand.click();
+    await expect(collapse).toBeEnabled();
+    await subject.selectOption({label:'Refusing port'});
+    await collapse.click();
+    await expect(card).toBeVisible();
+    let reads=0;
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(request.command.oneofKind!=='networkNeighborhood'||request.command.networkNeighborhood.root?.assetId!==iface.assetId)return route.continue();
+      reads++;
+      request.working.focus=other;
+      const bytes=m.Request.toBinary(request);
+      const frame=Buffer.alloc(bytes.length+5);
+      frame.writeUInt32BE(bytes.length,1);frame.set(bytes,5);
+      await route.continue({postData:frame});
+    });
+    await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
+    await expect(graph.getByText('This request is unavailable or outside your current permissions.')).toBeVisible();
+    await expect(graph.getByText('Loading recorded connections…')).toHaveCount(0);
+    await expect(card).toHaveCount(0);
+    expect(reads).toBe(1);
+  });
+});
+
+// A branch may fail for a moment and its own card may then be refused. The refusal
+// is the later answer: nothing is owed for that resource, and with no other branch
+// missing the recovery is over, so returning from a card reads nothing again.
+for(const another of [false,true])test(`a refusal settles a branch that was unavailable before it (${another?'beside another branch':'only branch'})`, async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Settling host');
+    const port=await create(m.AssetKind.PORT,'Settling port',host);
+    const iface=await create(m.AssetKind.INTERFACE,'Settling interface',port);
+    const failing=await create(m.AssetKind.PORT,'Failing port',host);
+    const other=await create(m.AssetKind.DEVICE,'Unrelated scope');
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const subject=graph.getByRole('combobox',{name:'Expansion subject'});
+    const expand=graph.getByRole('button',{name:'Expand',exact:true});
+    const collapse=graph.getByRole('button',{name:'Collapse',exact:true});
+    const refresh=graph.getByRole('button',{name:'Refresh neighborhood'});
+    const loading=graph.getByText('Loading recorded connections…');
+    const root=graph.getByRole('button',{name:'Settling host, device',exact:true});
+    const card=graph.getByRole('button',{name:'Settling interface, interface',exact:true});
+    if(another){
+      await subject.selectOption({label:'Failing port'});
+      await expand.click();
+      await expect(collapse).toBeEnabled();
+    }
+    await subject.selectOption({label:'Settling port'});
+    await expand.click();
+    await expect(card).toBeVisible();
+    await subject.selectOption({label:'Settling interface'});
+    await expand.click();
+    await expect(collapse).toBeEnabled();
+    // The pinned card is expanded, but no other page contains it.
+    await graph.getByRole('button',{name:'Arrange',exact:true}).click();
+    await card.press('ArrowRight');
+    await graph.getByRole('button',{name:'Done arranging'}).click();
+    await subject.selectOption({label:'Settling port'});
+    await collapse.click();
+    await expect(card).toBeVisible();
+    let rootReads=0,cardReads=0,failedReads=0;
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const id=request.command.oneofKind==='networkNeighborhood'?request.command.networkNeighborhood.root?.assetId:undefined;
+      if(id===host.assetId)rootReads++;
+      if(another&&id===failing.assetId){failedReads++;return route.fulfill({status:503,body:'Temporary service failure'});}
+      if(id!==iface.assetId)return route.continue();
+      if(++cardReads===1)return route.fulfill({status:503,body:'Temporary service failure'});
+      request.working.focus=other;
+      const bytes=m.Request.toBinary(request);
+      const frame=Buffer.alloc(bytes.length+5);
+      frame.writeUInt32BE(bytes.length,1);frame.set(bytes,5);
+      await route.continue({postData:frame});
+    });
+    await refresh.click();
+    await expect.poll(()=>cardReads).toBe(2);
+    await expect(loading).toHaveCount(0);
+    await expect(card).toHaveCount(0);
+    expect(rootReads).toBe(1);
+    if(!another){
+      await root.click();
+      await page.getByRole('button',{name:'Close resource details'}).click();
+      await expect(root).toBeFocused();
+      await expect(loading).toHaveCount(0);
+    }
+    await refresh.click();
+    await expect.poll(()=>another?failedReads:rootReads).toBeGreaterThanOrEqual(2);
+    await expect(loading).toHaveCount(0);
+    expect(rootReads).toBe(2);
+    expect(cardReads).toBe(2);
+    if(another)expect(failedReads).toBe(2);
+  });
+});
+
+// Growth of the recorded connections must not displace a card the operator pinned.
+test('a pinned card keeps its place when the root fills the scene', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc,revision}=await workspaceClient(url);
+    const create=async(kind,name)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Crowded host');
+    const kept=await create(m.AssetKind.PORT,'Kept card');
+    const item=(target,kind,name)=>({target,kind,revision:1n,fields:[{name:'name',value:{oneofKind:'text',text:name}}]});
+    const peer=name=>item(name==='Kept card'?kept:{...host,assetId:name},m.AssetKind.PORT,name);
+    const range=Array.from({length:127},(_,i)=>`Peer ${i}`);
+    let peers=['Kept card',...range.slice(0,126)];
+    let current=await revision();
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(command.oneofKind!=='networkNeighborhood')return route.continue();
+      const isRoot=command.networkNeighborhood.root?.assetId===host.assetId;
+      const start=Number(command.networkNeighborhood.cursor??0);
+      // The first page leaves room for one card; the second one fills the scene.
+      const end=start?peers.length:126;
+      const bytes=m.Reply.toBinary(m.Reply.create({result:{oneofKind:'networkNeighborhood',networkNeighborhood:{
+        root:isRoot?item(host,m.AssetKind.DEVICE,'Crowded host'):peer('Kept card'),
+        neighbors:isRoot?peers.slice(start,end).map(name=>({outsideScope:false,item:peer(name)})):[],
+        edges:[],next:isRoot&&end<peers.length?String(end):undefined,revision:current,
+      }}}));
+      const data=Buffer.alloc(bytes.length+5);
+      data.writeUInt32BE(bytes.length,1);data.set(bytes,5);
+      const status=Buffer.from('grpc-status:0\r\n');
+      const trailer=Buffer.alloc(status.length+5);
+      trailer[0]=0x80;trailer.writeUInt32BE(status.length,1);trailer.set(status,5);
+      await route.fulfill({contentType:'application/grpc-web+proto',body:Buffer.concat([data,trailer])});
+    });
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const nodes=graph.locator('.network-topology-node');
+    const pinned=graph.getByRole('button',{name:'Kept card, port',exact:true});
+    // Load both root pages, so that the refresh replays them.
+    await expect(nodes).toHaveCount(127);
+    await graph.getByRole('button',{name:'Load more connections',exact:true}).click();
+    await expect(nodes).toHaveCount(128);
+    await graph.getByRole('button',{name:'Arrange',exact:true}).click();
+    await pinned.press('ArrowRight');
+    await graph.getByRole('button',{name:'Done arranging'}).click();
+    peers=range;
+    await create(m.AssetKind.DEVICE,'Inventory change');
+    current=await revision();
+    await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    await expect(graph.locator('p.hint').filter({hasText:/Neighborhood limit reached/})).toBeVisible();
+    await expect(pinned).toBeVisible();
+    await expect(nodes).toHaveCount(128);
+  });
+});
+
+// Loading another page continues the current choice and must not cancel the
+// recovery of an unrelated branch.
+test('loading more connections keeps an unavailable branch for the next refresh', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Continued host');
+    for(let i=0;i<27;i++)await create(m.AssetKind.PORT,`Continued port ${i}`,host);
+    // The store decides which ports are on the first page.
+    const first=(await rpc({oneofKind:'networkNeighborhood',networkNeighborhood:m.NetworkNeighborhoodQuery.create({root:host})},host)).networkNeighborhood;
+    const {target:port,fields}=first.neighbors[0].item;
+    const portName=fields.find(field=>field.name==='name').value.text;
+    await create(m.AssetKind.INTERFACE,'Continued interface',port);
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const nodes=graph.locator('.network-topology-node');
+    const subject=graph.getByRole('combobox',{name:'Expansion subject'});
+    const peer=graph.getByRole('button',{name:'Continued interface, interface',exact:true});
+    await subject.selectOption({label:portName});
+    await graph.getByRole('button',{name:'Expand',exact:true}).click();
+    await expect(peer).toBeVisible();
+    await create(m.AssetKind.DEVICE,'Inventory change');
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.root?.assetId===port.assetId)return route.fulfill({status:503,body:'Temporary service failure'});
+      await route.continue();
+    });
+    await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    await expect(graph.locator('p.hint').filter({hasText:/unavailable/i})).toBeVisible();
+    await expect(nodes).toHaveCount(26);
+    await subject.selectOption({label:'Continued host'});
+    await graph.getByRole('button',{name:'Load more connections',exact:true}).click();
+    await expect(nodes).toHaveCount(28);
+    await page.unrouteAll({behavior:'wait'});
+    await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
+    // The missing branch returns together with the page loaded in between.
+    await expect(peer).toBeVisible();
+    await expect(nodes).toHaveCount(29);
+    await expect(graph.locator('p.hint').filter({hasText:/unavailable|restore/i})).toHaveCount(0);
+  });
+});
+
+// A busy host refuses reads it could serve a moment later. That must not discard
+// the root it already returned, nor the choices the next refresh restores.
+for(const busy of ['branch','root'])test(`a busy host keeps the neighborhood choices for the next refresh (${busy})`, async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Busy host');
+    const port=await create(m.AssetKind.PORT,'Busy port',host);
+    await create(m.AssetKind.INTERFACE,'Busy interface',port);
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const root=graph.getByRole('button',{name:'Busy host, device',exact:true});
+    const peer=graph.getByRole('button',{name:'Busy interface, interface',exact:true});
+    const refresh=graph.getByRole('button',{name:'Refresh neighborhood'});
+    const message='The local host is busy. Retry this request.';
+    await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Busy port'});
+    await graph.getByRole('button',{name:'Expand',exact:true}).click();
+    await expect(peer).toBeVisible();
+    const target=busy==='root'?host:port;
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(command.oneofKind!=='networkNeighborhood'||command.networkNeighborhood.root?.assetId!==target.assetId)return route.continue();
+      await route.fulfill({status:200,headers:{'content-type':'application/grpc-web+proto','grpc-status':'8','grpc-message':encodeURIComponent(message)},body:''});
+    });
+    await refresh.click();
+    await expect(graph.getByText(message)).toBeVisible();
+    await expect(graph.getByText('Loading recorded connections…')).toHaveCount(0);
+    // Without a fresh root there is nothing current to show, only a plan to retry.
+    await expect(root).toHaveCount(busy==='root'?0:1);
+    await page.unrouteAll({behavior:'wait'});
+    await refresh.click();
+    await expect(root).toBeVisible();
+    await expect(peer).toBeVisible();
+    await expect(graph.getByText(message)).toHaveCount(0);
+  });
+});
+
+// A refused card is settled. Another failing branch must not repeat its read.
+test('a refused card is not read again while another branch is unavailable', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Settled host');
+    const refusedPort=await create(m.AssetKind.PORT,'Refused port',host);
+    const refused=await create(m.AssetKind.INTERFACE,'Refused card',refusedPort);
+    const failingPort=await create(m.AssetKind.PORT,'Failing port',host);
+    await create(m.AssetKind.INTERFACE,'Selected card',failingPort);
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const subject=graph.getByRole('combobox',{name:'Expansion subject'});
+    const refusedCard=graph.getByRole('button',{name:'Refused card, interface',exact:true});
+    const selectedCard=graph.getByRole('button',{name:'Selected card, interface',exact:true});
+    const inspect=async card=>{
+      await card.click();
+      await page.getByRole('button',{name:'Close resource details'}).click();
+      await expect(card).toBeFocused();
+    };
+    for(const [label,card] of [['Refused port',refusedCard],['Failing port',selectedCard]]){
+      await subject.selectOption({label});
+      await graph.getByRole('button',{name:'Expand',exact:true}).click();
+      await expect(card).toBeVisible();
+    }
+    await inspect(refusedCard);
+    await subject.selectOption({label:'Refused port'});
+    await graph.getByRole('button',{name:'Collapse',exact:true}).click();
+    await expect(refusedCard).toBeVisible();
+    await inspect(selectedCard);
+    const other=await create(m.AssetKind.DEVICE,'Unrelated scope');
+    let refusedReads=0,failedReads=0;
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const id=request.command.oneofKind==='networkNeighborhood'?request.command.networkNeighborhood.root?.assetId:undefined;
+      if(id===failingPort.assetId){failedReads++;return route.fulfill({status:503,body:'Temporary service failure'});}
+      if(id!==refused.assetId)return route.continue();
+      refusedReads++;
+      request.working.focus=other;
+      const bytes=m.Request.toBinary(request);
+      const frame=Buffer.alloc(bytes.length+5);
+      frame.writeUInt32BE(bytes.length,1);frame.set(bytes,5);
+      await route.continue({postData:frame});
+    });
+    const loading=graph.getByText('Loading recorded connections…');
+    await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    await expect(refusedCard).toHaveCount(0);
+    await expect(selectedCard).toBeVisible();
+    await expect(loading).toHaveCount(0);
+    expect([refusedReads,failedReads]).toEqual([1,1]);
+    await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
+    await expect.poll(()=>failedReads).toBe(2);
+    await expect(selectedCard).toBeVisible();
+    await expect(loading).toHaveCount(0);
+    expect(refusedReads).toBe(1);
+  });
+});
+
+test('returning from named cable ends focuses the selected cable', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const [cable]=(await rpc({oneofKind:'write',write:m.Write.create({
+      kind:m.AssetKind.CABLE,changes:[{name:'name',value:{oneofKind:'text',text:'Named cable'}}],
+    })})).mutation.targets;
+    for(let i=0;i<26;i++)await rpc({oneofKind:'physical',physical:m.Physical.create({
+      action:{oneofKind:'cableEnd',cableEnd:{cable,end:{key:String(i),name:`End ${i}`,basis:'Observed labels'}}},
+    })});
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(`${url}/#/?view=1&networkRoot=${cable.assetId}&networkRootInc=${cable.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const opener=graph.getByRole('button',{name:'More named ends in resource details'});
+    await opener.click();
+    const detail=page.getByRole('region',{name:'Resource details'});
+    await expect(detail).toBeVisible();
+    let release;
+    const held=new Promise(resolve=>{release=resolve;});
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(command.oneofKind==='prepare')await held;
+      await route.continue();
+    });
+    try{
+      await detail.getByRole('button',{name:'Close resource details'}).click();
+      await expect(detail).toBeHidden();
+      await expect(opener).toBeVisible();
+    }finally{
+      release();
+      await page.unrouteAll({behavior:'wait'});
+    }
+    await expect(graph.getByRole('button',{name:'Named cable, cable',exact:true})).toBeFocused();
+  });
+});
+
+for(const mode of ['retained','selected','expanded','pinned'])test(`scene growth preserves earlier pages within the scene budget (${mode})`, async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Growing host');
+    const ports=[];
+    // Keep the 128-card boundary while preparing each port in one reviewed batch.
+    for(let i=0;i<7;i++){
+      const port=await create(m.AssetKind.PORT,`Growing port ${i}`,host);ports.push(port);
+      const count=i===6?16:17;
+      const rows=Array.from({length:count},(_,j)=>`${i}-${j},Growing interface ${i}-${j}`);
+      const preview=(await rpc({oneofKind:'import',import:m.Import.create({
+        source:'Scene growth',kind:m.AssetKind.INTERFACE,parent:port,
+        csv:['external_id,name',...rows].join('\n'),mappings:[{source:'name',field:'name'}],
+      })},port)).preview;
+      expect(preview.id).toBeTruthy();
+      const applied=await rpc({oneofKind:'import',import:m.Import.create({preview:preview.id})},port);
+      expect(applied.mutation.targets).toHaveLength(count);
+    }
+    const retainedPort=await create(m.AssetKind.PORT,'Retained branch',host);
+    await create(m.AssetKind.INTERFACE,'Retained card',retainedPort);
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const subject=graph.getByRole('combobox',{name:'Expansion subject'});
+    await subject.selectOption({label:'Retained branch'});
+    await graph.getByRole('button',{name:'Expand',exact:true}).click();
+    const retained=graph.getByRole('button',{name:'Retained card, interface',exact:true});
+    await retained.click();
+    await page.getByRole('button',{name:'Close resource details'}).click();
+    await subject.selectOption({label:'Retained branch'});
+    await graph.getByRole('button',{name:'Collapse',exact:true}).click();
+    await expect(retained).toBeVisible();
+    for(let i=0;i<7;i++){
+      await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:`Growing port ${i}`});
+      await graph.getByRole('button',{name:'Expand',exact:true}).click();
+      await expect(graph.locator('.network-topology-node')).toHaveCount(10+17*(i+1)-(i===6?1:0));
+    }
+    // With the root collapsed, the last expansion alone supplies its own card.
+    if(mode==='expanded'){
+      await subject.selectOption({label:'Growing host'});
+      await graph.getByRole('button',{name:'Collapse',exact:true}).click();
+      await expect(graph.locator('.network-topology-node')).toHaveCount(127);
+    }
+    const selected=graph.getByRole('button',{name:mode==='expanded'?'Growing port 6, port':'Growing interface 6-0, interface',exact:true});
+    if(mode==='pinned'){
+      await graph.getByRole('button',{name:'Arrange',exact:true}).click();
+      await selected.press('ArrowRight');
+      await graph.getByRole('button',{name:'Done arranging'}).click();
+    }else if(mode!=='retained')await selected.click();
+    await create(m.AssetKind.INTERFACE,'Growth first',ports[0]);
+    await create(m.AssetKind.INTERFACE,'Growth second',ports[6]);
+    if(mode==='expanded')await create(m.AssetKind.INTERFACE,'Growth third',ports[6]);
+    if(mode==='selected'||mode==='expanded')await page.getByRole('button',{name:'Close resource details'}).click();
+    else await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    await expect(graph.locator('p.hint').filter({hasText:/Neighborhood limit reached/})).toBeVisible();
+    await expect(graph.getByRole('button',{name:'Growing host, device',exact:true})).toBeVisible();
+    await expect(graph.getByRole('button',{name:'Growth first, interface',exact:true})).toBeVisible();
+    await expect(retained).toBeVisible();
+    expect(await graph.locator('.network-topology-node').count()).toBeLessThanOrEqual(128);
+    if(mode==='pinned')await expect(selected).toBeVisible();
+    else if(mode!=='retained')await expect(selected).toBeFocused();
+  });
+});
+
+test('a failed root continuation keeps its freshly authorized first page', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Paged host');
+    for(let i=0;i<27;i++)await create(m.AssetKind.PORT,`Paged port ${i}`,host);
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const root=graph.getByRole('button',{name:'Paged host, device',exact:true});
+    const more=graph.getByRole('button',{name:'Load more connections',exact:true});
+    await more.click();
+    await expect(graph.locator('.network-topology-node')).toHaveCount(28);
+    await create(m.AssetKind.DEVICE,'Inventory change');
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.cursor)return route.fulfill({status:503,body:'Temporary service failure'});
+      await route.continue();
+    });
+    await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    await expect(graph.locator('p.hint').filter({hasText:/unavailable/i})).toBeVisible();
+    await expect(root).toBeVisible();
+    await expect(graph.locator('.network-topology-node')).toHaveCount(26);
+    await page.unrouteAll({behavior:'wait'});
+    await more.click();
+    await expect(graph.locator('.network-topology-node')).toHaveCount(28);
+  });
+});
+
 test('dense topology bounds browser work and keeps the neighborhood inspectable', async ({ page }) => {
   // A bipartite cyclic graph with 25 nodes and 144 recorded links exceeds the edge budget.
   await withFieldHost(async url => {

@@ -5183,7 +5183,10 @@ test('dense containers paginate and restore the enclosing view on desktop and ph
       await expect(page.getByLabel('Search inventory',{exact:true})).toHaveValue('Dense');
       await expect(page.getByRole('checkbox',{name:'Select Dense chassis',exact:true})).toBeChecked();
       await page.getByRole('button',{name:'Dense chassis',exact:true}).click();
+      // The click can finish before the router commits the detail URL.
+      expect(await openedTarget(page)).toEqual(device);
       await page.reload();
+      expect(await openedTarget(page)).toEqual(device);
       await details.getByRole('button',{name:'Close resource details',exact:true}).click();
       await expect(page.getByRole('heading',{name:'Hardware',exact:true})).toBeVisible();
       await expect(page.getByLabel('Search inventory',{exact:true})).toHaveValue('Dense');
