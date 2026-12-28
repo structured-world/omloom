@@ -1439,6 +1439,79 @@ test('a refused expansion does not repeat the read for its own card', async ({pa
   });
 });
 
+// A branch may fail for a moment and its own card may then be refused. The refusal
+// is the later answer: nothing is owed for that resource, and with no other branch
+// missing the recovery is over, so returning from a card reads nothing again.
+for(const another of [false,true])test(`a refusal settles a branch that was unavailable before it (${another?'beside another branch':'only branch'})`, async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Settling host');
+    const port=await create(m.AssetKind.PORT,'Settling port',host);
+    const iface=await create(m.AssetKind.INTERFACE,'Settling interface',port);
+    const failing=await create(m.AssetKind.PORT,'Failing port',host);
+    const other=await create(m.AssetKind.DEVICE,'Unrelated scope');
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const subject=graph.getByRole('combobox',{name:'Expansion subject'});
+    const expand=graph.getByRole('button',{name:'Expand',exact:true});
+    const collapse=graph.getByRole('button',{name:'Collapse',exact:true});
+    const refresh=graph.getByRole('button',{name:'Refresh neighborhood'});
+    const loading=graph.getByText('Loading recorded connections…');
+    const root=graph.getByRole('button',{name:'Settling host, device',exact:true});
+    const card=graph.getByRole('button',{name:'Settling interface, interface',exact:true});
+    if(another){
+      await subject.selectOption({label:'Failing port'});
+      await expand.click();
+      await expect(collapse).toBeEnabled();
+    }
+    await subject.selectOption({label:'Settling port'});
+    await expand.click();
+    await expect(card).toBeVisible();
+    await subject.selectOption({label:'Settling interface'});
+    await expand.click();
+    await expect(collapse).toBeEnabled();
+    // The pinned card is expanded, but no other page contains it.
+    await graph.getByRole('button',{name:'Arrange',exact:true}).click();
+    await card.press('ArrowRight');
+    await graph.getByRole('button',{name:'Done arranging'}).click();
+    await subject.selectOption({label:'Settling port'});
+    await collapse.click();
+    await expect(card).toBeVisible();
+    let rootReads=0,cardReads=0,failedReads=0;
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const id=request.command.oneofKind==='networkNeighborhood'?request.command.networkNeighborhood.root?.assetId:undefined;
+      if(id===host.assetId)rootReads++;
+      if(another&&id===failing.assetId){failedReads++;return route.fulfill({status:503,body:'Temporary service failure'});}
+      if(id!==iface.assetId)return route.continue();
+      if(++cardReads===1)return route.fulfill({status:503,body:'Temporary service failure'});
+      request.working.focus=other;
+      const bytes=m.Request.toBinary(request);
+      const frame=Buffer.alloc(bytes.length+5);
+      frame.writeUInt32BE(bytes.length,1);frame.set(bytes,5);
+      await route.continue({postData:frame});
+    });
+    await refresh.click();
+    await expect.poll(()=>cardReads).toBe(2);
+    await expect(loading).toHaveCount(0);
+    await expect(card).toHaveCount(0);
+    expect(rootReads).toBe(1);
+    if(!another){
+      await root.click();
+      await page.getByRole('button',{name:'Close resource details'}).click();
+      await expect(root).toBeFocused();
+      await expect(loading).toHaveCount(0);
+    }
+    await refresh.click();
+    await expect.poll(()=>another?failedReads:rootReads).toBeGreaterThanOrEqual(2);
+    await expect(loading).toHaveCount(0);
+    expect(rootReads).toBe(2);
+    expect(cardReads).toBe(2);
+    if(another)expect(failedReads).toBe(2);
+  });
+});
+
 // Growth of the recorded connections must not displace a card the operator pinned.
 test('a pinned card keeps its place when the root fills the scene', async ({page}) => {
   await withFieldHost(async url => {

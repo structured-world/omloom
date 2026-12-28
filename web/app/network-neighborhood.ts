@@ -322,9 +322,11 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       rootItem.value = freshRoot;
       basis.value = expected;
       // The next refresh retries temporarily unavailable branches with the rest.
-      // Cards already read are retained by the scene; refused ones are settled.
-      pendingReplay.value = unavailable.size ? queries.filter(planned =>
-        unavailable.has(planned) || (!refused.has(planned[0]) && (planned[3] || planned[0] === rootId))) : undefined;
+      // Cards already read are retained by the scene. A refusal settles its
+      // resource even when an earlier read of it was only unavailable.
+      const unsettled = queries.filter(([id]) => !refused.has(id));
+      pendingReplay.value = unsettled.some(planned => unavailable.has(planned)) ? unsettled.filter(planned =>
+        unavailable.has(planned) || planned[3] || planned[0] === rootId) : undefined;
     } catch (failure) {
       if (request !== operation) return;
       // Only bounded query intent survives an interrupted read, without stale
