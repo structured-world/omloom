@@ -242,13 +242,17 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       ...[...old].filter(([id]) => id !== rootId).map(([id, entry]) => [id, entry.query, entry.pages, true] as const)];
     // Card reads follow the expansions, which usually make them unnecessary.
     const queries = [...planned, ...retainedQueries];
-    const refused = new Set<ReplayQuery>();
+    // Leaving the map cancels this read. The plan lets it resume on return, so
+    // the earlier scene is not presented as rechecked.
+    pendingReplay.value = queries;
+    const refused = new Set<string>();
     const unavailable = new Set<ReplayQuery>();
     let revisionChanged = false;
     try {
       for (const planned of queries) {
         const [id, query, pages, expanded] = planned;
-        if (id !== rootId && !expanded && collect(next, keep, freshRoot).items.has(id)) continue;
+        // A refused expansion settles its own card too: both read the same resource.
+        if (id !== rootId && !expanded && (refused.has(id) || collect(next, keep, freshRoot).items.has(id))) continue;
         let entry: Expansion | undefined;
         for (let index = 0; index < pages; index++) {
           const current = {...query, cursor: entry?.next};
@@ -262,7 +266,8 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
               && ['FAILED_PRECONDITION', 'ABORTED'].includes(String(failure.code));
             const temporary = temporaryReadFailure(failure);
             if (id === rootId ? !entry || !temporary : !isAccessFailure(failure) && !temporary) throw failure;
-            (temporary ? unavailable : refused).add(planned);
+            if (temporary) unavailable.add(planned);
+            else refused.add(id);
             // Temporary continuation failures leave already authorized pages usable.
             if (!temporary || !entry) {
               next.delete(id);
@@ -317,12 +322,12 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       // The next refresh retries temporarily unavailable branches with the rest.
       // Cards already read are retained by the scene; refused ones are settled.
       pendingReplay.value = unavailable.size ? queries.filter(planned =>
-        unavailable.has(planned) || (!refused.has(planned) && (planned[3] || planned[0] === rootId))) : undefined;
+        unavailable.has(planned) || (!refused.has(planned[0]) && (planned[3] || planned[0] === rootId))) : undefined;
     } catch (failure) {
       if (request !== operation) return;
       // Only bounded query intent survives an interrupted read, without stale
       // results or cursors. A refused root discards that intent as well.
-      reset(revisionChanged || temporaryReadFailure(failure) ? queries.filter(planned => !refused.has(planned)) : undefined);
+      reset(revisionChanged || temporaryReadFailure(failure) ? queries.filter(([id]) => !refused.has(id)) : undefined);
       if (revisionChanged && freshRoot) {
         // A later page conflicted. Fetch only the root at a fresh revision,
         // keeping the original queries for an explicit full replay.
@@ -346,11 +351,11 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       startFromRoot();
     } else if (root.value && basis.value === undefined && !request && !error.value) {
       refresh();
-    } else if (pendingReplay.value && (!request || (previous[5] !== undefined && revision.value > previous[5]))) {
-      // Resume an interrupted read on return, or supersede a retry on newer inventory.
+    } else if (pendingReplay.value
+      ? !request || (previous[5] !== undefined && revision.value > previous[5])
+      : basis.value !== undefined && basis.value < revision.value) {
+      // Resume an interrupted read on return, or supersede it on newer inventory.
       refresh();
-    } else if (basis.value !== undefined && basis.value < revision.value) {
-      void revalidate();
     }
   }, { immediate: true });
   onDeactivated(cancel);
