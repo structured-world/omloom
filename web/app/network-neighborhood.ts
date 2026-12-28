@@ -186,12 +186,10 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
     expansions.value = next;
     error.value = '';
   }
+  // Recheck the current choices, including those an interrupted refresh still owes.
   function refresh() {
-    if (pendingReplay.value) {
-      void revalidate(pendingReplay.value);
-      return;
-    }
-    startFromRoot();
+    if (pendingReplay.value || basis.value !== undefined) void revalidate(pendingReplay.value);
+    else startFromRoot();
   }
   function startFromRoot() {
     reset();
@@ -342,9 +340,11 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       return;
     }
     const signature = JSON.stringify([key(root.value), scope.value.roots.map(key), key(scope.value.focus), sites.value.map(key), unplaced.value]);
-    if (signature !== context || (root.value && basis.value === undefined && !request && !error.value)) {
-      if (signature !== context) pendingReplay.value = undefined;
+    if (signature !== context) {
+      // Choices made for another root or scope do not carry over.
       context = signature;
+      startFromRoot();
+    } else if (root.value && basis.value === undefined && !request && !error.value) {
       refresh();
     } else if (pendingReplay.value && (!request || (previous[5] !== undefined && revision.value > previous[5]))) {
       // Resume an interrupted read on return, or supersede a retry on newer inventory.

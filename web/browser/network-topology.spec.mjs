@@ -1283,6 +1283,68 @@ test('a full scene keeps the position of a card that moves to a later page', asy
   });
 });
 
+// Refresh rechecks the whole scene even without an inventory change or a pending
+// retry. Only Start from root discards the operator's choices.
+test('refreshing a settled neighborhood rechecks it without losing choices', async ({page}) => {
+  await withFieldHost(async url => {
+    const {m,rpc}=await workspaceClient(url);
+    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const host=await create(m.AssetKind.DEVICE,'Settled host');
+    const port=await create(m.AssetKind.PORT,'Open port',host);
+    await create(m.AssetKind.INTERFACE,'Open interface',port);
+    const closed=await create(m.AssetKind.PORT,'Closed port',host);
+    await create(m.AssetKind.INTERFACE,'Kept interface',closed);
+    const other=await create(m.AssetKind.DEVICE,'Unrelated scope');
+    await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
+    const graph=page.getByRole('region',{name:'Current network topology'});
+    const nodes=graph.locator('.network-topology-node');
+    const subject=graph.getByRole('combobox',{name:'Expansion subject'});
+    const refresh=graph.getByRole('button',{name:'Refresh neighborhood'});
+    const peer=graph.getByRole('button',{name:'Open interface, interface',exact:true});
+    const kept=graph.getByRole('button',{name:'Kept interface, interface',exact:true});
+    for(const [label,card] of [['Closed port',kept],['Open port',peer]]){
+      await subject.selectOption({label});
+      await graph.getByRole('button',{name:'Expand',exact:true}).click();
+      await expect(card).toBeVisible();
+    }
+    await kept.click();
+    await page.getByRole('button',{name:'Close resource details'}).click();
+    await expect(kept).toBeFocused();
+    await subject.selectOption({label:'Closed port'});
+    await graph.getByRole('button',{name:'Collapse',exact:true}).click();
+    await expect(nodes).toHaveCount(5);
+    const place=()=>Promise.all([peer,kept].map(card=>card.evaluate(node=>[node.style.left,node.style.top])));
+    const positions=await place();
+    let reads=0,refuse=false;
+    await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
+      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if(request.command.oneofKind!=='networkNeighborhood'||request.command.networkNeighborhood.root?.assetId!==port.assetId)return route.continue();
+      reads++;
+      if(!refuse)return route.continue();
+      request.working.focus=other;
+      const bytes=m.Request.toBinary(request);
+      const frame=Buffer.alloc(bytes.length+5);
+      frame.writeUInt32BE(bytes.length,1);frame.set(bytes,5);
+      await route.continue({postData:frame});
+    });
+    await refresh.click();
+    await expect.poll(()=>reads).toBe(1);
+    await expect(peer).toBeVisible();
+    await expect(kept).toBeVisible();
+    await expect(nodes).toHaveCount(5);
+    expect(await place()).toEqual(positions);
+    // The same action applies current permissions to the expanded branch.
+    refuse=true;
+    await refresh.click();
+    await expect(peer).toHaveCount(0);
+    await expect(kept).toBeVisible();
+    await expect(nodes).toHaveCount(4);
+    await graph.getByRole('button',{name:'Start from root',exact:true}).click();
+    await expect(kept).toHaveCount(0);
+    await expect(nodes).toHaveCount(3);
+  });
+});
+
 // Growth of the recorded connections must not displace a card the operator pinned.
 test('a pinned card keeps its place when the root fills the scene', async ({page}) => {
   await withFieldHost(async url => {
@@ -1353,7 +1415,6 @@ test('loading more connections keeps an unavailable branch for the next refresh'
     const nodes=graph.locator('.network-topology-node');
     const subject=graph.getByRole('combobox',{name:'Expansion subject'});
     const peer=graph.getByRole('button',{name:'Continued interface, interface',exact:true});
-    const startOver=graph.getByRole('button',{name:'Start from root',exact:true});
     await subject.selectOption({label:portName});
     await graph.getByRole('button',{name:'Expand',exact:true}).click();
     await expect(peer).toBeVisible();
@@ -1374,7 +1435,7 @@ test('loading more connections keeps an unavailable branch for the next refresh'
     // The missing branch returns together with the page loaded in between.
     await expect(peer).toBeVisible();
     await expect(nodes).toHaveCount(29);
-    await expect(startOver).toHaveCount(0);
+    await expect(graph.locator('p.hint').filter({hasText:/unavailable|restore/i})).toHaveCount(0);
   });
 });
 

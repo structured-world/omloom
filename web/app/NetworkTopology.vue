@@ -276,7 +276,7 @@ function openDetails(target: AssetRef) {
       </div>
       <div class="actions">
         <button v-if="!neighborhood.revalidating.value" @click="neighborhood.refresh()">Refresh neighborhood</button>
-        <button v-if="neighborhood.revalidating.value || (neighborhood.recovering.value && !neighborhood.busy.value)" @click="neighborhood.startFromRoot()">Start from root</button>
+        <button v-if="neighborhood.revalidating.value || !neighborhood.busy.value" @click="neighborhood.startFromRoot()">Start from root</button>
         <button @click="emit('closeNeighborhood')">Return to network</button>
       </div>
     </div>
