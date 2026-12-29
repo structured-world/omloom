@@ -3,6 +3,7 @@ import assetEditor from './asset-editor';
 import commonFact from './common-fact';
 import equipmentField from './equipment-field';
 import observeHypervisor from './observe-hypervisor';
+import physicalMaterials from './physical-materials';
 import placement from './placement';
 import workspace from './workspace';
 
@@ -12,6 +13,7 @@ export default {
   commonFact,
   equipmentField,
   observeHypervisor,
+  physicalMaterials,
   placement,
   workspace,
   dialog: {

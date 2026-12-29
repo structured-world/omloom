@@ -1,152 +1,290 @@
 <script setup lang="ts">
-import {computed,ref,watch} from 'vue';
-import {call,input,key,model,AssetKind as K} from './api';
-import {equipmentFields} from './equipment-fields';
-import type {Field} from '../generated/omloom/v1/contracts';
+import { computed, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
+import { call, input, key, label, model, requestMessage, AssetKind as K } from './api';
+import { equipmentFields } from './equipment-fields';
+import type { Field } from '../generated/omloom/v1/contracts';
 import PlacementSearch from './PlacementSearch.vue';
 import EquipmentField from './EquipmentField.vue';
-import {firstFreeUnit} from './material-unit';
-import {present} from '@/services/present';
-const props=defineProps<{materials:model.PhysicalMaterial[];uses:model.PhysicalMaterialUnit[];items:model.Item[];working:model.WorkingContext;editable:boolean;receivable:boolean;canPlace:boolean;busy:boolean}>();
-const emit=defineEmits<{update:[materials:model.PhysicalMaterial[]];remove:[material:number];place:[unit:model.PhysicalMaterialUnit];receive:[material:number,allocation:model.PhysicalMaterialAllocation];selected:[item:model.Item];create:[material:number,unit:number]}>();
-const opened=ref(false),editing=ref(false),index=ref<number>(),error=ref(''),loading=ref(false);
-const draft=ref(model.PhysicalMaterial.create()),quantity=ref(''),field=ref(equipmentFields[0]!),valid=ref(true);
-const draftStale=ref(false);
-const source=ref<model.Item>(),receiving=ref<number>(),unit=ref(''),basis=ref('');
-const wider=ref(false);
-const placing=ref<number>(),placementUnit=ref('');
-const page=ref(0);
-watch(()=>props.materials,(current,previous)=>{
-  if(editing.value&&index.value!==undefined){
-    const a=previous[index.value],b=current[index.value];
-    if(!a||!b||!model.PhysicalMaterial.equals({...a,allocations:[]},{...b,allocations:[]})){
-      draftStale.value=true;error.value='This requirement changed. Your input is retained. Close and reopen it to review the current requirement before applying.';
+import { firstFreeUnit } from './material-unit';
+import { present } from '@/services/present';
+
+const props = defineProps<{
+  materials: model.PhysicalMaterial[]; uses: model.PhysicalMaterialUnit[]; items: model.Item[]; working: model.WorkingContext;
+  editable: boolean; receivable: boolean; canPlace: boolean; busy: boolean;
+}>();
+const emit = defineEmits<{
+  update: [materials: model.PhysicalMaterial[]]; remove: [material: number]; place: [unit: model.PhysicalMaterialUnit];
+  receive: [material: number, allocation: model.PhysicalMaterialAllocation]; selected: [item: model.Item]; create: [material: number, unit: number];
+}>();
+const { t } = useI18n();
+
+const PAGE_SIZE = 25;
+const MAX_LINES = 64;
+const MAX_ALLOCATIONS = 64;
+const MAX_QUANTITY = 4294967295;
+const KINDS = [K.DEVICE, K.PHYSICAL_COMPONENT, K.RACK, K.CABLE];
+
+const opened = ref(false); const editing = ref(false); const index = ref<number>(); const error = ref(''); const loading = ref(false);
+const draft = ref(model.PhysicalMaterial.create()); const quantity = ref(''); const field = ref(equipmentFields[0]!); const valid = ref(true);
+const draftStale = ref(false);
+const source = ref<model.Item>(); const receiving = ref<number>(); const unit = ref(''); const basis = ref('');
+const wider = ref(false);
+const placing = ref<number>(); const placementUnit = ref('');
+const page = ref(0);
+
+const blocked = computed(() => props.busy || loading.value);
+const control = computed(() => ({ outlined: true, dense: true, disable: blocked.value }));
+const button = computed(() => ({ noCaps: true, color: 'primary', disable: blocked.value }));
+const kindOptions = KINDS.map(value => ({ value, label: label(value) }));
+const fieldOptions = equipmentFields.map(value => ({ value, label: value.replaceAll('_', ' ') }));
+
+watch(() => props.materials, (current, previous) => {
+  if (editing.value && index.value !== undefined) {
+    const a = previous[index.value]; const b = current[index.value];
+    if (!a || !b || !model.PhysicalMaterial.equals({ ...a, allocations: [] }, { ...b, allocations: [] })) {
+      draftStale.value = true;
+      error.value = t('physicalMaterials.errors.changed');
     }
   }
-  if(receiving.value!==undefined){const line=receiving.value;const a=previous[line],b=current[line];if(!a||!b||!model.PhysicalMaterial.equals(a,b))receiving.value=undefined;}
-  placing.value=undefined;page.value=0;
+  if (receiving.value !== undefined) {
+    const a = previous[receiving.value]; const b = current[receiving.value];
+    if (!a || !b || !model.PhysicalMaterial.equals(a, b)) receiving.value = undefined;
+  }
+  placing.value = undefined;
+  page.value = 0;
 });
-const rows=computed(()=>props.materials.slice(page.value*25,(page.value+1)*25));
-const names=computed(()=>{
-  const result=new Map<string,string>();
-  for(const item of props.items){const name=item.fields.find(f=>f.name==='name');if(name!==undefined)result.set(key(item.target),input(name));}
+
+const rows = computed(() => props.materials.slice(page.value * PAGE_SIZE, (page.value + 1) * PAGE_SIZE).map((material, offset) => ({ material, line: page.value * PAGE_SIZE + offset })));
+const received = computed(() => receiving.value === undefined ? undefined : props.materials[receiving.value]);
+const placed = computed(() => placing.value === undefined ? undefined : props.materials[placing.value]);
+const names = computed(() => {
+  const result = new Map<string, string>();
+  for (const item of props.items) {
+    const name = item.fields.find(f => f.name === 'name');
+    if (name !== undefined) result.set(key(item.target), input(name));
+  }
   return result;
 });
-const kinds=[K.DEVICE,K.PHYSICAL_COMPONENT,K.RACK,K.CABLE];
-function start(line?:number){placing.value=undefined;receiving.value=undefined;index.value=line;draft.value=line===undefined?model.PhysicalMaterial.create({kind:K.DEVICE}):model.PhysicalMaterial.clone(props.materials[line]!);quantity.value=line===undefined?'':String(draft.value.quantity);field.value=equipmentFields[0]!;source.value=undefined;valid.value=true;draftStale.value=false;editing.value=true;error.value='';}
-function startReceiving(line:number){placing.value=undefined;editing.value=false;receiving.value=line;source.value=undefined;wider.value=false;const free=firstFreeUnit(props.materials[line]!);unit.value=free===undefined?'':String(free+1);basis.value='';}
-watch(()=>receiving.value===undefined?undefined:props.materials[receiving.value]?.allocations,()=>{
-  if(receiving.value===undefined||!/^\d+$/.test(unit.value))return;
-  const material=props.materials[receiving.value],selected=Number(unit.value)-1;
-  if(!material||!Number.isSafeInteger(selected)||selected<0)return;
-  if(selected<material.quantity&&!material.allocations.some(a=>a.unit===selected))return;
-  const free=firstFreeUnit(material);unit.value=free===undefined?'':String(free+1);
-},{deep:true});
-function createReceived(){error.value='';try{const line=receiving.value;if(line===undefined)return;emit('create',line,integer(unit.value,props.materials[line]!.quantity)-1);}catch(e){error.value=String(e);}}
-function integer(value:string,max:number){if(!/^\d+$/.test(value))throw Error('Enter a whole positive count.');const n=Number(value);if(!Number.isSafeInteger(n)||n<1||n>max)throw Error(`Enter a count between 1 and ${max}.`);return n;}
-function claim(value:Field|undefined){draft.value.specifications=draft.value.specifications.filter(f=>f.name!==field.value);if(value)draft.value.specifications.push(value);}
-function removePhysicalSpecification(){delete draft.value.physical;}
-async function copySpecification(){
-  if(!source.value?.target)return;
-  loading.value=true;error.value='';
-  const owner=draft.value;const target=source.value.target;
-  try{
-    if(source.value.kind!==draft.value.kind)throw Error('The source resource must have the requested material kind.');
-    const reply=await call({oneofKind:'physical',physical:{action:{oneofKind:'read',read:{enclosure:target,occupants:false}}}},props.working);
-    if(!editing.value||owner!==draft.value)return;
-    if(reply.oneofKind!=='physical')throw Error('Physical specification unavailable.');
-    const item=reply.physical.items.find(i=>key(i.target)===key(target));
-    draft.value.specifications=item?item.fields.filter(f=>equipmentFields.includes(f.name)&&f.value.oneofKind==='equipment'):[];
-    const profile=reply.physical.definitions.find(d=>key(d.target)===key(target));
-    if(profile)draft.value.physical=model.PhysicalDefinition.create(present({...profile,target:undefined,occupancyCoverage:undefined,powerSourcesComplete:false}));
-    else removePhysicalSpecification();
-    valid.value=true;
-  }catch(e){error.value=String(e);}finally{loading.value=false;}
+
+/** Says why the text is not a count from 1 to `max`. */
+function countProblem(value: string, max: number): string | undefined {
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) return t('physicalMaterials.errors.whole');
+  if (Number(value) < 1 || Number(value) > max) return t('physicalMaterials.errors.range', { max });
+  return undefined;
 }
-function commit(){error.value='';try{
-  if(draftStale.value)throw Error('This requirement changed. Your input is retained. Close and reopen it before applying.');
-  if(!draft.value.name.trim())throw Error('Name the material requirement.');
-  if(!valid.value)throw Error('Complete or remove the selected specification.');
-  const count=integer(quantity.value,4294967295);
-  const allocations=index.value===undefined?draft.value.allocations:props.materials[index.value]?.allocations;
-  if(!allocations)throw Error('This requirement no longer exists. Your input is retained.');
-  if(allocations.some(a=>a.unit>=count))throw Error('The quantity cannot exclude an allocated unit.');
-  if(index.value!==undefined&&props.uses.some(u=>u.material===index.value&&u.unit>=count))throw Error('Remove the affected planned placement before reducing its requested quantity.');
-  const value=model.PhysicalMaterial.create({...draft.value,quantity:count,allocations});
-  const next=props.materials.slice();
-  if(index.value===undefined){if(next.length>=64)throw Error('One plan supports at most 64 material lines.');next.push(value);}else next[index.value]=value;
-  emit('update',next);editing.value=false;
-}catch(e){error.value=String(e);}}
-function receive(line:number){error.value='';try{
-  const material=props.materials[line];if(!material||!source.value?.target)throw Error('Choose the actual adopted resource.');
-  if(source.value.kind!==material.kind)throw Error('The actual resource must have the requested material kind.');
-  if(!basis.value.trim())throw Error('State the receipt or reuse basis.');
-  const allocation=model.PhysicalMaterialAllocation.create({unit:integer(unit.value,material.quantity)-1,item:source.value.target,basis:basis.value});
-  if(props.editable){
-    const next=props.materials.map(m=>model.PhysicalMaterial.clone(m));
-    const allocations=next[line]!.allocations;const old=allocations.findIndex(a=>a.unit===allocation.unit);
-    if(old===-1){if(next.reduce((n,m)=>n+m.allocations.length,0)>=64)throw Error('One plan supports at most 64 real allocations.');allocations.push(allocation);}else allocations[old]=allocation;
-    emit('update',next);
-    emit('selected',source.value);
-  }else emit('receive',line,allocation);
-  receiving.value=undefined;
-}catch(e){error.value=String(e);}}
-function resource(target:model.PhysicalMaterialAllocation['item']){return names.value.get(key(target));}
-function place(){error.value='';try{
-  const index=placing.value;const material=index===undefined?undefined:props.materials[index];
-  if(index===undefined||!material)throw Error('Choose a current material requirement.');
-  const unit=integer(placementUnit.value,material.quantity)-1;
-  if(props.uses.some(u=>u.material===index&&u.unit===unit))throw Error('This requested unit already has a planned placement.');
-  emit('place',model.PhysicalMaterialUnit.create({material:index,unit}));placing.value=undefined;
-}catch(e){error.value=String(e);}}
+function count(value: string, max: number) {
+  const problem = countProblem(value, max);
+  if (problem) throw Error(problem);
+  return Number(value);
+}
+const countRules = (max: number) => [(value: string) => countProblem(value, max) ?? true];
+const nameRules = [(value: string) => !!value.trim() || t('physicalMaterials.errors.name')];
+const basisRules = [(value: string) => !!value.trim() || t('physicalMaterials.errors.basis')];
+
+function start(line?: number) {
+  placing.value = undefined; receiving.value = undefined;
+  index.value = line;
+  draft.value = line === undefined ? model.PhysicalMaterial.create({ kind: K.DEVICE }) : model.PhysicalMaterial.clone(props.materials[line]!);
+  quantity.value = line === undefined ? '' : String(draft.value.quantity);
+  field.value = equipmentFields[0]!;
+  source.value = undefined; valid.value = true; draftStale.value = false; editing.value = true; error.value = '';
+}
+function startPlacing(line: number) {
+  placing.value = line; placementUnit.value = '';
+  editing.value = false; receiving.value = undefined;
+}
+function startReceiving(line: number) {
+  placing.value = undefined; editing.value = false;
+  receiving.value = line; source.value = undefined; wider.value = false; basis.value = '';
+  offerFreeUnit(props.materials[line]!);
+}
+function offerFreeUnit(material: model.PhysicalMaterial) {
+  const free = firstFreeUnit(material);
+  unit.value = free === undefined ? '' : String(free + 1);
+}
+watch(() => received.value?.allocations, () => {
+  const material = received.value;
+  if (!material || countProblem(unit.value, Number.MAX_SAFE_INTEGER)) return;
+  const selected = Number(unit.value) - 1;
+  if (selected < material.quantity && !material.allocations.some(a => a.unit === selected)) return;
+  offerFreeUnit(material);
+}, { deep: true });
+
+/** Shows why an action is refused next to the forms. */
+function attempt(action: () => void) {
+  error.value = '';
+  try { action(); } catch (e) { error.value = requestMessage(e); }
+}
+function createReceived() {
+  attempt(() => {
+    const line = receiving.value;
+    if (line === undefined) return;
+    emit('create', line, count(unit.value, props.materials[line]!.quantity) - 1);
+  });
+}
+function claim(value: Field | undefined) {
+  draft.value.specifications = draft.value.specifications.filter(f => f.name !== field.value);
+  if (value) draft.value.specifications.push(value);
+}
+function removePhysicalSpecification() { delete draft.value.physical; }
+async function copySpecification() {
+  if (!source.value?.target) return;
+  loading.value = true;
+  error.value = '';
+  const owner = draft.value;
+  const target = source.value.target;
+  try {
+    if (source.value.kind !== draft.value.kind) throw Error(t('physicalMaterials.errors.sourceKind'));
+    const reply = await call({ oneofKind: 'physical', physical: { action: { oneofKind: 'read', read: { enclosure: target, occupants: false } } } }, props.working);
+    if (!editing.value || owner !== draft.value) return;
+    if (reply.oneofKind !== 'physical') throw Error(t('physicalMaterials.errors.unavailable'));
+    const item = reply.physical.items.find(i => key(i.target) === key(target));
+    draft.value.specifications = item ? item.fields.filter(f => equipmentFields.includes(f.name) && f.value.oneofKind === 'equipment') : [];
+    const profile = reply.physical.definitions.find(d => key(d.target) === key(target));
+    if (profile) draft.value.physical = model.PhysicalDefinition.create(present({ ...profile, target: undefined, occupancyCoverage: undefined, powerSourcesComplete: false }));
+    else removePhysicalSpecification();
+    valid.value = true;
+  } catch (e) {
+    error.value = requestMessage(e);
+  } finally {
+    loading.value = false;
+  }
+}
+function commit() {
+  attempt(() => {
+    if (draftStale.value) throw Error(t('physicalMaterials.errors.changed'));
+    if (!valid.value) throw Error(t('physicalMaterials.errors.specification'));
+    const requested = count(quantity.value, MAX_QUANTITY);
+    const allocations = index.value === undefined ? draft.value.allocations : props.materials[index.value]?.allocations;
+    if (!allocations) throw Error(t('physicalMaterials.errors.gone'));
+    if (allocations.some(a => a.unit >= requested)) throw Error(t('physicalMaterials.errors.allocated'));
+    if (index.value !== undefined && props.uses.some(u => u.material === index.value && u.unit >= requested)) throw Error(t('physicalMaterials.errors.placed'));
+    const value = model.PhysicalMaterial.create({ ...draft.value, quantity: requested, allocations });
+    const next = props.materials.slice();
+    if (index.value === undefined) {
+      if (next.length >= MAX_LINES) throw Error(t('physicalMaterials.errors.lines'));
+      next.push(value);
+    } else next[index.value] = value;
+    emit('update', next);
+    editing.value = false;
+  });
+}
+function receive() {
+  attempt(() => {
+    const line = receiving.value;
+    const material = received.value;
+    if (line === undefined || !material || !source.value?.target) throw Error(t('physicalMaterials.errors.resource'));
+    if (source.value.kind !== material.kind) throw Error(t('physicalMaterials.errors.resourceKind'));
+    const allocation = model.PhysicalMaterialAllocation.create({ unit: count(unit.value, material.quantity) - 1, item: source.value.target, basis: basis.value });
+    if (props.editable) {
+      const next = props.materials.map(m => model.PhysicalMaterial.clone(m));
+      const allocations = next[line]!.allocations;
+      const old = allocations.findIndex(a => a.unit === allocation.unit);
+      if (old === -1) {
+        if (next.reduce((n, m) => n + m.allocations.length, 0) >= MAX_ALLOCATIONS) throw Error(t('physicalMaterials.errors.allocations'));
+        allocations.push(allocation);
+      } else allocations[old] = allocation;
+      emit('update', next);
+      emit('selected', source.value);
+    } else emit('receive', line, allocation);
+    receiving.value = undefined;
+  });
+}
+function place() {
+  attempt(() => {
+    const line = placing.value;
+    const material = placed.value;
+    if (line === undefined || !material) throw Error(t('physicalMaterials.errors.requirement'));
+    const selected = count(placementUnit.value, material.quantity) - 1;
+    if (props.uses.some(u => u.material === line && u.unit === selected)) throw Error(t('physicalMaterials.errors.unitPlaced'));
+    emit('place', model.PhysicalMaterialUnit.create({ material: line, unit: selected }));
+    placing.value = undefined;
+  });
+}
 </script>
+
 <template>
-<details class="material-demand" @toggle="opened=($event.target as HTMLDetailsElement).open">
-<summary>Required materials and receiving ({{materials.length}} lines)</summary>
-<template v-if="opened">
-<p>Requested quantities stay in this plan. They create no inventory, stock promise, order or payment. Select an existing actual resource or record a received device; receipt does not install it.</p>
-<p v-if="editable">Requirement edits and existing-card selections need Save installation plan. Recorded new-device receipts are already saved.</p>
-<p v-if="error" role="alert">{{error}}</p>
-<fieldset :disabled="busy||loading">
-<button v-if="editable&&!editing" type="button" :disabled="materials.length>=64" @click="start()">Add material requirement</button>
-<ol :start="page*25+1"><li v-for="(material,offset) in rows" :key="page*25+offset">
-<strong>{{material.name}}</strong> · {{K[material.kind]?.toLowerCase().replaceAll('_',' ')}} · {{material.allocations.length}} allocated of {{material.quantity}} requested
-<dl><template v-for="f in material.specifications" :key="f.name"><dt>{{f.name.replaceAll('_',' ')}}</dt><dd>{{input(f)}}</dd></template></dl>
-<ul><li v-for="a in material.allocations" :key="a.unit">Unit {{a.unit+1}}: <template v-if="resource(a.item)">{{resource(a.item)}}</template><template v-else>Resource name unavailable</template><details><summary>Receipt or reuse basis</summary>{{a.basis}}</details></li></ul>
-<button v-if="editable" type="button" @click="start(page*25+offset)">Edit requirement {{page*25+offset+1}}</button>
-<button v-if="editable" type="button" @click="emit('remove',page*25+offset)">Remove requirement {{page*25+offset+1}}</button>
-<button v-if="editable&&canPlace&&material.kind===K.DEVICE" type="button" @click="placing=page*25+offset;placementUnit='';editing=false;receiving=undefined">Place a unit from requirement {{page*25+offset+1}}</button>
-<button v-if="receivable" type="button" @click="startReceiving(page*25+offset)">Receive or reuse a unit for requirement {{page*25+offset+1}}</button>
-</li></ol>
-<div v-if="materials.length>25"><button type="button" :disabled="page===0" @click="page--">Previous materials</button><button type="button" :disabled="(page+1)*25>=materials.length" @click="page++">Next materials</button></div>
-<form v-if="placing!==undefined&&editable" aria-label="Place requested material" @submit.prevent="place">
-<label>Unit to place<input v-model="placementUnit" required inputmode="numeric"/></label>
-<button type="submit">Select requested unit for placement</button><button type="button" @click="placing=undefined">Close requested placement</button>
-</form>
-<form v-if="editing&&editable" aria-label="Material requirement editor" @submit.prevent="commit">
-<label>Material requirement name<input v-model="draft.name" required maxlength="160"/></label>
-<label>Required quantity<input v-model="quantity" type="text" inputmode="numeric" required/></label>
-<label>Required resource kind<select v-model="draft.kind"><option v-for="kind in kinds" :key="kind" :value="kind">{{K[kind].toLowerCase().replaceAll('_',' ')}}</option></select></label>
-<details v-if="draft.kind===K.DEVICE||draft.kind===K.PHYSICAL_COMPONENT"><summary>Specify equipment with sources</summary>
-<label>Specification field<select v-model="field"><option v-for="f in equipmentFields" :key="f" :value="f">{{f.replaceAll('_',' ')}}</option></select></label>
-<EquipmentField :key="field+String(loading)" :name="field" :value="draft.specifications.find(f=>f.name===field)" claims-only @change="claim" @valid="valid=$event"/>
-</details>
-<details><summary>Reuse an explicit physical specification</summary><PlacementSearch kind="material" :roots="working.roots" @select="source=$event"/><button type="button" :disabled="!source" @click="copySpecification">Use selected resource as specification</button><p v-if="draft.physical">Specification basis: {{draft.physical.basis}}. Occupancy and source completeness were not copied.</p><button v-if="draft.physical" type="button" @click="removePhysicalSpecification">Remove physical specification</button></details>
-<button type="submit">Apply material requirement</button><button type="button" @click="editing=false">Close requirement editor</button>
-</form>
-<form v-if="receiving!==undefined&&receivable" aria-label="Material receiving" @submit.prevent="receive(receiving)">
-<label>Requested unit number<input v-model="unit" type="text" inputmode="numeric" required/></label>
-<label v-if="working.roots.length"><input v-model="wider" type="checkbox"/>Search permitted inventory outside this selection</label>
-<PlacementSearch kind="material" :roots="wider?[]:working.roots" :allowed-kinds="[materials[receiving]!.kind]" @select="source=$event"/>
-<button v-if="materials[receiving]?.kind===K.DEVICE" type="button" @click="createReceived">Create received device</button>
-<label>Receipt or reuse basis<input v-model="basis" required maxlength="512"/></label>
-<button type="submit" :disabled="!source">Record actual material allocation</button><button type="button" @click="receiving=undefined">Close receiving</button>
-</form>
-</fieldset>
+  <q-card flat bordered class="q-my-md">
+  <q-expansion-item v-model="opened" :label="$t('physicalMaterials.title', { count: materials.length })">
+    <div v-if="opened" class="q-pa-md q-gutter-y-md">
+      <p>{{ $t('physicalMaterials.hint') }}</p>
+      <p v-if="editable">{{ $t('physicalMaterials.saveHint') }}</p>
+      <q-banner v-if="error" role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner>
+      <q-btn v-if="editable && !editing" v-bind="button" outline rounded :disable="blocked || materials.length >= MAX_LINES" :label="$t('physicalMaterials.add')" @click="start()" />
+
+      <q-list v-if="rows.length" bordered separator class="rounded-borders">
+        <q-item v-for="{ material, line } in rows" :key="line">
+          <q-item-section>
+            <q-item-label class="text-weight-medium text-break">{{ material.name }}</q-item-label>
+            <q-item-label caption>{{ $t('physicalMaterials.allocated', { kind: label(material.kind), allocated: material.allocations.length, quantity: material.quantity }) }}</q-item-label>
+            <q-item-label v-for="f in material.specifications" :key="f.name" class="text-break">{{ f.name.replaceAll('_', ' ') }}: {{ input(f) }}</q-item-label>
+            <q-expansion-item
+              v-for="a in material.allocations" :key="a.unit" dense header-class="q-px-none"
+              :label="$t('physicalMaterials.unit', { number: a.unit + 1, name: names.get(key(a.item)) ?? $t('physicalMaterials.nameUnavailable') })"
+              :caption="$t('physicalMaterials.basisTitle')">
+              <p class="text-break">{{ a.basis }}</p>
+            </q-expansion-item>
+            <div class="row q-gutter-sm q-mt-xs">
+              <q-btn v-if="receivable" v-bind="button" outline rounded :label="$t('physicalMaterials.receive', { number: line + 1 })" @click="startReceiving(line)" />
+              <q-btn v-if="editable && canPlace && material.kind === K.DEVICE" v-bind="button" outline rounded :label="$t('physicalMaterials.place', { number: line + 1 })" @click="startPlacing(line)" />
+              <q-btn v-if="editable" v-bind="button" flat rounded :label="$t('physicalMaterials.edit', { number: line + 1 })" @click="start(line)" />
+              <q-btn v-if="editable" v-bind="button" flat rounded color="negative" :label="$t('physicalMaterials.remove', { number: line + 1 })" @click="emit('remove', line)" />
+            </div>
+          </q-item-section>
+        </q-item>
+      </q-list>
+      <div v-if="materials.length > PAGE_SIZE" class="row q-gutter-sm">
+        <q-btn v-bind="button" flat rounded :disable="blocked || page === 0" :label="$t('physicalMaterials.previous')" @click="page--" />
+        <q-btn v-bind="button" flat rounded :disable="blocked || (page + 1) * PAGE_SIZE >= materials.length" :label="$t('physicalMaterials.next')" @click="page++" />
+      </div>
+
+      <q-form v-if="placed && editable" class="q-gutter-y-md" :aria-label="$t('physicalMaterials.placing.title')" @submit="place">
+        <q-input v-model="placementUnit" v-bind="control" inputmode="numeric" :label="$t('physicalMaterials.placing.unit')" :rules="countRules(placed.quantity)" lazy-rules />
+        <div class="row q-gutter-sm">
+          <q-btn v-bind="button" type="submit" unelevated rounded :label="$t('physicalMaterials.placing.submit')" />
+          <q-btn v-bind="button" flat rounded :label="$t('physicalMaterials.placing.close')" @click="placing = undefined" />
+        </div>
+      </q-form>
+
+      <q-form v-if="editing && editable" class="q-gutter-y-md" :aria-label="$t('physicalMaterials.editor.title')" @submit="commit">
+        <q-input v-model="draft.name" v-bind="control" maxlength="160" :label="$t('physicalMaterials.editor.name')" :rules="nameRules" lazy-rules />
+        <q-input v-model="quantity" v-bind="control" inputmode="numeric" :label="$t('physicalMaterials.editor.quantity')" :rules="countRules(MAX_QUANTITY)" lazy-rules />
+        <q-select v-model="draft.kind" v-bind="control" emit-value map-options :label="$t('physicalMaterials.editor.kind')" :options="kindOptions" />
+        <q-expansion-item v-if="draft.kind === K.DEVICE || draft.kind === K.PHYSICAL_COMPONENT" header-class="q-px-none" :label="$t('physicalMaterials.editor.equipment')">
+          <q-select v-model="field" v-bind="control" emit-value map-options :label="$t('physicalMaterials.editor.field')" :options="fieldOptions" />
+          <EquipmentField
+            :key="field + String(loading)" :name="field" :value="draft.specifications.find(f => f.name === field)"
+            claims-only :disabled="blocked" @change="claim" @valid="valid = $event" />
+        </q-expansion-item>
+        <q-expansion-item header-class="q-px-none" :label="$t('physicalMaterials.editor.physical')">
+          <div class="q-gutter-y-sm">
+            <PlacementSearch kind="material" :roots="working.roots" :disable="blocked" @select="source = $event" />
+            <q-btn v-bind="button" outline rounded :disable="blocked || !source" :loading="loading" :label="$t('physicalMaterials.editor.copy')" @click="copySpecification" />
+            <template v-if="draft.physical">
+              <p class="text-break">{{ $t('physicalMaterials.editor.copied', { basis: draft.physical.basis }) }}</p>
+              <q-btn v-bind="button" flat rounded color="negative" :label="$t('physicalMaterials.editor.removePhysical')" @click="removePhysicalSpecification" />
+            </template>
+          </div>
+        </q-expansion-item>
+        <div class="row q-gutter-sm">
+          <q-btn v-bind="button" type="submit" unelevated rounded :label="$t('physicalMaterials.editor.submit')" />
+          <q-btn v-bind="button" flat rounded :label="$t('physicalMaterials.editor.close')" @click="editing = false" />
+        </div>
+      </q-form>
+
+      <q-form v-if="received && receivable" class="q-gutter-y-md" :aria-label="$t('physicalMaterials.receiving.title')" @submit="receive">
+        <q-input v-model="unit" v-bind="control" inputmode="numeric" :label="$t('physicalMaterials.receiving.unit')" :rules="countRules(received.quantity)" lazy-rules />
+        <q-checkbox v-if="working.roots.length" v-model="wider" :disable="blocked" :label="$t('physicalMaterials.receiving.wider')" />
+        <PlacementSearch kind="material" :roots="wider ? [] : working.roots" :allowed-kinds="[received.kind]" :disable="blocked" @select="source = $event" />
+        <q-btn v-if="received.kind === K.DEVICE" v-bind="button" outline rounded :label="$t('physicalMaterials.receiving.create')" @click="createReceived" />
+        <q-input v-model="basis" v-bind="control" maxlength="512" :label="$t('physicalMaterials.basisTitle')" :rules="basisRules" lazy-rules />
+        <div class="row q-gutter-sm">
+          <q-btn v-bind="button" type="submit" unelevated rounded :disable="blocked || !source" :label="$t('physicalMaterials.receiving.submit')" />
+          <q-btn v-bind="button" flat rounded :label="$t('physicalMaterials.receiving.close')" @click="receiving = undefined" />
+        </div>
+      </q-form>
+    </div>
+  </q-expansion-item>
+  </q-card>
 </template>
-</details>
-</template>
-<style scoped>
-.material-demand{margin:1rem 0;padding:.75rem;border:1px solid var(--line)}
-li{padding:.5rem 0}dl{display:grid;grid-template-columns:auto 1fr;gap:.25rem .75rem}dd{margin:0;overflow-wrap:anywhere}form{margin-top:1rem}fieldset{min-width:0}
-</style>
