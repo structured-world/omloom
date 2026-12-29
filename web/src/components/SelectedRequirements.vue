@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { call, model, key, display, requestMessage, evaluateFieldGroup, isAccessFailure, resourceName, enumLabel, AssetKind, type AssetRef } from './api';
+import { factName } from './equipment-fields';
 import Dialog from './FormDialog.vue';
 import RequirementQuestion from './RequirementQuestion.vue';
 import AssetEditor from './AssetEditor.vue';
@@ -41,13 +42,12 @@ function factKey(condition: model.FieldRequirement) { return `${fieldKey(conditi
 function questionLabel(condition: model.FieldRequirement) {
   const expected = condition.expected;
   return t('requirements.question.asked', {
-    fact: words(expected?.name ?? ''),
+    fact: factName(expected?.name ?? ''),
     comparison: enumLabel(model.RequirementComparison, condition.comparison).toLowerCase(),
     value: display(expected),
     layer: enumLabel(model.RequirementLayer, condition.layer).toLowerCase()
   });
 }
-function words(name: string) { return name.replaceAll('_', ' '); }
 function moment(ms: bigint) { return new Date(Number(ms)).toLocaleString(); }
 const rows = computed(() => {
   const result = new Map<string, { id: string; target: AssetRef; item: model.Item; field: string; conditions: model.FieldRequirement[] }>();
@@ -181,7 +181,7 @@ async function focusRow(id?: string) {
 async function finish(id: string, saved: boolean) {
   const index = rows.value.findIndex(row => row.id === id); const row = rows.value[index]; if (!row) return;
   active.value = undefined; drafts.value = drafts.value.filter(d => d.id !== id);
-  if (saved) { notice.value = t('selectedRequirements.saved', { fact: words(row.field), name: name(row) }); emit('saved'); }
+  if (saved) { notice.value = t('selectedRequirements.saved', { fact: factName(row.field), name: name(row) }); emit('saved'); }
   // The same accepted edit can affect several layers, but cannot refresh source observations.
   await evaluate(conditions.value.filter(c => key(c.target) === key(row.target) && c.expected?.name === row.field));
   const next = rows.value.slice(index + 1).find(candidate => !draftIds.value.has(candidate.id) && editable(candidate));
@@ -247,7 +247,7 @@ onMounted(async () => {
         <q-btn v-bind="button" :disable="suspended || busy || writing || !!active" :label="$t('selectedRequirements.import')" @click="importing = true" />
         <template v-if="!suspended">
           <template v-for="[field, members] in sharedGroups" :key="field">
-            <q-btn v-if="members.length > 1" v-bind="button" :disable="busy || writing || !!active" :label="$t('selectedRequirements.share', { fact: words(field) })" @click="sharedField = field" />
+            <q-btn v-if="members.length > 1" v-bind="button" :disable="busy || writing || !!active" :label="$t('selectedRequirements.share', { fact: factName(field) })" @click="sharedField = field" />
           </template>
         </template>
       </div>
@@ -259,7 +259,7 @@ onMounted(async () => {
       <q-list v-if="!suspended" class="q-gutter-y-md">
         <q-card v-for="row in rows" :key="row.id" role="listitem" flat bordered class="fact-review-row text-break" :class="{ 'is-current': active === row.id }">
           <q-card-section>
-            <h4>{{ restricted(row) ? $t('selectedRequirements.unavailableFact') : name(row) }} <small v-if="!restricted(row)" class="text-grey-8">{{ words(row.field) }}</small></h4>
+            <h4>{{ restricted(row) ? $t('selectedRequirements.unavailableFact') : name(row) }} <small v-if="!restricted(row)" class="text-grey-8">{{ factName(row.field) }}</small></h4>
             <p v-if="restricted(row)">{{ $t('selectedRequirements.factUnavailable') }}</p>
             <div v-else class="row q-col-gutter-md">
               <div class="fact-current col-12 col-sm-5">

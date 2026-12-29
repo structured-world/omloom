@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import Dialog from './FormDialog.vue';
 import { call, display, identityName, key, model, requestMessage, type AssetRef } from './api';
+import { factName } from './equipment-fields';
 import { present } from '@/services/present';
 
 const props = defineProps<{ working: model.WorkingContext; writable: boolean; visibleWorkloads: AssetRef[]; refreshCurrent: () => Promise<void> }>();
@@ -229,7 +230,7 @@ defineExpose({ showFor });
         <q-list bordered separator class="rounded-borders">
           <q-item v-for="field in selected.fields" :key="field.name">
             <q-item-section>
-              <q-item-label caption>{{ field.name.replaceAll('_', ' ') }}</q-item-label>
+              <q-item-label caption>{{ factName(field.name) }}</q-item-label>
               <q-item-label class="text-break">{{ display(field) }}</q-item-label>
             </q-item-section>
           </q-item>
@@ -259,7 +260,7 @@ defineExpose({ showFor });
             <q-list dense class="q-pl-lg">
               <q-item v-for="field in item.fields.filter(value => value.name !== 'name')" :key="field.name">
                 <q-item-section>
-                  <q-item-label caption>{{ field.name.replaceAll('_', ' ') }}</q-item-label>
+                  <q-item-label caption>{{ factName(field.name) }}</q-item-label>
                   <q-item-label class="text-break">{{ display(field) }}</q-item-label>
                 </q-item-section>
               </q-item>

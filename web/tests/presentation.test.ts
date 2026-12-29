@@ -9,7 +9,17 @@ import { parse, compileScript } from 'vue/compiler-sfc';
 async function renderer(name) {
   const outfile = resolve(`dist/presentation/${name}.mjs`);
   await build({
-    stdin: { contents: `import component from './web/src/components/${name}.vue'; import {createSSRApp} from 'vue'; import {renderToString} from 'vue/server-renderer'; export const render = props => renderToString(createSSRApp(component, props));`, resolveDir: process.cwd() },
+    stdin: { contents: `
+      import component from './web/src/components/${name}.vue';
+      import { i18n } from './web/src/services/i18n';
+      import * as quasar from 'quasar';
+      import { createSSRApp } from 'vue';
+      import { renderToString } from 'vue/server-renderer';
+      const components = Object.fromEntries(Object.entries(quasar).filter(([key]) => /^Q[A-Z]/.test(key)));
+      export const render = props => {
+        const context = { req: { headers: {} }, res: {} };
+        return renderToString(createSSRApp(component, props).use(i18n).use(quasar.Quasar, { components }, context), context);
+      };`, resolveDir: process.cwd() },
     alias: { '@': './web/src' }, bundle: true, platform: 'node', format: 'esm', packages: 'external', outfile,
     plugins: [{ name: 'vue', setup(plugin) {
       plugin.onLoad({ filter: /\.vue$/ }, async ({ path }) => {
@@ -73,7 +83,7 @@ test('interface address presentation retains unknown enum numbers without crashi
   assert.match(output, /unknown \(77\)/);
   assert.match(output, /unknown \(88\)/);
   const known = await render({ value: { coverage: { source: 'fixture', observedAt: 100n, complete: true }, observations: [{ value: { address: '192.0.2.10', stability: 1, state: 2 }, observedAt: 100n }] } });
-  assert.match(known, /<small>stable · deprecated ·/);
+  assert.match(known.replaceAll(/<!--.*?-->/g, ''), />stable · deprecated · Observed <time datetime="1970-01-01T00:00:00\.100Z">/);
 });
 
 test('endpoint presentation handles unknown enums and keeps wildcard semantics', async () => {

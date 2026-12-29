@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { model, key, type AssetRef } from './api';
+import { enumLabel, model, key, type AssetRef } from './api';
 
 const props = defineProps<{ evidence: model.HostNetworkView }>();
 const emit = defineEmits<{ open: [target: AssetRef | undefined] }>();
@@ -29,8 +29,8 @@ const time = (at: bigint) => new Date(Number(at)).toLocaleString();
 const serviceNames = computed(() => new Map(props.evidence.services.map(service => [key(service.target), service.name])));
 function bindText(bind: model.SocketBind) {
   const scope = bind.bind === '*' ? t('hostNetwork.everyAddress') : t('hostNetwork.addressScope', {
-    stability: t(`hostNetwork.stability.${model.AddressStability[bind.addressStability]}`),
-    state: t(`hostNetwork.state.${model.AddressState[bind.addressState]}`),
+    stability: enumLabel(model.AddressStability, bind.addressStability),
+    state: enumLabel(model.AddressState, bind.addressState),
   });
   return t('hostNetwork.bind', { address: `${bind.bind.includes(':') ? `[${bind.bind}]` : bind.bind}:${bind.port}`, scope });
 }

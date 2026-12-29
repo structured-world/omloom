@@ -3,7 +3,7 @@ import { ref, computed, onMounted, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import Dialog from './FormDialog.vue';
 import { call, model, key, label, display, requestMessage, AssetKind } from './api';
-import { equipmentFields } from './equipment-fields';
+import { equipmentFields, factName } from './equipment-fields';
 import { useSoftwareFields } from '@/composables/use-software-fields';
 import { present } from '@/services/present';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
@@ -42,7 +42,7 @@ const choice = computed(() => choices.value.find(c => c.kind === kind.value));
 const kindOptions = computed(() => choices.value.map(c => ({ value: c.kind, label: label(c.kind) })));
 const destinations = computed(() => [
   ...OWN_FIELDS.map(id => ({ id, name: t(`importEditor.fields.${id}`) })),
-  ...equipmentFields.map(id => ({ id, name: id.replaceAll('_', ' ') })),
+  ...equipmentFields.map(id => ({ id, name: factName(id) })),
   ...softwareFields(choice.value?.fields ?? []).filter(f => !equipmentFields.includes(f.id)),
   ...props.definitions.filter(d => !d.retired && d.kinds.includes(kind.value))
 ].filter(f => choice.value?.fields.includes(f.id)));

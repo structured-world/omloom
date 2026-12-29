@@ -6,6 +6,7 @@ import AddressDelta from './AddressDelta.vue';
 import HostFindingCard from './HostFindingCard.vue';
 import HostFindingMatch from './HostFindingMatch.vue';
 import { AssetKind, call, display, input, model, requestMessage, type AssetRef } from './api';
+import { factName } from './equipment-fields';
 import { HOST_KINDS, unclassified } from './host-finding';
 import { readHostReport } from './host-report';
 import { useRules } from '@/composables/use-rules';
@@ -266,7 +267,7 @@ function back() {
 }
 
 const inspectLink = (target: AssetRef) => `#/?asset=${encodeURIComponent(target.assetId)}&incarnation=${encodeURIComponent(target.incarnation)}`;
-const changeLabel = (name: string) => fieldLabels.get(name) ?? name.replaceAll('_', ' ');
+const changeLabel = (name: string) => fieldLabels.get(name) ?? factName(name);
 type PreviewRow = model.Preview['rows'][number];
 function rowTitle(row: PreviewRow): string {
   const name = row.change?.changes.length ? display(row.change.changes.find(field => field.name === 'name')) : '';

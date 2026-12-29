@@ -7,7 +7,7 @@ import InitialAddresses from './InitialAddresses.vue';
 import AddressPrefix from './AddressPrefix.vue';
 import ObserveHypervisor from './ObserveHypervisor.vue';
 import EquipmentField from './EquipmentField.vue';
-import { equipmentFields as equipmentNames } from './equipment-fields';
+import { equipmentFields as equipmentNames, factName } from './equipment-fields';
 import KnownAddressReview from './KnownAddressReview.vue';
 import { softwareChoiceLabel } from './software-fields';
 import { call, typedField, input, display, label, key, model, requestMessage, AssetKind, type AssetRef, type Field } from './api';
@@ -176,7 +176,7 @@ const parentContext = computed(() => {
 /** The accepted value of a reviewed fact and the change this form would save. */
 function reviewedFact(name: string) {
   const change = delta.value.find(f => f.name === name);
-  const field = name.replaceAll('_', ' ');
+  const field = factName(name);
   const value = display(reviewedItem.value?.fields.find(f => f.name === name)) || t('assetEditor.unknown');
   return change ? t('assetEditor.fact.changed', { field, value, next: display(change) }) : t('assetEditor.fact.recorded', { field, value });
 }
@@ -417,7 +417,7 @@ async function save(next = false) {
 <q-btn v-if="!item && kind === AssetKind.SOFTWARE_INSTALLATION && fields.some(f => f.id === 'virtualization_role')" v-bind="secondary" :label="$t('assetEditor.proxmoxDefaults')" @click="useProxmox" />
 <q-expansion-item v-if="equipmentFields.length" :default-opened="focused" :label="$t('assetEditor.equipment')" header-class="q-px-none"><p v-if="!focused">{{ $t('assetEditor.equipmentHint') }}</p>
 <EquipmentField v-for="name in selectedEquipment.filter(f=>equipmentFields.includes(f))" :key="name" :name="name" :focused="focused" :disabled="busy" :value="equipmentChanges[name] ?? item?.fields.find(f=>f.name===name)" @change="equipmentChanges[name]=$event;emit('edited')" @valid="equipmentValidity[name]=$event" />
-<div v-if="!focused" class="row items-center q-gutter-sm q-mb-md"><q-select v-model="equipmentToAdd" class="col fact-value" outlined dense emit-value map-options :label="$t('assetEditor.addFact')" :options="equipmentFields.filter(f=>!selectedEquipment.includes(f)).map(name=>({value:name,label:name.replaceAll('_',' ')}))" /><q-btn v-bind="secondary" :label="$t('assetEditor.addSelectedFact')" :disable="!equipmentToAdd" @click="addEquipment" /></div>
+<div v-if="!focused" class="row items-center q-gutter-sm q-mb-md"><q-select v-model="equipmentToAdd" class="col fact-value" outlined dense emit-value map-options :label="$t('assetEditor.addFact')" :options="equipmentFields.filter(f=>!selectedEquipment.includes(f)).map(name=>({value:name,label:factName(name)}))" /><q-btn v-bind="secondary" :label="$t('assetEditor.addSelectedFact')" :disable="!equipmentToAdd" @click="addEquipment" /></div>
 </q-expansion-item>
 <div v-if="known"><q-btn flat rounded no-caps color="primary" :icon="more ? 'expand_less' : 'expand_more'" :label="$t(more ? 'assetEditor.hideDetails' : 'assetEditor.moreDetails')" :aria-expanded="more" @click="more = !more" /></div>
 <template v-for="f in fields" :key="f.id"><div v-if="!f.advanced || more" class="row items-start q-gutter-x-sm">

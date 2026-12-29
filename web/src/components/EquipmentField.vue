@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import { EquipmentClaim, EquipmentReference, EquipmentAlternatives, QuantityRange, NullValue, type EquipmentAlternative, type Field } from '../generated/omloom/v1/contracts';
 import { present } from '@/services/present';
 import { requestMessage } from './api';
+import { factName } from './equipment-fields';
 
 const props = defineProps<{ name: string; value?: Field | undefined; claimsOnly?: boolean; focused?: boolean; allowClear?: boolean; disabled?: boolean }>();
 const emit = defineEmits<{ change: [value: Field | undefined]; valid: [value: boolean] }>();
@@ -12,7 +13,7 @@ const { t } = useI18n();
 const REFERENCE_PARTS = ['issuer', 'key', 'basis'] as const;
 const UNITS: Record<string, string> = { drive_bays: 'count', height: 'mm', width: 'mm', depth: 'mm', weight: 'g', power_rating: 'W' };
 
-const title = props.name.replaceAll('_', ' ');
+const title = factName(props.name);
 const unit = UNITS[props.name];
 const current = props.value?.value;
 const claim = current?.oneofKind === 'equipment' ? current.equipment : undefined;

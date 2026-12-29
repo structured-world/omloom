@@ -1,10 +1,15 @@
 import { FieldType, EvaluateRequirements, RequirementGroupKind, type Request, type FieldRequirement, type Item, type Reply, type WorkingContext } from '../generated/omloom/v1/workspace';
-import { AssetKind, NullValue, type Field, type AssetRef, type EquipmentAlternative, type EquipmentExclusion, type EquipmentReference } from '../generated/omloom/v1/contracts';
+import { AssetKind, NullValue, type Field, type AssetRef, type EquipmentAlternative, type EquipmentAlternatives, type EquipmentClaim, type EquipmentExclusion, type EquipmentReference, type QuantityRange } from '../generated/omloom/v1/contracts';
 import { send as page } from '../services/workspace-client';
+import { i18n } from '../services/i18n';
+import { factName } from './equipment-fields';
 import { softwareChoiceLabel } from './software-fields';
 export * as model from '../generated/omloom/v1/workspace';
 export { AssetKind, RelationKind, NullValue, OperationState, EffectOutcome } from '../generated/omloom/v1/contracts';
 export type { Field, AssetRef, Relation } from '../generated/omloom/v1/contracts';
+
+const { t } = i18n.global;
+
 export async function call(command: Request['command'], working?: WorkingContext, abort?: AbortSignal): Promise<Reply['result']> {
   const response = await page(command, working, abort);
   if (command.oneofKind !== 'evaluateRequirements' || command.evaluateRequirements.cursor !== undefined || response.oneofKind !== 'requirementEvaluation') return response;
@@ -12,12 +17,12 @@ export async function call(command: Request['command'], working?: WorkingContext
   // Publish only complete evidence. The server rejects continuations when
   // authority, values, freshness decisions or the question's context change.
   for (let pages = 0; evaluation.next !== undefined; pages++) {
-    if (pages >= 2048) throw Error('The evidence continuation exceeds the supported source count.');
+    if (pages >= 2048) throw Error(t('request.evidenceCount'));
     const reply = await page({ oneofKind: 'evaluateRequirements', evaluateRequirements: { ...command.evaluateRequirements, cursor: evaluation.next } }, working);
-    if (reply.oneofKind !== 'requirementEvaluation') throw Error('The remaining evidence is unavailable. Retry the check.');
+    if (reply.oneofKind !== 'requirementEvaluation') throw Error(t('request.evidenceUnavailable'));
     for (const node of reply.requirementEvaluation.results) {
       const original = evaluation.results.find(result => result.node === node.node);
-      if (!original) throw Error('The evidence no longer matches this question. Retry the check.');
+      if (!original) throw Error(t('request.evidenceChanged'));
       original.evidence.push(...node.evidence);
     }
     const { next } = reply.requirementEvaluation;
@@ -62,28 +67,28 @@ export async function evaluateFieldGroup(fields: FieldRequirement[], working: Wo
   }
 }
 export function requestMessage(error:unknown):string {
-  if(!(error instanceof Error))return 'The request could not be completed.';
-  if('code' in error&&error.code==='PERMISSION_DENIED')return 'This request is unavailable or outside your current permissions.';
+  if(!(error instanceof Error))return t('request.failed');
+  if('code' in error&&error.code==='PERMISSION_DENIED')return t('request.denied');
   try{return decodeURIComponent(error.message);}catch{return error.message;}
 }
 export function text(name: string, value: string): Field { return { name, value: { oneofKind: 'text', text: value } }; }
 export function typedField(name: string, type: FieldType, value: string, clear = false): Field {
   if (clear) return { name, value: { oneofKind: 'clear', clear: NullValue.NULL_VALUE } };
   if (type === FieldType.INTEGER) {
-    if (!/^-?(0|[1-9][0-9]*)$/.test(value)) throw Error('Enter an integer explicitly. Empty input is not zero.');
+    if (!/^-?(0|[1-9][0-9]*)$/.test(value)) throw Error(t('values.integerRequired'));
     const integer = BigInt(value);
-    if (integer < -9223372036854775808n || integer > 9223372036854775807n) throw Error('Enter an integer within the signed 64-bit range.');
+    if (integer < -9223372036854775808n || integer > 9223372036854775807n) throw Error(t('values.integerRange'));
     return { name, value: { oneofKind: 'integer', integer } };
   }
   if (type === FieldType.BOOLEAN) {
-    if (value !== 'true' && value !== 'false') throw Error('Select true or false explicitly.');
+    if (value !== 'true' && value !== 'false') throw Error(t('values.flagRequired'));
     return { name, value: { oneofKind: 'flag', flag: value === 'true' } };
   }
   return text(name, value);
 }
 export function display(field: Field | undefined): string {
-  if (field?.value.oneofKind === 'clear') return '(cleared)';
-  if (field?.value.oneofKind === 'text' && field.value.text === '') return '(empty)';
+  if (field?.value.oneofKind === 'clear') return t('values.cleared');
+  if (field?.value.oneofKind === 'text' && field.value.text === '') return t('values.empty');
   return field ? softwareChoiceLabel(field.name, input(field)) : '';
 }
 export function resourceName(item: Item | undefined, domain: Field[] | string = []): string {
@@ -97,8 +102,49 @@ export function identityName(item: Item | undefined, domain: Field[] | string = 
   if (!item?.target) return '';
   return `${resourceName(item, domain) || label(item.kind)} (${item.target.assetId.slice(-8)})`;
 }
-function referenceLabel(value:EquipmentReference):string {
-  return `issuer: ${JSON.stringify(value.issuer)}; key: ${JSON.stringify(value.key)}; basis: ${JSON.stringify(value.basis)}`;
+/** Quotes keep the parts of an opaque reference apart. */
+function referenceLabel({ issuer, key, basis }: EquipmentReference): string {
+  return t('values.claim.reference', { issuer: JSON.stringify(issuer), key: JSON.stringify(key), basis: JSON.stringify(basis) });
+}
+function quantityLabel(name: string, { lower, upper, scale, unit }: QuantityRange): string {
+  const number = (n: bigint) => {
+    const digits = n.toString().padStart(scale + 1, '0');
+    return scale ? `${digits.slice(0, -scale)}.${digits.slice(-scale)}` : digits;
+  };
+  const bays = name === 'drive_bays';
+  const shown = bays ? t('values.claim.bays') : unit;
+  if (lower === undefined) return t('values.claim.atMost', { upper: upper === undefined ? '?' : number(upper), unit: shown });
+  if (upper === undefined) return t(bays ? 'values.claim.atLeastBays' : 'values.claim.atLeast', { lower: number(lower), unit: shown });
+  if (lower === upper) return t('values.claim.exact', { lower: number(lower), unit: shown });
+  return t('values.claim.range', { lower: number(lower), upper: number(upper), unit: shown });
+}
+function sameAlternative(a: EquipmentAlternative | EquipmentExclusion, b: EquipmentAlternative | EquipmentExclusion) {
+  if (a.reference && b.reference) return a.reference.issuer === b.reference.issuer && a.reference.key === b.reference.key && a.reference.basis === b.reference.basis;
+  return a.reference === undefined && b.reference === undefined && a.value === b.value;
+}
+function alternativesLabel(name: string, set: EquipmentAlternatives): string {
+  const named = ({ value, reference }: EquipmentAlternative | EquipmentExclusion) => reference ? `${value} [${referenceLabel(reference)}]` : value;
+  const possible = set.candidates.map(candidate => {
+    const value = named(candidate);
+    if (candidate.probabilityPpm !== undefined) return t('values.claim.probability', { value, percent: candidate.probabilityPpm / 10000 });
+    if (candidate.scorePpm !== undefined) return t('values.claim.score', { value, score: candidate.scorePpm / 1000000 });
+    return value;
+  });
+  const excluded = set.excluded.map(value => t('values.claim.excludedValue', { value: named(value), reason: value.reason, coverage: value.coverage }));
+  const parts = [set.exhaustive ? t('values.claim.complete') : t('values.claim.incomplete', { fact: factName(name) })];
+  if (excluded.length) parts.unshift(t('values.claim.excluded', { values: excluded.join('; ') }));
+  if (possible.length) parts.unshift(t('values.claim.possible', { values: possible.join(', ') }));
+  if (set.residualPpm !== undefined) parts.push(t('values.claim.residual', { percent: set.residualPpm / 10000 }));
+  if (set.domain) parts.push(t('values.claim.domain', { domain: set.domain }));
+  if (set.calibrationBasis) parts.push(t('values.claim.calibration', { basis: set.calibrationBasis }));
+  if (set.candidates.some(candidate => set.excluded.some(value => sameAlternative(candidate, value)))) parts.push(t('values.claim.conflict'));
+  return parts.join(' · ');
+}
+function claimLabel(name: string, { assertion }: EquipmentClaim): string {
+  if (assertion.oneofKind === 'quantity') return quantityLabel(name, assertion.quantity);
+  if (assertion.oneofKind === 'model') return t('values.claim.knownReference', { reference: referenceLabel(assertion.model) });
+  if (assertion.oneofKind === 'alternatives') return alternativesLabel(name, assertion.alternatives);
+  return t('values.claim.unresolved');
 }
 export function input(field: Field | undefined): string {
   if (!field) return '';
@@ -107,41 +153,13 @@ export function input(field: Field | undefined): string {
   if (v.oneofKind === 'clear') return '';
   if (v.oneofKind === 'text') return v.text;
   if (v.oneofKind === 'integer') return String(v.integer);
-  if (v.oneofKind === 'equipment') {
-    const claim=v.equipment;const a=claim.assertion;
-    let value='Unresolved';
-    if(a.oneofKind==='quantity'){
-      const q=a.quantity;
-      const number=(n:bigint|undefined)=>{
-        if(n===undefined)return '?';const s=n.toString().padStart(q.scale+1,'0');
-        return q.scale ? s.slice(0,-q.scale)+'.'+s.slice(-q.scale):s;
-      };
-      const unit=field?.name==='drive_bays'?'bays':q.unit;
-      if(q.upper===undefined)value=`At least ${number(q.lower)} ${unit}; ${unit==='bays'?'total':'upper bound'} unknown`;
-      else if(q.lower===undefined)value=`At most ${number(q.upper)} ${unit}; lower bound unknown`;
-      else if(q.lower===q.upper)value=`Known: ${number(q.lower)} ${unit}`;
-      else value=`Known range: ${number(q.lower)}–${number(q.upper)} ${unit}`;
-    }else if(a.oneofKind==='model')value=`Known reference: ${referenceLabel(a.model)}`;
-    else if(a.oneofKind==='alternatives'){
-      const set=a.alternatives;
-      const reference=(r:EquipmentReference|undefined)=>r?` [${referenceLabel(r)}]`:'';
-      const possible=set.candidates.map(c=>c.value+reference(c.reference)+(c.probabilityPpm!==undefined?` (attributed probability ${c.probabilityPpm/10000}%)`:c.scorePpm!==undefined?` (uncalibrated score ${c.scorePpm/1000000})`:''));
-      const excluded=set.excluded.map(e=>`${e.value}${reference(e.reference)}, because ${e.reason}; coverage: ${e.coverage}`);
-      const same=(a:EquipmentAlternative|EquipmentExclusion,b:EquipmentAlternative|EquipmentExclusion)=>{
-        if(a.reference&&b.reference)return a.reference.issuer===b.reference.issuer&&a.reference.key===b.reference.key&&a.reference.basis===b.reference.basis;
-        return a.reference===undefined&&b.reference===undefined&&a.value===b.value;
-      };
-      const conflict=set.candidates.some(c=>set.excluded.some(e=>same(c,e)));
-      value=[possible.length?'Possible: '+possible.join(', '):'',excluded.length?'Excluded: '+excluded.join('; '):'',set.exhaustive?'Declared complete domain':`Incomplete alternatives; other ${field.name.replaceAll('_',' ')} values remain unknown`,set.residualPpm!==undefined?`Unknown probability: ${set.residualPpm/10000}%`:'',set.domain?`Domain: ${set.domain}`:'',set.calibrationBasis?`Attributed calibration: ${set.calibrationBasis}`:'',conflict?'Conflicting claims require review':''].filter(Boolean).join(' · ');
-    }
-    return `${value} · Basis: ${claim.basis}`;
-  }
+  if (v.oneofKind === 'equipment') return t('values.claim.withBasis', { value: claimLabel(field.name, v.equipment), basis: v.equipment.basis });
   return String(v.flag);
 }
 export function key(target: AssetRef | undefined): string { return target ? `${target.assetId}/${target.incarnation}` : ''; }
 export function enumLabel(names: Record<number, string>, value: number): string {
   const name = names[value];
-  return name === undefined ? `unknown (${value})` : name.toLowerCase();
+  return name === undefined ? t('values.unknownNumber', { value }) : name.toLowerCase();
 }
-export function label(kind: number): string { return AssetKind[kind]?.replace('ASSET_KIND_', '').toLowerCase().replaceAll('_', ' ') ?? 'Unavailable'; }
+export function label(kind: number): string { return AssetKind[kind]?.replace('ASSET_KIND_', '').toLowerCase().replaceAll('_', ' ') ?? t('values.unavailable'); }
 export const kinds = Object.values(AssetKind).filter((k): k is AssetKind => typeof k === 'number' && k !== AssetKind.UNSPECIFIED);

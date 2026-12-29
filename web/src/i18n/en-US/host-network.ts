@@ -44,16 +44,6 @@ export default {
   bind: '{address} · {scope}',
   everyAddress: 'all interfaces in this family',
   addressScope: '{stability} · {state}',
-  stability: {
-    UNSPECIFIED: 'unspecified',
-    STABLE: 'stable',
-    TEMPORARY: 'temporary'
-  },
-  state: {
-    UNSPECIFIED: 'unspecified',
-    PREFERRED: 'preferred',
-    DEPRECATED: 'deprecated'
-  },
   empty: 'No matching rows in the supplied evidence. Check source coverage before interpreting absence.',
   range: '{first} to {last} of {total} matching observations'
 };

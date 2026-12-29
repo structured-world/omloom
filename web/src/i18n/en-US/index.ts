@@ -49,6 +49,7 @@ import segmentPanel from './segment-panel';
 import selectedRequirements from './selected-requirements';
 import selectionEditor from './selection-editor';
 import typedValue from './typed-value';
+import values from './values';
 import viewEditor from './view-editor';
 import vmPlacement from './vm-placement';
 import workspace from './workspace';
@@ -105,6 +106,7 @@ export default {
   selectedRequirements,
   selectionEditor,
   typedValue,
+  values,
   viewEditor,
   vmPlacement,
   workspace,
@@ -116,5 +118,12 @@ export default {
     changedDuringInput: 'The inventory changed. Your input is kept; review it before saving.',
     connectionLost: 'Connection lost. This page may be out of date. Reconnecting…',
     show: 'Show current inventory'
+  },
+  request: {
+    failed: 'The request could not be completed.',
+    denied: 'This request is unavailable or outside your current permissions.',
+    evidenceCount: 'The evidence continuation exceeds the supported source count.',
+    evidenceUnavailable: 'The remaining evidence is unavailable. Retry the check.',
+    evidenceChanged: 'The evidence no longer matches this question. Retry the check.'
   }
 };

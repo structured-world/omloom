@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { AssetKind, display, identityName, label } from './api';
+import { factName } from './equipment-fields';
 import { attachmentsOf, duplicateOf, relationName, retain, retainedOf, type IdentityDraft } from './identity-mapping';
 import { useRules } from '@/composables/use-rules';
 
@@ -38,7 +39,7 @@ function keepRetained() {
         <p>{{ $t('identityCorrection.mapping.outcome', { duplicate: identityName(duplicate?.item), retained: identityName(retained?.item) }) }}</p>
         <template v-if="duplicate?.item?.fields.length">
           <div><q-btn outline rounded no-caps color="primary" :disable="disable" :label="$t('identityCorrection.mapping.keepAll')" @click="keepRetained" /></div>
-          <q-select v-for="field in duplicate.item.fields" :key="field.name" v-model="draft.fields[field.name]" v-bind="selection" :label="$t('identityCorrection.mapping.value', { field: field.name.replaceAll('_', ' ') })" :options="values(field.name)" :rules="rules.chosen" />
+          <q-select v-for="field in duplicate.item.fields" :key="field.name" v-model="draft.fields[field.name]" v-bind="selection" :label="$t('identityCorrection.mapping.value', { field: factName(field.name) })" :options="values(field.name)" :rules="rules.chosen" />
         </template>
         <template v-if="duplicate?.sources.length">
           <q-input v-for="source in duplicate.sources" :key="source" v-model="draft.sources[source]" v-bind="control" maxlength="80" :label="$t('identityCorrection.mapping.source', { source })" />

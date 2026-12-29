@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { call, input, key, label, model, requestMessage, AssetKind as K } from './api';
-import { equipmentFields } from './equipment-fields';
+import { equipmentFields, factName } from './equipment-fields';
 import type { Field } from '../generated/omloom/v1/contracts';
 import PlacementSearch from './PlacementSearch.vue';
 import EquipmentField from './EquipmentField.vue';
@@ -37,7 +37,7 @@ const blocked = computed(() => props.busy || loading.value);
 const control = computed(() => ({ outlined: true, dense: true, disable: blocked.value }));
 const button = computed(() => ({ noCaps: true, color: 'primary', disable: blocked.value }));
 const kindOptions = KINDS.map(value => ({ value, label: label(value) }));
-const fieldOptions = equipmentFields.map(value => ({ value, label: value.replaceAll('_', ' ') }));
+const fieldOptions = equipmentFields.map(value => ({ value, label: factName(value) }));
 
 watch(() => props.materials, (current, previous) => {
   if (editing.value && index.value !== undefined) {
@@ -218,7 +218,7 @@ function place() {
           <q-item-section>
             <q-item-label class="text-weight-medium text-break">{{ material.name }}</q-item-label>
             <q-item-label caption>{{ $t('physicalMaterials.allocated', { kind: label(material.kind), allocated: material.allocations.length, quantity: material.quantity }) }}</q-item-label>
-            <q-item-label v-for="f in material.specifications" :key="f.name" class="text-break">{{ f.name.replaceAll('_', ' ') }}: {{ input(f) }}</q-item-label>
+            <q-item-label v-for="f in material.specifications" :key="f.name" class="text-break">{{ factName(f.name) }}: {{ input(f) }}</q-item-label>
             <q-expansion-item
               v-for="a in material.allocations" :key="a.unit" dense header-class="q-px-none"
               :label="$t('physicalMaterials.unit', { number: a.unit + 1, name: names.get(key(a.item)) ?? $t('physicalMaterials.nameUnavailable') })"

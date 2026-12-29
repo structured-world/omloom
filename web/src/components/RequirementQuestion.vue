@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { QBtn } from 'quasar';
 import { model, AssetKind } from './api';
-import { equipmentFields } from './equipment-fields';
+import { equipmentFields, factName } from './equipment-fields';
 import type { Field } from '../generated/omloom/v1/contracts';
 
 const props = defineProps<{ kind: AssetKind; busy: boolean; disabled?: boolean; plan?: boolean; initial?: model.FieldRequirement | undefined }>();
@@ -41,7 +41,7 @@ const whole = computed(() => field.value === 'drive_bays');
 const needsValue = computed(() => field.value !== 'description');
 const control = computed(() => ({ outlined: true, dense: true, disable: props.busy || props.disabled }));
 const valueLabel = computed(() => unit.value === undefined ? t('requirements.question.value') : t('requirements.question.measured', { unit: unit.value }));
-const facts = computed(() => (props.kind === AssetKind.PROVIDER_ACCOUNT ? ['delegation'] : [...equipmentFields, 'description']).map(name => ({ value: name, label: name.replaceAll('_', ' ') })));
+const facts = computed(() => (props.kind === AssetKind.PROVIDER_ACCOUNT ? ['delegation'] : [...equipmentFields, 'description']).map(name => ({ value: name, label: factName(name) })));
 const layers = computed(() => LAYERS.map(({ value, name }) => ({ value, label: t(`requirements.question.layers.${name}`) })));
 const comparisons = computed(() => COMPARISONS
   .filter(({ name }) => name === 'equal' ? !numeric.value || whole.value : numeric.value)
@@ -91,7 +91,7 @@ function check() {
   if (!complete.value || name === null || !asked || !evidence || measurementProblem(value.value)) return;
   const shown = value.value === '' ? t('requirements.question.empty') : value.value;
   const label = t('requirements.question.asked', {
-    fact: name.replaceAll('_', ' '),
+    fact: factName(name),
     comparison: t(`requirements.question.askedComparisons.${asked.name}`),
     value: unit.value === undefined ? shown : `${shown} ${unit.value}`,
     layer: t(`requirements.question.askedLayers.${evidence.name}`)

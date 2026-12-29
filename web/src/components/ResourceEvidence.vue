@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { display, type model } from './api';
+import { factName } from './equipment-fields';
 
 /** What sources reported, kept apart from the accepted values. */
 const props = defineProps<{ detail: model.Detail }>();
@@ -19,7 +20,7 @@ const sections = computed(() => [
       <p class="mono text-break">{{ $t('resourceDetails.evidence.source', { id: evidence?.sourceId }) }}</p>
       <dl>
         <template v-for="field in evidence?.fields" :key="field.name">
-          <dt>{{ field.name.replaceAll('_', ' ') }}</dt>
+          <dt>{{ factName(field.name) }}</dt>
           <dd>{{ display(field) }}</dd>
         </template>
       </dl>

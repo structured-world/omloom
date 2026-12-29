@@ -7,6 +7,7 @@ import IdentityLayerFinder from './IdentityLayerFinder.vue';
 import IdentityMappingEditor from './IdentityMappingEditor.vue';
 import IdentityMappingReview from './IdentityMappingReview.vue';
 import { AssetKind, call, identityName, key, label, model, type AssetRef } from './api';
+import { factName } from './equipment-fields';
 import { domainDisplay, draftOf, duplicateOf, isNetworkIdentity, relationName, retainedOf, type IdentityDraft } from './identity-mapping';
 import { useExclusive } from '@/composables/use-exclusive';
 import { present } from '@/services/present';
@@ -55,7 +56,7 @@ const context = (expected?: bigint) => model.WorkingContext.create(present({ ...
 
 function subjectFields(subject: model.HostIdentitySubject) {
   const own = subject.item?.fields.filter(field => field.name !== 'name') ?? [];
-  return [...own, ...subject.domainFields].map(field => ({ name: field.name.replaceAll('_', ' '), value: domainDisplay(subject, field) }));
+  return [...own, ...subject.domainFields].map(field => ({ name: factName(field.name), value: domainDisplay(subject, field) }));
 }
 
 async function compared(left: AssetRef, right: AssetRef, includeRelations: boolean): Promise<model.HostIdentityComparison> {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import { display, label, type model } from './api';
+import { factName } from './equipment-fields';
 
 /** Who the opened resource is and which facts were accepted about it. */
 const props = defineProps<{ item: model.Item; name: string; definitions: model.Definition[]; writable: boolean; phone: boolean; nested: boolean }>();
@@ -10,7 +11,7 @@ const secondary = { outline: true, rounded: true, noCaps: true, color: 'primary'
 const heading = ref<HTMLElement>();
 defineExpose({ heading });
 
-const fieldName = (id: string) => props.definitions.find(definition => definition.id === id)?.name ?? id.replaceAll('_', ' ');
+const fieldName = (id: string) => props.definitions.find(definition => definition.id === id)?.name ?? factName(id);
 </script>
 
 <template>

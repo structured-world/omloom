@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { call, display, evaluateFieldGroup, key, model, requestMessage, typedField, type AssetRef, type Field } from './api';
+import { factName } from './equipment-fields';
 import EquipmentField from './EquipmentField.vue';
 
 const props = defineProps<{
@@ -116,7 +117,7 @@ async function apply() {
 
 <template>
   <section class="q-pa-md" :aria-label="$t('commonFact.region')">
-    <h3 ref="heading" tabindex="-1" class="text-h6 q-mt-none">{{ $t('commonFact.title', { field: field.replaceAll('_', ' ') }) }}</h3>
+    <h3 ref="heading" tabindex="-1" class="text-h6 q-mt-none">{{ $t('commonFact.title', { field: factName(field) }) }}</h3>
     <p>{{ $t('commonFact.hint') }}</p>
     <q-form class="q-gutter-y-md" :no-error-focus="uncertain" @submit="review(true)" @validation-error="review(false)">
       <q-card flat bordered role="group" :aria-label="$t('commonFact.members')">

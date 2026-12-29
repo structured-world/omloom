@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { display, key, label, type AssetRef, type Field, type model } from './api';
+import { factName } from './equipment-fields';
 
 const props = defineProps<{ finding: model.HostFinding; candidates: model.Item[] }>();
 const emit = defineEmits<{ confirm: [value: model.Item] }>();
@@ -24,7 +25,7 @@ const address = (target: AssetRef) => `#/?asset=${encodeURIComponent(target.asse
             <q-list dense>
               <q-item v-for="name in names" :key="name" class="q-px-none">
                 <q-item-section>
-                  <q-item-label class="text-weight-medium">{{ name.replaceAll('_', ' ') }}</q-item-label>
+                  <q-item-label class="text-weight-medium">{{ factName(name) }}</q-item-label>
                   <q-item-label>{{ $t('identityCandidate.observed', { value: value(finding.fields, name) ? display(value(finding.fields, name)) : $t('identityCandidate.unknown') }) }}</q-item-label>
                   <q-item-label>{{ $t('identityCandidate.declared', { value: value(candidate.fields, name) ? display(value(candidate.fields, name)) : $t('identityCandidate.unavailable') }) }}</q-item-label>
                 </q-item-section>
