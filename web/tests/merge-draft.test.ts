@@ -44,7 +44,12 @@ test('keeps reporting an undecided field after an unrelated later change', () =>
   const third = { ...second, basis: 'operator' };
 
   assert.deepEqual(
-    mergeDraft(draft, second, third, first.map(({ path }) => path)),
+    mergeDraft(
+      draft,
+      second,
+      third,
+      first.map(({ path }) => path),
+    ),
     [{ path: 'name', value: 'Recorded name' }],
   );
   assert.equal(draft.basis, 'operator');
@@ -65,9 +70,8 @@ test('follows an optional group that was recorded or removed', () => {
 test('reports a removed group whose fields the person has changed', () => {
   const draft = { ...read(), mating: { contract: 'C20' } };
 
-  assert.deepEqual(
-    mergeDraft(draft, { ...read(), mating: { contract: 'C14' } }, read()),
-    [{ path: 'mating', value: undefined }],
-  );
+  assert.deepEqual(mergeDraft(draft, { ...read(), mating: { contract: 'C14' } }, read()), [
+    { path: 'mating', value: undefined },
+  ]);
   assert.deepEqual(draft.mating, { contract: 'C20' });
 });

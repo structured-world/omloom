@@ -7,7 +7,7 @@ export default {
     UNSPECIFIED: 'Evidence strength unavailable',
     LIMITED: 'Limited evidence',
     CONTEXTUAL: 'Contextual evidence',
-    ESTABLISHED_IDENTITY: 'Established same-part identity'
+    ESTABLISHED_IDENTITY: 'Established same-part identity',
   },
   rule: 'Rule {rule}. No calibrated probability is available.',
   reason: 'Event decision reason',
@@ -26,6 +26,7 @@ export default {
     load: 'Load current review counts',
     empty: 'No retained judgments in this contributing scope.',
     next: 'Next review count buckets',
-    bucket: '{component} · rule {rule} · evidence class {strength} · {decision} · {reason}: {count} reviewed. Window ends {until}.'
-  }
+    bucket:
+      '{component} · rule {rule} · evidence class {strength} · {decision} · {reason}: {count} reviewed. Window ends {until}.',
+  },
 };

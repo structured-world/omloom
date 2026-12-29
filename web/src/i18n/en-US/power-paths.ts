@@ -14,7 +14,7 @@ export default {
     hint: 'To establish separation, select the terminal sources and record complete upstream paths.',
     add: 'Add terminal boundary',
     remove: 'Remove boundary',
-    choose: 'Choose terminal boundaries'
+    choose: 'Choose terminal boundaries',
   },
   check: 'Check power path separation',
   use: 'Use power path postcondition',
@@ -29,23 +29,26 @@ export default {
     unknown: 'Further evidence is unknown',
     representative: 'Representative paths. The check evaluated all required branches.',
     correct: 'Correct recorded facts',
-    transient: 'This transient assessment grants no authority and confirms no live connectivity.'
+    transient: 'This transient assessment grants no authority and confirms no live connectivity.',
   },
   reasons: {
-    missing: 'The recorded upstream source list is incomplete. Correct the missing facts and check again.',
+    missing:
+      'The recorded upstream source list is incomplete. Correct the missing facts and check again.',
     scopeMismatch: 'A terminal boundary is missing or cuts a recorded upstream dependency.',
-    cycle: 'A recorded supply dependency returns to an earlier node. Separation cannot be established.',
+    cycle:
+      'A recorded supply dependency returns to an earlier node. Separation cannot be established.',
     restricted: 'Some required evidence is unavailable in this access context.',
     unsupported: 'The recorded path contains an unsupported resource kind.',
-    incomplete: 'The bounded comparison could not evaluate all required branches. Narrow the question.',
+    incomplete:
+      'The bounded comparison could not evaluate all required branches. Narrow the question.',
     sameInput: 'The same exact input was selected twice.',
     mismatch: 'Both inputs reach the same recorded dependency.',
     match: 'All required recorded branches were evaluated within the selected terminal boundaries.',
-    other: 'The available evidence does not establish separation.'
+    other: 'The available evidence does not establish separation.',
   },
   errors: {
     result: 'Power path result unavailable.',
     changed: 'Inventory changed. Check the recorded paths again.',
-    choices: 'Recorded input choices unavailable.'
-  }
+    choices: 'Recorded input choices unavailable.',
+  },
 };

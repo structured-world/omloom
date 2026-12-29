@@ -28,7 +28,7 @@ export default {
   modes: {
     preserve: 'Do not request',
     set: 'Set requested value',
-    clear: 'Clear explicitly'
+    clear: 'Clear explicitly',
   },
   value: '{property} requested value',
   deadline: 'Valid until',
@@ -41,18 +41,18 @@ export default {
     waiting: 'Request saved. Waiting for independent approval.',
     incomplete: 'Some requested properties are outside your current read permissions.',
     validUntil: 'Valid until {time}',
-    continue: 'Continue editing'
+    continue: 'Continue editing',
   },
   return: 'Return to resource',
   uncertain: {
     checking: 'Checking the previous owner request.',
     check: 'Check saved request',
     retry: 'Retry same request',
-    review: 'Review current values for this request'
+    review: 'Review current values for this request',
   },
   pending: {
     title: 'Unconfirmed requests',
-    check: 'Check unconfirmed request'
+    check: 'Check unconfirmed request',
   },
   errors: {
     reference: 'The previous request reference is unavailable.',
@@ -64,6 +64,6 @@ export default {
     preparation: 'Request preparation unavailable.',
     tooManyProperties: 'The property continuation exceeds the supported definition count.',
     comparisonChanged: 'The property comparison changed. Prepare it again.',
-    review: '{reason} Review the current fields before saving again.'
-  }
+    review: '{reason} Review the current fields before saving again.',
+  },
 };

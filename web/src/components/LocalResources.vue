@@ -5,30 +5,99 @@ import { key, label, type AssetRef, type model } from './api';
 import { workspaceViews } from './workspace-views';
 
 /** On a phone the contents of the opened resource replace the list beside it. */
-defineProps<{ view: model.View; items: model.Item[]; more: boolean; creatable: boolean; allocatable: boolean; name: (item: model.Item) => string }>();
-const emit = defineEmits<{ view: [view: model.View]; create: []; allocate: []; open: [target: AssetRef | undefined]; next: [] }>();
+defineProps<{
+  view: model.View;
+  items: model.Item[];
+  more: boolean;
+  creatable: boolean;
+  allocatable: boolean;
+  loading: boolean;
+  name: (item: model.Item) => string;
+}>();
+const emit = defineEmits<{
+  view: [view: model.View];
+  create: [];
+  allocate: [];
+  open: [target: AssetRef | undefined];
+  next: [];
+}>();
 const { t } = useI18n();
 
-const views = computed(() => workspaceViews.map(({ view, name }) => ({ value: view, label: t(`workspace.views.${name}.title`) })));
+const views = computed(() =>
+  workspaceViews.map(({ view, name }) => ({
+    value: view,
+    label: t(`workspace.views.${name}.title`),
+  })),
+);
 </script>
 
 <template>
-  <q-card tag="section" flat bordered class="q-my-md" :aria-label="$t('resourceDetails.local.label')">
+  <q-card
+    tag="section"
+    flat
+    bordered
+    class="q-my-md"
+    :aria-label="$t('resourceDetails.local.label')"
+  >
     <q-card-section class="q-gutter-y-md">
-      <q-select outlined dense emit-value map-options :label="$t('resourceDetails.local.perspective')" :model-value="view" :options="views" @update:model-value="emit('view', $event)" />
+      <q-select
+        outlined
+        dense
+        emit-value
+        map-options
+        :label="$t('resourceDetails.local.perspective')"
+        :model-value="view"
+        :options="views"
+        @update:model-value="emit('view', $event)"
+      />
       <div v-if="creatable || allocatable" class="row q-gutter-sm">
-        <q-btn v-if="creatable" unelevated rounded no-caps color="primary" :label="$t('resourceDetails.local.create')" @click="emit('create')" />
-        <q-btn v-if="allocatable" outline rounded no-caps color="primary" :label="$t('resourceDetails.local.allocate')" @click="emit('allocate')" />
+        <q-btn
+          v-if="creatable"
+          unelevated
+          rounded
+          no-caps
+          color="primary"
+          :disable="loading"
+          :label="$t('resourceDetails.local.create')"
+          @click="emit('create')"
+        />
+        <q-btn
+          v-if="allocatable"
+          outline
+          rounded
+          no-caps
+          color="primary"
+          :disable="loading"
+          :label="$t('resourceDetails.local.allocate')"
+          @click="emit('allocate')"
+        />
       </div>
       <q-list v-if="items.length" separator>
         <q-item v-for="item in items" :key="key(item.target)" class="q-px-none">
           <q-item-section class="items-start text-break">
-            <q-btn flat dense no-caps align="left" color="primary" :label="name(item) || item.target?.assetId.slice(-8)" @click="emit('open', item.target)" />
+            <q-btn
+              flat
+              dense
+              no-caps
+              align="left"
+              color="primary"
+              :label="name(item) || item.target?.assetId.slice(-8)"
+              @click="emit('open', item.target)"
+            />
             <q-item-label caption>{{ label(item.kind) }}</q-item-label>
           </q-item-section>
         </q-item>
       </q-list>
-      <div v-if="more"><q-btn flat rounded no-caps color="primary" :label="$t('resourceDetails.local.next')" @click="emit('next')" /></div>
+      <div v-if="more">
+        <q-btn
+          flat
+          rounded
+          no-caps
+          color="primary"
+          :label="$t('resourceDetails.local.next')"
+          @click="emit('next')"
+        />
+      </div>
     </q-card-section>
   </q-card>
 </template>

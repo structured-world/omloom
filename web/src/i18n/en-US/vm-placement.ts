@@ -22,7 +22,7 @@ export default {
   inheritance: {
     region: 'Inheritance requiring review',
     title: 'Review inheritance after this move',
-    hint: 'These explicit old-placement bindings will become unavailable. The new host does not become their administrative source.'
+    hint: 'These explicit old-placement bindings will become unavailable. The new host does not become their administrative source.',
   },
   notInferred:
     'Service binds, routes, network and storage membership are not inferred from the new host. Any new IPs require their own current observation.',
@@ -32,6 +32,6 @@ export default {
   errors: {
     review: 'Placement review is unavailable.',
     candidates: 'Hypervisor selection is unavailable.',
-    refused: 'Placement was not accepted.'
-  }
+    refused: 'Placement was not accepted.',
+  },
 };

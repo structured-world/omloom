@@ -12,15 +12,22 @@ function streamed(message: Uint8Array) {
 }
 
 /** Replaces the live stream, so a test decides when the page learns the current revision. */
-export async function reportedRevision(page: Page, encode: (revision: bigint) => Uint8Array, revision: () => Promise<bigint>) {
+export async function reportedRevision(
+  page: Page,
+  encode: (revision: bigint) => Uint8Array,
+  revision: () => Promise<bigint>,
+) {
   let reported = await revision();
-  await page.route('**/omloom.workspace.v1.Workspace/Watch', route => route.fulfill({
-    contentType: 'application/grpc-web+proto',
-    body: streamed(encode(reported))
-  }));
+  await page.route('**/omloom.workspace.v1.Workspace/Watch', (route) =>
+    route.fulfill({
+      contentType: 'application/grpc-web+proto',
+      body: streamed(encode(reported)),
+    }),
+  );
   return async function report() {
     reported = await revision();
     // The second answer proves that the first one was handled.
-    for (let i = 0; i < 2; i++) await page.waitForResponse(response => response.url().endsWith('/Watch'));
+    for (let i = 0; i < 2; i++)
+      await page.waitForResponse((response) => response.url().endsWith('/Watch'));
   };
 }

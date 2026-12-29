@@ -34,8 +34,9 @@ export default {
   shared: 'Shared value accepted.',
   errors: {
     unavailable: 'The selected checks are unavailable.',
-    conditions: 'Keep at most {max} conditions in this review. Split the selection into explicit batches.',
+    conditions:
+      'Keep at most {max} conditions in this review. Split the selection into explicit batches.',
     devices: 'Select between one and {max} devices.',
-    findings: 'Findings must concern this explicit device selection.'
-  }
+    findings: 'Findings must concern this explicit device selection.',
+  },
 };

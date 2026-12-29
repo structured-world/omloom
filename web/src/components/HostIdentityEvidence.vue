@@ -3,7 +3,8 @@ import { enumLabel, model } from './api';
 
 defineProps<{ observations: model.HostIdentityObservation[] }>();
 
-const words = (names: Record<number, string>, value: number) => enumLabel(names, value).replaceAll('_', ' ');
+const words = (names: Record<number, string>, value: number) =>
+  enumLabel(names, value).replaceAll('_', ' ');
 </script>
 
 <template>
@@ -14,8 +15,13 @@ const words = (names: Record<number, string>, value: number) => enumLabel(names,
       <q-item v-for="(value, index) in observations" :key="index">
         <q-item-section class="text-break">
           <template v-if="value.claim">
-            <q-item-label caption>{{ words(model.HostIdentityKind, value.claim.kind) }}</q-item-label>
-            <q-item-label>{{ value.claim.namespace }} · {{ words(model.HostIdentityQuality, value.claim.quality) }}</q-item-label>
+            <q-item-label caption>{{
+              words(model.HostIdentityKind, value.claim.kind)
+            }}</q-item-label>
+            <q-item-label
+              >{{ value.claim.namespace }} ·
+              {{ words(model.HostIdentityQuality, value.claim.quality) }}</q-item-label
+            >
             <q-item-label caption>{{ $t('identityEvidence.digest') }}</q-item-label>
             <q-item-label class="mono">{{ value.claim.digest }}</q-item-label>
           </template>

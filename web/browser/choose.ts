@@ -8,14 +8,24 @@ import { expect, type Locator } from '@playwright/test';
  */
 async function settled(field: Locator) {
   await expect(field.page().locator('[id^="q-portal--menu"]')).toHaveCount(0);
-  await field.evaluate(() => Promise.allSettled(document.getAnimations()
-    .filter(({ effect }) => effect instanceof KeyframeEffect
-      && (effect.target?.parentElement?.matches('.q-dialog__inner, .q-dialog') || effect.getKeyframes().some(frame => 'height' in frame)))
-    .map(animation => animation.finished)));
+  await field.evaluate(() =>
+    Promise.allSettled(
+      document
+        .getAnimations()
+        .filter(
+          ({ effect }) =>
+            effect instanceof KeyframeEffect &&
+            (effect.target?.parentElement?.matches('.q-dialog__inner, .q-dialog') ||
+              effect.getKeyframes().some((frame) => 'height' in frame)),
+        )
+        .map((animation) => animation.finished),
+    ),
+  );
 }
 
 /** The box a person clicks. The named element only holds the focus, and the label also spans the hint below. */
-const box = (field: Locator) => field.locator('xpath=ancestor::*[contains(concat(" ", @class, " "), " q-field__control ")][1]');
+const box = (field: Locator) =>
+  field.locator('xpath=ancestor::*[contains(concat(" ", @class, " "), " q-field__control ")][1]');
 
 /** Opens a selection field and returns the list of its options. */
 export async function openOptions(field: Locator): Promise<Locator> {
@@ -35,9 +45,13 @@ export async function optionTexts(field: Locator): Promise<string[]> {
   const texts = new Map<number, string>();
   let total: number;
   do {
-    const read = await options.evaluateAll(elements => elements.map(element => ({
-      position: Number(element.getAttribute('aria-posinset')), total: Number(element.getAttribute('aria-setsize')), text: element.textContent ?? ''
-    })));
+    const read = await options.evaluateAll((elements) =>
+      elements.map((element) => ({
+        position: Number(element.getAttribute('aria-posinset')),
+        total: Number(element.getAttribute('aria-setsize')),
+        text: element.textContent ?? '',
+      })),
+    );
     for (const { position, text } of read) texts.set(position, text);
     total = read[0]?.total ?? 0;
     if (texts.size < total) await options.last().scrollIntoViewIfNeeded();
@@ -52,13 +66,17 @@ async function reveal(options: Locator, option: Locator) {
   await expect(options).not.toHaveCount(0);
   for (const edge of [options.last(), options.first()]) {
     let previous: string | null = null;
-    while (await option.count() === 0) {
+    while ((await option.count()) === 0) {
       const position = await edge.getAttribute('aria-posinset');
       if (position === previous) break;
       previous = position;
       await edge.scrollIntoViewIfNeeded();
       // The list renders the next options on the frame after the scroll.
-      await edge.page().evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      await edge
+        .page()
+        .evaluate(
+          () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+        );
     }
   }
 }
@@ -76,7 +94,10 @@ export async function search(field: Locator, text: string) {
 export async function choose(field: Locator, option: string | RegExp) {
   await expect(field).toBeEnabled();
   const list = await openOptions(field);
-  const choice = list.getByRole('option', typeof option === 'string' ? { name: option, exact: true } : { name: option });
+  const choice = list.getByRole(
+    'option',
+    typeof option === 'string' ? { name: option, exact: true } : { name: option },
+  );
   await reveal(list.getByRole('option'), choice);
   await choice.click();
   await expect(list).toHaveCount(0);

@@ -5,23 +5,35 @@ export default {
   refreshInventory: 'Refresh inventory',
   views: {
     label: 'Views',
-    overview: { title: 'Overview', description: 'Explore your infrastructure, one context at a time.' },
-    network: { title: 'Network', description: 'Addresses, interfaces and the networks they belong to.' },
+    overview: {
+      title: 'Overview',
+      description: 'Explore your infrastructure, one context at a time.',
+    },
+    network: {
+      title: 'Network',
+      description: 'Addresses, interfaces and the networks they belong to.',
+    },
     hardware: { title: 'Hardware', description: 'Equipment, enclosures and physical connections.' },
-    virtualization: { title: 'Virtualization', description: 'Virtual machines and their execution environments.' },
-    services: { title: 'Software & services', description: 'Services, installations and the resources they use.' }
+    virtualization: {
+      title: 'Virtualization',
+      description: 'Virtual machines and their execution environments.',
+    },
+    services: {
+      title: 'Software & services',
+      description: 'Services, installations and the resources they use.',
+    },
   },
   saved: {
     title: 'Saved views',
     save: 'Save current view',
     find: 'Find saved views',
     empty: 'Keep useful selections here.',
-    noMatch: 'No visible definitions match.'
+    noMatch: 'No visible definitions match.',
   },
   session: {
     local: 'Local development',
     connecting: 'Connecting…',
-    fixture: 'Fixture scope: {name}'
+    fixture: 'Fixture scope: {name}',
   },
   actions: {
     more: 'More',
@@ -30,7 +42,7 @@ export default {
     importCsv: 'Import CSV',
     importHost: 'Import host report',
     schema: 'Company fields',
-    create: '+ Create resource'
+    create: '+ Create resource',
   },
   scope: {
     label: 'Scope',
@@ -39,7 +51,7 @@ export default {
     clear: 'Clear the selected scope',
     all: 'All permitted infrastructure',
     detailHint: 'Local components and known facts',
-    hint: 'Changing views preserves this scope.'
+    hint: 'Changing views preserves this scope.',
   },
   categories: {
     label: 'Resource categories',
@@ -70,7 +82,7 @@ export default {
     containers: 'Containers',
     storage: 'Storage',
     domains: 'Domains',
-    accounts: 'Provider accounts'
+    accounts: 'Provider accounts',
   },
   messages: {
     dismiss: 'Dismiss notice',
@@ -86,10 +98,11 @@ export default {
     cableEndSaved: 'Cable-end definition saved.',
     exportIncomplete: 'CSV downloaded. Some requested values are absent or unavailable.',
     layoutFull: 'This view already has 64 manual positions. Reset positions to arrange a new set.',
-    movesDropped: 'Some new moves did not fit. All saved positions were kept.'
+    movesDropped: 'Some new moves did not fit. All saved positions were kept.',
   },
   errors: {
-    selectionStale: 'Inventory changed. Clear the selection or refresh its revision before adding resources.',
+    selectionStale:
+      'Inventory changed. Clear the selection or refresh its revision before adding resources.',
     selectionLimit: 'Select at most 100 resources.',
     resolution: 'Reference resolution is unavailable.',
     project: 'This project selection is no longer available.',
@@ -101,12 +114,12 @@ export default {
     selection: 'The saved selection is invalid',
     views: 'Saved views are unavailable.',
     view: 'This saved view is no longer available.',
-    export: 'Export unavailable.'
+    export: 'Export unavailable.',
   },
   columns: {
     unavailable: '{id} (unavailable)',
     kinds: 'Resource kinds',
-    title: 'Columns'
+    title: 'Columns',
   },
   inventory: {
     label: 'Inventory',
@@ -126,16 +139,18 @@ export default {
     removeResponsibility: 'Remove responsibility filter',
     revision: 'Current accepted state · revision {revision}',
     firstPage: 'First page',
-    nextPage: 'Next page →'
+    nextPage: 'Next page →',
   },
   empty: {
     initial: 'Start with the infrastructure you know',
-    initialHint: 'Create a resource or preview a CSV import. Each object keeps its own stable identity.',
+    initialHint:
+      'Create a resource or preview a CSV import. Each object keeps its own stable identity.',
     level: 'No resources at this level in this view',
-    levelHint: 'Choose another view or open an enclosing resource to inspect its contents. Nested resources are shown inside their owners.',
+    levelHint:
+      'Choose another view or open an enclosing resource to inspect its contents. Nested resources are shown inside their owners.',
     noMatch: 'No resources match this selection',
     noMatchHint: 'Try another term or change the scope. Search only includes fields you may read.',
-    create: 'Create resource'
+    create: 'Create resource',
   },
   table: {
     selectPage: 'Select visible page',
@@ -155,8 +170,8 @@ export default {
       nameUp: 'Name A–Z',
       nameDown: 'Name Z–A',
       kindUp: 'Resource kind',
-      kindDown: 'Resource kind, descending'
-    }
+      kindDown: 'Resource kind, descending',
+    },
   },
   resource: {
     ownerUnknown: 'Owner not known',
@@ -174,7 +189,7 @@ export default {
     changes: 'Changes to clarify',
     check: 'Check for changes',
     changesFor: 'Changes to clarify for {name}',
-    checkFor: 'Check for changes for {name}'
+    checkFor: 'Check for changes for {name}',
   },
   selection: {
     count: '{count} selected',
@@ -192,7 +207,7 @@ export default {
     compare: 'Compare identity',
     segment: 'Record shared segment',
     bulk: 'Review bulk change',
-    clear: 'Clear selection'
+    clear: 'Clear selection',
   },
   network: {
     site: 'Site',
@@ -218,7 +233,7 @@ export default {
     inspectBranch: 'Inspect selected resource',
     clearBranch: 'Clear branch',
     adjusted: 'Network selection adjusted.',
-    undo: 'Undo'
+    undo: 'Undo',
   },
   recovery: {
     label: 'Recover empty network selection',
@@ -231,7 +246,7 @@ export default {
     check: 'Check filters',
     available: 'Matching resources available',
     stillEmpty: 'Still empty',
-    changed: 'Inventory changed; refresh selection.'
+    changed: 'Inventory changed; refresh selection.',
   },
   tree: {
     loading: 'Loading resources…',
@@ -241,6 +256,6 @@ export default {
     expand: 'Expand {name}',
     collapse: 'Collapse {name}',
     first: 'First resources',
-    more: 'More resources'
-  }
+    more: 'More resources',
+  },
 };

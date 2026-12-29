@@ -7,7 +7,8 @@ export default {
   credentials: 'Optional one-time credentials',
   authentication: 'Authentication',
   methods: { none: 'No credentials', login: 'Login and password', token: 'API token' },
-  username: 'Login including realm',
+  username: 'User name',
+  usernameHint: 'Without a realm, {pam} is used. Add {pve} for accounts created in Proxmox VE.',
   password: 'Password',
   tokenId: 'Token ID',
   tokenSecret: 'Token secret',
@@ -22,5 +23,5 @@ export default {
   vlan: 'VLAN {tag}',
   hint: 'Use selected values as accepted inventory. This does not assert live health or merge a physical server.',
   use: 'Use selected values',
-  unreviewable: 'The observer returned no reviewable result'
+  unreviewable: 'The observer returned no reviewable result',
 };

@@ -6,7 +6,7 @@ export default {
     new: 'New prefix, namespace unknown',
     existing: 'Choose an existing prefix',
     remove: 'Remove the relationship only',
-    none: 'Record the address only'
+    none: 'Record the address only',
   },
   noMask: 'Without a mask, only the address will be recorded.',
   name: 'Prefix name (optional)',
@@ -21,5 +21,5 @@ export default {
   more: 'More prefixes',
   unavailable: 'Prefixes are unavailable',
   narrow: 'Narrow the search to find another prefix. The current selection is preserved.',
-  required: 'Select an existing prefix'
+  required: 'Select an existing prefix',
 };

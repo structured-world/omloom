@@ -393,7 +393,8 @@ unknown. A local VLAN tag is not a canonical VLAN or routing-domain assignment.
 
 The development host includes a read-only Proxmox VE observer. Enter an HTTPS
 endpoint and optional one-time login credentials or API token, then choose
-**Observe**. Review node name, CPU and memory hints, and interface addresses
+**Observe**. A login without a realm is used as `@pam`, as in the Proxmox login
+form; add `@pve` or another realm for other accounts. Review node name, CPU and memory hints, and interface addresses
 before selecting values for the unsaved form. Credentials clear after the read
 and never enter inventory storage. Provider certificates must validate; redirects
 are disabled. Missing permissions and unavailable reads remain visible as limits.

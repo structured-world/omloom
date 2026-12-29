@@ -17,7 +17,7 @@ export default defineConfig(() => ({
       // Tests run in Node and have their own configuration.
       extendTsConfig(tsConfig) {
         tsConfig.exclude = [...(tsConfig.exclude ?? []), './../browser', './../tests'];
-      }
+      },
     },
     // The host serves static files and has no application fallback.
     vueRouterMode: 'hash',
@@ -46,8 +46,8 @@ export default defineConfig(() => ({
     port: 9000,
     // The host answers only requests that name its own address.
     proxy: {
-      '/omloom.workspace.v1.Workspace': { target: 'http://127.0.0.1:9086', changeOrigin: true }
-    }
+      '/omloom.workspace.v1.Workspace': { target: 'http://127.0.0.1:9086', changeOrigin: true },
+    },
   },
   framework: {
     iconSet: 'material-icons-outlined',

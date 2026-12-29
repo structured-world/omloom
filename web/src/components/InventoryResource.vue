@@ -22,22 +22,56 @@ const path = computed(() => contextPath(props.context));
 <template>
   <div class="inventory-resource column items-start">
     <div v-if="addressed" class="resource-address">{{ addresses(item, context) }}</div>
-    <small v-if="addressed" class="resource-owner">{{ path || $t('workspace.resource.ownerUnknown') }}</small>
+    <small v-if="addressed" class="resource-owner">{{
+      path || $t('workspace.resource.ownerUnknown')
+    }}</small>
     <template v-if="executed">
       <small class="resource-owner">{{ path || $t('workspace.resource.contextUnknown') }}</small>
       <q-btn
-        v-if="party" flat dense no-caps align="left" class="resource-action" color="primary"
+        v-if="party"
+        flat
+        dense
+        no-caps
+        align="left"
+        class="resource-action"
+        color="primary"
         :label="$t('workspace.resource.claimedOwner', { name: ownerCaption(context) })"
-        :aria-label="$t('workspace.resource.showOwned', { name: party.name })" @click="emit('owner', party)" />
+        :aria-label="$t('workspace.resource.showOwned', { name: party.name })"
+        @click="emit('owner', party)"
+      />
       <small v-else class="resource-owner">{{ ownerCaption(context) }}</small>
     </template>
     <q-btn
-      flat dense no-caps align="left" class="resource-action resource-link" color="primary"
-      :label="name || $t('workspace.table.unnamed')" :title="context?.prefixCidr" @click="emit('open')" />
+      flat
+      dense
+      no-caps
+      align="left"
+      class="resource-action resource-link"
+      color="primary"
+      :label="name || $t('workspace.table.unnamed')"
+      :title="context?.prefixCidr"
+      @click="emit('open')"
+    />
     <q-btn
-      v-if="recreation" flat dense no-caps align="left" class="resource-action" color="primary"
-      :label="$t(recreation === 'changed' ? 'workspace.resource.changes' : 'workspace.resource.check')"
-      :aria-label="$t(recreation === 'changed' ? 'workspace.resource.changesFor' : 'workspace.resource.checkFor', { name })"
-      @click="emit('recreation')" />
+      v-if="recreation"
+      flat
+      dense
+      no-caps
+      align="left"
+      class="resource-action"
+      color="primary"
+      :label="
+        $t(recreation === 'changed' ? 'workspace.resource.changes' : 'workspace.resource.check')
+      "
+      :aria-label="
+        $t(
+          recreation === 'changed'
+            ? 'workspace.resource.changesFor'
+            : 'workspace.resource.checkFor',
+          { name },
+        )
+      "
+      @click="emit('recreation')"
+    />
   </div>
 </template>

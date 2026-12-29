@@ -3,5 +3,5 @@ export default {
   oneRequired: 'Choose at least one column. Resource identity remains available.',
   clear: 'Clear choices',
   cancel: 'Cancel',
-  apply: 'Apply selection'
+  apply: 'Apply selection',
 };

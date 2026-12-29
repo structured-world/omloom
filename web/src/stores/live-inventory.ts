@@ -1,4 +1,4 @@
-import { defineStore } from 'pinia';
+import { acceptHMRUpdate, defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 
 /** What the server last reported about the inventory, shared by all screens. */
@@ -9,7 +9,7 @@ export const useLiveInventoryStore = defineStore('live-inventory', () => {
   const openForms = ref(0);
   /** There are changes that the person has not been shown. */
   const changedSinceRead = computed(
-    () => readRevision.value > 0n && revision.value > readRevision.value
+    () => readRevision.value > 0n && revision.value > readRevision.value,
   );
 
   function received(reported: bigint) {
@@ -30,6 +30,9 @@ export const useLiveInventoryStore = defineStore('live-inventory', () => {
     openForms,
     received,
     read,
-    lost
+    lost,
   };
 });
+
+if (import.meta.hot)
+  import.meta.hot.accept(acceptHMRUpdate(useLiveInventoryStore, import.meta.hot));

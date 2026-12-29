@@ -6,16 +6,34 @@ import { pathToFileURL } from 'node:url';
 
 const outfile = resolve('dist/presentation/physical-plan.mjs');
 await build({
-  stdin: { contents: "export * from './web/src/components/physical-plan.ts'; export * from './web/src/generated/omloom/v1/workspace.ts';", resolveDir: process.cwd() },
-  bundle: true, platform: 'node', format: 'esm', packages: 'external', outfile, alias: { '@': resolve('web/src') }
+  stdin: {
+    contents:
+      "export * from './web/src/components/physical-plan.ts'; export * from './web/src/generated/omloom/v1/workspace.ts';",
+    resolveDir: process.cwd(),
+  },
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  packages: 'external',
+  outfile,
+  alias: { '@': resolve('web/src') },
 });
 // The API module names its server by the page address; nothing here sends a request.
 Object.assign(globalThis, { location: new URL('http://localhost') });
-const { dropStep, placementKey, placementTarget, stepSubject, PhysicalPlan, PhysicalStep } = await import(pathToFileURL(outfile).href);
+const { dropStep, placementKey, placementTarget, stepSubject, PhysicalPlan, PhysicalStep } =
+  await import(pathToFileURL(outfile).href);
 
 const asset = (assetId: string) => ({ assetId, incarnation: 'i' });
-const placing = (after: number[] = []) => ({ action: { oneofKind: 'placement', placement: { item: asset('a') } }, control: { after: after.map(step => ({ step })) } });
-const wiring = (afterStep: number) => ({ action: { oneofKind: 'wiring', wiring: { cable: asset('c'), basis: { oneofKind: 'afterStep', afterStep } } } });
+const placing = (after: number[] = []) => ({
+  action: { oneofKind: 'placement', placement: { item: asset('a') } },
+  control: { after: after.map((step) => ({ step })) },
+});
+const wiring = (afterStep: number) => ({
+  action: {
+    oneofKind: 'wiring',
+    wiring: { cable: asset('c'), basis: { oneofKind: 'afterStep', afterStep } },
+  },
+});
 
 test('removing a step moves the links to the steps behind it', () => {
   // A link left on its old number would wait for unrelated work.
@@ -40,20 +58,29 @@ test('a step that others depend on is not removed', () => {
   }
 });
 test('a requested unit names actual equipment only after that very unit was received', () => {
-  const plan = PhysicalPlan.create({ materials: [{ allocations: [{ unit: 1, item: asset('received') }] }] });
+  const plan = PhysicalPlan.create({
+    materials: [{ allocations: [{ unit: 1, item: asset('received') }] }],
+  });
   assert.equal(placementTarget(plan, { material: { material: 0, unit: 1 } }).assetId, 'received');
   assert.equal(placementTarget(plan, { material: { material: 0, unit: 0 } }), undefined);
   assert.equal(placementTarget(plan, { material: { material: 7, unit: 1 } }), undefined);
   assert.equal(placementTarget(undefined, { item: asset('chosen') }).assetId, 'chosen');
 });
 test('requested units and actual equipment never share an identity', () => {
-  assert.notEqual(placementKey({ material: { material: 0, unit: 1 } }), placementKey({ material: { material: 1, unit: 0 } }));
+  assert.notEqual(
+    placementKey({ material: { material: 0, unit: 1 } }),
+    placementKey({ material: { material: 1, unit: 0 } }),
+  );
   assert.equal(placementKey({ item: asset('a') }), 'a/i');
 });
 test('a removal without an incoming part is about the previous part', () => {
   const plan = PhysicalPlan.create();
-  const step = (replacement: object) => PhysicalStep.create({ action: { oneofKind: 'replacement', replacement } });
+  const step = (replacement: object) =>
+    PhysicalStep.create({ action: { oneofKind: 'replacement', replacement } });
   assert.equal(stepSubject(plan, step({ previous: asset('old') })).assetId, 'old');
-  assert.equal(stepSubject(plan, step({ previous: asset('old'), replacement: asset('new') })).assetId, 'new');
+  assert.equal(
+    stepSubject(plan, step({ previous: asset('old'), replacement: asset('new') })).assetId,
+    'new',
+  );
   assert.equal(stepSubject(plan, PhysicalStep.create()), undefined);
 });

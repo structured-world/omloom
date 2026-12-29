@@ -18,14 +18,15 @@ export default {
     errors: {
       measurement: 'Enter a nonnegative measurement with at most six decimal places.',
       whole: 'Enter a whole number of bays.',
-      tooLarge: 'The measurement exceeds the supported integer range.'
-    }
+      tooLarge: 'The measurement exceeds the supported integer range.',
+    },
   },
   panel: {
     title: 'Check recorded requirements',
     planTitle: 'Configure a postcondition',
     hint: 'Inspect current evidence for this resource. Matching conditions do not authorize an operation, verify a live path or certify physical fit.',
-    planHint: 'Select the condition evaluated after reported work. Dated samples need qualified post-effect evidence; an old successful sample cannot verify this step.',
+    planHint:
+      'Select the condition evaluated after reported work. Dated samples need qualified post-effect evidence; an old successful sample cannot verify this step.',
     retry: 'Retry check',
     result: 'Requirement result',
     satisfied: 'Recorded evidence matches',
@@ -36,7 +37,8 @@ export default {
     correct: 'Correct recorded fact',
     clarify: 'Clarify this fact',
     editHint: 'An authorized inventory edit can supply or correct this fact. Recheck after saving.',
-    shortageHint: 'A correctly recorded shortage is not fixed by changing the record. Correct it only if the fact is wrong.',
+    shortageHint:
+      'A correctly recorded shortage is not fixed by changing the record. Correct it only if the fact is wrong.',
     ownerAction: 'Request owner action',
     accepted: 'Accepted authority',
     observed: 'Observation source',
@@ -45,7 +47,7 @@ export default {
     validUntil: '· valid until {at}',
     saved: 'Fact saved. The separate check below uses current recorded evidence.',
     unavailable: 'Requirement result unavailable.',
-    factUnavailable: 'This fact is unavailable.'
+    factUnavailable: 'This fact is unavailable.',
   },
   step: {
     label: 'Step {number} controls',
@@ -55,7 +57,7 @@ export default {
       ready: 'Ready to report',
       waiting: 'Waiting for a prerequisite',
       unselected: 'This branch is not selected',
-      complete: 'Work reported or resolved'
+      complete: 'Work reported or resolved',
     },
     independent: 'No prerequisites: this step is independent of list order.',
     after: 'After step {number}: {trigger}',
@@ -64,7 +66,11 @@ export default {
     preceding: 'Preceding step',
     predecessor: '{number} · {title}',
     when: 'Continue when',
-    triggers: { reported: 'Work reported', satisfied: 'Postcondition satisfied', failed: 'Postcondition failed' },
+    triggers: {
+      reported: 'Work reported',
+      satisfied: 'Postcondition satisfied',
+      failed: 'Postcondition failed',
+    },
     add: 'Add prerequisite',
     needsCheck: 'Configure a postcondition on that preceding step first.',
     duplicate: 'This prerequisite is already configured.',
@@ -77,6 +83,6 @@ export default {
     postcondition: 'Configured postcondition',
     power: 'Recorded power path separation: {inputs} inputs, {boundaries} terminal boundaries',
     binding: 'Required exact binding revision {revision}',
-    group: 'Condition group {number}'
-  }
+    group: 'Condition group {number}',
+  },
 };

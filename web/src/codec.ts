@@ -4,7 +4,12 @@ import { ScalarType, RepeatType, type IMessageType } from '@protobuf-ts/runtime'
 /** Shared hard wire profile for records and native report envelopes. Server
  * domain validation/authorization is never a browser claim.
  * Generated JSON helpers are not untrusted admission entry points. */
-export function preflightMessage(bytes: Uint8Array, root: IMessageType<object>, byteLimit = 1_048_576, fieldLimit = 4096): void {
+export function preflightMessage(
+  bytes: Uint8Array,
+  root: IMessageType<object>,
+  byteLimit = 1_048_576,
+  fieldLimit = 4096,
+): void {
   if (bytes.byteLength > Math.min(byteLimit, 1_048_576)) throw new Error('Limit');
   const maxFields = Math.min(fieldLimit, 4096);
   let fields = 0;
@@ -35,7 +40,7 @@ export function preflightMessage(bytes: Uint8Array, root: IMessageType<object>, 
       const key = varint();
       const tag = key >> 3n;
       if (tag > 0xffff_ffffn) throw new Error('Wire');
-      const info = type.fields.find(f => BigInt(f.no) === tag);
+      const info = type.fields.find((f) => BigInt(f.no) === tag);
       if (!info) throw new Error('UnknownField');
       const mask = 1n << tag;
       if (info.repeat === RepeatType.NO && (seen & mask) !== 0n) throw new Error('DuplicateField');
@@ -44,11 +49,17 @@ export function preflightMessage(bytes: Uint8Array, root: IMessageType<object>, 
         if (groups.has(info.oneof)) throw new Error('DuplicateField');
         groups.add(info.oneof);
       }
-      const max = info.kind === 'enum' ? 0x7fff_ffffn
-        : info.kind === 'scalar' && info.T === ScalarType.BOOL ? 1n
-        : info.kind === 'scalar' && info.T === ScalarType.UINT32 ? 0xffff_ffffn
-        : 0xffff_ffff_ffff_ffffn;
-      const scalar = info.kind === 'enum' || (info.kind === 'scalar' && ![ScalarType.STRING, ScalarType.BYTES].includes(info.T));
+      const max =
+        info.kind === 'enum'
+          ? 0x7fff_ffffn
+          : info.kind === 'scalar' && info.T === ScalarType.BOOL
+            ? 1n
+            : info.kind === 'scalar' && info.T === ScalarType.UINT32
+              ? 0xffff_ffffn
+              : 0xffff_ffff_ffff_ffffn;
+      const scalar =
+        info.kind === 'enum' ||
+        (info.kind === 'scalar' && ![ScalarType.STRING, ScalarType.BYTES].includes(info.T));
       if ((key & 7n) === 0n && scalar) {
         if (varint() > max) throw new Error('Wire');
       } else if ((key & 7n) === 2n) {
@@ -77,9 +88,17 @@ export function preflightMessage(bytes: Uint8Array, root: IMessageType<object>, 
 
 export function decodeWire(bytes: Uint8Array): Record {
   preflightMessage(bytes, Record);
-  try { return Record.fromBinary(bytes, { readUnknownField: 'throw' }); }
-  catch { throw new Error('Wire'); }
+  try {
+    return Record.fromBinary(bytes, { readUnknownField: 'throw' });
+  } catch {
+    throw new Error('Wire');
+  }
 }
 
 /** Enum labels always come from the generated reverse mapping at the caller. */
-export { Record, OperationState, EffectOutcome, AssetKind } from './generated/omloom/v1/contracts.js';
+export {
+  Record,
+  OperationState,
+  EffectOutcome,
+  AssetKind,
+} from './generated/omloom/v1/contracts.js';

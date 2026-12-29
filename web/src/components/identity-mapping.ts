@@ -1,4 +1,12 @@
-import { AssetKind, display, enumLabel, RelationKind, type Field, type model, type Relation } from './api';
+import {
+  AssetKind,
+  display,
+  enumLabel,
+  RelationKind,
+  type Field,
+  type model,
+  type Relation,
+} from './api';
 
 type Side = 'left' | 'right';
 /** What a person decided about one pair of records that describe the same resource. */
@@ -12,7 +20,13 @@ export interface IdentityDraft {
   attachments: string[];
 }
 
-const PHYSICAL = [RelationKind.HAS_PORT, RelationKind.CARRIES, RelationKind.INSTALLED_IN, RelationKind.CONNECTED_TO, RelationKind.ON];
+const PHYSICAL = [
+  RelationKind.HAS_PORT,
+  RelationKind.CARRIES,
+  RelationKind.INSTALLED_IN,
+  RelationKind.CONNECTED_TO,
+  RelationKind.ON,
+];
 const DOMAIN_FIELDS = ['cidr', 'address_space', 'link_scope', 'routing_context'] as const;
 
 export function draftOf(pair: model.HostIdentityComparison, keep?: Side): IdentityDraft {
@@ -25,7 +39,9 @@ export function retain(draft: IdentityDraft, keep: Side) {
   draft.keep = keep;
   draft.fields = {};
   draft.attachments = [];
-  draft.sources = Object.fromEntries((duplicateOf(draft)?.sources ?? []).map(source => [source, source]));
+  draft.sources = Object.fromEntries(
+    (duplicateOf(draft)?.sources ?? []).map((source) => [source, source]),
+  );
 }
 export function duplicateOf(draft: IdentityDraft): model.HostIdentitySubject | undefined {
   return draft.keep === 'left' ? draft.pair.right : draft.pair.left;
@@ -35,7 +51,7 @@ export function retainedOf(draft: IdentityDraft): model.HostIdentitySubject | un
 }
 /** Physical attachments and participations move only when a person confirms them. */
 export function attachmentsOf(subject: model.HostIdentitySubject | undefined): Relation[] {
-  return subject?.relations.filter(relation => PHYSICAL.includes(relation.kind)) ?? [];
+  return subject?.relations.filter((relation) => PHYSICAL.includes(relation.kind)) ?? [];
 }
 export function relationName(kind: RelationKind): string {
   return enumLabel(RelationKind, kind).replaceAll('_', ' ');
@@ -45,8 +61,11 @@ export function isNetworkIdentity(kind: AssetKind | undefined): boolean {
 }
 
 /** A reference to another resource by its name; the exact reference stays available. */
-export function domainDisplay(subject: model.HostIdentitySubject | undefined, field: Field): string {
-  const name = subject?.domainLabels.find(value => value.name === field.name);
+export function domainDisplay(
+  subject: model.HostIdentitySubject | undefined,
+  field: Field,
+): string {
+  const name = subject?.domainLabels.find((value) => value.name === field.name);
   if (!name || field.value.oneofKind !== 'text') return display(field);
   const reference = field.value.text;
   return `${display(name)} (${reference.slice(0, reference.indexOf('/')).slice(-8)})`;
@@ -62,16 +81,18 @@ export interface PrefixChange {
 export function prefixChanges(draft: IdentityDraft): PrefixChange[] {
   const destination = retainedOf(draft);
   const source = duplicateOf(draft);
-  return DOMAIN_FIELDS.map(id => {
-    const before = destination?.domainFields.find(field => field.name === id);
+  return DOMAIN_FIELDS.map((id) => {
+    const before = destination?.domainFields.find((field) => field.name === id);
     // A successful preview checks compatibility; domain facts only fill missing values.
-    const after = before ?? source?.domainFields.find(field => field.name === id);
+    const after = before ?? source?.domainFields.find((field) => field.name === id);
     const owner = before ? destination : source;
     return {
       id,
       before: before && { shown: domainDisplay(destination, before), exact: display(before) },
       after: after && { shown: domainDisplay(owner, after), exact: display(after) },
-      named: [destination, owner].some(subject => subject?.domainLabels.some(field => field.name === id))
+      named: [destination, owner].some((subject) =>
+        subject?.domainLabels.some((field) => field.name === id),
+      ),
     };
   });
 }

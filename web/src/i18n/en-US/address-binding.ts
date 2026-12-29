@@ -32,6 +32,6 @@ export default {
     focus: 'Select an enclosing context before resolving the address.',
     allocations: 'Allocation selection is unavailable.',
     actions: 'Allocation actions are unavailable.',
-    interfaces: 'Assignment context is unavailable.'
-  }
+    interfaces: 'Assignment context is unavailable.',
+  },
 };

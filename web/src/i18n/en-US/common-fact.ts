@@ -9,7 +9,7 @@ export default {
   changes: {
     preserve: 'Choose a change',
     set: 'Set description',
-    clear: 'Clear explicitly'
+    clear: 'Clear explicitly',
   },
   description: 'Description',
   reviewChange: 'Review shared change',
@@ -28,6 +28,6 @@ export default {
   errors: {
     facts: 'Current facts are unavailable.',
     result: 'The save result is unavailable.',
-    unconfirmed: 'Save not confirmed. Review current values before applying again.'
-  }
+    unconfirmed: 'Save not confirmed. Review current values before applying again.',
+  },
 };

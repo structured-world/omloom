@@ -21,11 +21,12 @@ export default {
   basis: 'End definition source',
   connector: 'Connector designation, if known',
   channels: 'Known assembly channels',
-  channelsHint: 'Equal channel numbers at two ends describe one internal path in this cable. A breakout has several ends in the same assembly. Empty means unknown, not all channels. This does not establish polarity, speed or live service.',
+  channelsHint:
+    'Equal channel numbers at two ends describe one internal path in this cable. A breakout has several ends in the same assembly. Empty means unknown, not all channels. This does not establish polarity, speed or live service.',
   save: 'Save end definition',
   another: 'Start a different end',
   errors: {
     unavailable: 'Cable ends are unavailable.',
-    refresh: 'End definition saved. The saved cable ends could not be refreshed: {reason}'
-  }
+    refresh: 'End definition saved. The saved cable ends could not be refreshed: {reason}',
+  },
 };

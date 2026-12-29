@@ -8,17 +8,19 @@ export default {
     subject: 'Provider identity',
     kind: 'Account kind',
     login: 'Login label',
-    sender: 'Sender constraint'
+    sender: 'Sender constraint',
   },
   kinds: {
     UNSPECIFIED: 'unspecified',
     ADMINISTRATION: 'Human administration account',
-    PROGRAMMATIC: 'Programmatic service account'
+    PROGRAMMATIC: 'Programmatic service account',
   },
   delegationNotes: {
     UNSPECIFIED: 'Provider delegation capability is unknown.',
-    OWNER_ONLY: 'Account owner action required. Company approval cannot give access to this personal provider account.',
-    SCOPED: 'Scoped delegation is recorded. Actual use still requires a qualified provider connection and current authority.'
+    OWNER_ONLY:
+      'Account owner action required. Company approval cannot give access to this personal provider account.',
+    SCOPED:
+      'Scoped delegation is recorded. Actual use still requires a qualified provider connection and current authority.',
   },
   recovery: 'Provider recovery / transfer route: {route}',
   metadataRestricted:
@@ -35,13 +37,13 @@ export default {
     delegations: {
       UNSPECIFIED: 'Unknown',
       OWNER_ONLY: 'Owner action only',
-      SCOPED: 'Scoped delegation supported'
+      SCOPED: 'Scoped delegation supported',
     },
     login: 'Login label',
     sender: 'Sender constraint',
     credentialBinding: 'Credential binding UUID',
     recoveryRoute: 'Provider recovery route',
-    save: 'Save account metadata'
+    save: 'Save account metadata',
   },
   bindings: {
     title: 'Selected bindings',
@@ -60,7 +62,7 @@ export default {
       MANAGED_RESOURCE: 'Managed resource',
       SERVICE: 'Owning service',
       ENDPOINT: 'Service endpoint',
-      CONSUMER: 'Consumer workload'
+      CONSUMER: 'Consumer workload',
     },
     review: 'Review binding',
     reviewTitle: 'Review account binding',
@@ -71,7 +73,7 @@ export default {
     reviewHint:
       'Only this selected pair is changed. Each endpoint still requires current permission. Ownership and access grants are unchanged.',
     save: 'Save binding',
-    confirmRemoval: 'Confirm removal'
+    confirmRemoval: 'Confirm removal',
   },
   capabilities: {
     title: 'Independent capabilities',
@@ -86,8 +88,8 @@ export default {
       DELEGATE: 'Delegate access',
       REQUEST_CHANGE: 'Request a change',
       APPROVE_CHANGE: 'Approve a change',
-      EXECUTE_CHANGE: 'Perform an owner action'
-    }
+      EXECUTE_CHANGE: 'Perform an owner action',
+    },
   },
   requests: {
     title: 'Owner requests',
@@ -98,9 +100,9 @@ export default {
     states: {
       BLOCKED: 'Waiting for owner action',
       NEEDS_ATTENTION: 'Needs independent verification',
-      other: 'Current request'
+      other: 'Current request',
     },
-    next: 'Next requests'
+    next: 'Next requests',
   },
   manualRequest: {
     exact: 'Exact proposed change',
@@ -112,7 +114,7 @@ export default {
     deadline: 'Request deadline',
     hint: 'The exact target, change and revisions are retained as a durable request. No external action is dispatched.',
     save: 'Save owner request',
-    retry: 'Retry same request'
+    retry: 'Retry same request',
   },
   request: {
     title: 'Owner action request',
@@ -122,7 +124,8 @@ export default {
     refresh: 'Refresh account',
     basis: 'Target basis: {revision}',
     validUntil: 'Valid until {time}',
-    incomplete: 'Some proposed fields are not disclosable. This projection cannot approve the full change.',
+    incomplete:
+      'Some proposed fields are not disclosable. This projection cannot approve the full change.',
     reported: 'Owner-reported result. Independent provider verification is still required.',
     approved: 'Approved; waiting for the account owner.',
     waiting: 'Waiting for independent approval.',
@@ -131,8 +134,8 @@ export default {
     outcomes: {
       UNKNOWN: 'Unknown',
       CONFIRMED: 'Confirmed',
-      CONFIRMED_NO_EFFECT: 'Confirmed without effect'
+      CONFIRMED_NO_EFFECT: 'Confirmed without effect',
     },
-    report: 'Record owner report'
-  }
+    report: 'Record owner report',
+  },
 };

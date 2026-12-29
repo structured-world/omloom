@@ -10,7 +10,8 @@ export default {
     satisfied: 'Declared physical constraints satisfied. Nothing was saved or reserved.',
     failed: 'Declared physical constraints fail. Nothing was saved or reserved.',
     unknown: 'Physical result unknown: {reason}. Nothing was saved or reserved.',
-    checked: 'Checked at inventory revision {revision}. Reservation checks the current state again; this is not authority or proof of installation.'
+    checked:
+      'Checked at inventory revision {revision}. Reservation checks the current state again; this is not authority or proof of installation.',
   },
   notices: {
     judged: 'Review decision recorded. Installation and endpoint decisions are unchanged.',
@@ -23,7 +24,7 @@ export default {
     reserved: 'Capacity reserved. Installation is not confirmed.',
     reported: 'Reported installation recorded. Live health has not been asserted.',
     rechecked: 'Postconditions rechecked. No physical work was repeated.',
-    stopped: 'Remaining work stopped. Reported facts and unresolved reservations are preserved.'
+    stopped: 'Remaining work stopped. Reported facts and unresolved reservations are preserved.',
   },
   errors: {
     planMissing: 'The saved plan was not returned. Reload before continuing.',
@@ -31,15 +32,19 @@ export default {
     planUnavailable: 'The selected plan is unavailable.',
     allocationUnavailable: 'The allocation result is unavailable.',
     receiptsClosed: 'This plan no longer accepts receipts.',
-    saveBeforeReceipt: '{reason} Save installation plan explicitly first; the receiving input is retained.',
+    saveBeforeReceipt:
+      '{reason} Save installation plan explicitly first; the receiving input is retained.',
     viewClosed: 'The plan view was closed; the receipt reference remains recoverable.',
     reopenPlan: 'Reopen the original plan to inspect this device.',
     notRefreshed: 'The current plan could not be refreshed.',
-    receivedNotRefreshed: 'Receipt accepted, but the plan could not be refreshed. Recover its result to refresh again.',
-    receiptConflict: 'Receipt accepted; draft input is retained. Reopen the saved plan before reconciling these changed material lines.',
+    receivedNotRefreshed:
+      'Receipt accepted, but the plan could not be refreshed. Recover its result to refresh again.',
+    receiptConflict:
+      'Receipt accepted; draft input is retained. Reopen the saved plan before reconciling these changed material lines.',
     materialPlaced: 'Remove the material’s planned placements before removing its requirement.',
     stepLimit: 'One plan supports at most {most} physical steps.',
-    dimensions: 'Use an explicit draft allocation when equipment or enclosure dimensions are unknown.',
+    dimensions:
+      'Use an explicit draft allocation when equipment or enclosure dimensions are unknown.',
     previousAllocation: 'The previous allocation in this same enclosure is unavailable.',
     source: 'Choose the source enclosure before choosing the established part.',
     sourcePart: 'Choose the established part and its source position.',
@@ -55,7 +60,7 @@ export default {
     outsideGrid: 'Choose a position inside the declared rail grid.',
     outsideEnclosure: 'Choose a position inside the known enclosure.',
     unknownHeight: 'Select equipment with a known height before choosing a rail position.',
-    dependent: 'Change dependent step links before removing this step.'
+    dependent: 'Change dependent step links before removing this step.',
   },
   plans: {
     region: 'Saved physical plans',
@@ -63,7 +68,7 @@ export default {
     create: 'New installation plan',
     item: '{name} · {state}',
     first: 'First saved plans',
-    next: 'Next saved plans'
+    next: 'Next saved plans',
   },
   elevation: {
     region: 'Rack elevation',
@@ -71,33 +76,40 @@ export default {
     hint: 'Solid bodies are ordered by depth from the chosen face. Dashed proposals are overlays, not actual presence. Opposing sides can share U positions when depth permits.',
     front: 'Front elevation',
     rear: 'Rear elevation',
-    frontContext: 'Front placement context. Coordinates use the recorded enclosure origin. Arrow keys select U/side, Enter adds the selected equipment to the draft.',
-    rearContext: 'Rear placement context. Coordinates use the recorded enclosure origin. Arrow keys select U/side, Enter adds the selected equipment to the draft.',
+    frontContext:
+      'Front placement context. Coordinates use the recorded enclosure origin. Arrow keys select U/side, Enter adds the selected equipment to the draft.',
+    rearContext:
+      'Rear placement context. Coordinates use the recorded enclosure origin. Arrow keys select U/side, Enter adds the selected equipment to the draft.',
     drawing: 'Rack physical placement',
     reported: 'Reported installation: {name}',
     planned: 'Planned placement: {name}',
-    unknown: 'Known enclosure geometry is needed for an elevation. Available recorded coordinates and draft editing remain accessible.',
-    paged: 'Showing one page of permitted installed parts, not a declaration of complete occupancy or free capacity.',
+    unknown:
+      'Known enclosure geometry is needed for an elevation. Available recorded coordinates and draft editing remain accessible.',
+    paged:
+      'Showing one page of permitted installed parts, not a declaration of complete occupancy or free capacity.',
     firstPage: 'First installed-part page',
     nextPage: 'Next installed-part page',
-    notDrawn: 'Some placements have no drawable coordinates in this view. The coordinate table preserves their available facts.',
+    notDrawn:
+      'Some placements have no drawable coordinates in this view. The coordinate table preserves their available facts.',
     coordinates: 'Reported placement coordinates',
-    coordinatesHint: 'Start + length in millimetres in the recorded enclosure frame. Changing the viewing face changes no physical coordinates.',
+    coordinatesHint:
+      'Start + length in millimetres in the recorded enclosure frame. Changing the viewing face changes no physical coordinates.',
     table: 'Reported coordinate table',
     equipment: 'Equipment',
     axis: '{axis} (mm)',
     extent: '{start} + {length}',
-    unavailable: 'Unavailable'
+    unavailable: 'Unavailable',
   },
   editor: {
     region: 'Installation plan editor',
-    receiptConflict: 'Receipt accepted; draft input is retained. The changed material lines cannot be reconciled automatically. Reopen the saved plan to review the confirmed allocation before saving.',
+    receiptConflict:
+      'Receipt accepted; draft input is retained. The changed material lines cannot be reconciled automatically. Reopen the saved plan to review the confirmed allocation before saving.',
     step: 'New plan step',
     name: 'Installation plan name',
     placement: 'Plan rack placement',
     replacement: 'Replace, remove or move a part',
     check: 'Check physical requirements',
-    save: 'Save installation plan'
+    save: 'Save installation plan',
   },
   replacement: {
     moving: 'Move an established part from another enclosure',
@@ -109,7 +121,7 @@ export default {
     reseat: 'Reinsert the same established part',
     hint: 'The position and retained logical intent survive. Cable attachments, physical evidence, credentials and grants are not transferred to the incoming part.',
     reuse: 'Use previous allocation as a proposal',
-    add: 'Add reviewed physical transition'
+    add: 'Add reviewed physical transition',
   },
   wiring: {
     hint: 'Cable work uses this enclosing selection and explicit endpoint choices. Unknown attachment retains possible occupancy; a confirmed loose end releases it. No service health is inferred.',
@@ -122,9 +134,9 @@ export default {
     intents: {
       PRESERVE: 'Preserve existing intent',
       ADOPT_DESTINATION: 'Adopt selected port as intent',
-      CLEAR_DESTINATION: 'Explicitly clear intent'
+      CLEAR_DESTINATION: 'Explicitly clear intent',
     },
-    add: 'Add cable-end transition'
+    add: 'Add cable-end transition',
   },
   allocation: {
     selected: 'Selected: {name}.',
@@ -139,7 +151,8 @@ export default {
     length: '{axis} allocation length (mm)',
     drag: 'Drag selected equipment onto elevation, or add at chosen coordinates',
     grid: 'Uses the sourced rail grid. Allocation height rounds outward to half-U increments; equipment dimensions remain unchanged.',
-    noGrid: 'No sourced rail grid. Positions below are geometric offsets from the usable top, not printed rack unit numbers.',
+    noGrid:
+      'No sourced rail grid. Positions below are geometric offsets from the usable top, not printed rack unit numbers.',
     unit: 'Starting U',
     offset: 'Position from usable top (U)',
     side: 'Side',
@@ -148,7 +161,7 @@ export default {
     lane: 'Horizontal position',
     left: 'Left from front',
     right: 'Right from front',
-    add: 'Add planned placement'
+    add: 'Add planned placement',
   },
   bill: {
     region: 'Bill of materials',
@@ -158,7 +171,7 @@ export default {
     serialized: '{name} · quantity 1 · serial {serial}',
     progress: '{reported} reported of {total} related steps.',
     reserved: 'Reservation held.',
-    export: 'Export authorized plan and materials'
+    export: 'Export authorized plan and materials',
   },
   steps: {
     installed: 'Actually installed: {name}',
@@ -176,7 +189,7 @@ export default {
     unknown: 'End {end}: attachment unknown. Intent: {intent}.',
     endReported: 'Cable-end outcome reported',
     notPerformed: 'Confirmed not performed',
-    remove: 'Remove proposed step'
+    remove: 'Remove proposed step',
   },
   outcome: {
     recheck: 'Recheck postconditions',
@@ -186,6 +199,6 @@ export default {
     discrepancies: 'Installation discrepancies',
     hint: 'Record only physical outcomes actually known. Incompatibility may remain a discrepancy; this report does not verify wiring or service. Other reservations remain unresolved.',
     record: 'Record selected installation',
-    stop: 'Stop remaining work'
-  }
+    stop: 'Stop remaining work',
+  },
 };

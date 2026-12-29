@@ -9,7 +9,7 @@ const CELL_HEIGHT = 112;
 // Breadth-first placement groups related nodes, retaining every input link.
 // Each node enters the queue once, even in cyclic and high-degree components.
 export function networkOrder(keys: readonly string[], links: readonly Link[]): string[] {
-  const neighbors = new Map(keys.map(key => [key, new Set<string>()]));
+  const neighbors = new Map(keys.map((key) => [key, new Set<string>()]));
   for (const { from, to } of links) {
     neighbors.get(from)?.add(to);
     neighbors.get(to)?.add(from);
@@ -33,7 +33,10 @@ export function networkOrder(keys: readonly string[], links: readonly Link[]): s
 }
 
 export function networkPosition(slot: number, columns: number): Point {
-  return { x: 32 + slot % columns * CELL_WIDTH, y: 32 + Math.floor(slot / columns) * CELL_HEIGHT };
+  return {
+    x: 32 + (slot % columns) * CELL_WIDTH,
+    y: 32 + Math.floor(slot / columns) * CELL_HEIGHT,
+  };
 }
 
 export function networkPath(from: Point, to: Point, lane: number): string {
@@ -47,7 +50,7 @@ export function networkPath(from: Point, to: Point, lane: number): string {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
   const distance = Math.hypot(dx, dy) || 1;
-  const controlX = x + dx / 2 - dy / distance * lane * 16;
-  const controlY = y + dy / 2 + dx / distance * lane * 16;
+  const controlX = x + dx / 2 - (dy / distance) * lane * 16;
+  const controlY = y + dy / 2 + (dx / distance) * lane * 16;
   return `M ${x} ${y} Q ${controlX} ${controlY} ${x + dx} ${y + dy}`;
 }

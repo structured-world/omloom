@@ -24,7 +24,7 @@ export function useCurrentRead({ accepted, shown, busy, read }: CurrentRead) {
     requested = revision;
     reading.value = true;
     try {
-      if (await read() === false) requested = undefined;
+      if ((await read()) === false) requested = undefined;
     } finally {
       reading.value = false;
     }

@@ -4,12 +4,15 @@ import { useQuasar } from 'quasar';
 import { focusedControl } from '@/services/focused-control';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
 
-withDefaults(defineProps<{
-  title: string;
-  dismissible?: boolean;
-  /** False while the dialog shows an outcome, so there is no input to review. */
-  holdsInput?: boolean;
-}>(), { dismissible: true, holdsInput: true });
+withDefaults(
+  defineProps<{
+    title: string;
+    dismissible?: boolean;
+    /** False while the dialog shows an outcome, so there is no input to review. */
+    holdsInput?: boolean;
+  }>(),
+  { dismissible: true, holdsInput: true },
+);
 const emit = defineEmits<{ close: [] }>();
 const $q = useQuasar();
 const titleId = useId();
@@ -52,7 +55,11 @@ onUnmounted(() => {
         />
       </q-card-section>
       <q-separator />
-      <q-banner v-if="holdsInput && inventory.changedSinceRead" class="bg-info text-dark" role="status">
+      <q-banner
+        v-if="holdsInput && inventory.changedSinceRead"
+        class="bg-info text-dark"
+        role="status"
+      >
         {{ $t('live.changedDuringInput') }}
       </q-banner>
       <slot />

@@ -7,5 +7,5 @@ export default {
   remove: 'Remove {address} from this source',
   update: 'Update {before} → {after}',
   none: 'No address differences.',
-  hint: 'Other sources, intended assignments and service binds are unchanged. An address change does not create or merge an identity.'
+  hint: 'Other sources, intended assignments and service binds are unchanged. An address change does not create or merge an identity.',
 };

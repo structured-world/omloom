@@ -43,6 +43,6 @@ export default {
     broadcast: 'Explicit endpoint broadcast',
     prefix: 'Selected prefix reference',
     create_prefix: 'Ensure prefix membership',
-    prefix_name: 'Optional prefix name'
-  }
+    prefix_name: 'Optional prefix name',
+  },
 };
