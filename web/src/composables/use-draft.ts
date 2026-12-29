@@ -23,10 +23,12 @@ export function useDraft<Entry, Draft extends object>(draftOf: (entry?: Entry) =
   let read = draftOf();
   const reported = shallowRef<DraftConflict[]>([]);
   /** Fields whose recorded value differs from the one the person has entered. */
-  const conflicts = computed(() => reported.value.filter(({ path, value }) => {
-    const place = holderOf(draft.value, path);
-    return place !== undefined && !sameValue(place.holder[place.field], value);
-  }));
+  const conflicts = computed(() =>
+    reported.value.filter(({ path, value }) => {
+      const place = holderOf(draft.value, path);
+      return place !== undefined && !sameValue(place.holder[place.field], value);
+    }),
+  );
 
   function edit(entry?: Entry) {
     editing.value = entry;
@@ -37,7 +39,12 @@ export function useDraft<Entry, Draft extends object>(draftOf: (entry?: Entry) =
   }
   /** Continues the same form on the newest state of its entry, absent when nothing is recorded. */
   function adopt(entry?: Entry) {
-    reported.value = mergeDraft(draft.value, read, draftOf(entry), conflicts.value.map(({ path }) => path));
+    reported.value = mergeDraft(
+      draft.value,
+      read,
+      draftOf(entry),
+      conflicts.value.map(({ path }) => path),
+    );
     read = draftOf(entry);
     editing.value = entry;
   }
@@ -45,16 +52,16 @@ export function useDraft<Entry, Draft extends object>(draftOf: (entry?: Entry) =
   function follow(entries: Entry[], same: (entry: Entry, chosen: Entry) => boolean) {
     const chosen = editing.value;
     if (chosen === undefined) return;
-    const current = entries.find(entry => same(entry, chosen));
+    const current = entries.find((entry) => same(entry, chosen));
     if (current !== undefined) adopt(current);
   }
   /** Replaces the person's value with the recorded one. */
   function take(path: string) {
-    const conflict = reported.value.find(candidate => candidate.path === path);
+    const conflict = reported.value.find((candidate) => candidate.path === path);
     const place = holderOf(draft.value, path);
     if (!conflict || !place) return;
     place.holder[place.field] = conflict.value;
-    reported.value = reported.value.filter(candidate => candidate !== conflict);
+    reported.value = reported.value.filter((candidate) => candidate !== conflict);
   }
   return { editing, draft, draftNumber, conflicts, edit, adopt, follow, take };
 }

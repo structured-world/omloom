@@ -16,9 +16,10 @@ export function useFieldErrors(shown: () => readonly string[]) {
     fieldErrors.value = {};
     const names = shown();
     if (error instanceof RefusedInput) {
-      for (const [name, description] of error.fields) if (names.includes(name)) fieldErrors.value[name] = description;
+      for (const [name, description] of error.fields)
+        if (names.includes(name)) fieldErrors.value[name] = description;
     }
-    return requestMessage(error, name => names.includes(name));
+    return requestMessage(error, (name) => names.includes(name));
   }
   function clear(name: string) {
     delete fieldErrors.value[name];

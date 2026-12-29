@@ -45,5 +45,5 @@ export default {
   model: 'Model reference',
   purchase_reference: 'Purchase reference',
   lifecycle_date: 'Lifecycle date',
-  disposal_reference: 'Attributed disposal evidence reference'
+  disposal_reference: 'Attributed disposal evidence reference',
 };

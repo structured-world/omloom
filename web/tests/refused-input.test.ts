@@ -28,28 +28,27 @@ await build({
       export { BadRequest, ErrorInfo } from './web/src/generated/google/rpc/error_details';
       export { Any } from './web/src/generated/google/protobuf/any';
       export { Address } from './web/src/generated/omloom/v1/workspace';`,
-    resolveDir: process.cwd()
+    resolveDir: process.cwd(),
   },
   alias: { '@': './web/src' },
   bundle: true,
   platform: 'node',
   format: 'esm',
   packages: 'external',
-  outfile
+  outfile,
 });
-const { refusedInput, RefusedInput, RpcError, Status, BadRequest, ErrorInfo, Any, Address } = (await import(
-  pathToFileURL(outfile).href
-)) as Bundle;
+const { refusedInput, RefusedInput, RpcError, Status, BadRequest, ErrorInfo, Any, Address } =
+  (await import(pathToFileURL(outfile).href)) as Bundle;
 
 function refusal(...fields: [path: string, description: string][]) {
   const details = [
     Any.pack(ErrorInfo.create({ reason: 'INVALID_INPUT', domain: 'omloom.com' }), ErrorInfo),
     Any.pack(
       BadRequest.create({
-        fieldViolations: fields.map(([field, description]) => ({ field, description }))
+        fieldViolations: fields.map(([field, description]) => ({ field, description })),
       }),
-      BadRequest
-    )
+      BadRequest,
+    ),
   ];
   // Unpadded, as gRPC servers send binary metadata.
   const encoded = Buffer.from(Status.toBinary(Status.create({ code: 3, details })))
@@ -57,13 +56,13 @@ function refusal(...fields: [path: string, description: string][]) {
     .replaceAll('=', '');
   return new RpcError('Check%20the%20values.', 'INVALID_ARGUMENT', {
     'grpc-status-details-bin': encoded,
-    'omloom-mutation-outcome': 'not-committed'
+    'omloom-mutation-outcome': 'not-committed',
   });
 }
 const text = (name: string) => ({ name, value: { oneofKind: 'text' as const, text: '' } });
 const write = {
   oneofKind: 'write' as const,
-  write: { kind: 1, changes: [text('name'), text('serial')] }
+  write: { kind: 1, changes: [text('name'), text('serial')] },
 };
 
 function fieldsOf(error: unknown) {
@@ -73,9 +72,12 @@ function fieldsOf(error: unknown) {
 
 // The position in the request means nothing to a form; the changed field's name does.
 test('a refused change is known by the name of its field', () => {
-  assert.deepEqual(fieldsOf(refusedInput(write, refusal(['write.changes[1].value', 'Shorten it.']))), {
-    serial: 'Shorten it.'
-  });
+  assert.deepEqual(
+    fieldsOf(refusedInput(write, refusal(['write.changes[1].value', 'Shorten it.']))),
+    {
+      serial: 'Shorten it.',
+    },
+  );
 });
 
 test('other values keep their place inside the command', () => {
@@ -84,10 +86,13 @@ test('other values keep their place inside the command', () => {
     fieldsOf(
       refusedInput(
         address,
-        refusal(['address.prefix_length', 'Too long.'], ['address.allocation.name', 'Enter a value.'])
-      )
+        refusal(
+          ['address.prefix_length', 'Too long.'],
+          ['address.allocation.name', 'Enter a value.'],
+        ),
+      ),
     ),
-    { prefix_length: 'Too long.', 'allocation.name': 'Enter a value.' }
+    { prefix_length: 'Too long.', 'allocation.name': 'Enter a value.' },
   );
 });
 
@@ -96,10 +101,13 @@ test('several problems of one field are shown together', () => {
     fieldsOf(
       refusedInput(
         write,
-        refusal(['write.changes[0].value', 'Shorten it.'], ['write.changes[0].value', 'Remove line breaks.'])
-      )
+        refusal(
+          ['write.changes[0].value', 'Shorten it.'],
+          ['write.changes[0].value', 'Remove line breaks.'],
+        ),
+      ),
     ),
-    { name: 'Shorten it. Remove line breaks.' }
+    { name: 'Shorten it. Remove line breaks.' },
   );
 });
 
@@ -117,11 +125,14 @@ test('the code, message and outcome of the refusal are kept', () => {
 test('a path outside the request stays unnamed', () => {
   assert.deepEqual(
     fieldsOf(refusedInput(write, refusal(['write.changes[7].value', 'Shorten it.']))),
-    { 'changes[7].value': 'Shorten it.' }
+    { 'changes[7].value': 'Shorten it.' },
   );
-  assert.deepEqual(fieldsOf(refusedInput(write, refusal(['bulk.changes[0].value', 'Shorten it.']))), {
-    'bulk.changes[0].value': 'Shorten it.'
-  });
+  assert.deepEqual(
+    fieldsOf(refusedInput(write, refusal(['bulk.changes[0].value', 'Shorten it.']))),
+    {
+      'bulk.changes[0].value': 'Shorten it.',
+    },
+  );
 });
 
 test('errors without field details pass through unchanged', () => {
@@ -136,7 +147,9 @@ test('errors without field details pass through unchanged', () => {
 // A proxy may cut or replace the trailer; the original error must still reach the user.
 test('unreadable details do not hide the error', () => {
   for (const damaged of ['***', 'CAMS', 'AAAA', '']) {
-    const error = new RpcError('Refused', 'INVALID_ARGUMENT', { 'grpc-status-details-bin': damaged });
+    const error = new RpcError('Refused', 'INVALID_ARGUMENT', {
+      'grpc-status-details-bin': damaged,
+    });
     assert.equal(refusedInput(write, error), error, damaged);
   }
 });

@@ -4,7 +4,7 @@ export default {
   segment: 'Segment',
   modes: {
     new: 'New distinct segment, unnamed unless you know its name',
-    existing: 'Choose an existing segment'
+    existing: 'Choose an existing segment',
   },
   name: 'Name (optional)',
   nameTooLong: 'Segment name must use at most 160 UTF-8 bytes.',
@@ -34,7 +34,7 @@ export default {
     participation: '{subject} → {interface} → selected segment',
     unknown: 'interface unknown',
     preserved: 'Preserves assertion {id}',
-    hint: 'This records network knowledge only. It does not configure interfaces or prove packet delivery.'
+    hint: 'This records network knowledge only. It does not configure interfaces or prove packet delivery.',
   },
   back: 'Back',
   closeUnresolved: 'Close with outcome unresolved',
@@ -49,6 +49,7 @@ export default {
     review: 'Membership review is unavailable.',
     receipt: 'No mutation receipt was returned.',
     refused: '{reason} Your draft is retained. Review participation again before saving.',
-    uncertain: '{reason} The reviewed command is retained. Retry it before preparing a different change.'
-  }
+    uncertain:
+      '{reason} The reviewed command is retained. Retry it before preparing a different change.',
+  },
 };

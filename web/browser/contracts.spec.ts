@@ -3,11 +3,15 @@ import { readFileSync } from 'node:fs';
 
 type Contract = { bytes: number[]; state: string | null; json: string };
 type Checked = { contract?: Contract; error?: string };
-type Evidence = Record<'sourceId' | 'observedAtMs' | 'validUntilMs', string> & { fields: { name: string }[] };
+type Evidence = Record<'sourceId' | 'observedAtMs' | 'validUntilMs', string> & {
+  fields: { name: string }[];
+};
 /** What the test reads of a record's JSON form. */
 type Body = {
   operation: { revision: string };
-  asset: Record<'imported' | 'observed', { evidence: Evidence }[]> & { intended: { field: { text: string } }[] };
+  asset: Record<'imported' | 'observed', { evidence: Evidence }[]> & {
+    intended: { field: { text: string } }[];
+  };
   scan: Record<'connectionId' | 'scanId', string> & { candidates: unknown[] };
 };
 
@@ -22,9 +26,14 @@ test('generated contracts preserve Rust values in a real browser', async ({ page
     const [name, expected] = row.split('\t') as [string, string];
     const bytes = Array.from(readFileSync(new URL(`${name}.bin`, root)));
     const checked = await page.evaluate((input): Checked => {
-      const { checkContract } = globalThis as unknown as { checkContract: (bytes: number[]) => Contract };
-      try { return { contract: checkContract(input) }; }
-      catch (error) { return { error: (error as Error).message }; }
+      const { checkContract } = globalThis as unknown as {
+        checkContract: (bytes: number[]) => Contract;
+      };
+      try {
+        return { contract: checkContract(input) };
+      } catch (error) {
+        return { error: (error as Error).message };
+      }
     }, bytes);
     if (['Wire', 'UnknownField', 'DuplicateField', 'Limit'].includes(expected)) {
       expect(checked.error, name).toBe(expected);
@@ -42,11 +51,19 @@ test('generated contracts preserve Rust values in a real browser', async ({ page
         const { asset } = body;
         const groups = name === 'partial_import' ? asset.imported : asset.observed;
         expect(groups).toHaveLength(2);
-        const [old, fresh] = groups.map(group => group.evidence) as [Evidence, Evidence];
+        const [old, fresh] = groups.map((group) => group.evidence) as [Evidence, Evidence];
         expect(old.sourceId).toBe(fresh.sourceId);
-        expect([old.observedAtMs, old.validUntilMs, fresh.observedAtMs, fresh.validUntilMs]).toEqual(['100', '200', '300', '400']);
-        expect(old.fields.map(field => field.name)).toEqual(['name', 'delta']);
-        expect(fresh.fields).toEqual([{ name: 'description', clear: 'NULL_VALUE' }, { name: 'enabled', flag: false }]);
+        expect([
+          old.observedAtMs,
+          old.validUntilMs,
+          fresh.observedAtMs,
+          fresh.validUntilMs,
+        ]).toEqual(['100', '200', '300', '400']);
+        expect(old.fields.map((field) => field.name)).toEqual(['name', 'delta']);
+        expect(fresh.fields).toEqual([
+          { name: 'description', clear: 'NULL_VALUE' },
+          { name: 'enabled', flag: false },
+        ]);
         expect(asset.intended[0]?.field.text).toBe('accepted intent');
       }
       if (name === 'scan_full_page') {
@@ -55,7 +72,10 @@ test('generated contracts preserve Rust values in a real browser', async ({ page
         const { scan } = body;
         expect(scan.candidates).toHaveLength(128);
         for (const context of [scan.connectionId, scan.scanId]) {
-          expect(Buffer.from(contract.bytes).toString('hex').split(Buffer.from(context).toString('hex')).length - 1).toBe(1);
+          expect(
+            Buffer.from(contract.bytes).toString('hex').split(Buffer.from(context).toString('hex'))
+              .length - 1,
+          ).toBe(1);
         }
       }
     }

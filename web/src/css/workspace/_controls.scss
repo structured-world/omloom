@@ -1,10 +1,16 @@
 @use 'tokens' as t;
 
 /* Every standalone action keeps a target that a finger can hit. */
-.q-btn:not(.q-btn--dense, .q-btn--round) { min-height: t.$control-height; }
+.q-btn:not(.q-btn--dense, .q-btn--round) {
+  min-height: t.$control-height;
+}
 /* Quasar narrows buttons in card actions until a rounded outline touches its label. */
-.q-card__actions .q-btn--rectangle:not(.q-btn--dense) { padding-inline: t.$control-inline; }
-.q-card__actions { row-gap: t.$space * 2; }
+.q-card__actions .q-btn--rectangle:not(.q-btn--dense) {
+  padding-inline: t.$control-inline;
+}
+.q-card__actions {
+  row-gap: t.$space * 2;
+}
 
 a:focus-visible {
   outline: 3px solid var(--accent-ink);
@@ -16,7 +22,9 @@ a:focus-visible {
   outline-offset: 3px;
 }
 /* A clipped panel edge must not hide the outline. */
-.inventory-toolbar .q-btn.no-outline:focus-visible { outline-offset: -3px; }
+.inventory-toolbar .q-btn.no-outline:focus-visible {
+  outline-offset: -3px;
+}
 
 .q-btn[aria-pressed='true'] {
   background: var(--accent-wash);
@@ -25,9 +33,34 @@ a:focus-visible {
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 
+/*
+ * A read blocks the controls that depend on it at once, but most reads end within a few frames.
+ * Only a wait that a person can notice changes how the page looks.
+ */
+.q-btn.disabled,
+.q-checkbox.disabled {
+  transition: opacity 0.15s 0.3s;
+}
+.shown-late {
+  animation: shown-late 0.15s 0.3s backwards;
+}
+@keyframes shown-late {
+  from {
+    opacity: 0;
+  }
+}
+
 @media (max-width: 700px) {
   /* A smaller font makes a phone zoom into the field. */
-  .q-field :is(input, textarea) { font-size: 16px; }
-  .category-nav { flex-wrap: nowrap; overflow-x: auto; padding-bottom: t.$space; }
-  .resource-action { min-height: t.$control-height; }
+  .q-field :is(input, textarea) {
+    font-size: 16px;
+  }
+  .category-nav {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: t.$space;
+  }
+  .resource-action {
+    min-height: t.$control-height;
+  }
 }

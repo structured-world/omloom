@@ -5,7 +5,7 @@ export default {
     focused: 'Clarify recorded fact',
     edit: 'Edit resource',
     address: 'Record known address',
-    create: 'Create resource'
+    create: 'Create resource',
   },
   checkingActions: 'Checking available actions…',
   accepted: 'This action changes accepted inventory in the selected context.',
@@ -30,7 +30,7 @@ export default {
     preserve: 'Preserve',
     unknown: 'Leave unknown',
     set: 'Set',
-    clear: 'Clear explicitly'
+    clear: 'Clear explicitly',
   },
   role: {
     enabled: 'Installed and enabled',
@@ -40,7 +40,7 @@ export default {
     unknown: 'Unknown',
     retiredHint:
       'This retired field can only be cleared. Set virtualization roles on OS installations.',
-    hint: 'Requires installed and enabled Hyper-V (Windows) or virtualization components (Linux). Leave unknown when unverified.'
+    hint: 'Requires installed and enabled Hyper-V (Windows) or virtualization components (Linux). Leave unknown when unverified.',
   },
   yes: 'True',
   no: 'False',
@@ -52,13 +52,13 @@ export default {
     review: 'Review fact change',
     device: 'Device',
     recorded: 'Currently recorded {field}: {value}',
-    changed: 'Currently recorded {field}: {value} → {next}'
+    changed: 'Currently recorded {field}: {value} → {next}',
   },
   context: {
     editing: 'Editing {name}',
     hypervisor: 'Hypervisor: {name}',
     server: 'Server: {name}',
-    inside: 'Inside {name}'
+    inside: 'Inside {name}',
   },
   containerHint:
     'Container IDs belong to an actual runtime. Link that runtime in a broader scope; a replacement gets a new container identity.',
@@ -83,7 +83,7 @@ export default {
     calculated:
       'Calculated subnet broadcast: {broadcast}. This is a display calculation, not a recorded endpoint setting.',
     ipv6: 'IPv6 has no broadcast address.',
-    pointToPoint: 'This mask has no directed broadcast. A /31 may describe a point-to-point link.'
+    pointToPoint: 'This mask has no directed broadcast. A /31 may describe a point-to-point link.',
   },
   errors: {
     creation: 'Inventory creation could not be prepared.',
@@ -91,8 +91,7 @@ export default {
     placement: 'Placement cannot be prepared',
     placementDenied:
       'You cannot create this resource at the selected placement. Choose another placement.',
-    tooManyAddresses:
-      'Keep at most 16 addresses in this creation. Existing input was preserved.',
+    tooManyAddresses: 'Keep at most 16 addresses in this creation. Existing input was preserved.',
     oneFact: 'Choose one accepted device fact.',
     context: 'Creation context is unavailable',
     factDenied: 'This fact is no longer available for editing.',
@@ -101,13 +100,12 @@ export default {
     choice: 'Choose a resource and its actual parent',
     equipment: 'Correct the equipment input before saving.',
     unreviewed: 'Read and review the current fact before another save.',
-    placementUnchosen:
-      'Choose a listed placement or clear the search to leave it unknown',
+    placementUnchosen: 'Choose a listed placement or clear the search to leave it unknown',
     receiptContext: 'Choose the permitted unplaced device context.',
     vlanWithoutAddress: 'Enter an IP address when specifying a VLAN tag',
     addressFormat: 'Enter a valid IP address and optional prefix length',
     addressContext: 'The current address context is unavailable',
-    addressReview: 'Address review is unavailable'
+    addressReview: 'Address review is unavailable',
   },
   required: 'Enter a value.',
   choiceRequired: 'Choose a value.',
@@ -124,7 +122,7 @@ export default {
     recheck: 'Save and recheck',
     saveAddress: 'Save known address',
     reviewAddress: 'Review known address',
-    resource: 'Save resource'
+    resource: 'Save resource',
   },
   addresses: {
     region: 'Initial IP addresses',
@@ -136,6 +134,6 @@ export default {
     unknown: 'Unknown',
     remove: 'Remove IP address {number}',
     interface: 'Interface: {name}',
-    hint: 'Optional IP addresses with local VLAN tags. A VLAN tag requires an IP address; these facts do not assign an interface, network or VRF.'
-  }
+    hint: 'Optional IP addresses with local VLAN tags. A VLAN tag requires an IP address; these facts do not assign an interface, network or VRF.',
+  },
 };

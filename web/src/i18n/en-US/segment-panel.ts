@@ -11,5 +11,5 @@ export default {
   assertion: '· assertion {id}',
   refine: 'Refine participation',
   next: 'Next membership page',
-  unavailable: 'Membership projection is unavailable.'
+  unavailable: 'Membership projection is unavailable.',
 };

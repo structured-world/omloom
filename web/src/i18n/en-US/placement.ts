@@ -13,7 +13,7 @@ export default {
     enclosure: 'Enclosure',
     port: 'Physical port',
     power: 'Power feed',
-    material: 'Physical resource'
+    material: 'Physical resource',
   },
   plural: {
     server: 'servers',
@@ -23,6 +23,6 @@ export default {
     enclosure: 'enclosures',
     port: 'physical ports',
     power: 'power feeds',
-    material: 'physical resources'
-  }
+    material: 'physical resources',
+  },
 };

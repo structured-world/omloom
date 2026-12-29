@@ -19,7 +19,13 @@ function shown(path: string, stored: unknown) {
   if (typeof value === 'number') return value.toString();
   return typeof value === 'string' && value ? value : t('live.recorded.empty');
 }
-const fields = computed(() => props.conflicts.map(({ path, value }) => ({ path, field: props.label(path), value: shown(path, value) })));
+const fields = computed(() =>
+  props.conflicts.map(({ path, value }) => ({
+    path,
+    field: props.label(path),
+    value: shown(path, value),
+  })),
+);
 </script>
 
 <template>
@@ -30,7 +36,15 @@ const fields = computed(() => props.conflicts.map(({ path, value }) => ({ path, 
       <ul class="q-ma-none q-pl-md">
         <li v-for="{ path, field, value } in fields" :key="path">
           {{ $t('live.recorded.value', { field, value }) }}
-          <q-btn flat dense rounded no-caps:disable="disable" :label="$t('live.recorded.use')" :aria-label="$t('live.recorded.useFor', { field })" @click="emit('take', path)" />
+          <q-btn
+            flat
+            dense
+            rounded
+            no-caps:disable="disable"
+            :label="$t('live.recorded.use')"
+            :aria-label="$t('live.recorded.useFor', { field })"
+            @click="emit('take', path)"
+          />
         </li>
       </ul>
     </q-banner>

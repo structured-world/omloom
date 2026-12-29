@@ -111,7 +111,12 @@ export default {
   vmPlacement,
   workspace,
   dialog: {
-    close: 'Close dialog'
+    close: 'Close dialog',
+  },
+  notFound: {
+    title: 'Page not found',
+    hint: 'This address does not name a page of the workspace.',
+    open: 'Open the workspace',
   },
   live: {
     changed: 'The inventory changed after this page was read.',
@@ -125,14 +130,14 @@ export default {
       yes: 'Yes',
       no: 'No',
       use: 'Use recorded value',
-      useFor: 'Use recorded value for {field}'
-    }
+      useFor: 'Use recorded value for {field}',
+    },
   },
   request: {
     failed: 'The request could not be completed.',
     denied: 'This request is unavailable or outside your current permissions.',
     evidenceCount: 'The evidence continuation exceeds the supported source count.',
     evidenceUnavailable: 'The remaining evidence is unavailable. Retry the check.',
-    evidenceChanged: 'The evidence no longer matches this question. Retry the check.'
-  }
+    evidenceChanged: 'The evidence no longer matches this question. Retry the check.',
+  },
 };

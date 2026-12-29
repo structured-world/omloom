@@ -12,5 +12,5 @@ export default {
   unknown: 'Unknown or stale availability',
   region: '{axis} region (mm)',
   revision: 'Basis revision',
-  withheld: 'No occupants, connection paths, identities or counts are supplied by this view.'
+  withheld: 'No occupants, connection paths, identities or counts are supplied by this view.',
 };

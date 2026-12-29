@@ -20,7 +20,7 @@ export default {
     width: 'width',
     depth: 'depth',
     weight: 'weight',
-    power_rating: 'power rating'
+    power_rating: 'power rating',
   },
   claim: {
     withBasis: '{value} · Basis: {basis}',
@@ -43,6 +43,6 @@ export default {
     residual: 'Unknown probability: {percent}%',
     domain: 'Domain: {domain}',
     calibration: 'Attributed calibration: {basis}',
-    conflict: 'Conflicting claims require review'
-  }
+    conflict: 'Conflicting claims require review',
+  },
 };

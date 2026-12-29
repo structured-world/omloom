@@ -12,14 +12,15 @@ export default {
     title: 'Reported instance',
     runtime: 'Runtime',
     source: 'Source',
-    observed: 'Observed'
+    observed: 'Observed',
   },
-  tooMany: 'Too many possible associations to review here. Narrow the selection or record the instance from its workload.',
+  tooMany:
+    'Too many possible associations to review here. Narrow the selection or record the instance from its workload.',
   association: 'Workload association',
   former: {
     title: 'Former instances',
     keep: 'Leave all unchanged',
-    retire: 'Record {name} as retired'
+    retire: 'Record {name} as retired',
   },
   useExisting: 'Use existing instance {name}',
   hint: 'Records the observed instance and selected associations. No runtime action is executed.',
@@ -30,6 +31,6 @@ export default {
   errors: {
     review: 'Discovery review is unavailable.',
     indicators: 'Discovery indicators are unavailable.',
-    result: 'The review result is unavailable.'
-  }
+    result: 'The review result is unavailable.',
+  },
 };

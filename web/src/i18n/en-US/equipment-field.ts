@@ -7,7 +7,7 @@ export default {
     quantity: 'Quantity or range',
     alternatives: 'Possible / excluded values',
     model: 'Reviewed model reference',
-    clear: 'Clear explicitly'
+    clear: 'Clear explicitly',
   },
   known: 'Known {title}',
   quantityHint:
@@ -28,7 +28,7 @@ export default {
   confidences: {
     none: 'No numeric confidence',
     score: 'Uncalibrated score',
-    probability: 'Attributed probability'
+    probability: 'Attributed probability',
   },
   domain: 'Hypothesis domain for {title}',
   exhaustive: 'Complete alternative domain for {title}',
@@ -43,7 +43,7 @@ export default {
     issuer: 'Candidate issuer {number}',
     key: 'Candidate key {number}',
     basis: 'Candidate basis {number}',
-    remove: 'Remove source reference from candidate {number}'
+    remove: 'Remove source reference from candidate {number}',
   },
   calibration: 'Calibration basis for {title}',
   residual: 'Unknown probability percent for {title}',
@@ -60,7 +60,7 @@ export default {
     issuer: 'Excluded issuer {number}',
     key: 'Excluded key {number}',
     basis: 'Excluded basis {number}',
-    remove: 'Remove source reference from exclusion {number}'
+    remove: 'Remove source reference from exclusion {number}',
   },
   required: 'Enter a value.',
   errors: {
@@ -71,6 +71,6 @@ export default {
     decimal: 'Enter a decimal value from 0 to {max}.',
     bytes: 'Enter at most 160 UTF-8 bytes for each possible or excluded value.',
     known: 'Enter a known value or leave it unknown.',
-    count: 'Enter the actual count.'
-  }
+    count: 'Enter the actual count.',
+  },
 };

@@ -2,7 +2,7 @@ export default {
   region: 'Current network topology',
   map: {
     title: 'Known network',
-    hint: 'Recorded relationships on this page. Missing links do not establish isolation or reachability.'
+    hint: 'Recorded relationships on this page. Missing links do not establish isolation or reachability.',
   },
   neighborhood: {
     title: 'Recorded neighborhood',
@@ -11,7 +11,7 @@ export default {
     loading: 'Loading recorded connections…',
     refresh: 'Refresh neighborhood',
     start: 'Start from root',
-    close: 'Return to network'
+    close: 'Return to network',
   },
   tools: {
     fit: 'Fit',
@@ -20,7 +20,7 @@ export default {
     arrange: 'Arrange',
     arranged: 'Done arranging',
     reset: 'Reset positions',
-    hint: 'Drag a card or use its arrow keys. Save view to keep these positions.'
+    hint: 'Drag a card or use its arrow keys. Save view to keep these positions.',
   },
   expansion: {
     subject: 'Expansion subject',
@@ -30,11 +30,11 @@ export default {
     directions: {
       BOTH: 'Both',
       OUTGOING: 'Outgoing',
-      INCOMING: 'Incoming'
+      INCOMING: 'Incoming',
     },
     expand: 'Expand',
     collapse: 'Collapse',
-    more: 'Load more connections'
+    more: 'Load more connections',
   },
   filters: {
     title: 'Active relationship filters',
@@ -42,9 +42,9 @@ export default {
     directions: {
       BOTH: 'both',
       OUTGOING: 'outgoing',
-      INCOMING: 'incoming'
+      INCOMING: 'incoming',
     },
-    clear: '{name} · {kinds} · {direction} · Clear filter'
+    clear: '{name} · {kinds} · {direction} · Clear filter',
   },
   cable: {
     title: 'Cable ends',
@@ -52,11 +52,11 @@ export default {
     loose: 'Loose end',
     connected: 'Recorded attachment',
     unknown: 'Unknown or unavailable endpoint',
-    more: 'More named ends in resource details'
+    more: 'More named ends in resource details',
   },
   boundary: {
     title: 'Outside selected scope',
-    open: 'Open {name} in its context'
+    open: 'Open {name} in its context',
   },
   diagram: 'Scrollable network diagram',
   card: '{name}, {kind}',
@@ -71,13 +71,14 @@ export default {
     selected: 'Selected link: {caption}',
     showEnd: 'Show {name}',
     clear: 'Clear highlight',
-    gone: 'This link is no longer shown in this view.'
+    gone: 'This link is no longer shown in this view.',
   },
   errors: {
     unavailable: 'Neighborhood unavailable.',
     changed: 'Inventory changed. Refresh the neighborhood.',
     restore: 'Inventory changed. Refresh neighborhood to restore the previous expansions.',
     expansions: 'Collapse an expansion before opening another.',
-    limit: 'Neighborhood limit reached. Collapse an expansion or choose a narrower relationship type.'
-  }
+    limit:
+      'Neighborhood limit reached. Collapse an expansion or choose a narrower relationship type.',
+  },
 };

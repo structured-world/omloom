@@ -9,5 +9,5 @@ export default {
   declared: 'Declared: {value}',
   unknown: 'Unknown',
   unavailable: 'Unknown or unavailable',
-  confirm: 'Confirm this existing resource'
+  confirm: 'Confirm this existing resource',
 };

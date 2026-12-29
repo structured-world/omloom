@@ -15,7 +15,7 @@ export interface LiveInventoryTiming {
 const TIMING: LiveInventoryTiming = {
   silenceMs: 20_000,
   firstRetryMs: 1_000,
-  longestRetryMs: 30_000
+  longestRetryMs: 30_000,
 };
 
 type OpenRevisions = (abort: AbortSignal) => AsyncIterable<{ revision: bigint }>;
@@ -28,7 +28,7 @@ export async function followInventory(
   open: OpenRevisions,
   events: LiveInventoryEvents,
   stopped: AbortSignal,
-  timing: LiveInventoryTiming = TIMING
+  timing: LiveInventoryTiming = TIMING,
 ): Promise<void> {
   let retryMs = timing.firstRetryMs;
   while (!stopped.aborted) {

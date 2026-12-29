@@ -19,18 +19,34 @@ const { phone, compact } = useWorkspaceWidth();
 
 const actions = computed(() => {
   const { identity, loading, exporting, scene } = props;
-  const all: { id: Action; label: string; shown: boolean; disable?: boolean; pressed?: boolean | undefined }[] = [
-    { id: 'scene', label: t('workspace.actions.scene'), shown: scene !== undefined, pressed: scene },
+  const all: {
+    id: Action;
+    label: string;
+    shown: boolean;
+    disable?: boolean;
+    pressed?: boolean | undefined;
+  }[] = [
+    {
+      id: 'scene',
+      label: t('workspace.actions.scene'),
+      shown: scene !== undefined,
+      pressed: scene,
+    },
     // Wider screens keep this action in the page header.
     { id: 'refresh', label: t('workspace.refreshInventory'), shown: phone.value, disable: loading },
-    { id: 'export', label: t('workspace.actions.export'), shown: true, disable: loading || exporting },
+    {
+      id: 'export',
+      label: t('workspace.actions.export'),
+      shown: true,
+      disable: loading || exporting,
+    },
     { id: 'importCsv', label: t('workspace.actions.importCsv'), shown: !!identity?.writable },
     { id: 'importHost', label: t('workspace.actions.importHost'), shown: !!identity?.writable },
     { id: 'schema', label: t('workspace.actions.schema'), shown: !!identity?.schemaAdmin },
   ];
-  return all.filter(action => action.shown);
+  return all.filter((action) => action.shown);
 });
-const firstEnabled = computed(() => actions.value.find(action => !action.disable)?.id);
+const firstEnabled = computed(() => actions.value.find((action) => !action.disable)?.id);
 const menu = useTemplateRef<QBtnDropdown>('menu');
 /**
  * Returns the focus to the button that names the menu. Quasar would return it to
@@ -55,21 +71,56 @@ async function runFromMenu(action: Action) {
   <div class="row items-center q-gutter-sm">
     <template v-if="!compact">
       <q-btn
-        v-for="action in actions" :key="action.id" outline rounded no-caps color="primary" :label="action.label"
-        :disable="action.disable" :aria-pressed="action.pressed" @click="emit('run', action.id)" />
+        v-for="action in actions"
+        :key="action.id"
+        outline
+        rounded
+        no-caps
+        color="primary"
+        :label="action.label"
+        :disable="action.disable"
+        :aria-pressed="action.pressed"
+        @click="emit('run', action.id)"
+      />
     </template>
     <q-btn
-      v-if="identity?.writable" unelevated rounded no-caps color="primary" :label="$t('workspace.actions.create')"
-      :disable="loading" @click="emit('run', 'create')" />
+      v-if="identity?.writable"
+      unelevated
+      rounded
+      no-caps
+      color="primary"
+      :label="$t('workspace.actions.create')"
+      :disable="loading"
+      @click="emit('run', 'create')"
+    />
     <!-- Without motion: a choice made during it would leave the focus in the closed menu. -->
     <q-btn-dropdown
-      v-if="compact" ref="menu" no-refocus :transition-duration="0" @before-hide="returnFocus" outline rounded no-caps color="primary" :label="$t('workspace.actions.more')"
-      :toggle-aria-label="$t('workspace.actions.more')">
+      v-if="compact"
+      ref="menu"
+      no-refocus
+      :transition-duration="0"
+      @before-hide="returnFocus"
+      outline
+      rounded
+      no-caps
+      color="primary"
+      :label="$t('workspace.actions.more')"
+      :toggle-aria-label="$t('workspace.actions.more')"
+    >
       <div class="column q-pa-sm q-gutter-y-xs">
         <q-btn
-          v-for="action in actions" :key="action.id" flat rounded no-caps align="left"
-          :autofocus="action.id === firstEnabled || undefined" :label="action.label" :disable="action.disable"
-          :aria-pressed="action.pressed" @click="runFromMenu(action.id)" />
+          v-for="action in actions"
+          :key="action.id"
+          flat
+          rounded
+          no-caps
+          align="left"
+          :autofocus="action.id === firstEnabled || undefined"
+          :label="action.label"
+          :disable="action.disable"
+          :aria-pressed="action.pressed"
+          @click="runFromMenu(action.id)"
+        />
       </div>
     </q-btn-dropdown>
   </div>

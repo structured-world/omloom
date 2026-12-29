@@ -7,10 +7,11 @@ export default {
   personal: 'Personal only',
   editors: 'Team editors',
   editor: '{team} may edit this definition',
-  review: "Publish the name, selected roots, predicates and columns to {teams}. Data remains restricted by each reader's rights.",
+  review:
+    "Publish the name, selected roots, predicates and columns to {teams}. Data remains restricted by each reader's rights.",
   layoutBlocked: 'Reload the saved layout before saving this view.',
   cancel: 'Cancel',
   publish: 'Publish reviewed definition',
   preview: 'Preview publication',
-  save: 'Save personal view'
+  save: 'Save personal view',
 };

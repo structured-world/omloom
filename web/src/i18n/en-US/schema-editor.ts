@@ -12,7 +12,7 @@ export default {
     INTEGER: 'integer',
     BOOLEAN: 'boolean',
     DATE: 'date',
-    CHOICE: 'choice'
+    CHOICE: 'choice',
   },
   choices: 'Choices, one per line',
   appliesTo: 'Applies to',
@@ -23,12 +23,14 @@ export default {
   remove: 'Remove local values from excluded resource kinds',
   preview: {
     region: 'Migration preview',
-    summary: '{affected} current values reviewed. {removed} values will be removed. {invalid} values need repair. No values have been changed.',
+    summary:
+      '{affected} current values reviewed. {removed} values will be removed. {invalid} values need repair. No values have been changed.',
     issue: 'Resource {resource}: {value}. {diagnostic}',
     examples: 'Showing {shown} examples of {invalid} invalid values.',
-    atomic: 'Apply commits the definition and accepted values atomically. Source evidence is preserved.'
+    atomic:
+      'Apply commits the definition and accepted values atomically. Source evidence is preserved.',
   },
   cancel: 'Cancel',
   apply: 'Apply reviewed migration',
-  review: 'Review / save definition'
+  review: 'Review / save definition',
 };

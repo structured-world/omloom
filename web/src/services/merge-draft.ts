@@ -15,17 +15,24 @@ function isFields(value: unknown): value is Fields {
 export function sameValue(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
   if (Array.isArray(left) && Array.isArray(right)) {
-    return left.length === right.length && left.every((item, index) => sameValue(item, right[index]));
+    return (
+      left.length === right.length && left.every((item, index) => sameValue(item, right[index]))
+    );
   }
   if (!isFields(left) || !isFields(right)) return false;
-  return [...new Set([...Object.keys(left), ...Object.keys(right)])]
-    .every(key => sameValue(left[key], right[key]));
+  return [...new Set([...Object.keys(left), ...Object.keys(right)])].every((key) =>
+    sameValue(left[key], right[key]),
+  );
 }
 
 function mergeFields(
-  draft: Fields, read: Fields, current: Fields, undecided: ReadonlySet<string>, prefix: string,
+  draft: Fields,
+  read: Fields,
+  current: Fields,
+  undecided: ReadonlySet<string>,
+  prefix: string,
 ): DraftConflict[] {
-  return [...new Set([...Object.keys(draft), ...Object.keys(current)])].flatMap(key => {
+  return [...new Set([...Object.keys(draft), ...Object.keys(current)])].flatMap((key) => {
     const path = prefix + key;
     const entered = draft[key];
     const base = read[key];
@@ -51,7 +58,10 @@ function mergeFields(
  * @param undecided paths returned by the previous merge of the same draft
  */
 export function mergeDraft<Draft extends object>(
-  draft: Draft, read: Draft, current: Draft, undecided: Iterable<string> = [],
+  draft: Draft,
+  read: Draft,
+  current: Draft,
+  undecided: Iterable<string> = [],
 ): DraftConflict[] {
   return mergeFields(draft as Fields, read as Fields, current as Fields, new Set(undecided), '');
 }

@@ -23,7 +23,7 @@ export default {
     perspective: 'Resource perspective',
     create: '+ Create resource',
     allocate: 'Allocate IP / prefix',
-    next: 'Next local resources'
+    next: 'Next local resources',
   },
   address: {
     prefix: 'Prefix details',
@@ -31,10 +31,11 @@ export default {
     review: 'Review network settings',
     assign: 'Assign participant',
     group: 'Shared group:',
-    restricted: 'Participant coverage is restricted. Missing participants do not prove the allocation is free.',
+    restricted:
+      'Participant coverage is restricted. Missing participants do not prove the allocation is free.',
     interface: 'Interface {id}',
     priority: 'Intended priority {priority}',
-    remove: 'Remove participant'
+    remove: 'Remove participant',
   },
   candidates: {
     label: 'Identity candidates',
@@ -42,34 +43,37 @@ export default {
     checking: 'Checking indexed source claims…',
     none: 'No comparable candidates are available in this selection. Missing evidence does not prove that there are no duplicates.',
     compare: 'Compare with candidate',
-    unavailable: 'Candidate search is unavailable.'
+    unavailable: 'Candidate search is unavailable.',
   },
   network: {
-    bounded: 'Showing one bounded evidence page. Observation counts and filters apply to this page.',
+    bounded:
+      'Showing one bounded evidence page. Observation counts and filters apply to this page.',
     first: 'First evidence page',
-    next: 'Next evidence page'
+    next: 'Next evidence page',
   },
   relations: {
     title: 'Typed relationships',
     connect: 'Connections in broader scope',
     none: 'No relationships visible in this scope. This does not establish absence outside it.',
     remove: 'Remove relationship',
-    next: 'Next relationships'
+    next: 'Next relationships',
   },
   evidence: {
     observed: 'Observed evidence',
     imported: 'Import proposals',
     source: 'Source {id}',
     none: 'No visible current evidence. Accepted values are not observations.',
-    noneBesideNetwork: 'No additional visible field evidence.'
+    noneBesideNetwork: 'No additional visible field evidence.',
   },
   addresses: {
     title: 'Current interface addresses',
-    unresolved: 'The source attribution is unresolved. These facts keep their original dates and are not assigned to a new collector.',
+    unresolved:
+      'The source attribution is unresolved. These facts keep their original dates and are not assigned to a new collector.',
     complete: '{source}. Latest collection: {time}. Complete selected source scope.',
-    partial: '{source}. Latest collection: {time}. Partial refresh; omitted facts preserve their earlier dates.',
+    partial:
+      '{source}. Latest collection: {time}. Partial refresh; omitted facts preserve their earlier dates.',
     observed: '{stability} · {state} · Observed {time}',
     undated: '{stability} · {state} · Observation time unavailable in the partial collection.',
-    none: 'No retained addresses in the supplied source scope. Temporary addresses are not retained.'
-  }
+    none: 'No retained addresses in the supplied source scope. Temporary addresses are not retained.',
+  },
 };

@@ -14,7 +14,12 @@ export function readHostReport(bytes: Uint8Array): HostReport {
     throw Error('NotHostReport');
   }
   const report = request.command.hostImport.report;
-  if (report.version !== 1 || report.findings.length > 128 || report.observedAt <= 0n || report.observedAt > 8640000000000000n) {
+  if (
+    report.version !== 1 ||
+    report.findings.length > 128 ||
+    report.observedAt <= 0n ||
+    report.observedAt > 8640000000000000n
+  ) {
     throw Error('UnsupportedReport');
   }
   return report;

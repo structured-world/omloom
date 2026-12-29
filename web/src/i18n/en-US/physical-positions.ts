@@ -11,8 +11,9 @@ export default {
   keyExample: 'For example: psu/1',
   name: 'Position name',
   kind: 'Declared component class',
-  kindHint: 'A declared class is not proof of form factor, media, electrical compatibility or present occupancy.',
+  kindHint:
+    'A declared class is not proof of form factor, media, electrical compatibility or present occupancy.',
   save: 'Save structural position',
   create: 'Create structural position',
-  unavailable: 'Physical positions are unavailable.'
+  unavailable: 'Physical positions are unavailable.',
 };

@@ -1,7 +1,8 @@
 export default {
   title: 'Required materials and receiving ({count} lines)',
   hint: 'Requested quantities stay in this plan. They create no inventory, stock promise, order or payment. Select an existing actual resource or record a received device; receipt does not install it.',
-  saveHint: 'Requirement edits and existing-card selections need Save installation plan. Recorded new-device receipts are already saved.',
+  saveHint:
+    'Requirement edits and existing-card selections need Save installation plan. Recorded new-device receipts are already saved.',
   add: 'Add material requirement',
   allocated: '{kind} · {allocated} allocated of {quantity} requested',
   unit: 'Unit {number}: {name}',
@@ -17,7 +18,7 @@ export default {
     title: 'Place requested material',
     unit: 'Unit to place',
     submit: 'Select requested unit for placement',
-    close: 'Close requested placement'
+    close: 'Close requested placement',
   },
   editor: {
     title: 'Material requirement editor',
@@ -31,7 +32,7 @@ export default {
     copied: 'Specification basis: {basis}. Occupancy and source completeness were not copied.',
     removePhysical: 'Remove physical specification',
     submit: 'Apply material requirement',
-    close: 'Close requirement editor'
+    close: 'Close requirement editor',
   },
   receiving: {
     title: 'Material receiving',
@@ -39,10 +40,11 @@ export default {
     wider: 'Search permitted inventory outside this selection',
     create: 'Create received device',
     submit: 'Record actual material allocation',
-    close: 'Close receiving'
+    close: 'Close receiving',
   },
   errors: {
-    changed: 'This requirement changed. Your input is retained. Close and reopen it to review the current requirement before applying.',
+    changed:
+      'This requirement changed. Your input is retained. Close and reopen it to review the current requirement before applying.',
     gone: 'This requirement no longer exists. Your input is retained.',
     whole: 'Enter a whole positive count.',
     range: 'Enter a count between 1 and {max}.',
@@ -58,6 +60,6 @@ export default {
     resource: 'Choose the actual adopted resource.',
     resourceKind: 'The actual resource must have the requested material kind.',
     requirement: 'Choose a current material requirement.',
-    unitPlaced: 'This requested unit already has a planned placement.'
-  }
+    unitPlaced: 'This requested unit already has a planned placement.',
+  },
 };

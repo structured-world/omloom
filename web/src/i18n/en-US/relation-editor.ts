@@ -32,7 +32,7 @@ export default {
   save: {
     add: 'Add relationship',
     change: 'Save reviewed relationship',
-    remove: 'Remove reviewed relationship'
+    remove: 'Remove reviewed relationship',
   },
   back: 'Back',
   close: 'Return to resource',
@@ -42,6 +42,6 @@ export default {
     connections: 'Connections are unavailable.',
     endpoint: 'Choose the other endpoint.',
     review: 'Connection review is unavailable.',
-    reviewFirst: 'Review a supported connection first.'
-  }
+    reviewFirst: 'Review a supported connection first.',
+  },
 };

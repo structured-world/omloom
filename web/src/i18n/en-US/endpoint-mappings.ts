@@ -9,7 +9,7 @@ export default {
     unmapped: 'Unmapped / not reviewed',
     channels: '{count} channel decisions; other channels remain unqualified',
     first: 'First previous-port page',
-    next: 'Next previous-port page'
+    next: 'Next previous-port page',
   },
   decision: {
     title: 'One endpoint decision',
@@ -22,7 +22,7 @@ export default {
     unresolved: 'Leave unresolved',
     accepted: 'Accept this correspondence',
     rejected: 'Reject this pair',
-    apply: 'Apply endpoint decision to draft'
+    apply: 'Apply endpoint decision to draft',
   },
   errors: {
     previous: 'Choose a port belonging to the previous component.',
@@ -30,7 +30,8 @@ export default {
     channel: 'Use an explicit channel from 1 to {max} or leave the entire port selected.',
     limit: 'One plan supports at most 64 endpoint decisions.',
     mixed: 'Choose either the entire previous port or its individual channels.',
-    allocated: 'This destination is already allocated. Breakout requires separately identified channels.'
+    allocated:
+      'This destination is already allocated. Breakout requires separately identified channels.',
   },
   pair: '{previous} → {incoming} · {decision}',
   onChannel: '{name} channel {channel}',
@@ -39,5 +40,5 @@ export default {
   remove: 'Remove decision',
   removeNumbered: 'Remove endpoint decision {number}',
   previousPage: 'Previous endpoint decisions',
-  nextPage: 'Next endpoint decisions'
+  nextPage: 'Next endpoint decisions',
 };

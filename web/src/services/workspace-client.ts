@@ -6,18 +6,18 @@ import { refusedInput } from '@/services/refused-input';
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const client = new WorkspaceClient(
-  new GrpcWebFetchTransport({ baseUrl: location.origin, format: 'binary' })
+  new GrpcWebFetchTransport({ baseUrl: location.origin, format: 'binary' }),
 );
 
 export async function send(
   command: Request['command'],
   working?: WorkingContext,
-  abort?: AbortSignal
+  abort?: AbortSignal,
 ): Promise<Reply['result']> {
   try {
     const { response } = await client.call(
       Request.create({ command, ...(working && { working }) }),
-      { timeout: REQUEST_TIMEOUT_MS, ...(abort && { abort }) }
+      { timeout: REQUEST_TIMEOUT_MS, ...(abort && { abort }) },
     );
     return response.result;
   } catch (error) {

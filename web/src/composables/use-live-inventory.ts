@@ -22,7 +22,7 @@ export function useLiveInventory() {
       connection = new AbortController();
       void followInventory(watchRevisions, inventory, connection.signal);
     },
-    { immediate: true }
+    { immediate: true },
   );
   onScopeDispose(disconnect);
 }

@@ -8,13 +8,13 @@ export default {
     NETWORK_ADAPTER: 'network adapter',
     LINE_CARD: 'line card',
     DOCK: 'dock',
-    ASSEMBLY: 'assembly'
+    ASSEMBLY: 'assembly',
   },
   assemblies: {
     UNSPECIFIED: 'Unknown',
     PASSIVE: 'Passive cable assembly',
     DAC: 'DAC, inseparable end modules',
-    AOC: 'AOC, inseparable end modules'
+    AOC: 'AOC, inseparable end modules',
   },
   channelsExample: 'For example: 1, 2, 3, 4',
   mating: {
@@ -28,8 +28,8 @@ export default {
     sides: {
       SIDE_A: 'side a',
       SIDE_B: 'side b',
-      SELF_MATING: 'self mating'
-    }
+      SELF_MATING: 'self mating',
+    },
   },
   rack: {
     count: 'Enter a positive rack unit count and numbering range within uint32.',
@@ -37,7 +37,7 @@ export default {
     range: 'The rail grid exceeds the coordinate range.',
     unit: 'Enter a whole or half rack unit, for example 7 or 7.5.',
     height: 'Known positive equipment height is required.',
-    outside: 'The equipment would extend outside the declared rack unit range.'
+    outside: 'The equipment would extend outside the declared rack unit range.',
   },
   rules: {
     length: 'Enter a positive measurement in millimetres with at most three decimal places.',
@@ -46,6 +46,6 @@ export default {
     tooLarge: 'The measurement exceeds the supported signed 64-bit micrometre range.',
     quantity: 'Enter a nonnegative integer or leave the quantity unknown.',
     quantityTooLarge: 'The physical quantity exceeds the supported range.',
-    channels: 'Use at most {most} distinct channel numbers from 1 to {last}, separated by commas.'
-  }
+    channels: 'Use at most {most} distinct channel numbers from 1 to {last}, separated by commas.',
+  },
 };

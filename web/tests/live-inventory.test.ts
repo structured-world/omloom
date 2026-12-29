@@ -21,7 +21,7 @@ function recorder() {
   return {
     log,
     received: (revision: bigint) => void log.push(String(revision)),
-    lost: () => void log.push('lost')
+    lost: () => void log.push('lost'),
   };
 }
 
@@ -41,11 +41,14 @@ test('a silent connection is closed and replaced', async () => {
     },
     events,
     stop.signal,
-    timing
+    timing,
   );
   assert.deepEqual(events.log, ['lost', '7']);
   assert.equal(signals.length, 2);
-  assert.ok(signals.every((signal) => signal.aborted), 'no connection is left open');
+  assert.ok(
+    signals.every((signal) => signal.aborted),
+    'no connection is left open',
+  );
 });
 
 // The server repeats an unchanged revision so that a quiet inventory stays connected.
@@ -64,7 +67,7 @@ test('repeated messages keep a connection open past the silence limit', async ()
     },
     events,
     stop.signal,
-    timing
+    timing,
   );
   assert.equal(connections, 1);
   assert.deepEqual(events.log, ['3', '3', '3', '3', '3', '3']);
@@ -84,7 +87,7 @@ test('a normally ended stream reconnects', async () => {
     },
     events,
     stop.signal,
-    timing
+    timing,
   );
   assert.deepEqual(events.log, ['1', 'lost', '2']);
 });
@@ -104,7 +107,7 @@ test('the retry delay doubles up to its limit and a message resets it', async (c
     },
     recorder(),
     stop.signal,
-    timing
+    timing,
   );
   await settle();
   // The sixth attempt follows a message, so it waits for the first delay again.
@@ -136,7 +139,7 @@ test('stopping reports nothing more and does not reconnect', async () => {
     },
     events,
     stop.signal,
-    timing
+    timing,
   );
   assert.equal(connections, 1);
   assert.deepEqual(events.log, ['1']);
@@ -147,6 +150,6 @@ test('nothing is opened after stopping', async () => {
     () => assert.fail('opened a connection'),
     recorder(),
     AbortSignal.abort(),
-    timing
+    timing,
   );
 });

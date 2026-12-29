@@ -19,7 +19,7 @@ export default {
   disclosures: {
     mass: 'Disclose the enclosure mass admission result',
     power: 'Disclose the enclosure power admission result',
-    cooling: 'Disclose the enclosure cooling admission result'
+    cooling: 'Disclose the enclosure cooling admission result',
   },
   save: 'Save reviewed offer',
   revoke: 'Revoke this offer',
@@ -30,6 +30,6 @@ export default {
     unavailable: 'Availability profiles are unavailable.',
     geometry: 'Usable enclosure geometry is unknown.',
     incomplete: 'The saved profile response is incomplete. Reload before editing.',
-    refresh: 'The saved profile list could not be refreshed: {reason}'
-  }
+    refresh: 'The saved profile list could not be refreshed: {reason}',
+  },
 };

@@ -7,5 +7,5 @@ export default {
   binding: '{number} · {kind} · revision {revision}',
   none: 'No permitted current bindings.',
   use: 'Use binding as postcondition',
-  unavailable: 'Current bindings are unavailable.'
+  unavailable: 'Current bindings are unavailable.',
 };

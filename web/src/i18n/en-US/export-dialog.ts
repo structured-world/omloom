@@ -12,5 +12,5 @@ export default {
   show: 'Preview CSV',
   refresh: 'Refresh preview',
   download: 'Download CSV',
-  unavailable: 'Export unavailable.'
+  unavailable: 'Export unavailable.',
 };

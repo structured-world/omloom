@@ -2,12 +2,17 @@ import { FieldType } from '../generated/omloom/v1/workspace';
 import { InstallationKind, WorkloadKind, AssetLifecycle } from '../generated/omloom/v1/contracts';
 
 function choices(values: Record<number, string>, prefix: string): string[] {
-  return Object.entries(values).filter(([n]) => Number(n) > 0).map(([, name]) => `${prefix}${name}`);
+  return Object.entries(values)
+    .filter(([n]) => Number(n) > 0)
+    .map(([, name]) => `${prefix}${name}`);
 }
 const text = { type: FieldType.TEXT, choices: [] as string[] };
 const date = { ...text, type: FieldType.DATE };
 const integer = { ...text, type: FieldType.INTEGER };
-const choice = (values: Record<number, string>, prefix: string) => ({ type: FieldType.CHOICE, choices: choices(values, prefix) });
+const choice = (values: Record<number, string>, prefix: string) => ({
+  type: FieldType.CHOICE,
+  choices: choices(values, prefix),
+});
 
 /** The message catalog names every one of them. */
 const definitions = {
@@ -51,9 +56,12 @@ type SoftwareField = keyof typeof definitions;
 const isSoftwareField = (id: string): id is SoftwareField => Object.hasOwn(definitions, id);
 
 export function softwareFields(allowed: string[] = Object.keys(definitions)) {
-  return allowed.filter(isSoftwareField).map(id => ({ id, ...definitions[id], advanced: false }));
+  return allowed.filter(isSoftwareField).map((id) => ({ id, ...definitions[id], advanced: false }));
 }
 export function softwareChoiceLabel(id: string, value: string): string {
   if (!isSoftwareField(id) || !definitions[id].choices.includes(value)) return value;
-  return value.replace(/^(INSTALLATION_KIND_|WORKLOAD_KIND_|ASSET_LIFECYCLE_)/, '').toLowerCase().replaceAll('_', ' ');
+  return value
+    .replace(/^(INSTALLATION_KIND_|WORKLOAD_KIND_|ASSET_LIFECYCLE_)/, '')
+    .toLowerCase()
+    .replaceAll('_', ' ');
 }

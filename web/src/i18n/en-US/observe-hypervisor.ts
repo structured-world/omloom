@@ -22,5 +22,5 @@ export default {
   vlan: 'VLAN {tag}',
   hint: 'Use selected values as accepted inventory. This does not assert live health or merge a physical server.',
   use: 'Use selected values',
-  unreviewable: 'The observer returned no reviewable result'
+  unreviewable: 'The observer returned no reviewable result',
 };

@@ -12,7 +12,19 @@ test('an empty channel list means unknown, not an error', () => {
 });
 test('a channel list refuses repeated, malformed and out-of-range numbers', () => {
   // A silently dropped or merged channel would describe a different internal path.
-  for (const text of ['1,1', '0', '01', '1,,2', '1,', '1 2', '-1', '1.5', String(LAST_CHANNEL + 1), 'A']) assert.equal(parseChannels(text), undefined, text);
+  for (const text of [
+    '1,1',
+    '0',
+    '01',
+    '1,,2',
+    '1,',
+    '1 2',
+    '-1',
+    '1.5',
+    String(LAST_CHANNEL + 1),
+    'A',
+  ])
+    assert.equal(parseChannels(text), undefined, text);
 });
 test('a channel list holds at most the supported number of channels', () => {
   const list = (length: number) => Array.from({ length }, (_, index) => index + 1);

@@ -6,11 +6,11 @@ export default {
   modes: {
     preserve: 'Preserve',
     set: 'Set',
-    clear: 'Clear explicitly'
+    clear: 'Clear explicitly',
   },
   value: 'Value',
   unavailable: 'Select an applicable field.',
   cancel: 'Cancel',
   remove: 'Remove reviewed resources',
-  apply: 'Apply reviewed change'
+  apply: 'Apply reviewed change',
 };

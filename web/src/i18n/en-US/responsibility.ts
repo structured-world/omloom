@@ -7,14 +7,14 @@ export default {
     OPERATOR: 'Operator',
     BENEFICIARY: 'Beneficiary',
     ACCOUNT_CONTROLLER: 'Account controller',
-    CREATOR: 'Creator attribution'
+    CREATOR: 'Creator attribution',
   },
   edit: {
     CLAIMED_OWNER: 'Edit claimed owner',
     OPERATOR: 'Edit operator',
     BENEFICIARY: 'Edit beneficiary',
     ACCOUNT_CONTROLLER: 'Edit account controller',
-    CREATOR: 'Edit creator attribution'
+    CREATOR: 'Edit creator attribution',
   },
   statuses: {
     UNSPECIFIED: 'unspecified',
@@ -23,12 +23,13 @@ export default {
     UNASSIGNED: 'unassigned',
     UNKNOWN: 'unknown',
     AMBIGUOUS: 'ambiguous',
-    SOURCE_UNAVAILABLE: 'source unavailable'
+    SOURCE_UNAVAILABLE: 'source unavailable',
   },
   partyDetail: '{status} · {issuer} / {subject}',
   source: 'Assignment source',
   contact: 'Contact: {contact}',
-  restricted: 'Editing a complete assignment requires permission to read its declaration and contact.',
+  restricted:
+    'Editing a complete assignment requires permission to read its declaration and contact.',
   export: 'Export responsibility',
   import: 'Import responsibility',
   cancel: 'Cancel',
@@ -39,13 +40,13 @@ export default {
     modes: {
       EXPLICIT: 'Explicit assignment',
       INHERIT: 'Inherit from a qualified source',
-      UNASSIGNED: 'Unassigned, stop inheritance'
+      UNASSIGNED: 'Unassigned, stop inheritance',
     },
     kind: 'Party kind',
     kinds: {
       INDIVIDUAL: 'Individual',
       ORGANIZATION: 'Organization',
-      TEAM: 'Team'
+      TEAM: 'Team',
     },
     issuer: 'Party namespace',
     subject: 'Party identity',
@@ -60,7 +61,7 @@ export default {
     result: 'Review effective result',
     effective: '{facet}: {value}',
     basis: 'Current basis {revision}. Access grants and credentials are unchanged.',
-    apply: 'Apply assignment'
+    apply: 'Apply assignment',
   },
   transfer: {
     hint: 'Import explicit declarations for existing resources in this scope. Revisions and field rights are checked again at acceptance. Exports omit hidden source bindings.',
@@ -69,6 +70,6 @@ export default {
     malformed: 'This is not a responsibility export: {reason}',
     review: 'Review import',
     validated: '{count} resources validated. No changes have been saved.',
-    apply: 'Apply import'
-  }
+    apply: 'Apply import',
+  },
 };

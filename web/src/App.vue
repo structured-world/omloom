@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useLiveInventory } from '@/composables/useLiveInventory';
+import { useLiveInventory } from '@/composables/use-live-inventory';
 
 useLiveInventory();
 </script>

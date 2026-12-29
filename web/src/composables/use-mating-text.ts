@@ -13,7 +13,8 @@ const LABELS: Record<string, string> = {
 export function useMatingText() {
   const { t } = useI18n();
   const { PhysicalMatingRole: Role } = model;
-  const side = (role: model.PhysicalMatingRole) => role === Role.UNSPECIFIED ? '' : t(`physical.mating.sides.${Role[role]}`);
+  const side = (role: model.PhysicalMatingRole) =>
+    role === Role.UNSPECIFIED ? '' : t(`physical.mating.sides.${Role[role]}`);
 
   function matingLabel(path: string) {
     const known = LABELS[path];

@@ -7,9 +7,11 @@ export function useResourceContext() {
 
   function contextPath(context: model.ItemContext | undefined): string {
     const names = (owners: model.OwnerContext[], separator: string) =>
-      owners.map(owner => owner.name || label(owner.kind)).join(separator);
+      owners.map((owner) => owner.name || label(owner.kind)).join(separator);
     if (context?.alternativeOwners.length) {
-      return t('workspace.resource.ownersShared', { names: names(context.alternativeOwners, ' · ') });
+      return t('workspace.resource.ownersShared', {
+        names: names(context.alternativeOwners, ' · '),
+      });
     }
     return names(context?.owners ?? [], ' / ');
   }
@@ -19,18 +21,26 @@ export function useResourceContext() {
     const owner = context.responsibility;
     if (!owner) return t('workspace.resource.ownershipRestricted');
     if (owner.party) return `${enumLabel(model.PartyKind, owner.party.kind)}: ${owner.party.name}`;
-    if (owner.status === model.ResponsibilityStatus.UNKNOWN) return t('workspace.resource.ownerNotEstablished');
-    return t('workspace.resource.owner', { status: enumLabel(model.ResponsibilityStatus, owner.status).replaceAll('_', ' ') });
+    if (owner.status === model.ResponsibilityStatus.UNKNOWN)
+      return t('workspace.resource.ownerNotEstablished');
+    return t('workspace.resource.owner', {
+      status: enumLabel(model.ResponsibilityStatus, owner.status).replaceAll('_', ' '),
+    });
   }
 
   function addresses(item: model.Item, context: model.ItemContext | undefined): string {
     if (!context) return '';
     if (item.kind === K.SERVICE && context.endpoints.length) {
-      const list = context.endpoints.map(({ bind, port, protocol, family }) =>
-        `${bind.includes(':') ? `[${bind}]` : bind}:${port}/${protocol}${bind === '*' ? ` (${family})` : ''}`).join(', ');
+      const list = context.endpoints
+        .map(
+          ({ bind, port, protocol, family }) =>
+            `${bind.includes(':') ? `[${bind}]` : bind}:${port}/${protocol}${bind === '*' ? ` (${family})` : ''}`,
+        )
+        .join(', ');
       return t('workspace.resource.endpoints', { list });
     }
-    if (context.addresses.length) return t('workspace.resource.address', { list: context.addresses.join(', ') });
+    if (context.addresses.length)
+      return t('workspace.resource.address', { list: context.addresses.join(', ') });
     return t('workspace.resource.addressUnknown');
   }
 

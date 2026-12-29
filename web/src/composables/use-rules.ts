@@ -14,13 +14,19 @@ export function useRules() {
     // Without any rule a field would keep the error that an earlier rule left.
     optional: [() => true],
     required: [(value: string | null) => !!value || t('rules.required')],
-    chosen: [(value: string | number | null | undefined) => (value !== '' && value !== null && value !== undefined) || t('rules.choose')],
+    chosen: [
+      (value: string | number | null | undefined) =>
+        (value !== '' && value !== null && value !== undefined) || t('rules.choose'),
+    ],
     future: [(value: string | null) => Date.parse(value ?? '') > Date.now() || t('rules.future')],
     within: (least: number, most: number) => [
       (value: NumberInput) => {
         const entered = wholeNumber(value);
-        return (entered !== undefined && entered >= least && entered <= most) || t('rules.range', { least, most });
-      }
-    ]
+        return (
+          (entered !== undefined && entered >= least && entered <= most) ||
+          t('rules.range', { least, most })
+        );
+      },
+    ],
   };
 }

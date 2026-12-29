@@ -45,13 +45,25 @@ async function prepare(refresh: boolean) {
   active = request;
   busy.value = true;
   try {
-    const result = await call({ oneofKind: 'export', export: {
-      selection: { oneofKind: 'selected', selected: present({
-        targets: props.targets, columns: [...columns.value], expected: refresh ? undefined : expected.value,
-        includePrefixCidr: includeTitle.value,
-      })},
-      spreadsheet: spreadsheet.value,
-    }}, undefined, request.signal);
+    const result = await call(
+      {
+        oneofKind: 'export',
+        export: {
+          selection: {
+            oneofKind: 'selected',
+            selected: present({
+              targets: props.targets,
+              columns: [...columns.value],
+              expected: refresh ? undefined : expected.value,
+              includePrefixCidr: includeTitle.value,
+            }),
+          },
+          spreadsheet: spreadsheet.value,
+        },
+      },
+      undefined,
+      request.signal,
+    );
     if (active !== request || request.signal.aborted) return;
     if (result.oneofKind !== 'download') throw Error(t('exportDialog.unavailable'));
     prepared.value = result.download;
@@ -60,7 +72,10 @@ async function prepare(refresh: boolean) {
   } catch (failure) {
     if (active === request && !request.signal.aborted) error.value = requestMessage(failure);
   } finally {
-    if (active === request) { active = undefined; busy.value = false; }
+    if (active === request) {
+      active = undefined;
+      busy.value = false;
+    }
   }
 }
 </script>
@@ -71,27 +86,73 @@ async function prepare(refresh: boolean) {
       <div role="group" class="row text-break" :aria-label="$t('exportDialog.columns')">
         <div class="col-12 text-weight-medium">{{ $t('exportDialog.columns') }}</div>
         <div v-for="field in options" :key="field.id" class="col-12 col-sm-6">
-          <q-checkbox v-model="columns" :val="field.id" :label="field.name" :disable="columns.length >= MAX_COLUMNS && !columns.includes(field.id)" />
+          <q-checkbox
+            v-model="columns"
+            :val="field.id"
+            :label="field.name"
+            :disable="columns.length >= MAX_COLUMNS && !columns.includes(field.id)"
+          />
         </div>
       </div>
       <q-separator />
       <div class="column items-start">
-        <q-checkbox v-if="includePrefixCidr && columns.includes('name') && !columns.includes('cidr')" v-model="includeTitle" :label="$t('exportDialog.includeCidr')" />
+        <q-checkbox
+          v-if="includePrefixCidr && columns.includes('name') && !columns.includes('cidr')"
+          v-model="includeTitle"
+          :label="$t('exportDialog.includeCidr')"
+        />
         <q-checkbox v-model="spreadsheet" :label="$t('exportDialog.protect')" />
       </div>
       <p v-if="!spreadsheet" class="text-grey-8">{{ $t('exportDialog.unprotected') }}</p>
-      <q-banner v-if="error" role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner>
+      <q-banner v-if="error" role="alert" rounded class="bg-negative text-white">{{
+        error
+      }}</q-banner>
       <template v-if="prepared">
-        <p role="status">{{ $t('exportDialog.prepared', { count: targets.length, revision: prepared.revision.toString() }) }}</p>
+        <p role="status">
+          {{
+            $t('exportDialog.prepared', {
+              count: targets.length,
+              revision: prepared.revision.toString(),
+            })
+          }}
+        </p>
         <p v-if="prepared.incomplete" role="status">{{ $t('exportDialog.incomplete') }}</p>
-        <pre class="export-preview" :aria-label="$t('exportDialog.preview')">{{ prepared.csv.slice(0, PREVIEW_LENGTH) }}</pre>
-        <p v-if="prepared.csv.length > PREVIEW_LENGTH" class="text-grey-8">{{ $t('exportDialog.shortened') }}</p>
+        <pre class="export-preview" :aria-label="$t('exportDialog.preview')">{{
+          prepared.csv.slice(0, PREVIEW_LENGTH)
+        }}</pre>
+        <p v-if="prepared.csv.length > PREVIEW_LENGTH" class="text-grey-8">
+          {{ $t('exportDialog.shortened') }}
+        </p>
       </template>
     </q-card-section>
     <q-card-actions align="right">
-      <q-btn flat rounded no-caps color="primary" :disable="busy || !columns.length" :label="$t('exportDialog.show')" @click="prepare(false)" />
-      <q-btn flat rounded no-caps color="primary" :disable="busy || !columns.length" :label="$t('exportDialog.refresh')" @click="prepare(true)" />
-      <q-btn unelevated rounded no-caps color="primary" :disable="!prepared || busy" :label="$t('exportDialog.download')" @click="prepared && downloadCsv(prepared.csv)" />
+      <q-btn
+        flat
+        rounded
+        no-caps
+        color="primary"
+        :disable="busy || !columns.length"
+        :label="$t('exportDialog.show')"
+        @click="prepare(false)"
+      />
+      <q-btn
+        flat
+        rounded
+        no-caps
+        color="primary"
+        :disable="busy || !columns.length"
+        :label="$t('exportDialog.refresh')"
+        @click="prepare(true)"
+      />
+      <q-btn
+        unelevated
+        rounded
+        no-caps
+        color="primary"
+        :disable="!prepared || busy"
+        :label="$t('exportDialog.download')"
+        @click="prepared && downloadCsv(prepared.csv)"
+      />
     </q-card-actions>
   </Dialog>
 </template>

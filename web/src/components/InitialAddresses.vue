@@ -37,7 +37,11 @@ function editAddress(row: model.InitialAddress, value: string | number | null) {
         @click="addresses.push(model.InitialAddress.create())"
       />
     </div>
-    <div v-for="(row, index) in addresses" :key="index" class="row no-wrap items-start q-gutter-x-sm">
+    <div
+      v-for="(row, index) in addresses"
+      :key="index"
+      class="row no-wrap items-start q-gutter-x-sm"
+    >
       <q-input
         class="col"
         outlined
@@ -46,7 +50,11 @@ function editAddress(row: model.InitialAddress, value: string | number | null) {
         :model-value="addressValue(row)"
         :label="$t('assetEditor.addresses.address', { number: index + 1 })"
         :placeholder="$t('assetEditor.addresses.addressPlaceholder')"
-        :hint="row.interfaceName ? $t('assetEditor.addresses.interface', { name: row.interfaceName }) : undefined"
+        :hint="
+          row.interfaceName
+            ? $t('assetEditor.addresses.interface', { name: row.interfaceName })
+            : undefined
+        "
         maxlength="128"
         autocomplete="off"
         :error="!!errors(row).address"
