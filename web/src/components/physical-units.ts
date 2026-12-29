@@ -31,6 +31,6 @@ export function upperMicrometres(quantity:{upper?:bigint;unit:string;scale:numbe
     const divisor=10n**BigInt(quantity.scale-3);
     value=quantity.upper/divisor+(quantity.upper%divisor===0n?0n:1n);
   }
-  if(value>signedMaximum)throw Error('The measurement exceeds the supported signed 64-bit micrometre range.');
+  if(value>signedMaximum)throw RangeError('The measurement exceeds the supported signed 64-bit micrometre range.');
   return value;
 }

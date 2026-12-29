@@ -1006,10 +1006,10 @@ test('a move requires its source enclosure on desktop and phone',async({browser}
         const planner=page.locator('.physical-planner');
         await planner.getByRole('button',{name:'Replace, remove or move a part',exact:true}).click();
         await planner.getByLabel('Move an established part from another enclosure',{exact:true}).check();
-        await planner.getByRole('combobox',{name:'Known predecessor or moving part',exact:true}).selectOption(`${old.assetId}/${old.incarnation}`,{timeout:5000});
+        await choose(planner.getByRole('combobox',{name:'Known predecessor or moving part',exact:true}),'Established destination device');
         const before=await revision();
         await planner.getByRole('button',{name:'Add reviewed physical transition',exact:true}).click();
-        await expect(planner.getByRole('alert')).toHaveText('Error: Choose the source enclosure before choosing the established part.');
+        await expect(planner.getByRole('alert')).toHaveText('Choose the source enclosure before choosing the established part.');
         await expect(planner.locator('.planned-items>li')).toHaveCount(0);
         expect(await revision()).toBe(before);
       }finally{await page.close();}
@@ -1032,7 +1032,7 @@ test('physical planning enters the enclosing selection on desktop and phone',asy
         await page.goto(`${server.url}/#/?view=2&asset=${rack.assetId}&incarnation=${rack.incarnation}&scope=${site.assetId}&scopeInc=${site.incarnation}`);
         await page.getByText('Plan installation from enclosing scope',{exact:true}).click();
         const planner=page.locator('.physical-planner');
-        await planner.getByRole('combobox',{name:'Find equipment',exact:true}).fill('Sibling equipment');
+        await search(planner.getByRole('combobox',{name:'Find equipment',exact:true}),'Sibling equipment');
         const reading=page.waitForRequest(request=>{
           const bytes=request.postDataBuffer();if(!bytes||!request.url().endsWith('/omloom.workspace.v1.Workspace/Call'))return false;
           const command=m.Request.fromBinary(bytes.subarray(5)).command;
@@ -1096,8 +1096,8 @@ test('location and site chassis replacements work on desktop and phone',async({b
         const summary=page.getByText('Plan installation from enclosing scope',{exact:true});
         await expect(summary).toBeVisible();await summary.click();
         const planner=page.locator('.physical-planner');
-        await planner.getByRole('combobox',{name:'Known predecessor or moving part',exact:true}).selectOption({label:`Previous chassis ${suffix}`});
-        await planner.getByRole('combobox',{name:'Find equipment',exact:true}).fill(`Incoming chassis ${suffix}`);
+        await choose(planner.getByRole('combobox',{name:'Known predecessor or moving part',exact:true}),`Previous chassis ${suffix}`);
+        await search(planner.getByRole('combobox',{name:'Find equipment',exact:true}),`Incoming chassis ${suffix}`);
         await page.getByRole('option',{name:new RegExp(`^Use equipment: Incoming chassis ${suffix}`)}).click();
         await planner.getByRole('button',{name:'Add reviewed physical transition',exact:true}).click();
         await planner.getByLabel('Installation plan name',{exact:true}).fill(`Replace chassis ${suffix}`);
@@ -1148,8 +1148,8 @@ test('site facts qualify ordinary replacement on desktop and phone',async({brows
         await expect(page.locator('.notice .q-banner__content')).toHaveText('Physical facts saved.');
         await page.getByText('Plan installation from enclosing scope',{exact:true}).click();
         const planner=page.locator('.physical-planner');
-        await planner.getByRole('combobox',{name:'Known predecessor or moving part',exact:true}).selectOption({label:`Old site chassis ${width}`});
-        await planner.getByRole('combobox',{name:'Find equipment',exact:true}).fill(`New site chassis ${width}`);
+        await choose(planner.getByRole('combobox',{name:'Known predecessor or moving part',exact:true}),`Old site chassis ${width}`);
+        await search(planner.getByRole('combobox',{name:'Find equipment',exact:true}),`New site chassis ${width}`);
         await page.getByRole('option',{name:new RegExp(`^Use equipment: New site chassis ${width}`)}).click();
         await planner.getByRole('button',{name:'Add reviewed physical transition',exact:true}).click();
         await planner.getByLabel('Installation plan name',{exact:true}).fill(`Qualified site replacement ${width}`);
@@ -1304,7 +1304,7 @@ test('physical report mode resets for new and loaded plans on desktop and phone'
         await planner.getByLabel('Confirmed not performed',{exact:true}).check();
         await planner.getByRole('button',{name:'New installation plan',exact:true}).click();
         await planner.getByRole('button',{name:'Replace, remove or move a part',exact:true}).click();
-        await planner.getByRole('combobox',{name:'Known predecessor or moving part',exact:true}).selectOption({label:'Report predecessor'});
+        await choose(planner.getByRole('combobox',{name:'Known predecessor or moving part',exact:true}),'Report predecessor');
         await planner.getByLabel('Remove the known part without installing another',{exact:true}).check();
         await planner.getByRole('button',{name:'Add reviewed physical transition',exact:true}).click();
         await expect(actual).not.toBeChecked();
@@ -1743,7 +1743,7 @@ test('rack elevations mirror rear coordinates and order reported bodies by depth
         const plan=saved.physical.plan;
         await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'complete',complete:{plan:{id:plan.id,revision:plan.revision},completedSteps:[0,1],actualState:true}}})});
         await page.reload();await page.getByText('Plan installation from enclosing scope',{exact:true}).click();
-        const planner=page.locator('details.physical-planner');
+        const planner=page.locator('.physical-planner');
         const bodies=planner.locator('rect.installed');
         await expect(bodies).toHaveCount(2);
         const frontBody=bodies.filter({hasText:`Front half ${width}`});
@@ -1762,16 +1762,16 @@ test('rack elevations mirror rear coordinates and order reported bodies by depth
         await expect(rearRow.getByRole('cell')).toHaveText(['0 + 250','0 + 44.45','600 + 400']);
         const current=await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'read',read:{enclosure:rack,occupants:true}}})});
         expect(current.physical.occupancy.map(o=>o.placement.volume.x.startUm)).toEqual([0n,0n]);
-        await planner.getByRole('combobox',{name:'Find equipment',exact:true}).fill(`Rear placement spare ${width}`);
+        await search(planner.getByRole('combobox',{name:'Find equipment',exact:true}),`Rear placement spare ${width}`);
         await page.getByRole('option',{name:`Use equipment: Rear placement spare ${width}`,exact:true}).click();
         await planner.getByLabel('Installation plan name',{exact:true}).fill('Rear input placement');
         await planner.getByLabel('Position from usable top (U)',{exact:true}).fill('2');
         await planner.getByRole('button',{name:'Rear elevation',exact:true}).click();
         const canvas=planner.getByRole('group',{name:'Rack physical placement',exact:true});
         if(width>600){await canvas.press('ArrowLeft');await canvas.press('Enter');}
-        else{await planner.getByRole('combobox',{name:'Horizontal position',exact:true}).selectOption('right');await planner.getByRole('button',{name:'Add planned placement',exact:true}).click();}
+        else{await choose(planner.getByRole('combobox',{name:'Horizontal position',exact:true}),'Right from front');await planner.getByRole('button',{name:'Add planned placement',exact:true}).click();}
         await expect(planner.locator('rect.proposed')).toHaveAttribute('x','0');
-        await expect(planner.getByRole('combobox',{name:'Horizontal position',exact:true})).toHaveValue('right');
+        await expect(planner.getByRole('combobox',{name:'Horizontal position',exact:true})).toHaveValue('Right from front');
         await expect(planner.getByText('X allocation: 250 mm + 250 mm',{exact:true})).toBeVisible();
         if(width>600){
           await planner.getByRole('button',{name:'Remove proposed step',exact:true}).click();
@@ -1815,7 +1815,7 @@ test('space reuse follows reviewed removal prerequisites on desktop and phone',a
         const planner=page.locator('.physical-planner');
         await planner.getByLabel('Installation plan name',{exact:true}).fill(`Reviewed space reuse ${width}`);
         await planner.getByRole('button',{name:'Replace, remove or move a part',exact:true}).click();
-        await planner.getByRole('combobox',{name:'Known predecessor or moving part',exact:true}).selectOption({label:`Current occupant ${width}`});
+        await choose(planner.getByRole('combobox',{name:'Known predecessor or moving part',exact:true}),`Current occupant ${width}`);
         await planner.getByRole('checkbox',{name:'Remove the known part without installing another',exact:true}).check();
         await planner.getByRole('button',{name:'Add reviewed physical transition',exact:true}).click();
         await planner.getByRole('button',{name:'Plan rack placement',exact:true}).click();
@@ -1852,7 +1852,7 @@ test('space reuse follows reviewed removal prerequisites on desktop and phone',a
         await planner.getByLabel('Installation plan name',{exact:true}).fill(`Atomic enclosure replacement ${width}`);
         await planner.getByRole('button',{name:'Replace, remove or move a part',exact:true}).click();
         await planner.getByRole('checkbox',{name:'Remove the known part without installing another',exact:true}).uncheck();
-        await planner.getByRole('combobox',{name:'Known predecessor or moving part',exact:true}).selectOption({label:`Space reuse spare ${width}`});
+        await choose(planner.getByRole('combobox',{name:'Known predecessor or moving part',exact:true}),`Space reuse spare ${width}`);
         await planner.getByRole('combobox',{name:'Find equipment',exact:true}).fill(`Current occupant ${width}`);
         await page.getByRole('option',{name:`Use equipment: Current occupant ${width}`,exact:true}).click();
         await planner.getByRole('button',{name:'Use previous allocation as a proposal',exact:true}).click();
@@ -2054,10 +2054,10 @@ test('cable wiring reports preserve intent on desktop and phone',async({browser}
         await page.getByText('Plan installation from enclosing scope',{exact:true}).click();
         const planner=page.locator('.physical-planner');
         await planner.getByLabel('Installation plan name',{exact:true}).fill('Connect fiber');
-        await planner.getByRole('combobox',{name:'Cable end',exact:true}).selectOption('A');
-        await planner.getByRole('combobox',{name:'Find port',exact:true}).fill(`Fiber socket ${width}`);
+        await choose(planner.getByRole('combobox',{name:'Cable end',exact:true}),/ · A$/);
+        await search(planner.getByRole('combobox',{name:'Find port',exact:true}),`Fiber socket ${width}`);
         await page.getByRole('option',{name:`Use port: Fiber socket ${width}`,exact:true}).click();
-        await planner.getByRole('combobox',{name:'Intended destination',exact:true}).selectOption(String(m.PhysicalWiringIntent.ADOPT_DESTINATION));
+        await choose(planner.getByRole('combobox',{name:'Intended destination',exact:true}),'Adopt selected port as intent');
         await planner.getByRole('button',{name:'Add cable-end transition',exact:true}).click();
         await planner.getByRole('button',{name:'Save installation plan',exact:true}).click();
         await expect(planner.getByRole('button',{name:'Check and reserve capacity',exact:true})).toBeVisible();
@@ -2191,7 +2191,7 @@ test('partial equipment can use a saved unvalidated allocation on desktop and ph
         await page.getByText('Plan installation from enclosing scope',{exact:true}).click();
         const planner=page.locator('.physical-planner');
         await planner.getByLabel('Installation plan name',{exact:true}).fill(`Unvalidated allocation ${width}`);
-        await planner.getByRole('combobox',{name:'Find equipment',exact:true}).fill(`Partial equipment ${width}`);
+        await search(planner.getByRole('combobox',{name:'Find equipment',exact:true}),`Partial equipment ${width}`);
         await page.getByRole('option',{name:`Use equipment: Partial equipment ${width}`,exact:true}).click();
         await planner.getByRole('checkbox',{name:'Use an explicit plan-only allocation',exact:true}).check();
         for(const [axis,length] of [['X','440'],['Y','44.45'],['Z','500']]){
@@ -2310,7 +2310,7 @@ test('physical plan reserves then records installation on desktop and phone',asy
         await page.getByText('Plan installation from enclosing scope',{exact:true}).click();
         const planner=page.locator('.physical-planner');
         await planner.getByLabel('Installation plan name',{exact:true}).fill(`Installation ${width}`);
-        await planner.getByRole('combobox',{name:'Find equipment',exact:true}).fill(`Planned equipment ${width}`);
+        await search(planner.getByRole('combobox',{name:'Find equipment',exact:true}),`Planned equipment ${width}`);
         await page.getByRole('option',{name:`Use equipment: Planned equipment ${width}`,exact:true}).click();
         await expect(planner.getByRole('button',{name:'Add planned placement',exact:true})).toBeEnabled();
         if(width===1440){
@@ -2395,7 +2395,7 @@ test('plan checkpoints gate successive installation on desktop and phone',async(
         const planner=page.locator('.physical-planner');
         await planner.getByLabel('Installation plan name',{exact:true}).fill(`Checkpoint plan ${width}`);
         for(const [name,unit] of [[`Checkpoint A ${width}`,'1'],[`Checkpoint B ${width}`,'2']]){
-          await planner.getByRole('combobox',{name:'Find equipment',exact:true}).fill(name);
+          await search(planner.getByRole('combobox',{name:'Find equipment',exact:true}),name);
           await page.getByRole('option',{name:`Use equipment: ${name}`,exact:true}).click();
           await planner.getByLabel('Position from usable top (U)',{exact:true}).fill(unit);
           await planner.getByRole('button',{name:'Add planned placement',exact:true}).click();

@@ -18,10 +18,10 @@ export class PhysicalSceneRenderer {
   private start:[number,number]|undefined;
   private lost=false;
   private disposed=false;
-  constructor(private host:HTMLElement,private select:(target:AssetRef)=>void,private failure:(message:string)=>void){
+  constructor(private host:HTMLElement,label:string,private select:(target:AssetRef)=>void,private lostContext:()=>void){
     this.renderer=new T.WebGLRenderer({antialias:true,alpha:false});
     this.renderer.setClearColor('#f3f7f5');this.renderer.setPixelRatio(Math.min(devicePixelRatio,2));
-    this.renderer.domElement.setAttribute('aria-label','Physical infrastructure 3D scene');
+    this.renderer.domElement.setAttribute('aria-label',label);
     this.renderer.domElement.setAttribute('role','img');
     host.append(this.renderer.domElement);
     this.controls=new OrbitControls(this.camera,this.renderer.domElement);this.controls.enableDamping=false;
@@ -41,7 +41,7 @@ export class PhysicalSceneRenderer {
     const hit=ray.intersectObjects(this.selectable,false)[0];
     const target=hit?.object.userData.target as AssetRef|undefined;if(target)this.select(target);
   };
-  private contextLost=(e:Event)=>{e.preventDefault();this.lost=true;if(this.frame!==undefined)cancelAnimationFrame(this.frame);this.frame=undefined;this.failure('The graphics context was lost. Use the resource list or retry the 3D view.');};
+  private contextLost=(e:Event)=>{e.preventDefault();this.lost=true;if(this.frame!==undefined)cancelAnimationFrame(this.frame);this.frame=undefined;this.lostContext();};
   private invalidate=()=>{if(this.frame!==undefined||this.lost||this.disposed)return;this.frame=requestAnimationFrame(()=>{this.frame=undefined;this.renderer.render(this.scene,this.camera);});};
   private resize(){const w=this.host.clientWidth,h=this.host.clientHeight;if(!w||!h)return;this.renderer.setSize(w,h);const aspect=w/h;this.camera.left=-this.radius*aspect;this.camera.right=this.radius*aspect;this.camera.top=this.radius;this.camera.bottom=-this.radius;this.camera.updateProjectionMatrix();this.invalidate();}
   private clear(){for(const mesh of this.meshes){this.scene.remove(mesh);const m=mesh as T.Mesh;m.geometry?.dispose();const materials=Array.isArray(m.material)?m.material:[m.material];for(const mat of materials)mat?.dispose();}this.meshes=[];this.selectable=[];}

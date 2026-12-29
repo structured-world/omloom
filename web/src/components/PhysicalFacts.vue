@@ -17,7 +17,7 @@ const emit = defineEmits<{ saved: []; equipment: [] }>();
 const { t } = useI18n();
 const { required, chosen, within } = useRules();
 const measured = usePhysicalRules();
-const { busy, error, exclusively } = useExclusive();
+const { busy, error, exclusively } = useExclusive(measured.explain);
 
 const MAX_UINT32 = 0xffffffff;
 const AXES = ['x', 'y', 'z'] as const;

@@ -1,612 +1,878 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import {useRoute,useRouter} from 'vue-router';
-import { call, input, key, model, AssetKind as K, type AssetRef } from './api';
-import PlacementSearch from './PlacementSearch.vue';
-import PlanStepControls from './PlanStepControls.vue';
+import { exportFile } from 'quasar';
+import { useI18n } from 'vue-i18n';
+import { useRoute, useRouter } from 'vue-router';
+import { AssetKind as K, call, enumLabel, input, key, model, requestMessage, type AssetRef } from './api';
+import { firstFreeUnit } from './material-unit';
+import PhysicalElevation, { type Drop } from './PhysicalElevation.vue';
 import PhysicalMaterials from './PhysicalMaterials.vue';
+import PlacementSearch from './PlacementSearch.vue';
+import PlanBill from './PlanBill.vue';
+import PlannedSteps from './PlannedSteps.vue';
 import ReceivedDevice from './ReceivedDevice.vue';
-import {firstFreeUnit} from './material-unit';
-import EndpointMappings from './EndpointMappings.vue';
-import ReplacementReview from './ReplacementReview.vue';
-import { millimetres,micrometres,signedMicrometres,upperMicrometres } from './physical-units';
-import {frameSize,projectElevation,depthOrder,type Face} from './physical-elevation';
-import {rackAllocation,rackUnitAt,adjacentRackUnit} from './rack-grid';
-import {present} from '@/services/present';
-const props = defineProps<{target:AssetRef;kind:K;working:model.WorkingContext;definitions:model.Definition[];inactive?:boolean}>();
-const emit=defineEmits<{changed:[];open:[target:AssetRef]}>();
-const router=useRouter(),route=useRoute();
-const opened=ref(false),busy=ref(false),error=ref(''),notice=ref('');
-const view=ref(model.PhysicalView.create());
-const revision=ref(props.working.expected);
-const plans=ref<model.PhysicalPlanSummary[]>([]),next=ref<string>();
-const plan=ref<model.PhysicalPlan>(),name=ref(''),deadline=ref(''),discrepancy=ref('');
-const requiredPostconditions=computed(()=>{
-  const indexes=new Set<number>();
-  if(plan.value)for(const step of plan.value.steps){
-    if(!step.control)continue;
-    for(const edge of step.control.after)if(edge.when===model.PlanTrigger.SATISFIED||edge.when===model.PlanTrigger.FAILED)indexes.add(edge.step);
-  }
-  return indexes;
-});
-const savedCurrent=ref(false);
-const receiptDraftConflict=ref(false);
-function acceptPlan(value:model.PhysicalPlan|undefined){if(!value)throw Error('The saved plan was not returned. Reload before continuing.');plan.value=value;name.value=value.name;savedCurrent.value=true;receiptDraftConflict.value=false;}
-const assessment=ref<{state:model.RequirementState;reason:model.RequirementReason;revision:bigint}>();
-const reviewHypotheses=ref(new Map<number,model.PhysicalReplacementHypothesis>());
-const quality=ref<model.PhysicalReplacementQuality[]>(),qualityNext=ref<string>();
-function clearQuality(){quality.value=undefined;qualityNext.value=undefined;}
-function acceptRevision(value:bigint){
-  if(value!==revision.value){assessment.value=undefined;reviewHypotheses.value.clear();clearQuality();}
-  revision.value=value;
-}
-const qualityScope=computed(()=>props.working.roots.map(key).sort().join('|'));
-watch(qualityScope,clearQuality);
-watch(()=>plan.value?.id,()=>{reviewHypotheses.value.clear();});
-async function reviewReplacement(index:number,decision?:model.PhysicalReplacementDecision,reason=model.PhysicalReplacementReason.UNSPECIFIED,basis?:string){await run(async()=>{
-  const reply=await invoke({oneofKind:'reviewReplacement',reviewReplacement:present({plan:planKey('current'),step:index,decision,reason,basis})});
-  acceptPlan(reply.plan);
-  if(reply.replacementHypothesis)reviewHypotheses.value.set(index,reply.replacementHypothesis);
-  if(decision!==undefined){notice.value='Review decision recorded. Installation and endpoint decisions are unchanged.';clearQuality();}
-});}
-async function loadQuality(after?:string){await run(async()=>{const scope=qualityScope.value;const reply=await invoke({oneofKind:'replacementQuality',replacementQuality:present({after})});if(scope!==qualityScope.value)return;quality.value=reply.replacementQuality;qualityNext.value=reply.next;});}
-watch([plan,name],()=>{assessment.value=undefined;savedCurrent.value=false;},{deep:true,flush:'sync'});
-const assessmentText=computed(()=>{
-  if(!assessment.value)return '';
-  if(assessment.value.state===model.RequirementState.SATISFIED)return 'Declared physical constraints satisfied. Nothing was saved or reserved.';
-  if(assessment.value.state===model.RequirementState.FAILED)return 'Declared physical constraints fail. Nothing was saved or reserved.';
-  return `Physical result unknown: ${model.RequirementReason[assessment.value.reason]?.toLowerCase().replaceAll('_',' ')}. Nothing was saved or reserved.`;
-});
-const planItems=ref<model.Item[]>([]);
-const receiptUnit=ref<{material:number;unit:number;sharedReference?:string|undefined}>();
-async function openReceived(target:AssetRef){
-  if(!plan.value?.id)return;
-  await router.replace({path:'/',query:{...route.query,physicalPlan:plan.value.id}});
-  emit('open',target);
-}
-function startReceipt(material:number,unit:number){
-  try{if(!receivable.value)throw Error('This plan no longer accepts receipts.');planKey('current');receiptUnit.value={material,unit};error.value='';}
-  catch(e){error.value=String(e)+' Save installation plan explicitly first; the receiving input is retained.';}
-}
-const receiptLifetime=new AbortController();
-onBeforeUnmount(()=>receiptLifetime.abort());
-async function receiptReady(){
-  if(receiptLifetime.signal.aborted)throw Error('The plan view was closed; recover the receipt when reopening.');
-  if(!busy.value&&!props.inactive)return;
-  await new Promise<void>((resolve,reject)=>{
-    const stop=watch([busy,()=>props.inactive],()=>{
-      if(busy.value||props.inactive)return;
-      stop();receiptLifetime.signal.removeEventListener('abort',closed);resolve();
-    });
-    const closed=()=>{stop();reject(Error('The plan view was closed; the receipt reference remains recoverable.'));};
-    receiptLifetime.signal.addEventListener('abort',closed,{once:true});
-  });
-}
-function applyReceiptPlan(fresh:model.PhysicalPlan|undefined,reviewed:model.PhysicalPlan,material:number,acceptedRevision?:bigint){
-  const current=plan.value;
-  if(!fresh||!current||current.id!==fresh.id)throw Error('Reopen the saved plan to inspect the device.');
-  if(savedCurrent.value)acceptPlan(fresh);
-  else{
-    const line=current.materials[material],before=reviewed.materials[material];
-    if(current.revision===reviewed.revision&&fresh.revision===acceptedRevision&&current.state===model.PhysicalPlanState.DRAFT&&line&&before&&model.PhysicalMaterial.equals(line,before)){
-      line.allocations=fresh.materials[material]!.allocations;current.revision=fresh.revision;
-    }else receiptDraftConflict.value=true;
+import ReplacementQuality from './ReplacementQuality.vue';
+import type { Face } from './physical-elevation';
+import { MAX_STEPS, dropStep, outstanding, placementKey } from './physical-plan';
+import { micrometres, millimetres, signedMicrometres, upperMicrometres } from './physical-units';
+import { adjacentRackUnit, offsetAllocation, rackAllocation, rackUnitAt } from './rack-grid';
+import { usePhysicalRules } from '@/composables/use-physical-rules';
+import { useRules } from '@/composables/use-rules';
+import { present } from '@/services/present';
+
+const props = defineProps<{ target: AssetRef; kind: K; working: model.WorkingContext; definitions: model.Definition[]; inactive?: boolean }>();
+const emit = defineEmits<{ changed: []; open: [target: AssetRef] }>();
+const { t } = useI18n();
+const router = useRouter();
+const route = useRoute();
+const { required, future: inFuture } = useRules();
+const { explain, length, coordinate, rackUnit } = usePhysicalRules();
+
+const { PhysicalPlanState: PlanState, PhysicalStepState: StepState, PhysicalWiringIntent: Intent, RequirementState } = model;
+const AXES = ['x', 'y', 'z'] as const;
+const PAGE_SIZE = 25;
+/** Without a sourced grid the position is an offset; this many units exceed any enclosure. */
+const LAST_OFFSET = 999;
+const UNIT_MM = 44.45;
+/** Actions that change the inventory, so the surrounding page has to read it again. */
+const WRITES: model.Physical['action']['oneofKind'][] = ['save', 'reserve', 'complete', 'cancel', 'receive', 'reviewReplacement'];
+
+const control = { outlined: true, dense: true, lazyRules: true };
+const selection = { ...control, emitValue: true, mapOptions: true };
+const button = { rounded: true, noCaps: true, color: 'primary' };
+
+/* Requests run one at a time and say what came of them. */
+const expanded = ref(false);
+const loaded = ref(false);
+const busy = ref(false);
+const error = ref('');
+const notice = ref('');
+const view = ref(model.PhysicalView.create());
+const revision = ref(props.working.expected);
+const current = computed(() => model.WorkingContext.create(present({ ...props.working, expected: revision.value })));
+let changed = false;
+
+async function run(action: () => void | Promise<void>) {
+  if (busy.value || props.inactive) return false;
+  changed = false;
+  busy.value = true;
+  error.value = '';
+  notice.value = '';
+  try {
+    await action();
+    // Refresh before enabling actions so the parent refresh cannot disable the next click.
+    if (changed && view.value.revision !== revision.value) await refresh(false);
+    return true;
+  } catch (failure) {
+    error.value = explain(failure);
+    return false;
+  } finally {
+    busy.value = false;
+    if (changed) emit('changed');
   }
 }
-async function updatedReceipt(view:model.PhysicalView,reviewed:model.PhysicalPlan,material:number,kind:'checked'|'assigned'){
-  await receiptReady();
-  const applied=await run(()=>{
-    if(!view.plan||view.plan.id!==plan.value?.id)throw Error('Reopen the original plan to inspect this device.');
-    changed=revision.value!==view.revision;acceptRevision(view.revision);planItems.value=view.items;
-    if(kind!=='checked'||savedCurrent.value||view.plan.revision!==plan.value?.revision)
-      applyReceiptPlan(view.plan,reviewed,material,kind==='assigned'?view.plan.revision:undefined);
-    notice.value=kind==='assigned'?'Existing device assigned. Nothing was created or installed.':'Current plan refreshed. No device was created.';
-  });
-  if(!applied)throw Error('The current plan could not be refreshed.');
+/** Shows why an entry is refused; nothing is requested. */
+function attempt(action: () => void) {
+  error.value = '';
+  try { action(); } catch (failure) { error.value = explain(failure); }
 }
-async function receivedDevice(outcome:model.PhysicalReceiptOutcome,reviewed:model.PhysicalPlan,view?:model.PhysicalView){
-await receiptReady();
-const applied=await run(async()=>{
-  if(outcome.plan?.id!==plan.value?.id){notice.value='The original receipt belongs to a different saved plan. This plan was not changed.';return;}
-  changed=true;
-  const response=view??await invoke({oneofKind:'load',load:{id:plan.value!.id!,revision:0n}});
-  acceptRevision(response.revision);planItems.value=response.items;
-  applyReceiptPlan(response.plan,reviewed,outcome.material,outcome.revision);
-  notice.value=`Device receipt accepted at revision ${outcome.revision}. Nothing was installed.`;
-});
-if(!applied)throw Error('Receipt accepted, but the plan could not be refreshed. Recover its result to refresh again.');
-}
-function advanceReceived(outcome:model.PhysicalReceiptOutcome,sharedReference?:string){
-  // The previous editor clears its recovery reference before mounting the next one.
-  if(savedCurrent.value&&outcome.plan?.id===plan.value?.id&&receiptUnit.value&&plan.value!.revision===outcome.revision){
-    const material=receiptUnit.value.material;
-    const current=plan.value!.materials[material];
-    if(current){const unit=firstFreeUnit(current);if(unit!==undefined){receiptUnit.value={material,unit,sharedReference};return;}}
-    receiptUnit.value=undefined;
+function acceptRevision(value: bigint) {
+  if (value !== revision.value) {
+    assessment.value = undefined;
+    hypotheses.value.clear();
+    clearQuality();
   }
+  revision.value = value;
 }
-const emptyMaterials:model.PhysicalMaterial[]=[];
-const future=ref<model.PhysicalMaterialUnit>();
-const materialUses=computed(()=>{const units:model.PhysicalMaterialUnit[]=[];for(const step of plan.value?.steps??[])if(step.action.oneofKind==='placement'&&step.action.placement.material)units.push(step.action.placement.material);return units;});
-watch(()=>plan.value?.id,()=>{receiptUnit.value=undefined;future.value=undefined;selected.value=[];notPerformed.value=[];},{flush:'sync'});
-function updateMaterials(materials:model.PhysicalMaterial[]){future.value=undefined;plan.value=model.PhysicalPlan.create({...plan.value,name:name.value,state:model.PhysicalPlanState.DRAFT,materials});}
-function removeMaterial(index:number){
-  if(!plan.value)return;
-  if(materialUses.value.some(u=>u.material===index)){error.value='Remove the material’s planned placements before removing its requirement.';return;}
-  // A removed or shifted index cannot silently retarget a reviewed receipt.
-  if(receiptUnit.value&&index<=receiptUnit.value.material)receiptUnit.value=undefined;
-  plan.value.materials=plan.value.materials.filter((_,i)=>i!==index);
-  for(const unit of materialUses.value)if(unit.material>index)unit.material--;
-  future.value=undefined;
-}
-function selectedMaterial(item:model.Item){const index=planItems.value.findIndex(old=>key(old.target)===key(item.target));if(index===-1)planItems.value.push(item);else planItems.value[index]=item;}
-async function receiveMaterial(material:number,allocation:model.PhysicalMaterialAllocation){await run(async()=>{
-  const selection=working();
-  const response=await call({oneofKind:'physical',physical:{action:{oneofKind:'receive',receive:{plan:planKey('current'),material,allocation}}}},selection);
-  if(response.oneofKind!=='physical')throw Error('The allocation result is unavailable.');
-  const reply=response.physical;acceptRevision(reply.revision);planItems.value=reply.items;changed=true;
-  acceptPlan(reply.plan);selected.value=[];notPerformed.value=[];notice.value='Actual material allocation recorded. Nothing was installed.';
-});}
-const equipment=ref<model.Item>(),equipmentVolume=ref<model.PhysicalVolume>();
-const manualRegion=ref(false),allocation=ref({x:{start:'',length:''},y:{start:'',length:''},z:{start:'',length:''}});
-const axes=['x','y','z'] as const;
-const mode=ref<'placement'|'replacement'|'wiring'>(props.kind===K.CABLE?'wiring':props.kind===K.RACK?'placement':'replacement');
-const cableEnds=ref<model.PhysicalCableEnd[]>([]),endsNext=ref<string>(),endKey=ref('');
-const wiringPort=ref<model.Item>(),wiringState=ref<'port'|'loose'|'unknown'>('port');
-const wiringIntent=ref(model.PhysicalWiringIntent.PRESERVE);
-const predecessor=ref(''),removePart=ref(false),reseat=ref(false),moving=ref(false),source=ref<AssetRef>();
-const sourceView=ref<model.PhysicalView>();
-const oldOccupancy=computed(()=>sourceView.value?.occupancy??view.value.occupancy);
-const actualReport=ref(false),notPerformed=ref<number[]>([]);
-const unit=ref('1'),side=ref<Face>('front'),lane=ref('left'),selected=ref<number[]>([]);
-function resetReport(){actualReport.value=false;selected.value=[];notPerformed.value=[];discrepancy.value='';}
-function newPlan(){receiptUnit.value=undefined;receiptDraftConflict.value=false;plan.value=undefined;name.value='';resetReport();}
-const elevation=ref<SVGSVGElement>();
-const coordinatesOpen=ref(false);
-const coordinateRows=computed(()=>view.value.occupancy);
-function coordinate(value:model.PhysicalExtent|undefined){return value===undefined?'Unavailable':`${millimetres(value.startUm)} + ${millimetres(value.lengthUm)}`;}
-const working=()=>{
-  return model.WorkingContext.create(present({...props.working,expected:revision.value}));
-};
-const editable=computed(()=>plan.value===undefined||plan.value.state===model.PhysicalPlanState.DRAFT);
-const receivable=computed(()=>plan.value!==undefined&&[model.PhysicalPlanState.DRAFT,model.PhysicalPlanState.RESERVED,model.PhysicalPlanState.PARTIAL].includes(plan.value.state));
-const geometryEditable=computed(()=>mode.value==='placement'||(mode.value==='replacement'&&props.kind===K.RACK&&!removePart.value));
-const reservable=computed(()=>plan.value?.state===model.PhysicalPlanState.DRAFT);
-const installable=computed(()=>plan.value!==undefined&&([model.PhysicalPlanState.RESERVED,model.PhysicalPlanState.PARTIAL,model.PhysicalPlanState.CANCELLED].includes(plan.value.state)||(plan.value.state===model.PhysicalPlanState.DRAFT&&actualReport.value)));
-const envelope=computed(()=>view.value.definitions[0]?.volume);
-const rackGrid=computed(()=>view.value.definitions[0]?.rackGrid);
-const state=(value:number)=>model.PhysicalPlanState[value]?.toLowerCase();
-const itemName=(item:model.Item)=>input(item.fields.find(f=>f.name==='name'));
-const labels=computed(()=>{
-  const result=new Map<string,string|undefined>();
-  for(const items of [sourceView.value?.items,view.value.items,planItems.value]){
-    if(items===undefined)continue;
-    for(const item of items){if(!item.target)continue;const field=item.fields.find(f=>f.name==='name');result.set(key(item.target),field===undefined?undefined:input(field));}
-  }
-  return result;
-});
-const label=(target:AssetRef|undefined)=>target===undefined?undefined:labels.value.get(key(target));
-async function invoke(action:model.Physical['action']) {
-  const response=await call({oneofKind:'physical',physical:{action}},working());
-  if(response.oneofKind!=='physical')throw Error('Physical planning is unavailable.');
-  if((action.oneofKind==='save'||action.oneofKind==='reserve'||action.oneofKind==='complete'||action.oneofKind==='cancel'||action.oneofKind==='receive'||action.oneofKind==='reviewReplacement')&&response.physical.revision!==revision.value)changed=true;
+async function invoke(action: model.Physical['action']) {
+  const response = await call({ oneofKind: 'physical', physical: { action } }, current.value);
+  if (response.oneofKind !== 'physical') throw Error(t('physicalPlanner.errors.unavailable'));
+  if (WRITES.includes(action.oneofKind) && response.physical.revision !== revision.value) changed = true;
   acceptRevision(response.physical.revision);
-  if(response.physical.plan)planItems.value=response.physical.items;
+  if (response.physical.plan) planItems.value = response.physical.items;
   return response.physical;
 }
-let changed=false;
-async function run(action:()=>void|Promise<void>) {
-  if(busy.value||props.inactive)return false;
-  changed=false;
-  busy.value=true;error.value='';notice.value='';
-  // Refresh before enabling actions so the parent refresh cannot disable the next click.
-  try{await action();if(changed&&view.value.revision!==revision.value)await refresh(false);return true;}catch(e){error.value=String(e);return false;}finally{busy.value=false;if(changed)emit('changed');}
+
+/* The enclosure and the saved plans. */
+const plans = ref<model.PhysicalPlanSummary[]>([]);
+const nextPlans = ref<string>();
+async function summaries(after?: string) {
+  const reply = await invoke({ oneofKind: 'list', list: present({ after, limit: PAGE_SIZE }) });
+  plans.value = reply.plans;
+  nextPlans.value = reply.next;
 }
-async function summaries(after?:string) {
-  const reply=await invoke({oneofKind:'list',list:present({after,limit:25})});
-  plans.value=reply.plans;next.value=reply.next;
-}
-async function refresh(resetGrid=true,after?:string) {
-  const reply=await invoke({oneofKind:'read',read:present({enclosure:props.target,occupants:true,after})});
-  view.value=reply;
-  if(resetGrid&&rackGrid.value)unit.value=String(rackGrid.value.firstUnit);
-  if(props.kind===K.CABLE)await loadEnds();
-}
-let parentBasis=props.working.expected;
-watch([()=>props.working.expected,()=>props.inactive,busy],async()=>{
-  if(props.inactive){parentBasis=undefined;return;}
-  if(!opened.value||busy.value||parentBasis===props.working.expected)return;
-  parentBasis=props.working.expected;
-  // A current read can outrun its parent; it must not start a refresh loop.
-  if(props.working.expected===view.value.revision)return;
-  const acknowledged=notice.value;
-  await run(async()=>{try{assessment.value=undefined;await refresh(false);await summaries();}finally{notice.value=acknowledged;}});
-});
-async function loadEnds(after?:string){const reply=await invoke({oneofKind:'cableEnds',cableEnds:present({cable:props.target,after})});cableEnds.value=reply.cableEnds;endsNext.value=reply.next;}
-function addWiring(){
-  error.value='';
-  const end=cableEnds.value.find(e=>e.key===endKey.value);
-  if(!end){error.value='Choose a known end of this cable.';return;}
-  if(wiringState.value==='port'&&!wiringPort.value?.target){error.value='Choose the actual physical connector.';return;}
-  const steps=plan.value?.steps??[];
-  if(steps.length>=64){error.value='One plan supports at most 64 physical steps.';return;}
-  let prior:number|undefined;
-  for(let i=0;i<steps.length;i++){const action=steps[i]!.action;if(action.oneofKind==='wiring'&&key(action.wiring.cable)===key(props.target)&&action.wiring.endKey===end.key)prior=i;}
-  const wiring=model.PhysicalWiring.create({cable:props.target,endKey:end.key,intent:wiringIntent.value,
-    basis:prior===undefined?{oneofKind:'expectedEndRevision',expectedEndRevision:end.revision}:{oneofKind:'afterStep',afterStep:prior},
-    after:wiringState.value==='port'?{oneofKind:'port',port:wiringPort.value!.target!}:wiringState.value==='loose'?{oneofKind:'loose',loose:{}}:{oneofKind:'unknown',unknown:{}}});
-  plan.value=model.PhysicalPlan.create({...plan.value,name:name.value,state:model.PhysicalPlanState.DRAFT,steps:[...steps,model.PhysicalStep.create({action:{oneofKind:'wiring',wiring}})]});
-  if(wiringPort.value&&!planItems.value.some(i=>key(i.target)===key(wiringPort.value?.target)))planItems.value.push(wiringPort.value);
+async function refresh(resetGrid = true, after?: string) {
+  view.value = await invoke({ oneofKind: 'read', read: present({ enclosure: props.target, occupants: true, after }) });
+  if (resetGrid && rackGrid.value) unit.value = String(rackGrid.value.firstUnit);
+  if (props.kind === K.CABLE) await loadEnds();
 }
 async function open() {
-  if(opened.value)return;
-  await run(async()=>{await refresh();await summaries();
-    opened.value=true;
-    if(typeof route.query.physicalPlan==='string'){
-      const requested=route.query.physicalPlan;
-      try{
-        const reply=await invoke({oneofKind:'load',load:{id:requested,revision:0n}});
-        acceptPlan(reply.plan);
-      }catch(e){
-        if(route.query.physicalPlan===requested)await router.replace({path:'/',query:{...route.query,physicalPlan:undefined}});
-        throw e;
-      }
+  if (loaded.value) return;
+  await run(async () => {
+    await refresh();
+    await summaries();
+    loaded.value = true;
+    const requested = route.query.physicalPlan;
+    if (typeof requested !== 'string') return;
+    try {
+      acceptPlan((await invoke({ oneofKind: 'load', load: { id: requested, revision: 0n } })).plan);
+    } catch (failure) {
+      if (route.query.physicalPlan === requested) await router.replace({ path: '/', query: { ...route.query, physicalPlan: undefined } });
+      throw failure;
     }
   });
 }
-watch(()=>props.inactive,inactive=>{if(!inactive&&!opened.value&&typeof route.query.physicalPlan==='string')void open();},{immediate:true});
-async function load(saved:model.PhysicalPlanSummary) {
-  await run(async()=>{
-    const reply=await invoke({oneofKind:'load',load:{id:saved.id,revision:saved.revision}});
-    acceptPlan(reply.plan);resetReport();
+watch(expanded, shown => { if (shown) void open(); });
+watch(() => props.inactive, inactive => {
+  if (inactive || loaded.value || typeof route.query.physicalPlan !== 'string') return;
+  expanded.value = true;
+  void open();
+}, { immediate: true });
+
+let parentBasis = props.working.expected;
+watch([() => props.working.expected, () => props.inactive, busy], async () => {
+  if (props.inactive) { parentBasis = undefined; return; }
+  if (!loaded.value || busy.value || parentBasis === props.working.expected) return;
+  parentBasis = props.working.expected;
+  // A current read can outrun its parent; it must not start a refresh loop.
+  if (props.working.expected === view.value.revision) return;
+  const acknowledged = notice.value;
+  await run(async () => {
+    try {
+      assessment.value = undefined;
+      await refresh(false);
+      await summaries();
+    } finally {
+      notice.value = acknowledged;
+    }
   });
-}
-let selection=0;
-async function choose(item?:model.Item) {
-  const generation=++selection;future.value=undefined;equipment.value=undefined;equipmentVolume.value=undefined;manualRegion.value=false;
-  for(const axis of axes)allocation.value[axis]={start:'',length:''};
-  const target=item?.target;
-  if(!target)return;
-  await run(async()=>{
-    const reply=await invoke({oneofKind:'read',read:{enclosure:target,occupants:false}});
-    if(generation!==selection)return;
-    equipment.value=item;
-    const fields=reply.items.find(candidate=>key(candidate.target)===key(target))?.fields;
-    if(fields)equipmentVolume.value=dimensions(fields);
-  });
-}
-function dimensions(fields:model.Item['fields']):model.PhysicalVolume|undefined {
-    const upper=(name:string)=>{
-      const field=fields.find(field=>field.name===name);
-      if(field?.value.oneofKind!=='equipment'||field.value.equipment.assertion.oneofKind!=='quantity')return undefined;
-      const value=upperMicrometres(field.value.equipment.assertion.quantity);
-      return value===undefined||value===0n?undefined:{startUm:0n,lengthUm:value};
-    };
-    const x=upper('width'),y=upper('height'),z=upper('depth');
-    if(x&&y&&z)return {x,y,z};
-}
-async function chooseFuture(unit:model.PhysicalMaterialUnit){
-  const material=plan.value?.materials[unit.material];if(!material)return;
-  await run(()=>{
-    ++selection;future.value=undefined;equipment.value=undefined;equipmentVolume.value=undefined;
-    const body=dimensions(material.specifications);
-    future.value=unit;equipmentVolume.value=body;manualRegion.value=false;mode.value='placement';
-    for(const axis of axes)allocation.value[axis]={start:'',length:''};
-  });
-}
-function placementTarget(p:model.PhysicalPlacement){if(p.material){const m=plan.value?.materials[p.material.material];return m?.allocations.find(a=>a.unit===p.material!.unit)?.item;}return p.item;}
-function placementKey(p:model.PhysicalPlacement){return p.material?`material/${p.material.material}/${p.material.unit}`:key(p.item);}
-function placementTitle(p:model.PhysicalPlacement){if(p.material){const m=plan.value?.materials[p.material.material];if(m)return `${m.name} · requested unit ${p.material.unit+1}`;return undefined;}return label(p.item);}
-async function chooseSource(item?:model.Item) {
-  source.value=undefined;sourceView.value=undefined;predecessor.value='';
-  const target=item?.target;
-  if(!target)return;
-  await run(async()=>{sourceView.value=await invoke({oneofKind:'read',read:{enclosure:target,occupants:true}});source.value=target;});
-}
-async function sourcePage(after?:string){const enclosure=source.value;if(!enclosure)return;await run(async()=>{sourceView.value=await invoke({oneofKind:'read',read:present({enclosure,occupants:true,after})});predecessor.value='';});}
-watch([moving,reseat,predecessor],([move,same,selected],[wasMoving,wasSame])=>{
-  if(props.kind!==K.RACK)return;
-  if(move||same){const items=sourceView.value?.items??view.value.items;void choose(items.find(item=>key(item.target)===selected));}
-  else if(wasMoving||wasSame)void choose();
 });
-function proposedVolume():model.PhysicalVolume {
-  if(manualRegion.value)return model.PhysicalVolume.create(Object.fromEntries(axes.map(axis=>[axis,{startUm:signedMicrometres(allocation.value[axis].start),lengthUm:micrometres(allocation.value[axis].length)}])));
-  const v=equipmentVolume.value,rack=envelope.value;
-  if(!v?.x||!v.y||!v.z||!rack?.x||!rack.y||!rack.z)throw Error('Use an explicit draft allocation when equipment or enclosure dimensions are unknown.');
-  if(!/^[1-9][0-9]{0,9}(\.5)?$/.test(unit.value)||(!rackGrid.value&&Number(unit.value)>=1000))throw Error('Enter a supported whole or half-unit position within the recorded range.');
-  const halves=BigInt(unit.value.split('.')[0]!)*2n+(unit.value.endsWith('.5')?1n:0n);
-  const y=rackGrid.value?rackAllocation(rackGrid.value,unit.value,v.y.lengthUm):{startUm:rack.y.startUm+(halves-2n)*22225n,lengthUm:v.y.lengthUm};
-  return {x:{startUm:rack.x.startUm+(lane.value==='right'?BigInt(rack.x.lengthUm)-BigInt(v.x.lengthUm):0n),lengthUm:v.x.lengthUm},y,z:{startUm:rack.z.startUm+(side.value==='rear'?BigInt(rack.z.lengthUm)-BigInt(v.z.lengthUm):0n),lengthUm:v.z.lengthUm}};
+
+/* The plan being edited. */
+const plan = ref<model.PhysicalPlan>();
+const planItems = ref<model.Item[]>([]);
+const name = ref('');
+const savedCurrent = ref(false);
+/** A new value gives the plan its own form, without the errors of the previous one. */
+const planForm = ref(0);
+const assessment = ref<{ state: model.RequirementState; reason: model.RequirementReason; revision: bigint }>();
+
+watch([plan, name], () => { assessment.value = undefined; savedCurrent.value = false; }, { deep: true, flush: 'sync' });
+function acceptPlan(value: model.PhysicalPlan | undefined) {
+  if (!value) throw Error(t('physicalPlanner.errors.planMissing'));
+  plan.value = value;
+  name.value = value.name;
+  savedCurrent.value = true;
+  receiptDraftConflict.value = false;
 }
-function proposePreviousAllocation(){
-  const volume=oldOccupancy.value.find(o=>key(o.placement?.item)===predecessor.value)?.placement?.volume;
-  if(moving.value||!volume?.x||!volume.y||!volume.z){error.value='The previous allocation in this same enclosure is unavailable.';return;}
-  for(const axis of axes)allocation.value[axis]={start:millimetres(volume[axis]!.startUm),length:millimetres(volume[axis]!.lengthUm)};
-  manualRegion.value=true;
+/** Applies an edit; an edited plan is a draft again. */
+function amend(changes: Partial<model.PhysicalPlan>) {
+  plan.value = model.PhysicalPlan.create({ ...plan.value, name: name.value, state: PlanState.DRAFT, ...changes });
 }
-function addReplacement() {
-  error.value='';
-  try{
-    if(moving.value&&!source.value)throw Error('Choose the source enclosure before choosing the established part.');
-    const old=oldOccupancy.value.find(o=>key(o.placement?.item)===predecessor.value);
-    if(moving.value&&!old)throw Error('Choose the established part and its source position.');
-    const replacement=moving.value||reseat.value?old?.placement?.item:removePart.value?undefined:equipment.value?.target;
-    if(!old&&!replacement)throw Error('Choose a known incoming part or a known predecessor.');
-    if(reseat.value&&!old)throw Error('A reseat requires the same established part.');
-    const r=model.PhysicalReplacement.create(present({position:props.target,previous:old?.placement?.item,replacement,sourcePosition:moving.value?source.value:undefined,previousBinding:old?.binding?.relationId,previousRevision:old?.binding?.revision}));
-    if(props.kind===K.RACK&&replacement)r.volume=proposedVolume();
-    const steps=plan.value?.steps??[];
-    if(steps.length>=64)throw Error('One plan supports at most 64 physical steps.');
-    plan.value=model.PhysicalPlan.create({...plan.value,name:name.value,state:model.PhysicalPlanState.DRAFT,steps:[...steps,model.PhysicalStep.create({state:model.PhysicalStepState.PLANNED,action:{oneofKind:'replacement',replacement:r}})]});
-    for(const item of [...view.value.items,...(sourceView.value?.items??[]),...(equipment.value?[equipment.value]:[])]) {
-      if(!planItems.value.some(i=>key(i.target)===key(item.target)))planItems.value.push(item);
-    }
-  }catch(e){error.value=String(e);}
+function addStep(action: model.PhysicalStep['action'], items: (model.Item | undefined)[]) {
+  const steps = plan.value?.steps ?? [];
+  if (steps.length >= MAX_STEPS) throw Error(t('physicalPlanner.errors.stepLimit', { most: MAX_STEPS }));
+  amend({ steps: [...steps, model.PhysicalStep.create({ state: StepState.PLANNED, action })] });
+  for (const item of items) if (item && !planItems.value.some(known => key(known.target) === key(item.target))) planItems.value.push(item);
 }
-function add() {
-  error.value='';
-  try{
-    if(!equipment.value?.target&&!future.value)throw Error('Choose existing equipment or a requested material unit first.');
-    const proposed=proposedVolume();
-    const placement=model.PhysicalPlacement.create(present({item:future.value?undefined:equipment.value?.target,material:future.value,enclosure:props.target,volume:proposed}));
-    const steps=plan.value?.steps??[];
-    if(steps.length>=64)throw Error('One plan supports at most 64 physical steps.');
-    if(steps.some(s=>s.action.oneofKind==='placement'&&placementKey(s.action.placement)===placementKey(placement)))throw Error('This equipment or requested unit is already in the plan.');
-    plan.value=model.PhysicalPlan.create({...plan.value,name:name.value,state:model.PhysicalPlanState.DRAFT,steps:[...steps,model.PhysicalStep.create({state:model.PhysicalStepState.PLANNED,action:{oneofKind:'placement',placement}})]});
-    if(equipment.value&&!planItems.value.some(i=>key(i.target)===key(equipment.value?.target)))planItems.value.push(equipment.value);
-  }catch(e){error.value=String(e);}
+function removeStep(index: number) {
+  attempt(() => {
+    if (!plan.value) return;
+    if (!dropStep(plan.value, index)) throw Error(t('physicalPlanner.errors.dependent'));
+    hypotheses.value.clear();
+    performed.value = [];
+    notPerformed.value = [];
+  });
 }
-function addAtCoordinates(){if(mode.value==='placement')add();else if(mode.value==='replacement')addReplacement();}
+// A changed control has not been evaluated, so the previous check result no longer applies.
+function updateControl(step: model.PhysicalStep, changedControl: model.PlanControl) {
+  step.control = changedControl;
+  step.readiness = model.PlanReadiness.UNSPECIFIED;
+  delete step.checkedState;
+  delete step.checkedReason;
+}
+function rememberItem(item: model.Item) {
+  const index = planItems.value.findIndex(known => key(known.target) === key(item.target));
+  if (index === -1) planItems.value.push(item);
+  else planItems.value[index] = item;
+}
+function newPlan() {
+  receiptUnit.value = undefined;
+  receiptDraftConflict.value = false;
+  plan.value = undefined;
+  name.value = '';
+  planForm.value++;
+  resetReport();
+}
+async function load(saved: model.PhysicalPlanSummary) {
+  await run(async () => {
+    acceptPlan((await invoke({ oneofKind: 'load', load: { id: saved.id, revision: saved.revision } })).plan);
+    planForm.value++;
+    resetReport();
+  });
+}
+function draft() {
+  if (!plan.value) throw Error(t('physicalPlanner.errors.empty'));
+  return { ...plan.value, name: name.value };
+}
 async function save() {
-  await run(async()=>{
-    if(!plan.value)throw Error('Add a physical step or material requirement.');
-    if(receiptDraftConflict.value)throw Error('Receipt accepted; draft input is retained. Reopen the saved plan before reconciling these changed material lines.');
-    const reply=await invoke({oneofKind:'save',save:{plan:{...plan.value,name:name.value}}});
-    acceptPlan(reply.plan);notice.value='Plan saved. Nothing is reserved or installed.';await summaries();
+  await run(async () => {
+    const reviewed = draft();
+    if (receiptDraftConflict.value) throw Error(t('physicalPlanner.errors.receiptConflict'));
+    acceptPlan((await invoke({ oneofKind: 'save', save: { plan: reviewed } })).plan);
+    notice.value = t('physicalPlanner.notices.saved');
+    await summaries();
   });
 }
 async function preview() {
-  await run(async()=>{
-    if(!plan.value)throw Error('Add at least one physical transition.');
-    const reply=await invoke({oneofKind:'preview',preview:{plan:{...plan.value,name:name.value}}});
-    assessment.value={state:reply.state,reason:reply.reason,revision:reply.revision};
+  await run(async () => {
+    const { state, reason, revision: checkedAt } = await invoke({ oneofKind: 'preview', preview: { plan: draft() } });
+    assessment.value = { state, reason, revision: checkedAt };
   });
 }
-function planKey(basis:'current'|'stop'):model.PhysicalPlanKey {
-  if(!plan.value?.id)throw Error('Save this plan before changing its lifecycle.');
-  if(basis==='current'&&!savedCurrent.value)throw Error('Save these draft changes before reviewing, reserving or reporting work.');
-  return {id:plan.value.id,revision:plan.value.revision};
+function planKey(basis: 'current' | 'stop'): model.PhysicalPlanKey {
+  if (!plan.value?.id) throw Error(t('physicalPlanner.errors.saveFirst'));
+  if (basis === 'current' && !savedCurrent.value) throw Error(t('physicalPlanner.errors.saveDraft'));
+  return { id: plan.value.id, revision: plan.value.revision };
 }
+async function exportPlan() {
+  await run(async () => {
+    const response = await invoke({ oneofKind: 'load', load: planKey('current') });
+    if (!response.plan) throw Error(t('physicalPlanner.errors.planUnavailable'));
+    const data = { format: 'omloom.physical-plan.v1', plan: model.PhysicalPlan.toJson(response.plan), items: response.items.map(item => model.Item.toJson(item)) };
+    const result = exportFile('physical-plan.json', JSON.stringify(data, null, 2), 'application/json');
+    if (result !== true) throw result;
+  });
+}
+
+const status = computed(() => {
+  if (busy.value) return t('physicalPlanner.updating');
+  if (notice.value || !assessment.value) return notice.value;
+  const { state, reason } = assessment.value;
+  if (state === RequirementState.SATISFIED) return t('physicalPlanner.assessment.satisfied');
+  if (state === RequirementState.FAILED) return t('physicalPlanner.assessment.failed');
+  return t('physicalPlanner.assessment.unknown', { reason: words(model.RequirementReason, reason) });
+});
+const words = (names: Record<number, string>, value: number) => enumLabel(names, value).replaceAll('_', ' ');
+const editable = computed(() => !plan.value || plan.value.state === PlanState.DRAFT);
+const receivable = computed(() => !!plan.value && [PlanState.DRAFT, PlanState.RESERVED, PlanState.PARTIAL].includes(plan.value.state));
+const installable = computed(() => !!plan.value && ([PlanState.RESERVED, PlanState.PARTIAL, PlanState.CANCELLED].includes(plan.value.state) || (plan.value.state === PlanState.DRAFT && actualReport.value)));
+const stoppable = computed(() => !!plan.value && ![PlanState.COMPLETED, PlanState.CANCELLED].includes(plan.value.state));
+
+const labels = computed(() => {
+  const names = new Map<string, string>();
+  for (const items of [sourceView.value?.items, view.value.items, planItems.value]) {
+    for (const item of items ?? []) {
+      const known = input(item.fields.find(field => field.name === 'name'));
+      if (known) names.set(key(item.target), known);
+      else names.delete(key(item.target));
+    }
+  }
+  return names;
+});
+const nameOf = (target: AssetRef | undefined) => labels.value.get(key(target));
+function placementTitle({ material, item }: model.PhysicalPlacement) {
+  const requested = material && plan.value?.materials[material.material];
+  if (material && requested) return t('physicalPlanner.requestedUnit', { name: requested.name, unit: material.unit + 1 });
+  return (material ? undefined : nameOf(item)) ?? t('physicalPlanner.nameUnavailable');
+}
+
+/* Reviews of replacement events. */
+const hypotheses = ref(new Map<number, model.PhysicalReplacementHypothesis>());
+const quality = ref<model.PhysicalReplacementQuality[]>();
+const qualityNext = ref<string>();
+const qualityScope = computed(() => props.working.roots.map(key).sort().join('|'));
+function clearQuality() {
+  quality.value = undefined;
+  qualityNext.value = undefined;
+}
+watch(qualityScope, clearQuality);
+async function loadQuality(after?: string) {
+  await run(async () => {
+    const scope = qualityScope.value;
+    const reply = await invoke({ oneofKind: 'replacementQuality', replacementQuality: present({ after }) });
+    if (scope !== qualityScope.value) return;
+    quality.value = reply.replacementQuality;
+    qualityNext.value = reply.next;
+  });
+}
+async function reviewReplacement(index: number, decision?: model.PhysicalReplacementDecision, reason = model.PhysicalReplacementReason.UNSPECIFIED, basis?: string) {
+  await run(async () => {
+    const reply = await invoke({ oneofKind: 'reviewReplacement', reviewReplacement: present({ plan: planKey('current'), step: index, decision, reason, basis }) });
+    acceptPlan(reply.plan);
+    if (reply.replacementHypothesis) hypotheses.value.set(index, reply.replacementHypothesis);
+    if (decision === undefined) return;
+    notice.value = t('physicalPlanner.notices.judged');
+    clearQuality();
+  });
+}
+
+/* Requested materials and receipts of actual devices. */
+const NO_MATERIALS: model.PhysicalMaterial[] = [];
+const receiptUnit = ref<{ material: number; unit: number; sharedReference?: string | undefined }>();
+const receiptDraftConflict = ref(false);
+const future = ref<model.PhysicalMaterialUnit>();
+const materialUses = computed(() => (plan.value?.steps ?? []).flatMap(({ action }) => action.oneofKind === 'placement' && action.placement.material ? [action.placement.material] : []));
+
+function updateMaterials(materials: model.PhysicalMaterial[]) {
+  future.value = undefined;
+  amend({ materials });
+}
+function removeMaterial(index: number) {
+  attempt(() => {
+    if (!plan.value) return;
+    if (materialUses.value.some(use => use.material === index)) throw Error(t('physicalPlanner.errors.materialPlaced'));
+    // A removed or shifted index cannot silently retarget a reviewed receipt.
+    if (receiptUnit.value && index <= receiptUnit.value.material) receiptUnit.value = undefined;
+    plan.value.materials = plan.value.materials.filter((_, line) => line !== index);
+    for (const use of materialUses.value) if (use.material > index) use.material--;
+    future.value = undefined;
+  });
+}
+async function receiveMaterial(material: number, allocation: model.PhysicalMaterialAllocation) {
+  await run(async () => {
+    const reply = await invoke({ oneofKind: 'receive', receive: { plan: planKey('current'), material, allocation } });
+    changed = true;
+    acceptPlan(reply.plan);
+    performed.value = [];
+    notPerformed.value = [];
+    notice.value = t('physicalPlanner.notices.allocated');
+  });
+}
+async function openReceived(target: AssetRef) {
+  if (!plan.value?.id) return;
+  await router.replace({ path: '/', query: { ...route.query, physicalPlan: plan.value.id } });
+  emit('open', target);
+}
+function startReceipt(material: number, unitIndex: number) {
+  error.value = '';
+  try {
+    if (!receivable.value) throw Error(t('physicalPlanner.errors.receiptsClosed'));
+    planKey('current');
+    receiptUnit.value = { material, unit: unitIndex };
+  } catch (failure) {
+    error.value = t('physicalPlanner.errors.saveBeforeReceipt', { reason: requestMessage(failure) });
+  }
+}
+const receiptLifetime = new AbortController();
+onBeforeUnmount(() => receiptLifetime.abort());
+/** An accepted receipt waits for a running request instead of being dropped by it. */
+async function receiptReady() {
+  if (receiptLifetime.signal.aborted) throw Error(t('physicalPlanner.errors.viewClosed'));
+  if (!busy.value && !props.inactive) return;
+  await new Promise<void>((resolve, reject) => {
+    const closed = () => { stop(); reject(Error(t('physicalPlanner.errors.viewClosed'))); };
+    const stop = watch([busy, () => props.inactive], () => {
+      if (busy.value || props.inactive) return;
+      stop();
+      receiptLifetime.signal.removeEventListener('abort', closed);
+      resolve();
+    });
+    receiptLifetime.signal.addEventListener('abort', closed, { once: true });
+  });
+}
+function applyReceiptPlan(fresh: model.PhysicalPlan | undefined, reviewed: model.PhysicalPlan, material: number, acceptedRevision?: bigint) {
+  const edited = plan.value;
+  if (!fresh || !edited || edited.id !== fresh.id) throw Error(t('physicalPlanner.errors.reopenPlan'));
+  if (savedCurrent.value) { acceptPlan(fresh); return; }
+  const line = edited.materials[material];
+  const before = reviewed.materials[material];
+  if (edited.revision === reviewed.revision && fresh.revision === acceptedRevision && edited.state === PlanState.DRAFT && line && before && model.PhysicalMaterial.equals(line, before)) {
+    line.allocations = fresh.materials[material]!.allocations;
+    edited.revision = fresh.revision;
+  } else receiptDraftConflict.value = true;
+}
+async function updatedReceipt(received: model.PhysicalView, reviewed: model.PhysicalPlan, material: number, kind: 'checked' | 'assigned') {
+  await receiptReady();
+  const applied = await run(() => {
+    const edited = plan.value;
+    if (!edited || !received.plan || received.plan.id !== edited.id) throw Error(t('physicalPlanner.errors.reopenPlan'));
+    changed = revision.value !== received.revision;
+    acceptRevision(received.revision);
+    planItems.value = received.items;
+    if (kind !== 'checked' || savedCurrent.value || received.plan.revision !== edited.revision)
+      applyReceiptPlan(received.plan, reviewed, material, kind === 'assigned' ? received.plan.revision : undefined);
+    notice.value = t(kind === 'assigned' ? 'physicalPlanner.notices.deviceAssigned' : 'physicalPlanner.notices.planRefreshed');
+  });
+  if (!applied) throw Error(t('physicalPlanner.errors.notRefreshed'));
+}
+async function receivedDevice(outcome: model.PhysicalReceiptOutcome, reviewed: model.PhysicalPlan, received?: model.PhysicalView) {
+  await receiptReady();
+  const applied = await run(async () => {
+    const id = plan.value?.id;
+    if (!id || outcome.plan?.id !== id) { notice.value = t('physicalPlanner.notices.otherPlan'); return; }
+    changed = true;
+    const response = received ?? await invoke({ oneofKind: 'load', load: { id, revision: 0n } });
+    acceptRevision(response.revision);
+    planItems.value = response.items;
+    applyReceiptPlan(response.plan, reviewed, outcome.material, outcome.revision);
+    notice.value = t('physicalPlanner.notices.received', { revision: outcome.revision.toString() });
+  });
+  if (!applied) throw Error(t('physicalPlanner.errors.receivedNotRefreshed'));
+}
+function advanceReceived(outcome: model.PhysicalReceiptOutcome, sharedReference?: string) {
+  // The previous editor clears its recovery reference before mounting the next one.
+  const edited = plan.value;
+  if (!savedCurrent.value || !edited || outcome.plan?.id !== edited.id || !receiptUnit.value || edited.revision !== outcome.revision) return;
+  const { material } = receiptUnit.value;
+  const line = edited.materials[material];
+  const free = line && firstFreeUnit(line);
+  receiptUnit.value = free === undefined ? undefined : { material, unit: free, sharedReference };
+}
+
+/* A new step: placing, replacing or wiring. */
+type Mode = 'placement' | 'replacement' | 'wiring';
+const mode = ref<Mode>(props.kind === K.CABLE ? 'wiring' : props.kind === K.RACK ? 'placement' : 'replacement');
+const modes = computed(() => (['placement', 'replacement'] as const)
+  .filter(value => value === 'replacement' ? props.kind !== K.CABLE : props.kind === K.RACK)
+  .map(value => ({ value, label: t(`physicalPlanner.editor.${value}`) })));
+
+const equipment = ref<model.Item>();
+const equipmentVolume = ref<model.PhysicalVolume>();
+const manualRegion = ref(false);
+const emptyRegion = () => ({ x: { start: '', length: '' }, y: { start: '', length: '' }, z: { start: '', length: '' } });
+const allocation = ref(emptyRegion());
+const unit = ref('1');
+const side = ref<Face>('front');
+const lane = ref<'left' | 'right'>('left');
+const envelope = computed(() => view.value.definitions[0]?.volume);
+const rackGrid = computed(() => view.value.definitions[0]?.rackGrid);
+const unitRules = computed(() => rackGrid.value ? rackUnit : [...rackUnit, (value: string | null) => Number(value) <= LAST_OFFSET || t('physicalPlanner.errors.outsideEnclosure')]);
+const sides = computed(() => (['front', 'rear'] as const).map(value => ({ value, label: t(`physicalPlanner.allocation.${value}`) })));
+const lanes = computed(() => (['left', 'right'] as const).map(value => ({ value, label: t(`physicalPlanner.allocation.${value}`) })));
+
+let choice = 0;
+function forgetEquipment() {
+  future.value = undefined;
+  equipment.value = undefined;
+  equipmentVolume.value = undefined;
+  manualRegion.value = false;
+  allocation.value = emptyRegion();
+  return ++choice;
+}
+/** The space that a body needs for certain; unknown when any upper bound is. */
+function dimensions(fields: model.Item['fields']): model.PhysicalVolume | undefined {
+  const upper = (fact: string) => {
+    const value = fields.find(field => field.name === fact)?.value;
+    if (value?.oneofKind !== 'equipment' || value.equipment.assertion.oneofKind !== 'quantity') return undefined;
+    const lengthUm = upperMicrometres(value.equipment.assertion.quantity);
+    return lengthUm ? { startUm: 0n, lengthUm } : undefined;
+  };
+  const [x, y, z] = [upper('width'), upper('height'), upper('depth')];
+  return x && y && z ? { x, y, z } : undefined;
+}
+async function choose(item?: model.Item) {
+  const turn = forgetEquipment();
+  const target = item?.target;
+  if (!target) return;
+  await run(async () => {
+    const reply = await invoke({ oneofKind: 'read', read: { enclosure: target, occupants: false } });
+    if (turn !== choice) return;
+    equipment.value = item;
+    const fields = reply.items.find(candidate => key(candidate.target) === key(target))?.fields;
+    if (fields) equipmentVolume.value = dimensions(fields);
+  });
+}
+async function chooseFuture(requested: model.PhysicalMaterialUnit) {
+  const material = plan.value?.materials[requested.material];
+  if (!material) return;
+  await run(() => {
+    forgetEquipment();
+    equipmentVolume.value = dimensions(material.specifications);
+    future.value = requested;
+    mode.value = 'placement';
+  });
+}
+
+function proposedVolume(): model.PhysicalVolume {
+  if (manualRegion.value) {
+    const extent = (axis: typeof AXES[number]) => ({ startUm: signedMicrometres(allocation.value[axis].start), lengthUm: micrometres(allocation.value[axis].length) });
+    return { x: extent('x'), y: extent('y'), z: extent('z') };
+  }
+  const body = equipmentVolume.value;
+  const rack = envelope.value;
+  if (!body?.x || !body.y || !body.z || !rack?.x || !rack.y || !rack.z) throw Error(t('physicalPlanner.errors.dimensions'));
+  const far = (outer: model.PhysicalExtent, inner: model.PhysicalExtent) => outer.startUm + outer.lengthUm - inner.lengthUm;
+  return {
+    x: { startUm: lane.value === 'right' ? far(rack.x, body.x) : rack.x.startUm, lengthUm: body.x.lengthUm },
+    y: rackGrid.value ? rackAllocation(rackGrid.value, unit.value, body.y.lengthUm) : offsetAllocation(rack.y.startUm, unit.value, body.y.lengthUm),
+    z: { startUm: side.value === 'rear' ? far(rack.z, body.z) : rack.z.startUm, lengthUm: body.z.lengthUm }
+  };
+}
+function addPlacement() {
+  if (!equipment.value?.target && !future.value) throw Error(t('physicalPlanner.errors.equipment'));
+  const placement = model.PhysicalPlacement.create(present({ item: future.value ? undefined : equipment.value?.target, material: future.value, enclosure: props.target, volume: proposedVolume() }));
+  if (plan.value?.steps.some(({ action }) => action.oneofKind === 'placement' && placementKey(action.placement) === placementKey(placement))) throw Error(t('physicalPlanner.errors.duplicate'));
+  addStep({ oneofKind: 'placement', placement }, [equipment.value]);
+}
+
+const predecessor = ref<string | null>(null);
+const removePart = ref(false);
+const reseat = ref(false);
+const moving = ref(false);
+const source = ref<AssetRef>();
+const sourceView = ref<model.PhysicalView>();
+const occupants = computed(() => sourceView.value?.occupancy ?? view.value.occupancy);
+const predecessors = computed(() => [
+  { value: null, label: t('physicalPlanner.replacement.unresolved') },
+  ...occupants.value.map(({ placement }) => ({ value: key(placement?.item), label: nameOf(placement?.item) ?? t('physicalPlanner.componentUnavailable') }))
+]);
+const established = () => occupants.value.find(({ placement }) => key(placement?.item) === predecessor.value);
+
+watch(moving, () => {
+  sourceView.value = undefined;
+  source.value = undefined;
+  predecessor.value = null;
+}, { flush: 'sync' });
+watch(removePart, removed => { if (removed) reseat.value = false; });
+watch(reseat, same => { if (same) removePart.value = false; });
+watch([moving, reseat, predecessor], ([move, same, part], [wasMoving, wasSame]) => {
+  if (props.kind !== K.RACK) return;
+  if (move || same) void choose((sourceView.value ?? view.value).items.find(item => key(item.target) === part));
+  else if (wasMoving || wasSame) void choose();
+});
+async function chooseSource(item?: model.Item) {
+  source.value = undefined;
+  sourceView.value = undefined;
+  predecessor.value = null;
+  const target = item?.target;
+  if (!target) return;
+  await run(async () => {
+    sourceView.value = await invoke({ oneofKind: 'read', read: { enclosure: target, occupants: true } });
+    source.value = target;
+  });
+}
+async function sourcePage(after?: string) {
+  const enclosure = source.value;
+  if (!enclosure) return;
+  await run(async () => {
+    sourceView.value = await invoke({ oneofKind: 'read', read: present({ enclosure, occupants: true, after }) });
+    predecessor.value = null;
+  });
+}
+function proposePreviousAllocation() {
+  attempt(() => {
+    const volume = established()?.placement?.volume;
+    if (moving.value || !volume?.x || !volume.y || !volume.z) throw Error(t('physicalPlanner.errors.previousAllocation'));
+    for (const axis of AXES) allocation.value[axis] = { start: millimetres(volume[axis]!.startUm), length: millimetres(volume[axis]!.lengthUm) };
+    manualRegion.value = true;
+  });
+}
+function addReplacement() {
+  if (moving.value && !source.value) throw Error(t('physicalPlanner.errors.source'));
+  const old = established();
+  if (moving.value && !old) throw Error(t('physicalPlanner.errors.sourcePart'));
+  const incoming = moving.value || reseat.value ? old?.placement?.item : removePart.value ? undefined : equipment.value?.target;
+  if (!old && !incoming) throw Error(t('physicalPlanner.errors.part'));
+  if (reseat.value && !old) throw Error(t('physicalPlanner.errors.reseat'));
+  const replacement = model.PhysicalReplacement.create(present({
+    position: props.target, previous: old?.placement?.item, replacement: incoming, sourcePosition: moving.value ? source.value : undefined,
+    previousBinding: old?.binding?.relationId, previousRevision: old?.binding?.revision,
+    volume: props.kind === K.RACK && incoming ? proposedVolume() : undefined
+  }));
+  addStep({ oneofKind: 'replacement', replacement }, [...view.value.items, ...(sourceView.value?.items ?? []), equipment.value]);
+}
+
+const cableEnds = ref<model.PhysicalCableEnd[]>([]);
+const endsNext = ref<string>();
+const endKey = ref<string | null>(null);
+const wiringPort = ref<model.Item>();
+const wiringState = ref<'port' | 'loose' | 'unknown'>('port');
+const wiringIntent = ref(Intent.PRESERVE);
+const endOptions = computed(() => cableEnds.value.map(end => ({ value: end.key, label: t('physicalPlanner.wiring.endOption', { name: end.name, key: end.key }) })));
+const attachments = computed(() => (['port', 'loose', 'unknown'] as const).map(value => ({ value, label: t(`physicalPlanner.wiring.attachments.${value}`) })));
+const intents = computed(() => [Intent.PRESERVE, ...(wiringState.value === 'port' ? [Intent.ADOPT_DESTINATION] : []), Intent.CLEAR_DESTINATION]
+  .map(value => ({ value, label: t(`physicalPlanner.wiring.intents.${Intent[value]}`) })));
+// Only an attached port can become the intended destination.
+watch(wiringState, state => { if (state !== 'port' && wiringIntent.value === Intent.ADOPT_DESTINATION) wiringIntent.value = Intent.PRESERVE; });
+
+async function loadEnds(after?: string) {
+  const reply = await invoke({ oneofKind: 'cableEnds', cableEnds: present({ cable: props.target, after }) });
+  cableEnds.value = reply.cableEnds;
+  endsNext.value = reply.next;
+}
+function attachment(): model.PhysicalWiring['after'] {
+  if (wiringState.value === 'loose') return { oneofKind: 'loose', loose: {} };
+  if (wiringState.value === 'unknown') return { oneofKind: 'unknown', unknown: {} };
+  const port = wiringPort.value?.target;
+  if (!port) throw Error(t('physicalPlanner.errors.connector'));
+  return { oneofKind: 'port', port };
+}
+function addWiring() {
+  const end = cableEnds.value.find(known => known.key === endKey.value);
+  if (!end) return;
+  const after = attachment();
+  const prior = plan.value?.steps.findLastIndex(({ action }) => action.oneofKind === 'wiring' && key(action.wiring.cable) === key(props.target) && action.wiring.endKey === end.key) ?? -1;
+  const wiring = model.PhysicalWiring.create({
+    cable: props.target, endKey: end.key, intent: wiringIntent.value, after,
+    basis: prior === -1 ? { oneofKind: 'expectedEndRevision', expectedEndRevision: end.revision } : { oneofKind: 'afterStep', afterStep: prior }
+  });
+  addStep({ oneofKind: 'wiring', wiring }, [after.oneofKind === 'port' ? wiringPort.value : undefined]);
+}
+
+const ADD: Record<Mode, () => void> = { placement: addPlacement, replacement: addReplacement, wiring: addWiring };
+const add = () => attempt(ADD[mode.value]);
+const incomplete = computed(() => mode.value === 'placement' && ((!equipment.value?.target && !future.value) || (!manualRegion.value && !equipmentVolume.value)));
+const placeable = computed(() => mode.value === 'placement' || (mode.value === 'replacement' && props.kind === K.RACK && !removePart.value));
+
+/* Pointer and keyboard on the drawing choose the same coordinates as the fields. */
+const chosenKey = () => future.value ? placementKey(model.PhysicalPlacement.create({ material: future.value })) : key(equipment.value?.target);
+function dragEquipment(event: DragEvent) {
+  if (!event.dataTransfer || !(equipment.value?.target || future.value)) return;
+  event.dataTransfer.effectAllowed = 'copy';
+  event.dataTransfer.setData('application/x-omloom-equipment', chosenKey());
+}
+function unitAt(y: number, top: number) {
+  const height = equipmentVolume.value?.y?.lengthUm;
+  if (rackGrid.value && envelope.value?.y && height !== undefined) {
+    const chosen = rackUnitAt(rackGrid.value, envelope.value.y.startUm + BigInt(Math.round(y * 1000)), height);
+    if (chosen === undefined) throw Error(t('physicalPlanner.errors.outsideGrid'));
+    return chosen;
+  }
+  const offset = Math.floor((y - top) / UNIT_MM) + 1;
+  if (offset < 1 || offset > LAST_OFFSET) throw Error(t('physicalPlanner.errors.outsideEnclosure'));
+  return String(offset);
+}
+function dropEquipment({ equipment: dragged, x, y, width, top }: Drop) {
+  if (!editable.value || manualRegion.value || !equipmentVolume.value || dragged !== chosenKey()) return;
+  attempt(() => {
+    unit.value = unitAt(y, top);
+    const fromFront = side.value === 'front' ? x : width - x;
+    lane.value = fromFront < width / 2 ? 'left' : 'right';
+    if (mode.value !== 'wiring') ADD[mode.value]();
+  });
+}
+function neighbour(up: boolean) {
+  if (rackGrid.value) {
+    const height = equipmentVolume.value?.y?.lengthUm;
+    if (height === undefined) throw Error(t('physicalPlanner.errors.unknownHeight'));
+    return adjacentRackUnit(rackGrid.value, unit.value, height, up);
+  }
+  const offset = Number(unit.value);
+  return Number.isFinite(offset) ? String(Math.min(LAST_OFFSET, Math.max(1, offset + (up ? -1 : 1)))) : unit.value;
+}
+function navigate(event: KeyboardEvent) {
+  if (!editable.value || manualRegion.value || !['Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+  event.preventDefault();
+  if (event.key === 'Enter') {
+    if (mode.value !== 'wiring') add();
+  } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+    attempt(() => { unit.value = neighbour(event.key === 'ArrowUp'); });
+  } else lane.value = (event.key === 'ArrowLeft') === (side.value === 'front') ? 'left' : 'right';
+}
+/** Proposals of this plan for this enclosure that nobody has reported yet. */
+const proposals = computed(() => (plan.value?.steps ?? []).flatMap(({ action, state }) => {
+  if (!outstanding(state)) return [];
+  if (action.oneofKind === 'placement') return key(action.placement.enclosure) === key(props.target) ? [action.placement] : [];
+  if (action.oneofKind !== 'replacement' || !action.replacement.volume || key(action.replacement.position) !== key(props.target)) return [];
+  const { replacement: item, position: enclosure, volume } = action.replacement;
+  return [model.PhysicalPlacement.create(present({ item, enclosure, volume }))];
+}));
+
+/* Reservation and the report of work done. */
+const deadline = ref('');
+const discrepancy = ref('');
+const actualReport = ref(false);
+const performed = ref<number[]>([]);
+const notPerformed = ref<number[]>([]);
+function resetReport() {
+  actualReport.value = false;
+  performed.value = [];
+  notPerformed.value = [];
+  discrepancy.value = '';
+}
+watch(() => plan.value?.id, () => {
+  hypotheses.value.clear();
+  receiptUnit.value = undefined;
+  future.value = undefined;
+  performed.value = [];
+  notPerformed.value = [];
+}, { flush: 'sync' });
 async function reserve() {
-  await run(async()=>{
-    const value=new Date(deadline.value).getTime();
-    if(!Number.isFinite(value))throw Error('Select an explicit reservation deadline.');
-    const reply=await invoke({oneofKind:'reserve',reserve:{plan:planKey('current'),untilMs:BigInt(value)}});
-    acceptPlan(reply.plan);notice.value='Capacity reserved. Installation is not confirmed.';await summaries();
+  await run(async () => {
+    acceptPlan((await invoke({ oneofKind: 'reserve', reserve: { plan: planKey('current'), untilMs: BigInt(Date.parse(deadline.value)) } })).plan);
+    notice.value = t('physicalPlanner.notices.reserved');
+    await summaries();
   });
 }
 async function complete() {
-  await run(async()=>{
-    if(!plan.value||(!selected.value.length&&!notPerformed.value.length))throw Error('Select the physical outcomes actually confirmed.');
-    const reply=await invoke({oneofKind:'complete',complete:model.PhysicalCompletion.create(present({plan:planKey('current'),completedSteps:selected.value,notPerformedSteps:notPerformed.value,actualState:actualReport.value,discrepancy:discrepancy.value===''?undefined:discrepancy.value}))});
-    acceptPlan(reply.plan);selected.value=[];notPerformed.value=[];notice.value='Reported installation recorded. Live health has not been asserted.';await refresh();await summaries();
+  await run(async () => {
+    if (!performed.value.length && !notPerformed.value.length) throw Error(t('physicalPlanner.errors.outcomes'));
+    const completion = model.PhysicalCompletion.create(present({
+      plan: planKey('current'), completedSteps: performed.value, notPerformedSteps: notPerformed.value, actualState: actualReport.value, discrepancy: discrepancy.value || undefined
+    }));
+    acceptPlan((await invoke({ oneofKind: 'complete', complete: completion })).plan);
+    performed.value = [];
+    notPerformed.value = [];
+    notice.value = t('physicalPlanner.notices.reported');
+    await refresh();
+    await summaries();
   });
 }
-async function recheck(){await run(async()=>{await refresh();const reply=await invoke({oneofKind:'complete',complete:model.PhysicalCompletion.create({plan:planKey('current')})});acceptPlan(reply.plan);notice.value='Postconditions rechecked. No physical work was repeated.';});}
-function subject(step:model.PhysicalStep){return step.action.oneofKind==='placement'?placementTarget(step.action.placement):step.action.oneofKind==='replacement'?step.action.replacement.replacement??step.action.replacement.previous:step.action.oneofKind==='wiring'?step.action.wiring.cable:undefined;}
-function subjectKind(step:model.PhysicalStep){const target=subject(step);return planItems.value.find(i=>key(i.target)===key(target))?.kind;}
-function predecessors(index:number){return plan.value?.steps.slice(0,index).map(step=>({title:label(subject(step))===undefined?'Equipment name unavailable':label(subject(step))!,hasCheck:step.control?.check!==undefined}))??[];}
-// A changed control has not been evaluated, so the previous check result no longer applies.
-function updateControl(step:model.PhysicalStep,control:model.PlanControl){
-  step.control=control;step.readiness=model.PlanReadiness.UNSPECIFIED;
-  delete step.checkedState;delete step.checkedReason;
-}
-function removeStep(index:number){
-  if(!plan.value)return;
-  if(plan.value.steps.some(s=>s.control?.after.some(d=>d.step===index)||(s.action.oneofKind==='wiring'&&s.action.wiring.basis.oneofKind==='afterStep'&&s.action.wiring.basis.afterStep===index))){error.value='Change dependent step links before removing this step.';return;}
-  plan.value.steps.splice(index,1);
-  reviewHypotheses.value.clear();selected.value=[];notPerformed.value=[];
-  for(const step of plan.value.steps)for(const dependency of step.control?.after??[])if(dependency.step>index)dependency.step--;
-  for(const step of plan.value.steps)if(step.action.oneofKind==='wiring'&&step.action.wiring.basis.oneofKind==='afterStep'&&step.action.wiring.basis.afterStep>index)step.action.wiring.basis.afterStep--;
+async function recheck() {
+  await run(async () => {
+    await refresh();
+    acceptPlan((await invoke({ oneofKind: 'complete', complete: model.PhysicalCompletion.create({ plan: planKey('current') }) })).plan);
+    notice.value = t('physicalPlanner.notices.rechecked');
+  });
 }
 async function cancel() {
-  await run(async()=>{const reply=await invoke({oneofKind:'cancel',cancel:planKey('stop')});acceptPlan(reply.plan);notice.value='Remaining work stopped. Reported facts and unresolved reservations are preserved.';await summaries();});
+  await run(async () => {
+    acceptPlan((await invoke({ oneofKind: 'cancel', cancel: planKey('stop') })).plan);
+    notice.value = t('physicalPlanner.notices.stopped');
+    await summaries();
+  });
 }
-const drawing=computed(()=>frameSize(envelope.value));
-function projections(placements:Iterable<model.PhysicalPlacement>){
-  const frame=envelope.value;
-  const result:{p:model.PhysicalPlacement;rect:{x:number;y:number;width:number;height:number};depth:bigint;name:string|undefined}[]=[];
-  if(!frame)return result;
-  for(const p of placements){if(!p.volume)continue;const projection=projectElevation(frame,p.volume,side.value);if(projection)result.push({p,...projection,name:placementTitle(p)});}
-  return result.sort(depthOrder);
-}
-function* reportedPlacements(){for(const entry of view.value.occupancy)if(entry.placement)yield entry.placement;}
-const reportedProjection=computed(()=>projections(reportedPlacements()));
-function dropEquipment(event:DragEvent){
-  if(!editable.value||manualRegion.value||!equipmentVolume.value||!elevation.value||event.dataTransfer?.getData('application/x-omloom-equipment')!==selectedKey())return;
-  const svg=elevation.value,transform=svg.getScreenCTM();
-  if(!transform)return;
-  const point=new DOMPoint(event.clientX,event.clientY).matrixTransform(transform.inverse());
-  const drawingValue=drawing.value;if(!drawingValue)return;
-  try{
-    if(rackGrid.value&&envelope.value?.y&&equipmentVolume.value.y){
-      const chosen=rackUnitAt(rackGrid.value,envelope.value.y.startUm+BigInt(Math.round(point.y*1000)),equipmentVolume.value.y.lengthUm);
-      if(chosen===undefined)throw Error('Choose a position inside the declared rail grid.');
-      unit.value=chosen;
-    }else{
-      const u=Math.floor((point.y-drawingValue.y)/44.45)+1;
-      if(u<1||u>999)throw Error('Choose a position inside the known enclosure.');
-      unit.value=String(u);
-    }
-  }catch(e){error.value=String(e);return;}
-  const fromFront=side.value==='front'?point.x:drawingValue.width-point.x;
-  lane.value=fromFront<drawingValue.width/2?'left':'right';
-  addAtCoordinates();
-}
-function selectedKey(){return future.value?`material/${future.value.material}/${future.value.unit}`:key(equipment.value?.target);}
-function dragEquipment(event:DragEvent){if(event.dataTransfer&&(equipment.value?.target||future.value)){event.dataTransfer.effectAllowed='copy';event.dataTransfer.setData('application/x-omloom-equipment',selectedKey());}}
-function rackKeyboard(event:KeyboardEvent){
-  if(!editable.value||manualRegion.value)return;
-  if(event.key==='Enter'){event.preventDefault();addAtCoordinates();return;}
-  if(event.key==='ArrowUp'||event.key==='ArrowDown'){
-    event.preventDefault();
-    if(rackGrid.value){const height=equipmentVolume.value?.y?.lengthUm;if(height===undefined){error.value='Select equipment with a known height before choosing a rail position.';return;}try{unit.value=adjacentRackUnit(rackGrid.value,unit.value,height,event.key==='ArrowUp');}catch(e){error.value=String(e);}return;}
-    const current=Number(unit.value);if(!Number.isFinite(current))return;
-    unit.value=String(Math.min(999,Math.max(1,current+(event.key==='ArrowUp'?-1:1))));
-  }else if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();const visualLeft=event.key==='ArrowLeft';lane.value=(side.value==='front'?visualLeft:!visualLeft)?'left':'right';}
-}
-const placementRows=computed(()=>plan.value?.steps.flatMap((step,index)=>step.action.oneofKind==='placement'?[{p:step.action.placement,index,state:step.state}]:[])??[]);
-const replacementRows=computed(()=>plan.value?.steps.flatMap((step,index)=>step.action.oneofKind==='replacement'?[{r:step.action.replacement,index,state:step.state}]:[])??[]);
-const mappingCount=computed(()=>replacementRows.value.reduce((count,row)=>count+row.r.endpoints.length,0));
-function outstanding(state:model.PhysicalStepState){return state!==model.PhysicalStepState.RECORDED&&state!==model.PhysicalStepState.NOT_PERFORMED;}
-const local=computed(()=>[
-  ...placementRows.value.filter(row=>outstanding(row.state)&&key(row.p.enclosure)===key(props.target)).map(row=>row.p),
-  ...replacementRows.value.filter(row=>outstanding(row.state)&&row.r.volume&&key(row.r.position)===key(props.target)).map(row=>model.PhysicalPlacement.create(present({item:row.r.replacement,enclosure:row.r.position,volume:row.r.volume}))),
-]);
-const plannedProjection=computed(()=>projections(local.value));
-const bill=computed(()=>{
-  const items=new Map<string,{target:AssetRef;steps:model.PhysicalStep[]}>();
-  for(const step of plan.value?.steps??[]){
-    const targets:AssetRef[]=[];
-    if(step.action.oneofKind==='placement'){const target=placementTarget(step.action.placement);if(target)targets.push(target);}
-    if(step.action.oneofKind==='replacement'&&step.action.replacement.replacement)targets.push(step.action.replacement.replacement);
-    if(step.action.oneofKind==='wiring'&&step.action.wiring.cable)targets.push(step.action.wiring.cable);
-    for(const target of targets){let line=items.get(key(target));if(!line){line={target,steps:[]};items.set(key(target),line);}line.steps.push(step);}
-  }
-  for(const material of plan.value?.materials??[])for(const allocation of material.allocations){const target=allocation.item;if(target&&!items.has(key(target)))items.set(key(target),{target,steps:[]});}
-  return [...items.values()].map(line=>({...line,reported:line.steps.filter(s=>s.state===model.PhysicalStepState.RECORDED).length,reserved:line.steps.some(s=>s.state===model.PhysicalStepState.RESERVED)}));
-});
-function serial(target:AssetRef){return planItems.value.find(i=>key(i.target)===key(target))?.fields.find(f=>f.name==='serial');}
-async function exportPlan(){await run(async()=>{
-  const response=await invoke({oneofKind:'load',load:planKey('current')});
-  if(!response.plan)throw Error('The selected plan is unavailable.');
-  const data={format:'omloom.physical-plan.v1',plan:model.PhysicalPlan.toJson(response.plan),items:response.items.map(item=>model.Item.toJson(item))};
-  const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
-  try{const link=document.createElement('a');link.href=url;link.download='physical-plan.json';link.click();}finally{URL.revokeObjectURL(url);}
-});}
 </script>
+
 <template>
-<details class="physical-planner" :open="opened" :inert="inactive" @toggle="($event.target as HTMLDetailsElement).open&&open()">
-<summary>Plan installation from enclosing scope</summary>
-<p>Choose equipment from the enclosing selection. A draft changes no actual placement. Reservations and reported installation are separate actions.</p>
-<p v-if="busy||notice||assessment" role="status">{{busy?'Updating physical plan…':notice?notice:assessmentText}}</p><p v-if="error" role="alert">{{error}}</p>
-<p v-if="assessment">Checked at inventory revision {{assessment.revision.toString()}}. Reservation checks the current state again; this is not authority or proof of installation.</p>
-<template v-if="opened">
-<section aria-label="Saved physical plans"><h3>My plans</h3>
-<button type="button" :disabled="busy" @click="newPlan">New installation plan</button>
-<ul><li v-for="saved in plans" :key="saved.id"><button type="button" :disabled="busy" @click="load(saved)">{{saved.name}} · {{state(saved.state)}}</button></li></ul>
-<button type="button" :disabled="busy" @click="run(()=>summaries())">First saved plans</button>
-<button v-if="next" type="button" :disabled="busy" @click="run(()=>summaries(next))">Next saved plans</button>
-</section>
-<div class="plan-layout">
-<section aria-label="Rack elevation"><template v-if="drawing">
-<h3>Physical elevation</h3><p>Solid bodies are ordered by depth from the chosen face. Dashed proposals are overlays, not actual presence. Opposing sides can share U positions when depth permits.</p>
-<div class="placement-controls"><button type="button" :aria-pressed="side==='front'" @click="side='front'">Front elevation</button><button type="button" :aria-pressed="side==='rear'" @click="side='rear'">Rear elevation</button></div>
-<p>{{side==='front'?'Front':'Rear'}} placement context. Coordinates use the recorded enclosure origin. Arrow keys select U/side, Enter adds the selected equipment to the draft.</p>
-<svg ref="elevation" role="group" tabindex="0" aria-label="Rack physical placement" :viewBox="`${drawing.x} ${drawing.y} ${drawing.width} ${drawing.height}`" @dragover.prevent @drop.prevent="dropEquipment" @keydown="rackKeyboard">
-<rect :x="drawing.x" :y="drawing.y" :width="drawing.width" :height="drawing.height" class="rack"/>
-<rect v-for="entry in reportedProjection" :key="key(entry.p.item)" v-bind="entry.rect" class="installed"><title>Reported installation: <template v-if="entry.name">{{entry.name}}</template><template v-else>Equipment name unavailable</template></title></rect>
-<rect v-for="entry in plannedProjection" :key="placementKey(entry.p)" v-bind="entry.rect" class="proposed"><title>Planned placement: <template v-if="entry.name">{{entry.name}}</template><template v-else>Equipment name unavailable</template></title></rect>
-</svg>
-</template><p v-else>Known enclosure geometry is needed for an elevation. Available recorded coordinates and draft editing remain accessible.</p>
-<p>Showing one page of permitted installed parts, not a declaration of complete occupancy or free capacity.</p>
-<button type="button" :disabled="busy" @click="run(()=>refresh(false))">First installed-part page</button><button v-if="view.next" type="button" :disabled="busy" @click="run(()=>refresh(false,view.next))">Next installed-part page</button>
-<p v-if="reportedProjection.length<view.occupancy.length">Some placements have no drawable coordinates in this view. The coordinate table preserves their available facts.</p>
-<details v-if="view.occupancy.length" @toggle="coordinatesOpen=($event.target as HTMLDetailsElement).open"><summary>Reported placement coordinates</summary>
-<template v-if="coordinatesOpen"><p>Start + length in millimetres in the recorded enclosure frame. Changing the viewing face changes no physical coordinates.</p>
-<div class="coordinate-table" tabindex="0" role="region" aria-label="Reported coordinate table"><table><thead><tr><th>Equipment</th><th>X (mm)</th><th>Y (mm)</th><th>Z (mm)</th></tr></thead><tbody><tr v-for="(entry,index) in coordinateRows" :key="index"><th><template v-if="label(entry.placement?.item)">{{label(entry.placement?.item)}}</template><template v-else>Equipment name unavailable</template></th><td v-for="axis in axes" :key="axis">{{coordinate(entry.placement?.volume?.[axis])}}</td></tr></tbody></table></div>
+  <q-card flat bordered class="physical-planner q-my-md" :inert="inactive">
+    <q-expansion-item v-model="expanded" :label="$t('physicalPlanner.title')">
+      <div class="q-pa-md q-gutter-y-md text-break">
+        <p class="text-grey-8">{{ $t('physicalPlanner.hint') }}</p>
+        <p v-if="status" role="status">{{ status }}</p>
+        <q-banner v-if="error" role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner>
+        <p v-if="assessment" class="text-grey-8">{{ $t('physicalPlanner.assessment.checked', { revision: assessment.revision.toString() }) }}</p>
+        <div v-if="busy && !loaded" :aria-label="$t('physicalPlanner.loading')">
+          <q-skeleton type="text" width="30%" />
+          <q-skeleton v-for="row in 2" :key="row" type="QToolbar" class="q-mb-sm" />
+          <q-skeleton type="rect" height="240px" />
+        </div>
+        <template v-if="loaded">
+          <section class="q-gutter-y-sm" :aria-label="$t('physicalPlanner.plans.region')">
+            <h3 class="text-subtitle1 text-weight-medium q-my-none">{{ $t('physicalPlanner.plans.title') }}</h3>
+            <q-list v-if="plans.length" tag="ul" bordered separator class="rounded-borders q-pa-none q-mb-none">
+              <q-item v-for="saved in plans" :key="saved.id" tag="li" class="q-pa-none" :active="saved.id === plan?.id">
+                <q-btn flat no-caps align="left" color="primary" class="full-width" :disable="busy" :label="$t('physicalPlanner.plans.item', { name: saved.name, state: words(PlanState, saved.state) })" @click="load(saved)" />
+              </q-item>
+            </q-list>
+            <div class="row q-gutter-sm">
+              <q-btn v-bind="button" outline :disable="busy" :label="$t('physicalPlanner.plans.create')" @click="newPlan" />
+              <q-btn v-bind="button" flat :disable="busy" :label="$t('physicalPlanner.plans.first')" @click="run(() => summaries())" />
+              <q-btn v-if="nextPlans" v-bind="button" flat :disable="busy" :label="$t('physicalPlanner.plans.next')" @click="run(() => summaries(nextPlans))" />
+            </div>
+          </section>
+
+          <!-- When both do not fit side by side, the editor comes first. -->
+          <div class="plan-layout row reverse-wrap items-end">
+            <PhysicalElevation v-model:side="side" class="plan-elevation" :view="view" :planned="proposals" :title="placementTitle" :busy="busy" @page="run(() => refresh(false, $event))" @dropped="dropEquipment" @navigate="navigate">
+              <template v-if="editable && placeable && equipmentVolume && !manualRegion" #draggable>
+                <q-btn v-bind="button" outline icon="drag_indicator" draggable="true" :disable="busy" :label="$t('physicalPlanner.allocation.drag')" @dragstart="dragEquipment" @click="add" />
+              </template>
+            </PhysicalElevation>
+            <section class="plan-editor q-gutter-y-md" :aria-label="$t('physicalPlanner.editor.region')">
+              <q-banner v-if="receiptDraftConflict" role="alert" rounded class="bg-warning text-dark">{{ $t('physicalPlanner.editor.receiptConflict') }}</q-banner>
+              <PhysicalMaterials
+                :materials="plan?.materials ?? NO_MATERIALS" :uses="materialUses" :items="planItems" :working="current" :editable="editable" :receivable="receivable" :can-place="kind === K.RACK" :busy="busy"
+                @update="updateMaterials" @receive="receiveMaterial" @create="startReceipt" @selected="rememberItem" @place="chooseFuture" @remove="removeMaterial" />
+              <ReceivedDevice
+                v-if="receiptUnit && plan?.materials[receiptUnit.material]" :key="`${plan.id}/${receiptUnit.material}/${receiptUnit.unit}`" :plan="plan" :material="receiptUnit.material" :unit="receiptUnit.unit"
+                :shared-reference="receiptUnit.sharedReference" :working="current" :definitions="definitions" :inactive="busy || inactive" :recorded="receivedDevice" :updated="updatedReceipt"
+                @advance="advanceReceived" @inventory-changed="emit('changed')" @open="openReceived" @close="receiptUnit = undefined" />
+
+              <template v-if="editable">
+                <q-form class="q-gutter-y-md" :aria-label="$t('physicalPlanner.editor.step')" @submit="add">
+                  <q-btn-toggle v-if="modes.length > 1" v-model="mode" spread rounded unelevated no-caps color="white" text-color="primary" toggle-color="primary" class="plan-toggle" :disable="busy" :options="modes" />
+                  <q-btn v-for="only in modes.length === 1 ? modes : []" :key="only.value" v-bind="button" outline :disable="busy" :aria-pressed="mode === only.value" :label="only.label" @click="mode = only.value" />
+
+                  <PlacementSearch v-if="mode === 'placement'" kind="equipment" :roots="current.roots" :disable="busy" @select="choose" />
+                  <template v-else-if="mode === 'replacement'">
+                    <q-checkbox v-model="moving" :disable="busy" :label="$t('physicalPlanner.replacement.moving')" />
+                    <PlacementSearch v-if="moving" kind="enclosure" :roots="current.roots" :disable="busy" @select="chooseSource" />
+                    <div v-if="moving && source" class="row q-gutter-sm">
+                      <q-btn v-bind="button" outline :disable="busy" :label="$t('physicalPlanner.replacement.firstSource')" @click="sourcePage()" />
+                      <q-btn v-if="sourceView?.next" v-bind="button" outline :disable="busy" :label="$t('physicalPlanner.replacement.nextSource')" @click="sourcePage(sourceView.next)" />
+                    </div>
+                    <q-select v-model="predecessor" v-bind="selection" :disable="busy" :options="predecessors" :label="$t('physicalPlanner.replacement.predecessor')" />
+                    <template v-if="!moving">
+                      <div class="column items-start">
+                        <q-checkbox v-model="removePart" :disable="busy" :label="$t('physicalPlanner.replacement.remove')" />
+                        <q-checkbox v-model="reseat" :disable="busy" :label="$t('physicalPlanner.replacement.reseat')" />
+                      </div>
+                      <PlacementSearch v-if="!removePart && !reseat" :kind="kind === K.PHYSICAL_POSITION ? 'component' : 'equipment'" :roots="current.roots" :disable="busy" @select="choose" />
+                    </template>
+                    <p class="text-grey-8">{{ $t('physicalPlanner.replacement.hint') }}</p>
+                  </template>
+                  <template v-else>
+                    <p class="text-grey-8">{{ $t('physicalPlanner.wiring.hint') }}</p>
+                    <q-select v-model="endKey" v-bind="selection" :disable="busy" :options="endOptions" :label="$t('physicalPlanner.wiring.end')" :rules="required" />
+                    <q-btn v-if="endsNext" v-bind="button" outline :disable="busy" :label="$t('physicalPlanner.wiring.nextEnds')" @click="run(() => loadEnds(endsNext))" />
+                    <q-select v-model="wiringState" v-bind="selection" :disable="busy" :options="attachments" :label="$t('physicalPlanner.wiring.attachment')" />
+                    <PlacementSearch v-if="wiringState === 'port'" kind="port" :roots="current.roots" :disable="busy" @select="wiringPort = $event" />
+                    <q-select v-model="wiringIntent" v-bind="selection" :disable="busy" :options="intents" :label="$t('physicalPlanner.wiring.intent')" />
+                  </template>
+
+                  <template v-if="placeable">
+                    <p v-if="equipment">
+                      {{ $t('physicalPlanner.allocation.selected', { name: input(equipment.fields.find(field => field.name === 'name')) }) }}
+                      {{ $t(equipmentVolume ? 'physicalPlanner.allocation.known' : 'physicalPlanner.allocation.unknown') }}
+                    </p>
+                    <p v-if="future && plan?.materials[future.material]">
+                      {{ $t('physicalPlanner.allocation.future', { name: plan.materials[future.material]!.name, unit: future.unit + 1 }) }}
+                      {{ $t(equipmentVolume ? 'physicalPlanner.allocation.futureKnown' : 'physicalPlanner.allocation.futureUnknown') }}
+                    </p>
+                    <q-btn v-if="mode === 'replacement' && !moving && predecessor" v-bind="button" outline :disable="busy" :label="$t('physicalPlanner.replacement.reuse')" @click="proposePreviousAllocation" />
+                    <div v-if="equipment || future"><q-checkbox v-model="manualRegion" :disable="busy" :label="$t('physicalPlanner.allocation.explicit')" /></div>
+                    <template v-if="manualRegion">
+                      <p class="text-grey-8">{{ $t('physicalPlanner.allocation.hint') }}</p>
+                      <div v-for="axis in AXES" :key="axis" class="row q-col-gutter-sm">
+                        <q-input v-model="allocation[axis].start" v-bind="control" class="col-12 col-sm" inputmode="decimal" maxlength="21" :disable="busy" :label="$t('physicalPlanner.allocation.start', { axis: axis.toUpperCase() })" :rules="coordinate" />
+                        <q-input v-model="allocation[axis].length" v-bind="control" class="col-12 col-sm" inputmode="decimal" maxlength="20" :disable="busy" :label="$t('physicalPlanner.allocation.length', { axis: axis.toUpperCase() })" :rules="length" />
+                      </div>
+                    </template>
+                    <template v-else>
+                      <p class="text-grey-8">{{ $t(rackGrid ? 'physicalPlanner.allocation.grid' : 'physicalPlanner.allocation.noGrid') }}</p>
+                      <q-input v-model="unit" v-bind="control" inputmode="decimal" maxlength="12" :disable="busy" :label="$t(rackGrid ? 'physicalPlanner.allocation.unit' : 'physicalPlanner.allocation.offset')" :rules="unitRules" />
+                      <q-select v-model="side" v-bind="selection" :disable="busy" :options="sides" :label="$t('physicalPlanner.allocation.side')" />
+                      <q-select v-model="lane" v-bind="selection" :disable="busy" :options="lanes" :label="$t('physicalPlanner.allocation.lane')" />
+                    </template>
+                  </template>
+                  <q-btn v-bind="button" type="submit" outline :disable="busy || incomplete" :label="$t(mode === 'placement' ? 'physicalPlanner.allocation.add' : `physicalPlanner.${mode}.add`)" />
+                </q-form>
+
+                <q-form :key="planForm" class="q-gutter-y-sm" @submit="save">
+                  <q-input v-model="name" v-bind="control" maxlength="160" :disable="busy" :label="$t('physicalPlanner.editor.name')" :rules="required" />
+                  <div class="row q-gutter-sm">
+                    <q-btn v-bind="button" outline :disable="busy || !plan?.steps.length" :label="$t('physicalPlanner.editor.check')" @click="preview" />
+                    <q-btn v-bind="button" type="submit" unelevated :disable="busy || !plan || (!plan.steps.length && !plan.materials.length)" :label="$t('physicalPlanner.editor.save')" />
+                  </div>
+                </q-form>
+              </template>
+
+              <template v-if="plan">
+                <h3 class="text-subtitle1 text-weight-medium q-my-none">{{ plan.name || name }} <small class="text-grey-8">{{ words(PlanState, plan.state) }}</small></h3>
+                <PlanBill :plan="plan" :items="planItems" :name="nameOf" :busy="busy" @export="exportPlan" />
+                <PlannedSteps
+                  v-model:performed="performed" v-model:not-performed="notPerformed" :plan="plan" :items="planItems" :hypotheses="hypotheses" :working="current" :name="nameOf" :title="placementTitle"
+                  :busy="busy" :saved="savedCurrent" :editable="editable" :receivable="receivable" :installable="installable" :actual="actualReport"
+                  @receive="startReceipt($event.material, $event.unit)" @remove="removeStep" @selected="rememberItem" @control="updateControl" @review="reviewReplacement"
+                  @endpoints="(replacement, pairs) => { replacement.endpoints = pairs; }" />
+                <q-btn v-if="plan.state === PlanState.PARTIAL" v-bind="button" outline :disable="busy" :label="$t('physicalPlanner.outcome.recheck')" @click="recheck" />
+                <div v-if="plan.state !== PlanState.COMPLETED"><q-checkbox v-model="actualReport" :label="$t('physicalPlanner.outcome.actual')" /></div>
+                <p v-if="plan.id && !savedCurrent">{{ $t('physicalPlanner.errors.saveDraft') }}</p>
+                <q-form v-if="plan.state === PlanState.DRAFT" class="q-gutter-y-sm" @submit="reserve">
+                  <q-input v-model="deadline" v-bind="control" stack-label type="datetime-local" :label="$t('physicalPlanner.outcome.until')" :rules="inFuture" />
+                  <q-btn v-bind="button" type="submit" outline :disable="busy || !savedCurrent" :label="$t('physicalPlanner.outcome.reserve')" />
+                </q-form>
+                <q-form v-if="installable" class="q-gutter-y-sm" @submit="complete">
+                  <q-input v-model="discrepancy" v-bind="control" type="textarea" maxlength="2048" :label="$t('physicalPlanner.outcome.discrepancies')" />
+                  <p class="text-grey-8">{{ $t('physicalPlanner.outcome.hint') }}</p>
+                  <q-btn v-bind="button" type="submit" unelevated :disable="busy || !savedCurrent || (!performed.length && !notPerformed.length)" :label="$t('physicalPlanner.outcome.record')" />
+                </q-form>
+                <q-btn v-if="stoppable" flat rounded no-caps color="negative" :disable="busy" :label="$t('physicalPlanner.outcome.stop')" @click="cancel" />
+              </template>
+              <ReplacementQuality :buckets="quality" :next="qualityNext" :disabled="busy" @load="loadQuality" />
+            </section>
+          </div>
+        </template>
+      </div>
+    </q-expansion-item>
+  </q-card>
 </template>
-</details>
-</section>
-<section aria-label="Installation plan editor">
-<p v-if="receiptDraftConflict" role="alert">Receipt accepted; draft input is retained. The changed material lines cannot be reconciled automatically. Reopen the saved plan to review the confirmed allocation before saving.</p>
-<PhysicalMaterials :materials="plan?.materials??emptyMaterials" :uses="materialUses" :items="planItems" :working="working()" :editable="editable" :receivable="receivable" :can-place="kind===K.RACK" :busy="busy" @update="updateMaterials" @receive="receiveMaterial" @create="startReceipt" @selected="selectedMaterial" @place="chooseFuture" @remove="removeMaterial"/>
-<ReceivedDevice v-if="receiptUnit&&plan&&plan.materials[receiptUnit.material]" :key="plan.id+'/'+receiptUnit.material+'/'+receiptUnit.unit" :plan="plan" :material="receiptUnit.material" :unit="receiptUnit.unit" :shared-reference="receiptUnit.sharedReference" :working="working()" :definitions="definitions" :inactive="busy||inactive" :recorded="receivedDevice" :updated="updatedReceipt" @advance="advanceReceived" @inventory-changed="emit('changed')" @open="openReceived" @close="receiptUnit=undefined"/>
-<form v-if="editable" @submit.prevent="save"><fieldset :disabled="busy">
-<label>Installation plan name<input v-model="name" required maxlength="160" /></label>
-<div class="placement-controls"><button v-if="kind===K.RACK" type="button" :aria-pressed="mode==='placement'" @click="mode='placement'">Plan rack placement</button><button v-if="kind!==K.CABLE" type="button" :aria-pressed="mode==='replacement'" @click="mode='replacement'">Replace, remove or move a part</button></div>
-<template v-if="mode==='placement'">
-<PlacementSearch kind="equipment" :roots="working().roots" @select="choose"/>
-</template>
-<template v-else-if="mode==='replacement'">
-<label class="outcome"><input v-model="moving" type="checkbox" @change="sourceView=undefined;source=undefined;predecessor=''"/>Move an established part from another enclosure</label>
-<PlacementSearch v-if="moving" kind="enclosure" :roots="working().roots" @select="chooseSource"/>
-<template v-if="moving&&source"><button type="button" :disabled="busy" @click="sourcePage()">First source-part page</button><button v-if="sourceView?.next" type="button" :disabled="busy" @click="sourcePage(sourceView.next)">Next source-part page</button></template>
-<label>Known predecessor or moving part<select v-model="predecessor"><option value="">Predecessor unresolved, not a declaration of an empty position</option><option v-for="occupant in oldOccupancy" :key="key(occupant.placement?.item)" :value="key(occupant.placement?.item)"><template v-if="label(occupant.placement?.item)">{{label(occupant.placement?.item)}}</template><template v-else>Component name unavailable</template></option></select></label>
-<template v-if="!moving">
-<label class="outcome"><input v-model="removePart" type="checkbox" @change="reseat=false"/>Remove the known part without installing another</label>
-<label class="outcome"><input v-model="reseat" type="checkbox" @change="removePart=false"/>Reinsert the same established part</label>
-<PlacementSearch v-if="!removePart&&!reseat" :kind="kind===K.PHYSICAL_POSITION?'component':'equipment'" :roots="working().roots" @select="choose"/>
-</template>
-<p>The position and retained logical intent survive. Cable attachments, physical evidence, credentials and grants are not transferred to the incoming part.</p>
-</template>
-<template v-else>
-<p>Cable work uses this enclosing selection and explicit endpoint choices. Unknown attachment retains possible occupancy; a confirmed loose end releases it. No service health is inferred.</p>
-<label>Cable end<select v-model="endKey"><option value="">Choose a named end</option><option v-for="end in cableEnds" :key="end.key" :value="end.key">{{end.name}} · {{end.key}}</option></select></label>
-<button v-if="endsNext" type="button" @click="run(()=>loadEnds(endsNext))">Next cable ends</button>
-<label>Reported or planned attachment<select v-model="wiringState"><option value="port">Physical port</option><option value="loose">Confirmed loose</option><option value="unknown">Unknown attachment</option></select></label>
-<PlacementSearch v-if="wiringState==='port'" kind="port" :roots="working().roots" @select="wiringPort=$event"/>
-<label>Intended destination<select v-model="wiringIntent"><option :value="model.PhysicalWiringIntent.PRESERVE">Preserve existing intent</option><option v-if="wiringState==='port'" :value="model.PhysicalWiringIntent.ADOPT_DESTINATION">Adopt selected port as intent</option><option :value="model.PhysicalWiringIntent.CLEAR_DESTINATION">Explicitly clear intent</option></select></label>
-<button type="button" @click="addWiring">Add cable-end transition</button>
-</template>
-<template v-if="geometryEditable">
-<p v-if="equipment">Selected: {{itemName(equipment)}}. {{equipmentVolume?'Accepted upper-bound dimensions available.':'Accepted dimension bounds are unknown or unavailable.'}}</p>
-<p v-if="future&&plan?.materials[future.material]">Selected requested material: {{plan.materials[future.material]!.name}}, unit {{future.unit+1}}. {{equipmentVolume?'Declared upper-bound dimensions available.':'Declare a draft allocation; material dimensions remain unknown.'}} This is not an adopted asset.</p>
-<button v-if="mode==='replacement'&&!moving&&predecessor" type="button" @click="proposePreviousAllocation">Use previous allocation as a proposal</button>
-<label v-if="equipment||future"><input v-model="manualRegion" type="checkbox"/>Use an explicit plan-only allocation</label>
-<template v-if="manualRegion"><p>This is proposed space, not new equipment facts. Unknown source dimensions or occupancy keep fit unqualified. Confirm the recorded position and envelope when reporting actual installation.</p>
-<template v-for="axis in axes" :key="axis"><label>{{axis.toUpperCase()}} allocation start (mm)<input v-model="allocation[axis].start" inputmode="decimal" maxlength="21"/></label><label>{{axis.toUpperCase()}} allocation length (mm)<input v-model="allocation[axis].length" inputmode="decimal" maxlength="20"/></label></template></template>
-<template v-else><button v-if="equipmentVolume" type="button" draggable="true" @dragstart="dragEquipment" @click="addAtCoordinates">Drag selected equipment onto elevation, or add at chosen coordinates</button>
-<p v-if="rackGrid">Uses the sourced rail grid. Allocation height rounds outward to half-U increments; equipment dimensions remain unchanged.</p><p v-else>No sourced rail grid. Positions below are geometric offsets from the usable top, not printed rack unit numbers.</p>
-<div class="placement-controls"><label>{{rackGrid?'Starting U':'Position from usable top (U)'}}<input v-model="unit" inputmode="decimal" maxlength="12"/></label>
-<label>Side<select v-model="side"><option value="front">Front</option><option value="rear">Rear</option></select></label>
-<label>Horizontal position<select v-model="lane"><option value="left">Left from front</option><option value="right">Right from front</option></select></label></div></template>
-</template>
-<button v-if="mode==='placement'" type="button" :disabled="(!equipment?.target&&!future)||(!manualRegion&&!equipmentVolume)" @click="add">Add planned placement</button>
-<button v-else-if="mode==='replacement'" type="button" @click="addReplacement">Add reviewed physical transition</button>
-<button type="button" :disabled="!plan?.steps.length" @click="preview">Check physical requirements</button>
-<button type="submit" :disabled="!plan||(!plan.steps.length&&!plan.materials.length)">Save installation plan</button>
-</fieldset></form>
-<template v-if="plan"><h3>{{plan.name||name}} <small>{{state(plan.state)}}</small></h3>
-<section aria-label="Bill of materials"><h4>Selected serialized materials</h4><p>Each retained physical asset is counted once, including a component both moved and placed. Draft selection does not change stock or order equipment.</p>
-<ul><li v-for="line in bill" :key="key(line.target)"><strong>{{label(line.target)??'Equipment name unavailable'}}</strong> · quantity 1<span v-if="serial(line.target)"> · serial {{input(serial(line.target))}}</span><small v-if="line.steps.length">{{line.reported}} reported of {{line.steps.length}} related steps. {{line.reserved?'Reservation held.':''}}</small></li></ul>
-<button v-if="plan.id" type="button" :disabled="busy" @click="exportPlan">Export authorized plan and materials</button></section>
-<ol class="planned-items"><li v-for="(step,index) in plan.steps" :key="index">
-<template v-if="step.action.oneofKind==='placement'">
-<label v-if="installable&&![model.PhysicalStepState.RECORDED,model.PhysicalStepState.NOT_PERFORMED].includes(step.state)"><input v-model="selected" type="checkbox" :value="index" :disabled="!placementTarget(step.action.placement)||notPerformed.includes(index)||(!actualReport&&step.readiness!==model.PlanReadiness.READY)"/>Actually installed: <span v-if="placementTitle(step.action.placement)">{{placementTitle(step.action.placement)}}</span><span v-else>Equipment name unavailable</span></label>
-<span v-else-if="placementTitle(step.action.placement)">{{placementTitle(step.action.placement)}}</span><span v-else>Equipment name unavailable</span>
-<p v-if="step.action.placement.material&&!placementTarget(step.action.placement)">Receive or select the actual requested unit before reporting installation.</p>
-<button v-if="receivable&&step.action.placement.material&&!placementTarget(step.action.placement)&&plan.materials[step.action.placement.material.material]?.kind===K.DEVICE" type="button" :disabled="busy" @click="startReceipt(step.action.placement.material.material,step.action.placement.material.unit)">Create received device for step {{index+1}}</button>
-<template v-for="axis in axes" :key="axis"><small v-if="step.action.placement.volume?.[axis]">{{axis.toUpperCase()}} allocation: {{millimetres(step.action.placement.volume[axis]!.startUm)}} mm + {{millimetres(step.action.placement.volume[axis]!.lengthUm)}} mm</small></template>
-</template>
-<template v-if="step.action.oneofKind==='replacement'">
-<EndpointMappings :replacement="step.action.replacement" :editable="editable&&!busy" :remaining="64-mappingCount" :items="planItems" @change="step.action.replacement.endpoints=$event" @selected="selectedMaterial"/>
-<ReplacementReview :hypothesis="reviewHypotheses.get(index)" :feedback="step.action.replacement.feedback" :disabled="busy" :saved="!!plan.id&&savedCurrent" @inspect="reviewReplacement(index)" @judge="(decision,reason,basis)=>reviewReplacement(index,decision,reason,basis)"/>
-<p><template v-if="step.action.replacement.previous">Previous: <span v-if="label(step.action.replacement.previous)">{{label(step.action.replacement.previous)}}</span><span v-else>Component name unavailable</span>.</template><template v-else>Predecessor unresolved.</template> <template v-if="step.action.replacement.replacement">Incoming: <span v-if="label(step.action.replacement.replacement)">{{label(step.action.replacement.replacement)}}</span><span v-else>Component name unavailable</span>.</template><template v-else>Removal without an incoming part.</template></p>
-<label v-if="installable&&![model.PhysicalStepState.RECORDED,model.PhysicalStepState.NOT_PERFORMED].includes(step.state)"><input v-model="selected" type="checkbox" :value="index" :disabled="notPerformed.includes(index)||(!actualReport&&step.readiness!==model.PlanReadiness.READY)"/>Physical transition performed</label>
-</template>
-<small>{{model.PhysicalStepState[step.state]?.toLowerCase().replaceAll('_',' ')}}</small>
-<template v-if="step.action.oneofKind==='wiring'"><p>End {{step.action.wiring.endKey}}: {{step.action.wiring.after.oneofKind==='port'?'connect to '+(label(step.action.wiring.after.port)??'selected physical port'):step.action.wiring.after.oneofKind==='loose'?'confirmed loose':'attachment unknown'}}. Intent: {{model.PhysicalWiringIntent[step.action.wiring.intent]?.toLowerCase().replaceAll('_',' ')}}.</p><label v-if="installable&&![model.PhysicalStepState.RECORDED,model.PhysicalStepState.NOT_PERFORMED].includes(step.state)"><input v-model="selected" type="checkbox" :value="index" :disabled="notPerformed.includes(index)||(!actualReport&&step.readiness!==model.PlanReadiness.READY)"/>Cable-end outcome reported</label></template>
-<PlanStepControls :control="step.control" :index="index" :check-required="requiredPostconditions.has(index)" :predecessors="predecessors(index)" :subject="subject(step)" :kind="subjectKind(step)" :working="working()" :editable="editable&&!busy" :readiness="step.readiness" :checked-state="step.checkedState" :checked-reason="step.checkedReason" @change="updateControl(step,$event)"/>
-<label v-if="installable&&![model.PhysicalStepState.RECORDED,model.PhysicalStepState.NOT_PERFORMED].includes(step.state)"><input v-model="notPerformed" type="checkbox" :value="index" :disabled="selected.includes(index)"/>Confirmed not performed</label>
-<button v-if="editable" type="button" :disabled="busy" @click="removeStep(index)">Remove proposed step</button>
-</li></ol>
-<button v-if="plan.state===model.PhysicalPlanState.PARTIAL" type="button" :disabled="busy" @click="recheck">Recheck postconditions</button>
-<label v-if="plan.state!==model.PhysicalPlanState.COMPLETED" class="outcome"><input v-model="actualReport" type="checkbox"/>Record physical work already performed outside Omloom</label>
-<p v-if="plan.id&&!savedCurrent">Save these draft changes before reviewing, reserving or reporting work.</p>
-<form v-if="reservable" @submit.prevent="reserve"><label>Reserve until<input v-model="deadline" type="datetime-local" required/></label><button :disabled="busy||!savedCurrent" type="submit">Check and reserve capacity</button></form>
-<form v-if="installable" @submit.prevent="complete"><label>Installation discrepancies<textarea v-model="discrepancy" maxlength="2048"/></label><p>Record only physical outcomes actually known. Incompatibility may remain a discrepancy; this report does not verify wiring or service. Other reservations remain unresolved.</p><button :disabled="busy||!savedCurrent||(!selected.length&&!notPerformed.length)" type="submit">Record selected installation</button></form>
-<button v-if="plan.state!==model.PhysicalPlanState.COMPLETED&&plan.state!==model.PhysicalPlanState.CANCELLED" :disabled="busy" type="button" @click="cancel">Stop remaining work</button>
-</template>
-<details><summary>Local replacement review quality</summary><p>Counts cover the selected workspace/source review scope, not just this enclosure. They describe reviewed judgments in the current finite window, not predictor accuracy or recall. Deferred judgments are unlabelled. Unreviewed events and selection bias are not measured. The complete contributing read authorization and selected scope are required, including for an independent auditor.</p><button type="button" :disabled="busy" @click="loadQuality()">Load current review counts</button>
-<p v-if="quality?.length===0">No retained judgments in this contributing scope.</p>
-<ul v-if="quality"><li v-for="(bucket,index) in quality" :key="index">{{model.PhysicalComponentKind[bucket.componentKind]?.toLowerCase().replaceAll('_',' ')}} · rule {{bucket.rule}} · evidence class {{bucket.strength}} · {{model.PhysicalReplacementDecision[bucket.decision]?.toLowerCase()}} · {{model.PhysicalReplacementReason[bucket.reason]?.toLowerCase().replaceAll('_',' ')}}: {{bucket.count.toString()}} reviewed. Window ends {{new Date(Number(bucket.untilMs)).toLocaleString()}}.</li></ul><button v-if="qualityNext" :disabled="busy" type="button" @click="loadQuality(qualityNext)">Next review count buckets</button></details>
-</section></div>
-</template>
-</details>
-</template>
-<style scoped>
-.coordinate-table{max-width:100%;overflow:auto}.coordinate-table table{border-collapse:collapse;min-width:32rem}.coordinate-table th,.coordinate-table td{padding:.5rem;text-align:left;border-bottom:1px solid #cbd8da;overflow-wrap:anywhere}
-.physical-planner{margin-block:1rem;min-width:0}.physical-planner fieldset{border:0;padding:0;min-width:0}.physical-planner label{display:grid;gap:.35rem;margin-block:.75rem}.physical-planner button,.physical-planner input,.physical-planner select{min-height:44px;max-width:100%;box-sizing:border-box}.physical-planner textarea{width:100%;min-height:90px;box-sizing:border-box}.physical-planner ul{padding-left:1rem}.physical-planner small{display:block;overflow-wrap:anywhere}.plan-layout{display:grid;grid-template-columns:minmax(180px,1fr) minmax(260px,2fr);gap:1.5rem}.plan-layout>section{min-width:0}.plan-layout svg{display:block;width:100%;max-height:660px;background:#eef3f3}.rack{fill:#fff;stroke:#365c65;stroke-width:2;vector-effect:non-scaling-stroke}.installed{fill:#a6c6ce;stroke:#244c58;stroke-width:2;vector-effect:non-scaling-stroke}.proposed{fill:#d9e5be66;stroke:#586b28;stroke-width:2;stroke-dasharray:5 4;vector-effect:non-scaling-stroke}.placement-controls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem}.planned-items li{padding-block:.5rem;overflow-wrap:anywhere}.planned-items label{display:flex;align-items:center}.physical-planner section>ul button{text-align:left}@media(max-width:700px){.plan-layout{display:flex;flex-direction:column-reverse}.plan-layout svg{max-height:420px}.placement-controls{grid-template-columns:1fr}.physical-planner button{width:100%;margin-block:.25rem}}
-.outcome{display:flex!important;align-items:center;gap:.5rem}
+
+<style scoped lang="scss">
+.physical-planner :deep(.plan-toggle) { border: 1px solid $primary; }
+.plan-layout { gap: 24px; }
+.plan-elevation { flex: 1 1 260px; min-width: 0; }
+.plan-editor { flex: 2 1 420px; min-width: 0; }
 </style>

@@ -24,10 +24,13 @@ import physical from './physical';
 import physicalFacts from './physical-facts';
 import physicalMaterials from './physical-materials';
 import physicalOffers from './physical-offers';
+import physicalPlanner from './physical-planner';
 import physicalPositions from './physical-positions';
+import physicalScene from './physical-scene';
 import placement from './placement';
 import powerPaths from './power-paths';
 import relationEditor from './relation-editor';
+import replacementReview from './replacement-review';
 import requirements from './requirements';
 import responsibility from './responsibility';
 import rules from './rules';
@@ -68,10 +71,13 @@ export default {
   physicalFacts,
   physicalMaterials,
   physicalOffers,
+  physicalPlanner,
   physicalPositions,
+  physicalScene,
   placement,
   powerPaths,
   relationEditor,
+  replacementReview,
   requirements,
   responsibility,
   rules,

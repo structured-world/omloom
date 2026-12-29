@@ -12,7 +12,8 @@ async function fixture(url,quantity=3,specifications=[]){
 async function openPlan(page,url,f){
   await page.goto(`${url}/#/?view=2&asset=${f.rack.assetId}&incarnation=${f.rack.incarnation}&scope=${f.rack.assetId}&scopeInc=${f.rack.incarnation}`);
   const planner=page.locator('.physical-planner');
-  if(await planner.getAttribute('open')===null)await page.getByText('Plan installation from enclosing scope',{exact:true}).click();
+  const fold=planner.getByRole('button',{name:/^(Expand|Collapse) "Plan installation from enclosing scope"$/});
+  if(await fold.getAttribute('aria-expanded')!=='true')await page.getByText('Plan installation from enclosing scope',{exact:true}).click();
   await planner.getByRole('button',{name:'Unpack three nodes · draft',exact:true}).click();
   await planner.getByText(`Required materials and receiving (${f.plan.materials.length} lines)`,{exact:true}).click();
   await planner.getByRole('button',{name:'Receive or reuse a unit for requirement 1',exact:true}).click();
@@ -236,7 +237,7 @@ for(const width of [1440,390])test(`received devices remain unplaced and record-
     await editor.getByRole('button',{name:'Open received device',exact:true}).click();
     await expect(page.getByRole('region',{name:'Resource details',exact:true}).getByRole('heading',{name:'Unpacked node one',exact:true})).toBeVisible();
     await page.getByRole('button',{name:'Close resource details',exact:true}).click();
-    await expect(planner).toHaveAttribute('open','');
+    await expect(planner.getByRole('button',{name:'Collapse "Plan installation from enclosing scope"',exact:true})).toHaveAttribute('aria-expanded','true');
     await planner.getByText('Required materials and receiving (1 lines)',{exact:true}).click();
     await expect(planner).toContainText('Unit 1: Unpacked node one');
     await page.reload();

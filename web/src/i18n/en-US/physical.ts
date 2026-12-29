@@ -31,6 +31,14 @@ export default {
       SELF_MATING: 'self mating'
     }
   },
+  rack: {
+    count: 'Enter a positive rack unit count and numbering range within uint32.',
+    direction: 'Select the sourced rack numbering direction.',
+    range: 'The rail grid exceeds the coordinate range.',
+    unit: 'Enter a whole or half rack unit, for example 7 or 7.5.',
+    height: 'Known positive equipment height is required.',
+    outside: 'The equipment would extend outside the declared rack unit range.'
+  },
   rules: {
     length: 'Enter a positive measurement in millimetres with at most three decimal places.',
     margin: 'Enter a nonnegative measurement in millimetres with at most three decimal places.',

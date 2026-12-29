@@ -1,54 +1,215 @@
 <script setup lang="ts">
-import {computed,ref,shallowRef,watch,nextTick,onBeforeUnmount} from 'vue';
-import {call,model,key,identityName,AssetKind as K,type AssetRef} from './api';
-import {sceneData} from './physical-scene-data';
-import {present} from '@/services/present';
-import type {PhysicalSceneRenderer} from './physical-scene-renderer';
-const props=defineProps<{items:model.Item[];working:model.WorkingContext;focus?:model.Item|undefined;inactive:boolean}>();
-const emit=defineEmits<{open:[target:AssetRef]}>();
-const eligible=(item:model.Item)=>[K.SITE,K.LOCATION,K.RACK,K.DEVICE,K.PORT,K.PHYSICAL_COMPONENT,K.PHYSICAL_POSITION,K.CABLE].includes(item.kind);
-const candidates=computed(()=>{const values=props.focus?[props.focus]:props.items;const frame=view.value.items.find(v=>key(v.target)===key(root.value));return [...new Map([...values,...(frame?[frame]:[])].filter(eligible).map(v=>[key(v.target),v])).values()];});
-const root=ref<AssetRef>(),subjects=ref<AssetRef[]>([]),selected=ref<AssetRef>();
-const view=shallowRef(model.PhysicalView.create()),busy=ref(false),error=ref(''),graphicsError=ref('');
-const continuations=ref(new Map<string,string>()),host=ref<HTMLElement>();
-let renderer:PhysicalSceneRenderer|undefined,generation=0,disposed=false;
-const data=computed(()=>root.value?sceneData(view.value,root.value):{boxes:[],missing:[],lines:[]});
-const selectedItem=computed(()=>view.value.items.find(i=>key(i.target)===key(selected.value)));
-const selectionDescription=computed(()=>selectedItem.value?.kind===K.CABLE?'Recorded named-end bindings. The diagram is not a surveyed route or live-connectivity check.':data.value.missing.some(i=>key(i.target)===key(selected.value))?'Position or geometry is unknown in this frame.':'Recorded enclosure or placement envelope; no fit or live-service claim.');
-function choose(target:AssetRef){selected.value=target;renderer?.highlight(target);}
-const sceneWorking=()=>model.WorkingContext.create({roots:root.value?[root.value]:props.working.roots});
-async function paint(){
-  await nextTick();if(!host.value||disposed)return;
-  if(!renderer&&!graphicsError.value){try{const{PhysicalSceneRenderer}=await import('./physical-scene-renderer');if(disposed||!host.value)return;if(!renderer)renderer=new PhysicalSceneRenderer(host.value,choose,message=>{graphicsError.value=message;});}catch(e){graphicsError.value=`3D graphics are unavailable. The resource list remains usable. ${String(e)}`;}}
-  renderer?.update(data.value.boxes,data.value.lines);renderer?.highlight(selected.value);
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
+import { AssetKind as K, call, identityName, key, model, requestMessage, type AssetRef } from './api';
+import { sceneData } from './physical-scene-data';
+import type { PhysicalSceneRenderer } from './physical-scene-renderer';
+import { present } from '@/services/present';
+
+const props = defineProps<{ items: model.Item[]; working: model.WorkingContext; focus?: model.Item | undefined; inactive: boolean }>();
+const emit = defineEmits<{ open: [target: AssetRef] }>();
+const { t } = useI18n();
+
+const MAX_SUBJECTS = 128;
+const PAGE_SIZE = 25;
+const PHYSICAL = new Set([K.SITE, K.LOCATION, K.RACK, K.DEVICE, K.PORT, K.PHYSICAL_COMPONENT, K.PHYSICAL_POSITION, K.CABLE]);
+const button = { rounded: true, noCaps: true, color: 'primary' };
+const eligible = (item: model.Item) => PHYSICAL.has(item.kind);
+
+const root = ref<AssetRef>();
+const subjects = ref<AssetRef[]>([]);
+const selected = ref<AssetRef>();
+const view = shallowRef(model.PhysicalView.create());
+const busy = ref(false);
+const error = ref('');
+const graphicsError = ref('');
+const continuations = ref(new Map<string, string>());
+const host = ref<HTMLElement>();
+let renderer: PhysicalSceneRenderer | undefined;
+let generation = 0;
+let disposed = false;
+
+const data = computed(() => root.value ? sceneData(view.value, root.value) : { boxes: [], missing: [], lines: [] });
+const cutaways = computed(() => new Set(data.value.boxes.filter(box => box.cutaway).map(box => key(box.target))));
+const missing = computed(() => new Set(data.value.missing.map(item => key(item.target))));
+
+const candidates = computed(() => {
+  const frame = view.value.items.find(item => key(item.target) === key(root.value));
+  const items = [...(props.focus ? [props.focus] : props.items), ...(frame ? [frame] : [])].filter(eligible);
+  return [...new Map(items.map(item => [key(item.target), item])).values()];
+});
+const enclosures = computed(() => candidates.value.map(item => ({ value: key(item.target), label: identityName(item), target: item.target })));
+const enclosure = computed(() => enclosures.value.find(({ value }) => value === key(root.value)) ?? null);
+
+const selectedItem = computed(() => view.value.items.find(item => key(item.target) === key(selected.value)));
+const selectionState = computed(() => {
+  if (selectedItem.value?.kind === K.CABLE) return 'cable';
+  return missing.value.has(key(selected.value)) ? 'missing' : 'placed';
+});
+
+function choose(target: AssetRef) {
+  selected.value = target;
+  renderer?.highlight(target);
 }
-async function refresh(){
-  if(!subjects.value.length)return;const token=++generation;busy.value=true;error.value='';
-  view.value=model.PhysicalView.create();renderer?.update([],[]);
-  try{const reply=await call({oneofKind:'physical',physical:model.Physical.create({action:{oneofKind:'scene',scene:{subjects:subjects.value}}})},sceneWorking());if(token!==generation||disposed)return;if(reply.oneofKind!=='physical')throw Error('The scene projection is unavailable.');view.value=reply.physical;await paint();}
-  catch(e){if(token===generation)error.value=String(e);}finally{if(token===generation)busy.value=false;}
+function clearView() {
+  view.value = model.PhysicalView.create();
+  renderer?.update([], []);
 }
-async function expand(target:AssetRef,more=false){
-  if(busy.value)return;const token=++generation;busy.value=true;error.value='';
-  try{const reply=await call({oneofKind:'query',query:model.Query.create(present({view:model.View.HARDWARE,roots:root.value?[root.value]:[],focus:target,levelOnly:true,requirePhysicalRead:true,limit:25,columns:['name'],cursor:more?continuations.value.get(key(target)):undefined}))});if(token!==generation||disposed)return;if(reply.oneofKind!=='page')throw Error('Components are unavailable.');
-    const next=new Map(subjects.value.map(v=>[key(v),v]));for(const item of reply.page.items)if(item.target&&eligible(item))next.set(key(item.target),item.target);
-    if(next.size>128)throw Error('The scene supports 128 selected resources. Open a smaller enclosure or return to the table.');
-    subjects.value=[...next.values()];if(reply.page.next)continuations.value.set(key(target),reply.page.next);else continuations.value.delete(key(target));
-  }catch(e){if(token===generation&&!disposed)error.value=String(e);return;}finally{if(token===generation)busy.value=false;}
+async function paint() {
+  await nextTick();
+  if (!host.value || disposed) return;
+  if (!renderer && !graphicsError.value) {
+    try {
+      const { PhysicalSceneRenderer } = await import('./physical-scene-renderer');
+      if (disposed || !host.value) return;
+      renderer ??= new PhysicalSceneRenderer(host.value, t('physicalScene.canvas'), choose, () => { graphicsError.value = t('physicalScene.graphics.lost'); });
+    } catch (failure) {
+      graphicsError.value = t('physicalScene.graphics.unavailable', { reason: requestMessage(failure) });
+    }
+  }
+  renderer?.update(data.value.boxes, data.value.lines);
+  renderer?.highlight(selected.value);
+}
+async function refresh() {
+  if (!subjects.value.length) return;
+  const token = ++generation;
+  busy.value = true;
+  error.value = '';
+  clearView();
+  try {
+    const working = model.WorkingContext.create({ roots: root.value ? [root.value] : props.working.roots });
+    const reply = await call({ oneofKind: 'physical', physical: model.Physical.create({ action: { oneofKind: 'scene', scene: { subjects: subjects.value } } }) }, working);
+    if (token !== generation || disposed) return;
+    if (reply.oneofKind !== 'physical') throw Error(t('physicalScene.errors.scene'));
+    view.value = reply.physical;
+    await paint();
+  } catch (failure) {
+    if (token === generation) error.value = requestMessage(failure);
+  } finally {
+    if (token === generation) busy.value = false;
+  }
+}
+async function expand(target: AssetRef, more = false) {
+  if (busy.value) return;
+  const token = ++generation;
+  busy.value = true;
+  error.value = '';
+  try {
+    const reply = await call({ oneofKind: 'query', query: model.Query.create(present({
+      view: model.View.HARDWARE, roots: root.value ? [root.value] : [], focus: target, levelOnly: true, requirePhysicalRead: true, limit: PAGE_SIZE, columns: ['name'],
+      cursor: more ? continuations.value.get(key(target)) : undefined
+    })) });
+    if (token !== generation || disposed) return;
+    if (reply.oneofKind !== 'page') throw Error(t('physicalScene.errors.components'));
+    const shown = new Map(subjects.value.map(subject => [key(subject), subject]));
+    for (const item of reply.page.items) if (item.target && eligible(item)) shown.set(key(item.target), item.target);
+    if (shown.size > MAX_SUBJECTS) throw Error(t('physicalScene.errors.limit', { most: MAX_SUBJECTS }));
+    subjects.value = [...shown.values()];
+    if (reply.page.next) continuations.value.set(key(target), reply.page.next);
+    else continuations.value.delete(key(target));
+  } catch (failure) {
+    if (token === generation && !disposed) error.value = requestMessage(failure);
+    return;
+  } finally {
+    if (token === generation) busy.value = false;
+  }
   await refresh();
 }
-async function setRoot(value:AssetRef|undefined){generation++;busy.value=false;error.value='';root.value=value;selected.value=value;subjects.value=value?[value]:[];continuations.value=new Map();view.value=model.PhysicalView.create();renderer?.update([],[]);if(value)await expand(value);}
-function retryGraphics(){renderer?.dispose();renderer=undefined;graphicsError.value='';void paint();}
-watch(()=>[props.working.roots.map(key).join('|'),key(props.focus?.target),props.inactive]as const,()=>{if(props.inactive){generation++;view.value=model.PhysicalView.create();renderer?.update([],[]);return;}void setRoot(props.focus?(eligible(props.focus)?props.focus.target:undefined):(props.working.roots.length===1?props.working.roots[0]:candidates.value.length===1?candidates.value[0]?.target:undefined));},{immediate:true});
-onBeforeUnmount(()=>{disposed=true;generation++;renderer?.dispose();});
+async function setRoot(target: AssetRef | undefined) {
+  generation++;
+  busy.value = false;
+  error.value = '';
+  root.value = target;
+  selected.value = target;
+  subjects.value = target ? [target] : [];
+  continuations.value = new Map();
+  clearView();
+  if (target) await expand(target);
+}
+function retryGraphics() {
+  renderer?.dispose();
+  renderer = undefined;
+  graphicsError.value = '';
+  void paint();
+}
+/** The enclosure that the page already names; a choice between several stays with the person. */
+function impliedRoot() {
+  if (props.focus) return eligible(props.focus) ? props.focus.target : undefined;
+  if (props.working.roots.length === 1) return props.working.roots[0];
+  return candidates.value.length === 1 ? candidates.value[0]?.target : undefined;
+}
+watch(() => [props.working.roots.map(key).join('|'), key(props.focus?.target), props.inactive] as const, () => {
+  if (props.inactive) {
+    generation++;
+    clearView();
+  } else void setRoot(impliedRoot());
+}, { immediate: true });
+onBeforeUnmount(() => {
+  disposed = true;
+  generation++;
+  renderer?.dispose();
+});
 </script>
-<template><section class="physical-scene" aria-label="Physical 3D workspace">
-<header class="scene-heading"><div><h2>Physical workspace</h2><p>Recorded placement envelopes. Connection lines are diagrams, not surveyed cable routes.</p></div><button :disabled="busy||!root" @click="refresh">Refresh scene</button></header>
-<label class="scene-root">Enclosure<select aria-label="3D enclosure" :value="key(root)" :disabled="busy" @change="setRoot(candidates.find(v=>key(v.target)===($event.target as HTMLSelectElement).value)?.target)"><option value="">Choose a resource in this selection</option><option v-for="item in candidates" :key="key(item.target)" :value="key(item.target)">{{identityName(item)}}</option></select></label>
-<p v-if="busy" role="status">Reading selected current geometry…</p><p v-if="error" role="alert">{{error}}</p>
-<p v-if="graphicsError" role="alert">{{graphicsError}} <button @click="retryGraphics">Retry 3D</button></p>
-<div class="scene-stage" ref="host"><p v-if="!data.boxes.length&&!busy" class="scene-empty">{{root?'No recorded geometry can be placed in this frame. Inspect the resource list or record physical facts.':'Choose an enclosure to inspect its recorded contents.'}}</p></div>
-<div v-if="root" class="scene-camera" aria-label="3D camera"><button @click="renderer?.rotate(-1)">Rotate left</button><button @click="renderer?.reset()">Reset camera</button><button @click="renderer?.rotate(1)">Rotate right</button></div>
-<div class="scene-inspection"><section v-if="selectedItem" aria-label="Selected 3D resource"><h3>{{identityName(selectedItem)}}</h3><p>{{selectionDescription}}</p><div class="actions"><button v-if="selected" :disabled="busy" @click="emit('open',selected)">Open resource</button><button v-if="selected&&selectedItem.kind!==K.CABLE" :disabled="busy" @click="expand(selected)">Show components</button><button v-if="selected&&continuations.has(key(selected))" :disabled="busy" @click="expand(selected,true)">More components</button></div></section>
-<section aria-label="3D resource list"><h3>Shown resources</h3><ul><li v-for="item in view.items" :key="key(item.target)"><button :aria-pressed="key(item.target)===key(selected)" @click="item.target&&choose(item.target)">{{identityName(item)}}</button><span v-if="data.boxes.some(v=>key(v.target)===key(item.target)&&v.cutaway)">Opened enclosure (cutaway)</span><span v-if="data.missing.some(v=>key(v.target)===key(item.target))">Position unknown</span></li></ul><p v-if="root">{{data.boxes.length}} recorded envelopes · {{data.lines.length}} two-end cable diagrams. Missing or hidden data is not proof of empty space or disconnection.</p></section></div>
-</section></template>
+
+<template>
+  <q-card tag="section" flat bordered class="physical-scene" :aria-label="$t('physicalScene.region')">
+    <q-card-section class="row items-start q-col-gutter-md">
+      <div class="col-12 col-sm">
+        <h2 class="text-h6 q-my-none">{{ $t('physicalScene.title') }}</h2>
+        <p class="text-grey-8 q-mb-none">{{ $t('physicalScene.hint') }}</p>
+      </div>
+      <div class="col-auto"><q-btn v-bind="button" outline :disable="busy || !root" :label="$t('physicalScene.refresh')" @click="refresh" /></div>
+    </q-card-section>
+    <q-card-section class="q-gutter-y-md q-pt-none">
+      <q-select
+        :model-value="enclosure" outlined dense clearable :disable="busy" :options="enclosures" :label="$t('physicalScene.enclosure')" :hint="$t('physicalScene.chooseEnclosure')"
+        @update:model-value="setRoot($event?.target)" />
+      <p v-if="busy" role="status">{{ $t('physicalScene.loading') }}</p>
+      <q-banner v-if="error" role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner>
+      <q-banner v-if="graphicsError" role="alert" inline-actions rounded class="bg-warning text-dark">
+        {{ graphicsError }}
+        <template #action><q-btn flat rounded no-caps :label="$t('physicalScene.graphics.retry')" @click="retryGraphics" /></template>
+      </q-banner>
+    </q-card-section>
+    <!-- The renderer owns the canvas inside this element. -->
+    <div ref="host" class="scene-stage">
+      <p v-if="!data.boxes.length && !busy" class="absolute-full flex flex-center text-center text-grey-8 q-pa-lg q-ma-none no-pointer-events">{{ $t(root ? 'physicalScene.empty' : 'physicalScene.emptyRoot') }}</p>
+    </div>
+    <q-card-actions v-if="root" role="group" :aria-label="$t('physicalScene.camera.group')">
+      <q-btn v-bind="button" flat :label="$t('physicalScene.camera.left')" @click="renderer?.rotate(-1)" />
+      <q-btn v-bind="button" flat :label="$t('physicalScene.camera.reset')" @click="renderer?.reset()" />
+      <q-btn v-bind="button" flat :label="$t('physicalScene.camera.right')" @click="renderer?.rotate(1)" />
+    </q-card-actions>
+    <q-separator />
+    <q-card-section class="row q-col-gutter-lg text-break">
+      <section v-if="selectedItem && selected" class="col-12 col-sm-6" :aria-label="$t('physicalScene.selected.region')">
+        <h3 class="text-subtitle1 text-weight-medium q-my-none">{{ identityName(selectedItem) }}</h3>
+        <p class="text-grey-8">{{ $t(`physicalScene.selected.${selectionState}`) }}</p>
+        <div class="row q-gutter-sm">
+          <q-btn v-bind="button" unelevated :disable="busy" :label="$t('physicalScene.selected.open')" @click="emit('open', selected)" />
+          <q-btn v-if="selectedItem.kind !== K.CABLE" v-bind="button" outline :disable="busy" :label="$t('physicalScene.selected.expand')" @click="expand(selected)" />
+          <q-btn v-if="continuations.has(key(selected))" v-bind="button" outline :disable="busy" :label="$t('physicalScene.selected.more')" @click="expand(selected, true)" />
+        </div>
+      </section>
+      <section class="col-12 col-sm" :aria-label="$t('physicalScene.list.region')">
+        <h3 class="text-subtitle1 text-weight-medium q-my-none">{{ $t('physicalScene.list.title') }}</h3>
+        <q-list v-if="view.items.length" dense class="scene-resources scroll">
+          <q-item v-for="item in view.items" :key="key(item.target)" class="q-px-none">
+            <q-item-section>
+              <div class="row items-center q-gutter-x-sm">
+                <q-btn flat dense no-caps color="primary" :aria-pressed="key(item.target) === key(selected)" :label="identityName(item)" @click="item.target && choose(item.target)" />
+                <span v-if="cutaways.has(key(item.target))" class="text-caption">{{ $t('physicalScene.list.cutaway') }}</span>
+                <span v-if="missing.has(key(item.target))" class="text-caption">{{ $t('physicalScene.list.unknown') }}</span>
+              </div>
+            </q-item-section>
+          </q-item>
+        </q-list>
+        <p v-if="root" class="text-grey-8 q-mt-sm">{{ $t('physicalScene.list.summary', { envelopes: data.boxes.length, cables: data.lines.length }) }}</p>
+      </section>
+    </q-card-section>
+  </q-card>
+</template>
+
+<style scoped>
+.scene-resources { max-height: 240px; }
+</style>

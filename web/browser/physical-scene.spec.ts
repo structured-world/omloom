@@ -1,4 +1,5 @@
 import {test,expect} from '@playwright/test';
+import {choose} from './choose.ts';
 import {withFieldHost} from './field-host.ts';
 import {workspaceClient} from './workspace-client.ts';
 import {OrthographicCamera,Vector3} from 'three';
@@ -71,7 +72,7 @@ for(const width of [1440,390])test(`real scoped physical scene and component exp
     const rackPort=new Vector3(.11,-.375,-.06).project(rackCamera);
     await rackCanvas.click({position:{x:(rackPort.x+1)*rackRect.width/2,y:(1-rackPort.y)*rackRect.height/2}});
     await expect(scene.getByRole('region',{name:'Selected 3D resource'})).toContainText('eth-a');
-    await scene.getByLabel('3D enclosure',{exact:true}).selectOption(`${f.host.assetId}/${f.host.incarnation}`);
+    await choose(scene.getByRole('combobox',{name:'3D enclosure',exact:true}),'Installed server');
     await expect(scene.getByRole('img',{name:'Physical infrastructure 3D scene'})).toBeVisible();
     await expect(scene).toContainText('1 two-end cable diagrams');
     const canvas=scene.getByRole('img',{name:'Physical infrastructure 3D scene'});
@@ -130,7 +131,7 @@ test('changing scope during renderer loading creates one current canvas',async({
       await page.getByRole('button',{name:'3D scene',exact:true}).click();await requested;
       await page.goto(`${url}/#/?view=2&scope=${f.host.assetId}&scopeInc=${f.host.incarnation}`);
       const scene=page.getByRole('region',{name:'Physical 3D workspace',exact:true});
-      await expect(scene.getByLabel('3D enclosure',{exact:true})).toHaveValue(`${f.host.assetId}/${f.host.incarnation}`);
+      await expect(scene.getByRole('combobox',{name:'3D enclosure',exact:true})).toHaveValue('Installed server');
       await expect(scene.getByRole('button',{name:'eth-a',exact:true})).toBeVisible();
       release();
       await expect(scene.getByRole('status')).toHaveCount(0);
@@ -232,7 +233,7 @@ test('a focused service or VM is not submitted as a physical enclosure',async({p
       const scene=page.getByRole('region',{name:'Physical 3D workspace',exact:true});
       await expect(scene.getByRole('status')).toHaveCount(0);
       await expect(scene.getByRole('alert')).toHaveCount(0);
-      await expect(scene.getByLabel('3D enclosure',{exact:true})).toHaveValue('');
+      await expect(scene.getByRole('combobox',{name:'3D enclosure',exact:true})).toHaveValue('');
       await expect(scene).toContainText('Choose an enclosure to inspect its recorded contents.');
     }
   });

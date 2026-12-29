@@ -5,7 +5,7 @@ import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 const outfile=resolve('dist/presentation/rack-grid.mjs');
 await build({stdin:{contents:"export * from './web/src/components/rack-grid.ts'; export {PhysicalRackDirection as D} from './web/src/generated/omloom/v1/workspace.ts';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',packages:'external',outfile});
-const {rackAllocation,rackUnitAt,adjacentRackUnit,railGrid,D}=await import(pathToFileURL(outfile).href);
+const {rackAllocation,rackUnitAt,adjacentRackUnit,offsetAllocation,railGrid,D}=await import(pathToFileURL(outfile).href);
 const grid={topUm:30000n,unitCount:42,firstUnit:10,direction:D.BOTTOM_UP};
 test('bottom-up half-unit drops retain both physical halves',()=>{
   // Reversing printed numbering must not erase the pointer's lower half-cell.
@@ -31,10 +31,16 @@ test('printed rack units use the declared rail offset and numbering direction',(
 test('equipment height rounds outward and cannot overrun the qualified U range',()=>{
   // A short body still consumes its selected half-U allocation; fractional excess never rounds down.
   assert.equal(rackAllocation(grid,'10',44451n).lengthUm,66675n);
-  assert.throws(()=>rackAllocation(grid,'51',44451n));
-  assert.throws(()=>rackAllocation(grid,'9.5',1n));
-  assert.throws(()=>rackAllocation(grid,'10',0n));
-  assert.throws(()=>rackAllocation(grid,'10.25',1n));
+  assert.throws(()=>rackAllocation(grid,'51',44451n),{reason:'outside'});
+  assert.throws(()=>rackAllocation(grid,'9.5',1n),{reason:'outside'});
+  assert.throws(()=>rackAllocation(grid,'10',0n),{reason:'height'});
+  assert.throws(()=>rackAllocation(grid,'10.25',1n),{reason:'unit'});
+});
+test('without a sourced grid a position is an offset that keeps the exact height',()=>{
+  // Rounding to half units belongs to a sourced rail grid only.
+  assert.deepEqual(offsetAllocation(5n,'1',44451n),{startUm:5n,lengthUm:44451n});
+  assert.deepEqual(offsetAllocation(5n,'2.5',1n),{startUm:66680n,lengthUm:1n});
+  for(const unit of ['','0','0.5','01','1.25','-1','1e2'])assert.throws(()=>offsetAllocation(0n,unit,1n),{reason:'unit'},unit);
 });
 test('pointer and keyboard selection respect physical direction for either numbering order',()=>{
   // A top-of-rack drop and an upward arrow must not select a lower physical row on a bottom-up rack.
@@ -50,5 +56,7 @@ test('pointer and keyboard selection respect physical direction for either numbe
 });
 test('unknown numbering, invalid ranges and coordinate overflow are not assigned defaults',()=>{
   // Invalid declarations cannot silently acquire the usual 42U, U1 or ascending labels.
-  for(const value of [{...grid,direction:0},{...grid,unitCount:0},{...grid,firstUnit:0},{...grid,firstUnit:0xffffffff},{...grid,topUm:(1n<<63n)-1n}])assert.throws(()=>railGrid(value));
+  assert.throws(()=>railGrid({...grid,direction:0}),{reason:'direction'});
+  for(const value of [{...grid,unitCount:0},{...grid,firstUnit:0},{...grid,firstUnit:0xffffffff}])assert.throws(()=>railGrid(value),{reason:'count'});
+  assert.throws(()=>railGrid({...grid,topUm:(1n<<63n)-1n}),{reason:'range'});
 });
