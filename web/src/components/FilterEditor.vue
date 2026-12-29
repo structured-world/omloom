@@ -1,29 +1,89 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue';
+import { computed, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
 import Dialog from './FormDialog.vue';
-import { softwareFields, softwareChoiceLabel, softwareChoices } from './software-fields';
-import { model, typedField } from './api';
+import TypedValue from './TypedValue.vue';
+import { softwareFields } from './software-fields';
+import { model, requestMessage, typedField } from './api';
 import { present } from '@/services/present';
+
 const props = defineProps<{ definitions: model.Definition[]; predicates: model.Predicate[]; responsibility?: model.ResponsibilityFilter | undefined }>();
-const emit = defineEmits<{ close: []; apply: [model.Predicate[],model.ResponsibilityFilter?] }>();
-const ownerFilter=ref(false);const facet=ref(model.ResponsibilityFacet.CLAIMED_OWNER);const issuer=ref(props.responsibility?.issuer ?? '');const subject=ref(props.responsibility?.subject ?? '');
+const emit = defineEmits<{ close: []; apply: [model.Predicate[], model.ResponsibilityFilter?] }>();
+const { t } = useI18n();
+
+const BUILT_IN = ['name', 'dns_name', 'description', 'serial'] as const;
+const FACETS = [model.ResponsibilityFacet.CLAIMED_OWNER, model.ResponsibilityFacet.OPERATOR, model.ResponsibilityFacet.BENEFICIARY, model.ResponsibilityFacet.ACCOUNT_CONTROLLER];
+const control = { outlined: true, dense: true };
+
+const byResponsibility = ref(false);
+const facet = ref(props.responsibility?.facet ?? model.ResponsibilityFacet.CLAIMED_OWNER);
+const issuer = ref(props.responsibility?.issuer ?? '');
+const subject = ref(props.responsibility?.subject ?? '');
 const selected = ref('name'); const value = ref(''); const cleared = ref(false); const error = ref('');
-const fields = computed(() => [{ id: 'name', name: 'Name', type: model.FieldType.TEXT }, { id: 'dns_name', name: 'DNS name', type: model.FieldType.TEXT }, { id: 'description', name: 'Description', type: model.FieldType.TEXT }, { id: 'serial', name: 'Serial number', type: model.FieldType.TEXT }, ...softwareFields(), ...props.definitions.filter(d => !d.retired)]);
-const definition = computed(() => fields.value.find(d => d.id === selected.value));
-const choices = computed(() => softwareChoices(selected.value));
+
+const facets = computed(() => FACETS.map(option => ({ value: option, label: t(`responsibility.facets.${model.ResponsibilityFacet[option]}`) })));
+const fields = computed(() => [
+  ...BUILT_IN.map(id => ({ id, name: t(`fields.${id}`), type: model.FieldType.TEXT })),
+  ...softwareFields(),
+  ...props.definitions.filter(definition => !definition.retired)
+]);
+/** Company fields come last in a long list, so typing narrows it. */
+const sought = ref('');
+const offered = computed(() => fields.value.filter(({ name }) => name.toLowerCase().includes(sought.value.toLowerCase())));
+function seek(text: string, update: (change: () => void) => void) {
+  update(() => { sought.value = text; });
+}
+const field = computed(() => fields.value.find(({ id }) => id === selected.value));
+const required = [(entered: string) => !!entered || t('typedValue.required')];
+
+watch(selected, () => { value.value = ''; });
+
 function apply() {
+  if (byResponsibility.value) {
+    emit('apply', props.predicates, model.ResponsibilityFilter.create({ facet: facet.value, issuer: issuer.value, subject: subject.value }));
+    return;
+  }
   try {
-    if(ownerFilter.value){emit('apply',props.predicates,model.ResponsibilityFilter.create({facet:facet.value,issuer:issuer.value,subject:subject.value}));return;}
-    if (!definition.value) throw Error('Select an available field');
-    if (!cleared.value && choices.value.length && !choices.value.includes(value.value)) throw Error('Choose an available value.');
-    const field = typedField(selected.value, definition.value.type, value.value, cleared.value);
-    const d = props.definitions.find(d => d.id === selected.value);
-    emit('apply', [...props.predicates, model.Predicate.create(present({ field: selected.value, value: field, definitionGeneration: d?.generation }))],props.responsibility);
-  } catch (e) { error.value = String(e); }
+    if (!field.value) throw Error(t('filterEditor.unavailable'));
+    const generation = props.definitions.find(({ id }) => id === selected.value)?.generation;
+    const predicate = model.Predicate.create(present({ field: selected.value, value: typedField(selected.value, field.value.type, value.value, cleared.value), definitionGeneration: generation }));
+    emit('apply', [...props.predicates, predicate], props.responsibility);
+  } catch (e) {
+    error.value = requestMessage(e);
+  }
 }
 </script>
-<template><Dialog title="Add typed filter" @close="emit('close')"><form @submit.prevent="apply">
-<label class="check"><input v-model="ownerFilter" type="checkbox">Filter by effective responsibility</label>
-<template v-if="ownerFilter"><label for="filter-responsibility-facet">Responsibility facet</label><select id="filter-responsibility-facet" v-model.number="facet"><option :value="model.ResponsibilityFacet.CLAIMED_OWNER">Claimed owner</option><option :value="model.ResponsibilityFacet.OPERATOR">Operator</option><option :value="model.ResponsibilityFacet.BENEFICIARY">Beneficiary</option><option :value="model.ResponsibilityFacet.ACCOUNT_CONTROLLER">Account controller</option></select><label>Party namespace<input v-model="issuer" required maxlength="256"></label><label>Party identity<input v-model="subject" required maxlength="256"></label><p class="hint">Includes permitted inherited assignments before counting and pagination. A party name is not its identity.</p></template>
-<template v-else><label for="filter-field">Field</label><select id="filter-field" v-model="selected"><option v-for="f in fields" :key="f.id" :value="f.id">{{ f.name }}</option></select><label class="check"><input v-model="cleared" type="checkbox">Matches explicit clear, not missing values</label><label v-if="!cleared">Equals<select v-if="choices.length" v-model="value" required><option disabled value="">Choose a value</option><option v-for="choice in choices" :key="choice" :value="choice">{{ softwareChoiceLabel(selected, choice) }}</option></select><input v-else v-model="value" :type="definition?.type === model.FieldType.DATE ? 'date' : 'text'" :inputmode="definition?.type === model.FieldType.INTEGER ? 'numeric' : undefined" required maxlength="2048"></label></template>
-<p class="hint">Definitions and their revisions remain part of this filter. An unavailable or changed field is an error; it never silently broadens the results.</p><p v-if="error" role="alert">{{ error }}</p><footer><button type="button" @click="emit('close')">Cancel</button><button v-if="responsibility" type="button" @click="emit('apply',predicates)">Remove responsibility filter</button><button class="primary">Apply filter</button></footer></form></Dialog></template>
+
+<template>
+  <Dialog :title="$t('filterEditor.title')" @close="emit('close')">
+    <q-form @submit="apply">
+      <q-card-section class="q-gutter-y-md">
+        <q-checkbox v-model="byResponsibility" :label="$t('filterEditor.byResponsibility')" />
+        <template v-if="byResponsibility">
+          <q-select v-model="facet" v-bind="control" emit-value map-options :options="facets" :label="$t('filterEditor.facet')" />
+          <q-input v-model="issuer" v-bind="control" maxlength="256" :label="$t('filterEditor.issuer')" :rules="required" lazy-rules />
+          <q-input v-model="subject" v-bind="control" maxlength="256" :label="$t('filterEditor.subject')" :rules="required" lazy-rules />
+          <p class="text-grey-8">{{ $t('filterEditor.responsibilityHint') }}</p>
+        </template>
+        <template v-else>
+          <q-select
+            v-model="selected" v-bind="control" use-input hide-selected fill-input input-debounce="0" emit-value map-options option-value="id" option-label="name"
+            :options="offered" :label="$t('filterEditor.field')" @filter="seek">
+            <template #no-option>
+              <q-item><q-item-section class="text-grey-8">{{ $t('filterEditor.noField') }}</q-item-section></q-item>
+            </template>
+          </q-select>
+          <q-checkbox v-model="cleared" :label="$t('filterEditor.cleared')" />
+          <TypedValue v-if="field && !cleared" :key="selected" v-model="value" required :field="field" :label="$t('filterEditor.equals')" />
+        </template>
+        <p class="text-grey-8">{{ $t('filterEditor.hint') }}</p>
+        <q-banner v-if="error" role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner>
+      </q-card-section>
+      <q-card-actions align="right">
+        <q-btn flat rounded no-caps color="primary" :label="$t('filterEditor.cancel')" @click="emit('close')" />
+        <q-btn v-if="responsibility" outline rounded no-caps color="primary" :label="$t('filterEditor.removeResponsibility')" @click="emit('apply', predicates)" />
+        <q-btn type="submit" unelevated rounded no-caps color="primary" :label="$t('filterEditor.apply')" />
+      </q-card-actions>
+    </q-form>
+  </Dialog>
+</template>

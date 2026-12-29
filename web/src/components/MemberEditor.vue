@@ -1,61 +1,134 @@
 <script setup lang="ts">
-import { ref, onMounted, computed, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
 import Dialog from './FormDialog.vue';
-import { call, model, display, key, AssetKind, type AssetRef } from './api';
+import { call, model, display, key, requestMessage, AssetKind, type AssetRef } from './api';
 import { present } from '@/services/present';
+
 const props = defineProps<{ detail: model.Detail; working: model.WorkingContext; removal?: model.Participant | undefined }>();
 const emit = defineEmits<{ close: []; saved: [] }>();
-const items = ref<model.Item[]>([]); const selected = ref(''); const priority = ref<number>(); const error = ref('');
-const search = ref(''); const next = ref<string>();
-const bounds = ref([...props.working.roots]);
-const reviewed = ref<model.WorkingContext>(); const busy = ref(false);
-const chosen = computed(() => items.value.find(i => key(i.target) === selected.value));
+const { t } = useI18n();
+
+const MAX_PRIORITY = 255;
+const control = { outlined: true, dense: true };
+
+const items = ref<model.Item[]>([]); const next = ref<string>(); const loaded = ref(false);
+const selected = ref<string | null>(null); const priority = ref<number | string | null>(null);
+const search = ref(''); const bounds = ref([...props.working.roots]);
+const reviewed = ref<model.WorkingContext>(); const busy = ref(false); const error = ref('');
+
+const chosen = computed(() => items.value.find(item => key(item.target) === selected.value));
+const options = computed(() => items.value.map(item => ({ value: key(item.target), label: `${title(item)} · ${item.target?.assetId.slice(-8)}` })));
+const context = computed(() => [props.detail.item, props.detail.group, chosen.value].filter(item => !!item));
+const submitLabel = computed(() => t(`memberEditor.${props.removal ? 'removal' : 'assignment'}.${reviewed.value ? 'confirm' : 'review'}`));
+const isVrrp = props.detail.item?.fields.some(field => field.name === 'sharing' && display(field) === 'SHARED_USE_VRRP');
+const interfaceRequired = [(value: string | null) => !!value || t('memberEditor.errors.choose')];
+const priorityRange = [(value: number | string | null) => (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_PRIORITY) || t('memberEditor.errors.priority', { most: MAX_PRIORITY })];
+
 let generation = 0;
 watch([selected, priority], () => { generation++; reviewed.value = undefined; }, { flush: 'sync' });
-const isVrrp = props.detail.item?.fields.some(f => f.name === 'sharing' && display(f) === 'SHARED_USE_VRRP');
-async function load(cursor?: string) { if (busy.value) return; busy.value = true; error.value = ''; reviewed.value = undefined; try {
-  if (props.removal) {
-    const r = await call({ oneofKind: 'read', read: model.Read.create(present({ target: props.removal.interface })) }, model.WorkingContext.create(present({ focus: props.removal.interface })));
-    if (r.oneofKind !== 'detail' || !r.detail.item) throw Error('Participant interface is unavailable');
-    items.value = [r.detail.item]; selected.value = key(r.detail.item.target); return;
+
+function title(item: model.Item) { return display(item.fields.find(field => field.name === 'name')); }
+
+async function exclusively(action: () => Promise<void>) {
+  if (busy.value) return;
+  busy.value = true;
+  error.value = '';
+  try {
+    await action();
+  } catch (e) {
+    error.value = requestMessage(e);
+  } finally {
+    busy.value = false;
   }
-  const r = await call({ oneofKind: 'query', query: model.Query.create(present({ roots: bounds.value, limit: 100, columns: ['name'], kinds: [AssetKind.INTERFACE], search: search.value, cursor })) });
-  if (r.oneofKind !== 'page') throw Error('Unexpected interface response');
-  items.value = r.page.items; next.value = r.page.next; selected.value = '';
-} catch (e) { error.value = String(e); } finally { busy.value = false; } }
+}
+function load(cursor?: string) {
+  return exclusively(async () => {
+    reviewed.value = undefined;
+    if (props.removal) {
+      const reply = await call({ oneofKind: 'read', read: model.Read.create(present({ target: props.removal.interface })) }, model.WorkingContext.create(present({ focus: props.removal.interface })));
+      if (reply.oneofKind !== 'detail' || !reply.detail.item) throw Error(t('memberEditor.errors.interface'));
+      items.value = [reply.detail.item];
+      selected.value = key(reply.detail.item.target);
+      return;
+    }
+    const reply = await call({ oneofKind: 'query', query: model.Query.create(present({ roots: bounds.value, limit: 100, columns: ['name'], kinds: [AssetKind.INTERFACE], search: search.value, cursor })) });
+    if (reply.oneofKind !== 'page') throw Error(t('memberEditor.errors.interfaces'));
+    items.value = reply.page.items;
+    next.value = reply.page.next;
+    selected.value = null;
+    loaded.value = true;
+  });
+}
+function widen() {
+  bounds.value = [];
+  return load();
+}
 onMounted(() => load());
-async function review() {
-  if (busy.value) return;
-  busy.value = true; error.value = ''; reviewed.value = undefined;
-  const turn = ++generation;
-  try {
-    if (!props.detail.item?.target || !chosen.value?.target) throw Error('Choose an interface before reviewing the assignment');
-    const roots = [props.detail.item.target, props.detail.group?.target, chosen.value.target].filter((t): t is AssetRef => !!t);
-    const working = model.WorkingContext.create({ roots: [...new Map(roots.map(t => [key(t), t])).values()] });
-    const r = await call({ oneofKind: 'prepare', prepare: model.Prepare.create({ view: model.View.NETWORK }) }, working);
-    if (r.oneofKind !== 'actions') throw Error('Participant context review is unavailable');
-    if (turn === generation) reviewed.value = model.WorkingContext.create({ ...working, expected: r.actions.revision });
-  } catch (e) { error.value = String(e); } finally { busy.value = false; }
+
+function review() {
+  return exclusively(async () => {
+    reviewed.value = undefined;
+    const turn = ++generation;
+    if (!props.detail.item?.target || !chosen.value?.target) throw Error(t('memberEditor.errors.choose'));
+    const roots = context.value.map(item => item.target).filter((target): target is AssetRef => !!target);
+    const working = model.WorkingContext.create({ roots: [...new Map(roots.map(target => [key(target), target])).values()] });
+    const reply = await call({ oneofKind: 'prepare', prepare: model.Prepare.create({ view: model.View.NETWORK }) }, working);
+    if (reply.oneofKind !== 'actions') throw Error(t('memberEditor.errors.review'));
+    if (turn === generation) reviewed.value = model.WorkingContext.create({ ...working, expected: reply.actions.revision });
+  });
 }
-async function save() {
-  if (busy.value) return;
-  busy.value = true; error.value = '';
-  try {
-    if (!reviewed.value || !chosen.value?.target) throw Error('Review the participant context before assigning');
-    await call({ oneofKind: 'member', member: model.Member.create(present({ address: props.detail.item?.target, expected: props.detail.item?.revision, expectedGroup: props.detail.group?.revision, interface: chosen.value.target, priority: props.removal ? undefined : priority.value, remove: !!props.removal })) }, reviewed.value); emit('saved');
-  } catch (e) { error.value = String(e); } finally { busy.value = false; }
+function save(working: model.WorkingContext) {
+  return exclusively(async () => {
+    const { detail, removal } = props;
+    await call({ oneofKind: 'member', member: model.Member.create(present({
+      address: detail.item?.target, expected: detail.item?.revision, expectedGroup: detail.group?.revision, interface: chosen.value?.target,
+      priority: !removal && typeof priority.value === 'number' ? priority.value : undefined, remove: !!removal
+    })) }, working);
+    emit('saved');
+  });
 }
+function submit() { return reviewed.value ? save(reviewed.value) : review(); }
 </script>
-<template><Dialog :title="removal ? 'Remove address participant' : 'Assign address participant'" @close="emit('close')"><form @submit.prevent="reviewed ? save() : review()">
-<p class="hint">An assignment does not claim a live interface, elected gateway or reachability.</p><p v-if="detail.group" class="hint">This changes the shared group for all its addresses.</p>
-<p v-if="removal">Review the allocation, its group and the selected interface before removing this participant. The allocation and interface remain in inventory.</p>
-<template v-else>
-<p>{{ bounds.length ? 'Finding interfaces within the enclosing selection.' : 'Finding interfaces across permitted inventory.' }}</p>
-<button v-if="bounds.length" type="button" :disabled="busy" @click="bounds = []; load()">Choose across permitted inventory</button>
-<label>Find interface<input v-model="search" maxlength="256" @keydown.enter.prevent="load()"></label><button type="button" :disabled="busy" @click="load()">Find interfaces</button>
-<label for="participant">Interface</label><select id="participant" v-model="selected" required><option value="">Select permitted interface</option><option v-for="i in items" :key="key(i.target)" :value="key(i.target)">{{ display(i.fields.find(f => f.name === 'name')) }} · {{ i.target?.assetId.slice(-8) }}</option></select><button v-if="next" type="button" :disabled="busy" @click="load(next)">Next interfaces</button>
-<label v-if="isVrrp">Intended priority<input v-model.number="priority" type="number" min="1" max="255" required></label>
+
+<template>
+  <Dialog :title="$t(`memberEditor.${removal ? 'removal' : 'assignment'}.title`)" @close="emit('close')">
+    <q-form @submit="submit">
+      <q-card-section class="q-gutter-y-md">
+        <p class="text-grey-8">{{ $t('memberEditor.hint') }}</p>
+        <p v-if="detail.group" class="text-grey-8">{{ $t('memberEditor.groupHint') }}</p>
+        <p v-if="removal">{{ $t('memberEditor.removal.hint') }}</p>
+        <template v-else>
+          <p>{{ $t(bounds.length ? 'memberEditor.withinSelection' : 'memberEditor.acrossInventory') }}</p>
+          <q-btn v-if="bounds.length" outline rounded no-caps color="primary" :disable="busy" :label="$t('memberEditor.widen')" @click="widen" />
+          <q-input v-model="search" v-bind="control" maxlength="256" :label="$t('memberEditor.search')" @keydown.enter.prevent="load()">
+            <template #after>
+              <q-btn flat rounded no-caps color="primary" :disable="busy" :label="$t('memberEditor.find')" @click="load()" />
+            </template>
+          </q-input>
+          <q-select
+            v-model="selected" v-bind="control" clearable emit-value map-options :options="options" :loading="busy" :label="$t('memberEditor.interface')"
+            :hint="loaded && !items.length ? $t('memberEditor.none') : undefined" :rules="interfaceRequired" lazy-rules />
+          <q-btn v-if="next" flat rounded no-caps color="primary" :disable="busy" :label="$t('memberEditor.next')" @click="load(next)" />
+          <q-input v-if="isVrrp" v-model.number="priority" v-bind="control" type="number" :label="$t('memberEditor.priority')" :rules="priorityRange" lazy-rules />
+        </template>
+        <section v-if="reviewed" :aria-label="$t('memberEditor.context.region')">
+          <p>{{ $t('memberEditor.context.hint') }}</p>
+          <q-list separator>
+            <q-item v-for="(item, i) in context" :key="key(item.target) || i" class="q-px-none">
+              <q-item-section class="text-break">
+                <q-item-label>{{ title(item) }}</q-item-label>
+                <q-item-label caption>{{ item.target?.assetId }}</q-item-label>
+              </q-item-section>
+            </q-item>
+          </q-list>
+        </section>
+        <q-banner v-if="error" role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner>
+      </q-card-section>
+      <q-card-actions align="right">
+        <q-btn flat rounded no-caps color="primary" :label="$t('memberEditor.cancel')" @click="emit('close')" />
+        <q-btn type="submit" unelevated rounded no-caps color="primary" :disable="busy || !chosen" :label="submitLabel" />
+      </q-card-actions>
+    </q-form>
+  </Dialog>
 </template>
-<section v-if="reviewed" aria-label="Reviewed participant context"><p>This assignment uses only the selected allocation, its shared group and this interface. Each keeps its own permissions; browsing scope stays unchanged.</p><ul><li v-for="i in [detail.item, detail.group, chosen].filter(Boolean)" :key="key(i?.target)">{{ display(i?.fields.find(f => f.name === 'name')) }} · {{ i?.target?.assetId }}</li></ul></section>
-<p v-if="error" role="alert">{{ error }}</p><footer><button type="button" @click="emit('close')">Cancel</button><button class="primary" :disabled="busy || !chosen">{{ removal ? (reviewed ? 'Remove participant' : 'Review participant removal') : (reviewed ? 'Assign participant' : 'Review participant assignment') }}</button></footer>
-</form></Dialog></template>

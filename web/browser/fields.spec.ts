@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { choose } from './choose.ts';
+import { choose, search } from './choose.ts';
 import { withFieldHost } from './field-host.ts';
 
 for (const width of [1440, 390]) test(`integer forms preserve empty and exact int64 values at ${width}px`, async ({ page }) => {
@@ -18,7 +18,7 @@ for (const width of [1440, 390]) test(`integer forms preserve empty and exact in
     await page.getByRole('button', { name: 'Company fields', exact: true }).click();
     let dialog=page.getByRole('dialog');
     await dialog.getByLabel('Name', { exact: true }).fill('Capacity');
-    await dialog.getByRole('combobox', { name: 'Type', exact: true }).selectOption({ label: 'integer' });
+    await choose(dialog.getByRole('combobox', { name: 'Type', exact: true }), 'integer');
     await dialog.getByRole('checkbox', { name: 'device', exact: true }).check();
     await dialog.getByRole('checkbox', { name: 'virtual machine', exact: true }).check();
     await dialog.getByRole('button', { name: 'Review / save definition', exact: true }).click();
@@ -52,8 +52,8 @@ for (const width of [1440, 390]) test(`integer forms preserve empty and exact in
     await page.getByRole('checkbox', { name: 'Select Typed resource', exact: true }).check();
     await page.getByRole('button', { name: 'Review bulk change', exact: true }).click();
     dialog = page.getByRole('dialog');
-    await dialog.getByRole('combobox', { name: 'Field', exact: true }).selectOption({ label: 'Capacity' }, { timeout: 5000 });
-    await dialog.getByRole('combobox', { name: 'Change', exact: true }).selectOption('set', { timeout: 5000 });
+    await choose(dialog.getByRole('combobox', { name: 'Field', exact: true }), 'Capacity');
+    await choose(dialog.getByRole('combobox', { name: 'Change', exact: true }), 'Set');
     await dialog.getByRole('button', { name: 'Apply reviewed change', exact: true }).click();
     await expect(dialog.getByRole('alert')).toContainText('Empty input is not zero');
     await dialog.getByLabel('Value', { exact: true }).fill('9007199254740993');
@@ -67,7 +67,9 @@ for (const width of [1440, 390]) test(`integer forms preserve empty and exact in
     await page.getByRole('button', { name: 'Close resource details', exact: true }).click();
     await page.getByRole('button', { name: 'Add filter', exact: true }).click();
     dialog = page.getByRole('dialog');
-    await dialog.getByLabel('Field', { exact: true }).selectOption({ label: 'Capacity' });
+    // Typing reaches a company field at the end of the long list.
+    await search(dialog.getByRole('combobox', { name: 'Field', exact: true }), 'capa');
+    await dialog.getByRole('option', { name: 'Capacity', exact: true }).click();
     await dialog.getByLabel('Equals', { exact: true }).fill('9007199254740993');
     await dialog.getByRole('button', { name: 'Apply filter', exact: true }).click();
     await expect(dialog).toBeHidden();
@@ -78,7 +80,7 @@ for (const width of [1440, 390]) test(`integer forms preserve empty and exact in
     if (width === 390) await page.getByRole('button', { name: 'More', exact: true }).click();
     await page.getByRole('button', { name: 'Company fields', exact: true }).click();
     dialog = page.getByRole('dialog');
-    await dialog.getByRole('combobox', { name: 'Definition', exact: true }).selectOption({ label: 'Capacity' });
+    await choose(dialog.getByRole('combobox', { name: 'Definition', exact: true }), 'Capacity');
     await dialog.getByRole('checkbox', { name: 'device', exact: true }).uncheck();
     await dialog.getByRole('button', { name: 'Review / save definition', exact: true }).click();
     await expect(dialog.getByRole('region', { name: 'Migration preview' })).toContainText('1 values need repair');

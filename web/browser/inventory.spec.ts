@@ -3271,8 +3271,8 @@ test('optional runtime definitions and workload facts work on desktop and phone'
       await expect(page.getByRole('region', { name: 'Resource details' })).toBeHidden();
       await page.getByRole('button', { name: 'Add filter', exact: true }).click();
       const filter = page.getByRole('dialog');
-      await filter.getByLabel('Field', { exact: true }).selectOption('workload_kind');
-      await filter.getByRole('combobox', { name: 'Equals', exact: true }).selectOption({ label: 'compose' });
+      await choose(filter.getByLabel('Field', { exact: true }), 'Deployment kind');
+      await choose(filter.getByRole('combobox', { name: 'Equals', exact: true }), 'compose');
       await filter.getByRole('button', { name: 'Apply filter', exact: true }).click();
       await expect(filter).toBeHidden();
       const inventory = page.getByRole('region', { name: 'Inventory', exact: true });
@@ -3377,7 +3377,7 @@ test('responsibility editing, inherited components and typed import work on desk
       await page.goto(`${server.url}/#/?view=1`);
       await page.getByRole('button',{name:'Add filter',exact:true}).click();dialog=page.getByRole('dialog');
       await dialog.getByLabel('Filter by effective responsibility',{exact:true}).check();
-      await dialog.getByLabel('Responsibility facet',{exact:true}).selectOption(String(m.ResponsibilityFacet.CLAIMED_OWNER));
+      await choose(dialog.getByLabel('Responsibility facet',{exact:true}),'Claimed owner');
       await dialog.getByLabel('Party namespace',{exact:true}).fill('company.example');await dialog.getByLabel('Party identity',{exact:true}).fill('developer-a');
       await dialog.getByRole('button',{name:'Apply filter',exact:true}).click();await expect(dialog).toBeHidden();
       await expect(page.getByRole('region',{name:'Inventory'}).getByText(`NIC ${width}`,{exact:true})).toBeVisible();
@@ -4272,7 +4272,7 @@ test('mutations reset ordinary and local continuations on desktop and phone', as
       await selectPage.check();
       await page.getByRole('button', { name: 'Review bulk change', exact: true }).click();
       const dialog = page.getByRole('dialog');
-      await dialog.getByRole('combobox', { name: 'Change', exact: true }).selectOption('set');
+      await choose(dialog.getByRole('combobox', { name: 'Change', exact: true }), 'Set');
       await dialog.getByLabel('Value', { exact: true }).fill(`Reviewed at ${width}`);
       await dialog.getByRole('button', { name: 'Apply reviewed change', exact: true }).click();
       await expect(dialog).toBeHidden();
@@ -4390,7 +4390,7 @@ test('reordering field applicability saves without a migration on desktop and ph
       await expect(dialog).toBeHidden();
       if (!await fields.isVisible()) await page.getByRole('button', { name: 'More', exact: true }).click();
       await fields.click();
-      await dialog.getByRole('combobox', { name: 'Definition', exact: true }).selectOption({ label: name }, { timeout: 5000 });
+      await choose(dialog.getByRole('combobox', { name: 'Definition', exact: true }), name);
       await dialog.getByRole('checkbox', { name: 'device', exact: true }).uncheck();
       await dialog.getByRole('checkbox', { name: 'device', exact: true }).check();
       await dialog.getByRole('button', { name: 'Review / save definition', exact: true }).click();
@@ -5316,7 +5316,7 @@ test('known address display names work as typed name filters', async ({ page }) 
         await page.goto(`${server.url}/#/?view=1&kind=${m.AssetKind.ADDRESS_REFERENCE}`);
         await page.getByRole('button', { name: 'Add filter', exact: true }).click();
         const dialog = page.getByRole('dialog');
-        await dialog.getByLabel('Field', { exact: true }).selectOption('name');
+        await choose(dialog.getByLabel('Field', { exact: true }), 'Name');
         await dialog.getByLabel('Equals', { exact: true }).fill(address);
         await dialog.getByRole('button', { name: 'Apply filter', exact: true }).click();
         await expect(dialog).toBeHidden();
@@ -5350,18 +5350,20 @@ test('scoped participants explicitly review allocation group and interface', asy
         await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name: `Participant allocation ${sharing}`, exact: true })).toBeVisible();
         await page.getByRole('button', { name: 'Assign participant', exact: true }).click();
         const dialog = page.getByRole('dialog');
-        await expect(dialog.getByLabel('Interface', { exact: true }).locator('option')).toHaveCount(1);
+        await expect(dialog.getByText('No matching interfaces here.', { exact: true })).toBeVisible();
         await dialog.getByRole('button', { name: 'Choose across permitted inventory', exact: true }).click({ timeout: 3000 });
-        await dialog.getByLabel('Interface', { exact: true }).selectOption(`${iface.assetId}/${iface.incarnation}`);
+        await expect(dialog.getByText('No matching interfaces here.', { exact: true })).toBeHidden();
+        const uplink = `Reviewed uplink · ${iface.assetId.slice(-8)}`;
+        await choose(dialog.getByLabel('Interface', { exact: true }), uplink);
         if (sharing === m.SharedUse.VRRP) await dialog.getByLabel('Intended priority', { exact: true }).fill('150');
         await dialog.getByRole('button', { name: 'Review participant assignment', exact: true }).click();
         const review = dialog.getByRole('region', { name: 'Reviewed participant context' });
         await expect(review).toContainText('Reviewed uplink');
         if (sharing === m.SharedUse.VRRP) await expect(review).toContainText('Reviewed routers');
         // Changing the endpoint invalidates the reviewed tuple, even if reselected.
-        await dialog.getByLabel('Interface', { exact: true }).selectOption('');
+        await dialog.getByRole('button', { name: 'Clear', exact: true }).click();
         await expect(review).toBeHidden();
-        await dialog.getByLabel('Interface', { exact: true }).selectOption(`${iface.assetId}/${iface.incarnation}`);
+        await choose(dialog.getByLabel('Interface', { exact: true }), uplink);
         await dialog.getByRole('button', { name: 'Review participant assignment', exact: true }).click();
         await expect(review).toBeVisible();
         await dialog.getByRole('button', { name: 'Assign participant', exact: true }).click();
@@ -5414,7 +5416,11 @@ test('shared gateway addresses use one durable group and intended participant se
     await page.getByRole('button', { name: 'Gateway A, ip address', exact: true }).click();
     await page.getByRole('button', { name: 'Assign participant', exact: true }).click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByLabel('Interface', { exact: true }).selectOption({ label: await dialog.getByLabel('Interface', { exact: true }).locator('option').filter({ hasText: 'Router uplink' }).textContent() });
+    await choose(dialog.getByLabel('Interface', { exact: true }), /^Router uplink · /);
+    await dialog.getByLabel('Intended priority', { exact: true }).fill('256');
+    await dialog.getByRole('button', { name: 'Review participant assignment', exact: true }).click();
+    await expect(dialog.getByRole('alert')).toHaveText('Enter a whole number from 1 to 255.');
+    await expect(dialog.getByRole('region', { name: 'Reviewed participant context' })).toBeHidden();
     await dialog.getByLabel('Intended priority', { exact: true }).fill('255');
     await dialog.getByRole('button', { name: 'Review participant assignment', exact: true }).click();
     await dialog.getByRole('button', { name: 'Assign participant', exact: true }).click();

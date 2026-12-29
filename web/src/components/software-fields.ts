@@ -38,5 +38,3 @@ export function softwareChoiceLabel(id: string, value: string): string {
   if (!definitions[id]?.choices?.includes(value)) return value;
   return value.replace(/^(INSTALLATION_KIND_|WORKLOAD_KIND_|ASSET_LIFECYCLE_)/, '').toLowerCase().replaceAll('_', ' ');
 }
-const noChoices: readonly string[] = [];
-export function softwareChoices(id: string): readonly string[] { return definitions[id]?.choices ?? noChoices; }

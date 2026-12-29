@@ -2,20 +2,27 @@ import addressPrefix from './address-prefix';
 import assetEditor from './asset-editor';
 import availability from './availability';
 import bindingCheck from './binding-check';
+import bulkEditor from './bulk-editor';
 import commonFact from './common-fact';
 import endpointMappings from './endpoint-mappings';
 import equipmentField from './equipment-field';
 import exportDialog from './export-dialog';
+import fields from './fields';
+import filterEditor from './filter-editor';
 import identityCandidate from './identity-candidate';
 import importEditor from './import-editor';
+import memberEditor from './member-editor';
 import observeHypervisor from './observe-hypervisor';
 import physicalMaterials from './physical-materials';
 import placement from './placement';
 import powerPaths from './power-paths';
 import requirements from './requirements';
+import responsibility from './responsibility';
+import schemaEditor from './schema-editor';
 import segmentPanel from './segment-panel';
 import selectedRequirements from './selected-requirements';
 import selectionEditor from './selection-editor';
+import typedValue from './typed-value';
 import viewEditor from './view-editor';
 import workspace from './workspace';
 
@@ -24,20 +31,27 @@ export default {
   assetEditor,
   availability,
   bindingCheck,
+  bulkEditor,
   commonFact,
   endpointMappings,
   equipmentField,
   exportDialog,
+  fields,
+  filterEditor,
   identityCandidate,
   importEditor,
+  memberEditor,
   observeHypervisor,
   physicalMaterials,
   placement,
   powerPaths,
   requirements,
+  responsibility,
+  schemaEditor,
   segmentPanel,
   selectedRequirements,
   selectionEditor,
+  typedValue,
   viewEditor,
   workspace,
   dialog: {

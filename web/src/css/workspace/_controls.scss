@@ -26,6 +26,7 @@ button#{t.$native} {
 .q-btn:not(.q-btn--dense, .q-btn--round) { min-height: t.$control-height; }
 /* Quasar narrows buttons in card actions until a rounded outline touches its label. */
 .q-card__actions .q-btn--rectangle:not(.q-btn--dense) { padding-inline: t.$control-inline; }
+.q-card__actions { row-gap: t.$space * 2; }
 
 button:focus-visible,
 a:focus-visible,
