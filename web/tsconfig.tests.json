@@ -11,6 +11,7 @@
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true,
     "skipLibCheck": true,
+    "paths": { "@/*": ["./src/*"] },
     "types": ["node"]
   },
   "include": ["browser", "tests", "../playwright.config.ts", "../scripts/*.ts"]

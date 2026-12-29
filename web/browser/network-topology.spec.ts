@@ -1,12 +1,19 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Locator, type Request } from '@playwright/test';
 import { choose, openOptions } from './choose.ts';
 import { withFieldHost } from './field-host.ts';
-import { workspaceClient } from './workspace-client.ts';
+import type { AssetKind, AssetRef, SavedView } from './messages.ts';
+import { sentRequest, textField, textOf, workspaceClient } from './workspace-client.ts';
+
+interface HeldSavedView {
+  ready: boolean;
+  consumed: boolean;
+  release: () => void;
+  restore: () => void;
+}
 
 for (const width of [1440,390]) test(`expand and locate a recorded neighborhood at ${width}px`, async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc,revision}=await workspaceClient(url);
-    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const {m,rpc,revision,create}=workspaceClient(url);
     const host=await create(m.AssetKind.DEVICE,'Host');
     const port=await create(m.AssetKind.PORT,'Root port',host);
     const iface=await create(m.AssetKind.INTERFACE,'Differently named peer',port);
@@ -41,11 +48,10 @@ for (const width of [1440,390]) test(`expand and locate a recorded neighborhood 
       await peer.click();
       const close = page.getByRole('button', {name:'Close resource details'});
       await expect(close).toBeVisible();
-      let release;
-      const held = new Promise(resolve => { release = resolve; });
+      const held = Promise.withResolvers<void>();
       await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-        const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
-        if (command.oneofKind === 'query' && !command.query.focus) await held;
+        const { command } = sentRequest(route);
+        if (command.oneofKind === 'query' && !command.query.focus) await held.promise;
         await route.continue();
       });
       try {
@@ -64,7 +70,7 @@ for (const width of [1440,390]) test(`expand and locate a recorded neighborhood 
         // A retained selection during loading must never become a detail parent.
         await root.click();
       } finally {
-        release();
+        held.resolve();
         await page.unrouteAll({behavior:'wait'});
       }
       const details = page.getByRole('region',{name:'Resource details'});
@@ -124,7 +130,7 @@ for (const width of [1440,390]) test(`expand and locate a recorded neighborhood 
 for (const width of [1440, 390]) test(`known topology supports inspect, arrange and table at ${width}px`, async ({ page }) => {
   // The diagram reads recorded links, and local presentation edits only write on explicit save.
   await withFieldHost(async url => {
-    const { m, rpc, revision } = await workspaceClient(url);
+    const { m, rpc, revision } = workspaceClient(url);
     await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.9/24', createPrefix: true }) });
     const before = await revision();
     await page.setViewportSize({ width, height: 900 });
@@ -168,9 +174,9 @@ for (const width of [1440, 390]) test(`known topology supports inspect, arrange 
 test('network history restores the positions of the selected view', async ({ page }) => {
   // Back and Forward restore the matching saved layout without an explicit sidebar click.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     const target = (await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.12' }) })).mutation.targets[0];
-    for (const [name, x] of [['Map A', 96], ['Map B', -224]]) {
+    for (const [name, x] of [['Map A', 96], ['Map B', -224]] as const) {
       await rpc({ oneofKind: 'saveView', saveView: m.SaveView.create({
         view: { name, query: m.Query.create({ view: m.View.NETWORK, limit: 25,
           network: { layout: { pins: [{ target, x, y: 64 }] } },
@@ -203,14 +209,14 @@ test('network history restores the positions of the selected view', async ({ pag
 test('dragging the first network card preserves pointer displacement across the origin', async ({ page }) => {
   // Multiple pointer updates must not amplify a move beyond the left or top edge.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.13' }) });
     await page.goto(`${url}/#/?view=1`);
     const graph = page.getByRole('region', { name: 'Current network topology' });
     const node = graph.getByRole('button', { name: '192.0.2.13, address reference', exact: true });
     await graph.getByRole('button', { name: 'Arrange', exact: true }).click();
     const start = await node.evaluate(el => ({ x: parseInt(el.style.left), y: parseInt(el.style.top) }));
-    const box = await node.boundingBox();
+    const box = (await node.boundingBox())!;
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 2;
     await page.mouse.move(x, y);
@@ -229,7 +235,7 @@ test('dragging the first network card preserves pointer displacement across the 
 test('an earlier network view response cannot win after a second selection', async ({ page }) => {
   // Serve the older request first, while the newer selection is still waiting.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     for (const name of ['Old selection', 'New selection']) {
       await rpc({ oneofKind: 'saveView', saveView: m.SaveView.create({
         view: { name, query: m.Query.create({ view: m.View.NETWORK, search: name, limit: 25 }) },
@@ -239,11 +245,11 @@ test('an earlier network view response cannot win after a second selection', asy
     const first = page.getByRole('button', { name: '◦ Old selection', exact: true });
     const second = page.getByRole('button', { name: '◦ New selection', exact: true });
     await expect(second).toBeVisible();
-    const release = [Promise.withResolvers(), Promise.withResolvers()];
-    const arrived = [Promise.withResolvers(), Promise.withResolvers()];
+    const release = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const arrived = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
     let count = 0;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const command = m.Request.fromBinary(route.request().postDataBuffer().subarray(5)).command;
+      const command = sentRequest(route).command;
       if (command.oneofKind !== 'views' || count === 2) return route.continue();
       const index = count++;
       arrived[index].resolve();
@@ -255,11 +261,8 @@ test('an earlier network view response cannot win after a second selection', asy
       await arrived[0].promise;
       await second.click();
       await arrived[1].promise;
-      const returned = page.waitForResponse(response => {
-        const data = response.request().postDataBuffer();
-        return response.url().endsWith('/omloom.workspace.v1.Workspace/Call') && data &&
-          m.Request.fromBinary(data.subarray(5)).command.oneofKind === 'views';
-      });
+      const returned = page.waitForResponse(response => response.url().endsWith('/omloom.workspace.v1.Workspace/Call')
+        && sentRequest(response.request()).command.oneofKind === 'views');
       release[0].resolve();
       await returned;
       release[1].resolve();
@@ -273,24 +276,24 @@ test('an earlier network view response cannot win after a second selection', asy
 test('returning to a route does not revive a pending saved view selection', async ({ page }) => {
   // Hold the complete HTTP response before delivery to the app, across a round trip in history.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     await rpc({ oneofKind: 'saveView', saveView: m.SaveView.create({
       view: { name: 'Pending map', query: m.Query.create({ view: m.View.NETWORK, limit: 25 }) },
     }) });
     await page.goto(`${url}/#/?view=1`);
     const pending = page.getByRole('button', { name: '◦ Pending map', exact: true });
     await expect(pending).toBeVisible();
-    await page.exposeFunction('isSavedViewsRequest', body =>
+    await page.exposeFunction('isSavedViewsRequest', (body: number[]) =>
       m.Request.fromBinary(Uint8Array.from(body).subarray(5)).command.oneofKind === 'views');
-    await page.evaluate(() => {
-      const nativeFetch = window.fetch;
-      const gate = Promise.withResolvers();
-      const reply = { ready: false, consumed: false, release: gate.resolve, restore: () => { window.fetch = nativeFetch; } };
-      window.heldSavedView = reply;
+    const held = await page.evaluateHandle(() => {
+      const { isSavedViewsRequest } = globalThis as unknown as { isSavedViewsRequest: (body: number[]) => Promise<boolean> };
+      const nativeFetch = window.fetch.bind(window);
+      const gate = Promise.withResolvers<void>();
+      const reply: HeldSavedView = { ready: false, consumed: false, release: gate.resolve, restore: () => { window.fetch = nativeFetch; } };
       window.fetch = async (input, init) => {
         const response = await nativeFetch(input, init);
-        if (reply.ready || !String(input).endsWith('/omloom.workspace.v1.Workspace/Call')
-            || !init?.body || !await window.isSavedViewsRequest(Array.from(init.body))) return response;
+        if (reply.ready || !response.url.endsWith('/omloom.workspace.v1.Workspace/Call')
+            || !(init?.body instanceof Uint8Array) || !await isSavedViewsRequest(Array.from(init.body))) return response;
         const bytes = new Uint8Array(await response.arrayBuffer());
         reply.ready = true;
         await gate.promise;
@@ -306,32 +309,30 @@ test('returning to a route does not revive a pending saved view selection', asyn
         } }, { highWaterMark: 0 });
         return new Response(body, { status: response.status, headers: response.headers });
       };
+      return reply;
     });
     try {
       await pending.click();
-      await expect.poll(() => page.evaluate(() => window.heldSavedView.ready)).toBe(true);
+      await expect.poll(() => held.evaluate(reply => reply.ready)).toBe(true);
       await page.getByRole('button', { name: 'Table', exact: true }).click();
       await expect(page).toHaveURL(/networkTable=1/);
       await page.goBack();
       await expect(page).toHaveURL(/view=1$/);
-      await page.evaluate(() => window.heldSavedView.release());
-      await expect.poll(() => page.evaluate(() => window.heldSavedView.consumed)).toBe(true);
+      await held.evaluate(reply => reply.release());
+      await expect.poll(() => held.evaluate(reply => reply.consumed)).toBe(true);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
       await expect(page).toHaveURL(/view=1$/);
     } finally {
-      await page.evaluate(() => { window.heldSavedView.release(); window.heldSavedView.restore(); });
+      await held.evaluate(reply => { reply.release(); reply.restore(); });
     }
   });
 });
 
 test('network navigator expands a software product to its releases', async ({ page }) => {
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
-    const write = (kind, name) => rpc({ oneofKind: 'write', write: m.Write.create({
-      kind, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }],
-    }) });
-    const product = (await write(m.AssetKind.SOFTWARE_PRODUCT, 'Gateway software')).mutation.targets[0];
-    const release = (await write(m.AssetKind.SOFTWARE_RELEASE, 'Gateway release')).mutation.targets[0];
+    const { m, rpc, create } = workspaceClient(url);
+    const product = await create(m.AssetKind.SOFTWARE_PRODUCT, 'Gateway software');
+    const release = await create(m.AssetKind.SOFTWARE_RELEASE, 'Gateway release');
     await rpc({ oneofKind: 'relation', relation: m.Relationship.create({
       relation: { from: release, to: product, kind: m.RelationKind.RELEASE_OF },
     }) });
@@ -345,7 +346,7 @@ test('network navigator expands a software product to its releases', async ({ pa
 
 test('selecting a network segment opens its recorded participants', async ({ page }) => {
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     const vm = (await rpc({ oneofKind: 'write', write: m.Write.create({
       kind: m.AssetKind.VIRTUAL_MACHINE,
       changes: [{ name: 'name', value: { oneofKind: 'text', text: 'VM without a known interface' } }],
@@ -367,16 +368,13 @@ test('selecting a network segment opens its recorded participants', async ({ pag
 for (const width of [1440, 390]) test(`network navigator opens a nested device branch at ${width}px`, async ({ page }) => {
   // Owners are navigable independently from the network kinds in the diagram.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
-    const write = (kind, name, parent) => rpc({ oneofKind: 'write', write: m.Write.create({
-      kind, parent, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }],
-    }) }, parent);
-    const site = (await write(m.AssetKind.SITE, 'Main site')).mutation.targets[0];
-    const host = (await write(m.AssetKind.DEVICE, 'Core switch', site)).mutation.targets[0];
-    await write(m.AssetKind.INTERFACE, 'Uplink', host);
-    const peer = (await write(m.AssetKind.DEVICE, 'Peer switch', site)).mutation.targets[0];
-    await write(m.AssetKind.INTERFACE, 'Peer uplink', peer);
-    await write(m.AssetKind.L2_DOMAIN, 'Unrelated segment');
+    const { m, create } = workspaceClient(url);
+    const site = await create(m.AssetKind.SITE, 'Main site');
+    const host = await create(m.AssetKind.DEVICE, 'Core switch', site);
+    await create(m.AssetKind.INTERFACE, 'Uplink', host);
+    const peer = await create(m.AssetKind.DEVICE, 'Peer switch', site);
+    await create(m.AssetKind.INTERFACE, 'Peer uplink', peer);
+    await create(m.AssetKind.L2_DOMAIN, 'Unrelated segment');
     await page.setViewportSize({ width, height: 850 });
     await page.goto(`${url}/#/?view=1`);
     const graph = page.getByRole('region', { name: 'Current network topology' });
@@ -408,13 +406,10 @@ for (const width of [1440, 390]) test(`network navigator opens a nested device b
 test('saving a resource refreshes its expanded navigator level', async ({ page }) => {
   // A rename should update the open branch without a collapse or page reload.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
-    const write = (kind, name, parent) => rpc({ oneofKind: 'write', write: m.Write.create({
-      kind, parent, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }],
-    }) }, parent);
-    const site = (await write(m.AssetKind.SITE, 'Main site')).mutation.targets[0];
-    const host = (await write(m.AssetKind.DEVICE, 'Core switch', site)).mutation.targets[0];
-    await write(m.AssetKind.INTERFACE, 'Old uplink', host);
+    const { m, create } = workspaceClient(url);
+    const site = await create(m.AssetKind.SITE, 'Main site');
+    const host = await create(m.AssetKind.DEVICE, 'Core switch', site);
+    await create(m.AssetKind.INTERFACE, 'Old uplink', host);
     await page.goto(`${url}/#/?view=1`);
     await page.getByText('Resource navigator', { exact: true }).click();
     const navigator = page.getByRole('navigation', { name: 'Network resources' });
@@ -437,18 +432,15 @@ test('saving a resource refreshes its expanded navigator level', async ({ page }
 test('inventory refresh reloads site options', async ({ page }) => {
   // The initial read must have completed before the new site exists.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
-    const createSite = name => rpc({ oneofKind: 'write', write: m.Write.create({
-      kind: m.AssetKind.SITE, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }],
-    }) });
-    await createSite('Initial site');
+    const { m, create } = workspaceClient(url);
+    await create(m.AssetKind.SITE, 'Initial site');
     await page.goto(`${url}/#/?view=1`);
     const picker = page.getByRole('combobox', { name: 'Site', exact: true });
     const before = await openOptions(picker);
     await expect(before.getByRole('option', { name: 'Initial site', exact: true })).toHaveCount(1);
     await expect(before.getByRole('option', { name: 'New site', exact: true })).toHaveCount(0);
     await page.keyboard.press('Escape');
-    await createSite('New site');
+    await create(m.AssetKind.SITE, 'New site');
     await page.getByRole('button', { name: 'Refresh', exact: true }).click();
     const after = await openOptions(picker);
     await expect(after.getByRole('option', { name: 'New site', exact: true })).toHaveCount(1);
@@ -457,15 +449,12 @@ test('inventory refresh reloads site options', async ({ page }) => {
 
 test('Network table can compare nested interfaces and inspect a recorded segment', async ({ page }) => {
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
-    const write = async (kind, name, parent) => (await rpc({ oneofKind: 'write', write: m.Write.create({
-      kind, parent, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }],
-    }) }, parent)).mutation.targets[0];
-    const site = await write(m.AssetKind.SITE, 'Main site');
-    const host = await write(m.AssetKind.DEVICE, 'Switch', site);
-    const first = await write(m.AssetKind.INTERFACE, 'First uplink', host);
-    await write(m.AssetKind.INTERFACE, 'Second uplink', host);
-    const segment = await write(m.AssetKind.L2_DOMAIN, 'Recorded segment');
+    const { m, rpc, create } = workspaceClient(url);
+    const site = await create(m.AssetKind.SITE, 'Main site');
+    const host = await create(m.AssetKind.DEVICE, 'Switch', site);
+    const first = await create(m.AssetKind.INTERFACE, 'First uplink', host);
+    await create(m.AssetKind.INTERFACE, 'Second uplink', host);
+    const segment = await create(m.AssetKind.L2_DOMAIN, 'Recorded segment');
     await rpc({ oneofKind: 'relation', relation: m.Relationship.create({ relation: {
       from: first, to: segment, kind: m.RelationKind.ON,
     } }) });
@@ -486,7 +475,7 @@ test('Network table can compare nested interfaces and inspect a recorded segment
 
 test('history checks whether a saved map still exists', async ({ page }) => {
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     const target = (await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.20' }) })).mutation.targets[0];
     const view = (await rpc({ oneofKind: 'saveView', saveView: m.SaveView.create({
       view: { name: 'Removed map', query: m.Query.create({ view: m.View.NETWORK, limit: 25,
@@ -508,7 +497,7 @@ test('history checks whether a saved map still exists', async ({ page }) => {
 test('back from the table rechecks the same saved map', async ({ page }) => {
   // Back reloads untouched positions and preserves edits to the same map.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     const target = (await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.21' }) })).mutation.targets[0];
     const edited = (await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.24' }) })).mutation.targets[0];
     const view = (await rpc({ oneofKind: 'saveView', saveView: m.SaveView.create({
@@ -538,7 +527,7 @@ test('back from the table rechecks the same saved map', async ({ page }) => {
 test('late saved layout preserves a manual move and restores untouched cards', async ({ page }) => {
   // A real saved-view response arrives after arranging one card on the newly loaded map.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     const addresses = ['192.0.2.22', '192.0.2.23'];
     const pins = [];
     for (const address of addresses) {
@@ -556,8 +545,8 @@ test('late saved layout preserves a manual move and restores untouched cards', a
     const [moved, untouched] = addresses.map(address => graph.getByRole('button', { name: `${address}, address reference`, exact: true }));
     await expect(untouched).toHaveCSS('left', '512px');
     await page.getByRole('button', { name: 'Hardware', exact: true }).click();
-    const ready = Promise.withResolvers();
-    const release = Promise.withResolvers();
+    const ready = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
       const data = route.request().postDataBuffer();
       if (!data || m.Request.fromBinary(data.subarray(5)).command.oneofKind !== 'views') return route.continue();
@@ -585,8 +574,8 @@ test('late saved layout preserves a manual move and restores untouched cards', a
 test('a delayed full layout keeps every saved pin when a new move does not fit', async ({ page }) => {
   // The newest saved definition consumes the final slot while a local move is pending.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
-    const address = async value => (await rpc({
+    const { m, rpc } = workspaceClient(url);
+    const address = async (value: string) => (await rpc({
       oneofKind: 'address', address: m.Address.create({ address: value }),
     })).mutation.targets[0];
     await address('192.0.2.10');
@@ -594,7 +583,7 @@ test('a delayed full layout keeps every saved pin when a new move does not fit',
     for (let i = 100; i < 164; i++) {
       pins.push({ target: await address(`192.0.2.${i}`), x: 512, y: 64 });
     }
-    const write = view => rpc({ oneofKind: 'saveView', saveView: m.SaveView.create({ view }) });
+    const write = (view: Partial<SavedView>) => rpc({ oneofKind: 'saveView', saveView: m.SaveView.create({ view: m.SavedView.create(view) }) });
     const view = (await write({ name: 'Full layout', query: m.Query.create({ view: m.View.NETWORK, limit: 25,
       network: { layout: { pins: pins.slice(0, 63) } },
     }) })).views.items[0];
@@ -609,8 +598,8 @@ test('a delayed full layout keeps every saved pin when a new move does not fit',
     pins[0].x = 528;
     view.query.network.layout.pins = pins;
     await write(view);
-    const ready = Promise.withResolvers();
-    const release = Promise.withResolvers();
+    const ready = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
       const data = route.request().postDataBuffer();
       if (!data || m.Request.fromBinary(data.subarray(5)).command.oneofKind !== 'views') return route.continue();
@@ -642,7 +631,7 @@ test('a delayed full layout keeps every saved pin when a new move does not fit',
       await submit.click();
       await expect(dialog).toBeHidden();
       const result = await rpc({ oneofKind: 'views', views: {} });
-      expect(result.views.items.find(item => item.id === view.id).query.network.layout.pins).toEqual(pins);
+      expect(result.views.items.find(item => item.id === view.id)?.query.network.layout.pins).toEqual(pins);
     } finally {
       release.resolve();
     }
@@ -651,10 +640,10 @@ test('a delayed full layout keeps every saved pin when a new move does not fit',
 
 test('a prepare failure leaves the loaded map visible', async ({ page }) => {
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.19' }) });
     await page.route('**/omloom.workspace.v1.Workspace/Call', route => {
-      const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const { command } = sentRequest(route);
       return command.oneofKind === 'prepare' ? route.abort() : route.continue();
     });
     await page.goto(`${url}/#/?view=1`);
@@ -666,15 +655,15 @@ test('a prepare failure leaves the loaded map visible', async ({ page }) => {
 test('a late site-picker failure leaves the topology usable', async ({ page }) => {
   // A separate option lookup can fail after the inventory has already rendered.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     await rpc({ oneofKind: 'write', write: m.Write.create({
       kind: m.AssetKind.SITE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Edge site' } }],
     }) });
     await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.18' }) });
-    const delayed = Promise.withResolvers();
+    const delayed = Promise.withResolvers<void>();
     let failSite = true;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const command = m.Request.fromBinary(route.request().postDataBuffer().subarray(5)).command;
+      const command = sentRequest(route).command;
       if (failSite && command.oneofKind === 'query' && command.query.kinds[0] === m.AssetKind.SITE) {
         failSite = false;
         await delayed.promise;
@@ -701,7 +690,7 @@ test('a late site-picker failure leaves the topology usable', async ({ page }) =
 test('fit contains a widely arranged topology on a phone', async ({ page }) => {
   // A pinned card keeps the same canvas coordinates when another card leaves the page.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     const target = (await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.22' }) })).mutation.targets[0];
     await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.1' }) });
     await rpc({ oneofKind: 'saveView', saveView: m.SaveView.create({
@@ -730,13 +719,7 @@ test('fit contains a widely arranged topology on a phone', async ({ page }) => {
 test('site and project intersect and obsolete scope requests cannot restore nodes', async ({ page }) => {
   // The selected saved roots are independent of location, even on an empty intersection.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
-    async function create(kind, name, parent) {
-      const result = await rpc({ oneofKind: 'write', write: m.Write.create({
-        kind, parent, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }],
-      }) }, parent);
-      return result.mutation.targets[0];
-    }
+    const { m, rpc, create } = workspaceClient(url);
     const north = await create(m.AssetKind.SITE, 'North site');
     const south = await create(m.AssetKind.SITE, 'South site');
     const northHost = await create(m.AssetKind.DEVICE, 'North host', north);
@@ -770,17 +753,16 @@ test('site and project intersect and obsolete scope requests cannot restore node
     await graph.getByRole('button', { name: 'Return to network' }).click();
     await expect(northNode).toBeVisible();
 
-    let release;
-    const sendSouth = new Promise(resolve => { release = resolve; });
-    const isSouth = request => {
+    const sendSouth = Promise.withResolvers<void>();
+    const isSouth = (request: Request) => {
       if (!request.url().endsWith('/omloom.workspace.v1.Workspace/Call')) return false;
-      const command = m.Request.fromBinary(request.postDataBuffer().subarray(5)).command;
+      const { command } = sentRequest(request);
       return command.oneofKind === 'query' && command.query.network?.sites[0]?.assetId === south.assetId;
     };
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
       if (!isSouth(route.request())) return route.continue();
       const pending = route.fetch();
-      await sendSouth;
+      await sendSouth.promise;
       try { await route.fulfill({ response: await pending }); } catch (error) {
         if (!String(error).includes('Request is already handled')) throw error;
       }
@@ -792,7 +774,7 @@ test('site and project intersect and obsolete scope requests cannot restore node
       await choose(site, 'All permitted locations');
       await expect(northNode).toBeVisible();
     } finally {
-      release();
+      sendSouth.resolve();
     }
     await page.unrouteAll({ behavior: 'wait' });
     await expect(northNode).toBeVisible();
@@ -827,7 +809,7 @@ test('site and project intersect and obsolete scope requests cannot restore node
 // A retained root must not suppress guidance in a different inventory view.
 test('leaving a neighborhood restores empty results', async ({ page }) => {
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     const [root] = (await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.9' }) })).mutation.targets;
     await page.goto(`${url}/#/?view=1&search=absent&networkRoot=${root.assetId}&networkRootInc=${root.incarnation}`);
     await expect(page.locator('.network-topology-node')).toHaveCount(1);
@@ -841,28 +823,27 @@ test('leaving a neighborhood restores empty results', async ({ page }) => {
 // The first graph response may already be obsolete when the inventory finishes.
 test('a late neighborhood cannot replace a newer inventory revision', async ({ page }) => {
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
-    const address = value => rpc({ oneofKind: 'address', address: m.Address.create({ address: value }) });
+    const { m, rpc } = workspaceClient(url);
+    const address = (value: string) => rpc({ oneofKind: 'address', address: m.Address.create({ address: value }) });
     const [root] = (await address('192.0.2.9')).mutation.targets;
-    let updated, release;
-    const ready = new Promise(resolve => { updated = resolve; });
-    const held = new Promise(resolve => { release = resolve; });
+    const updated = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
-      if (command.oneofKind === 'query' && command.query.view === m.View.NETWORK) await ready;
+      const { command } = sentRequest(route);
+      if (command.oneofKind === 'query' && command.query.view === m.View.NETWORK) await updated.promise;
       if (command.oneofKind !== 'networkNeighborhood') return route.continue();
       const response = await route.fetch();
       await address('192.0.2.10');
-      updated();
-      await held;
+      updated.resolve();
+      await held.promise;
       await route.fulfill({ response });
     });
     try {
       await page.goto(`${url}/#/?view=1&networkRoot=${root.assetId}&networkRootInc=${root.incarnation}`);
       await expect(page.locator('.table-meta')).toContainText('2 resources');
     } finally {
-      updated();
-      release();
+      updated.resolve();
+      held.resolve();
       await page.unrouteAll({behavior:'wait'});
     }
     await expect(page.getByText('Inventory changed. Refresh the neighborhood.')).toBeVisible();
@@ -875,7 +856,7 @@ test('a late neighborhood cannot replace a newer inventory revision', async ({ p
 // An expired inventory continuation must not prevent an independent exact read.
 test('a neighborhood survives a refused inventory page', async ({ page }) => {
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     const [root] = (await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.9/24', createPrefix: true }) })).mutation.targets;
     await page.goto(`${url}/#/?view=1&cursor=expired&networkRoot=${root.assetId}&networkRootInc=${root.incarnation}`);
     await expect(page.getByRole('alert').first()).toBeVisible();
@@ -890,8 +871,7 @@ test('a neighborhood survives a refused inventory page', async ({ page }) => {
 
 for (const failure of ['denied','unavailable']) test(`a ${failure} retained card is removed with a visible explanation`, async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc}=await workspaceClient(url);
-    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const {m,create}=workspaceClient(url);
     const host=await create(m.AssetKind.DEVICE,'Retained host');
     const port=await create(m.AssetKind.PORT,'Retained port',host);
     const iface=await create(m.AssetKind.INTERFACE,'Retained interface',port);
@@ -911,10 +891,10 @@ for (const failure of ['denied','unavailable']) test(`a ${failure} retained card
     const other=await create(m.AssetKind.DEVICE,'Unrelated scope');
     // Exercise the server's scoped-read rejection for the retained card only.
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route=>{
-      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const request=sentRequest(route);
       if(request.command.oneofKind!=='networkNeighborhood'||request.command.networkNeighborhood.root?.assetId!==iface.assetId)return route.continue();
       if(failure==='unavailable')return route.fulfill({status:503,body:'Temporary service failure'});
-      request.working.focus=other;
+      request.working!.focus=other;
       const bytes=m.Request.toBinary(request);
       const frame=Buffer.alloc(bytes.length+5);
       frame.writeUInt32BE(bytes.length,1);frame.set(bytes,5);
@@ -938,8 +918,7 @@ for (const failure of ['denied','unavailable']) test(`a ${failure} retained card
 
 for(const retry of ['normal','unavailable','new revision','idle revision','root only','cancel replay','superseded','edited','slow branch','second conflict','partial branch','partial selection'])test(`a conflict replay preserves queries and positions (${retry})`, async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc}=await workspaceClient(url);
-    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const {m,create}=workspaceClient(url);
     const host=await create(m.AssetKind.DEVICE,'Replay host');
     const port=await create(m.AssetKind.PORT,'Replay port',host);
     await create(m.AssetKind.INTERFACE,'Replay interface',port);
@@ -960,37 +939,37 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
     await expect(peer).toBeVisible();
     const positions=await Promise.all([peer,secondPeer].map(card=>card.evaluate(node=>[node.style.left,node.style.top])));
     await create(m.AssetKind.DEVICE,'First inventory change');
-    let updated=false, release, rootStarted;
-    const held=new Promise(resolve=>{release=resolve;});
-    const rootPending=new Promise(resolve=>{rootStarted=resolve;});
+    let updated=false;
+    const held=Promise.withResolvers<void>();
+    const rootStarted=Promise.withResolvers<void>();
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route=>{
-      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const {command}=sentRequest(route);
       if(!updated&&command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.root?.assetId===port.assetId){
         updated=true;
-        if(retry==='slow branch'){rootStarted();await held;}
+        if(retry==='slow branch'){rootStarted.resolve();await held.promise;}
         else await create(m.AssetKind.PORT,'Concurrent inventory change',host);
       }else if(updated&&retry==='second conflict'&&command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.root?.assetId===host.assetId){
         // Force a real revision refusal on the recovery read.
-        const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
-        request.working.expected=1n;
+        const request=sentRequest(route);
+        request.working!.expected=1n;
         const bytes=m.Request.toBinary(request);
         const frame=Buffer.alloc(bytes.length+5);
         frame.writeUInt32BE(bytes.length,1);frame.set(bytes,5);
         return route.continue({postData:frame});
       }else if(updated&&retry==='superseded'&&command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.root?.assetId===host.assetId){
-        rootStarted();
-        await held;
+        rootStarted.resolve();
+        await held.promise;
       }
       await route.continue();
     });
     await page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true}).click();
     if(retry==='slow branch'){
       try{
-        await rootPending;
+        await rootStarted.promise;
         await expect(graph.getByRole('button',{name:'Replay host, device',exact:true})).toBeVisible();
         await expect(peer).toHaveCount(0);
       }finally{
-        release();
+        held.resolve();
         await page.unrouteAll({behavior:'wait'});
       }
       await expect(peer).toBeVisible();
@@ -1010,13 +989,13 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
     if(retry==='superseded'){
       // Supersede the interrupted root read while its replacement is still pending.
       try{
-        await rootPending;
+        await rootStarted.promise;
         await expect(graph.getByText('Loading recorded connections…')).toBeVisible();
         await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
         await expect(graph.getByText('Loading recorded connections…')).toBeVisible();
         await expect(graph.getByText(/restore the previous expansions/)).toHaveCount(0);
       }finally{
-        release();
+        held.resolve();
         await page.unrouteAll({behavior:'wait'});
       }
       await expect(peer).toBeVisible();
@@ -1045,24 +1024,23 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
     }
     if(retry==='cancel replay'){
       // Hold an optional response until the root-only scene is usable.
-      let release,received;
-      const held=new Promise(resolve=>{release=resolve;});
-      const ready=new Promise(resolve=>{received=resolve;});
+      const held=Promise.withResolvers<void>();
+      const received=Promise.withResolvers<void>();
       await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-        const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+        const {command}=sentRequest(route);
         if(command.oneofKind!=='networkNeighborhood'||command.networkNeighborhood.root?.assetId!==port.assetId)return route.continue();
         const response=await route.fetch();
-        received();
-        await held;
+        received.resolve();
+        await held.promise;
         await route.fulfill({response});
       });
       try{
         await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
-        await ready;
+        await received.promise;
         await graph.getByRole('button',{name:'Start from root',exact:true}).click({timeout:5000});
         await expect(graph.getByRole('button',{name:'Replay host, device',exact:true})).toBeVisible();
       }finally{
-        release();
+        held.resolve();
         await page.unrouteAll({behavior:'wait'});
       }
       await expect(graph.locator('.network-topology-node')).toHaveCount(4);
@@ -1082,7 +1060,7 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
     }
     if(retry==='unavailable'){
       await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-        const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+        const {command}=sentRequest(route);
         if(command.oneofKind==='networkNeighborhood')return route.fulfill({status:503,body:'Temporary service failure'});
         await route.continue();
       });
@@ -1097,7 +1075,7 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
       // refresh must retry the missing branch without dropping the recovered one.
       let unavailable=port;
       await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-        const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+        const {command}=sentRequest(route);
         const query=command.oneofKind==='networkNeighborhood'?command.networkNeighborhood:undefined;
         if(query?.root?.assetId===unavailable.assetId)return route.fulfill({status:503,body:'Temporary service failure'});
         await route.continue();
@@ -1121,28 +1099,27 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
       await page.unrouteAll({behavior:'wait'});
     }
     if(retry==='new revision'){
-      let release,received;
-      const held=new Promise(resolve=>{release=resolve;});
-      const ready=new Promise(resolve=>{received=resolve;});
+      const held=Promise.withResolvers<void>();
+      const received=Promise.withResolvers<void>();
       let first=true;
       await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-        const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+        const {command}=sentRequest(route);
         if(!first||command.oneofKind!=='networkNeighborhood')return route.continue();
         first=false;
         const response=await route.fetch();
-        received();
-        await held;
+        received.resolve();
+        await held.promise;
         await route.fulfill({response});
       });
       try{
         await refresh.click();
-        await ready;
+        await received.promise;
         await create(m.AssetKind.DEVICE,'Change during replay');
         const inventory=page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true});
         await inventory.click();
         await expect(inventory).toBeEnabled();
       }finally{
-        release();
+        held.resolve();
         await page.unrouteAll({behavior:'wait'});
       }
     }else if(retry!=='idle revision') await refresh.click();
@@ -1156,8 +1133,7 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
 // scene can establish that the highlighted link was removed.
 test('a refresh keeps a highlighted link until the completed scene omits it', async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc}=await workspaceClient(url);
-    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const {m,create}=workspaceClient(url);
     const host=await create(m.AssetKind.DEVICE,'Linked host');
     const port=await create(m.AssetKind.PORT,'Linked port',host);
     await create(m.AssetKind.INTERFACE,'Linked interface',port);
@@ -1180,7 +1156,7 @@ test('a refresh keeps a highlighted link until the completed scene omits it', as
     await expect(highlighted).toHaveCount(1);
     await expect(removed).toHaveCount(0);
     await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const {command}=sentRequest(route);
       if(command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.root?.assetId===port.assetId)return route.fulfill({status:503,body:'Temporary service failure'});
       await route.continue();
     });
@@ -1199,8 +1175,7 @@ test('a refresh keeps a highlighted link until the completed scene omits it', as
 // A failed expansion must not take its own pinned card with it.
 test('a pinned expansion root survives a failed refresh of its connections', async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc}=await workspaceClient(url);
-    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const {m,create}=workspaceClient(url);
     const host=await create(m.AssetKind.DEVICE,'Pinned host');
     const port=await create(m.AssetKind.PORT,'Pinned port',host);
     const iface=await create(m.AssetKind.INTERFACE,'Pinned interface',port);
@@ -1226,7 +1201,7 @@ test('a pinned expansion root survives a failed refresh of its connections', asy
     await create(m.AssetKind.DEVICE,'Inventory change');
     let failed=false;
     await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const {command}=sentRequest(route);
       if(failed||command.oneofKind!=='networkNeighborhood'||command.networkNeighborhood.root?.assetId!==iface.assetId)return route.continue();
       failed=true;
       await route.fulfill({status:503,body:'Temporary service failure'});
@@ -1242,23 +1217,22 @@ test('a pinned expansion root survives a failed refresh of its connections', asy
 // the previous cards keep theirs. A later refresh must not move that card.
 test('a full scene keeps the position of a card that moves to a later page', async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc,revision}=await workspaceClient(url);
-    const create=async(kind,name)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0];
+    const {m,revision,create}=workspaceClient(url);
     const host=await create(m.AssetKind.DEVICE,'Full host');
-    const item=(target,kind,name)=>({target,kind,revision:1n,fields:[{name:'name',value:{oneofKind:'text',text:name}}]});
+    const item=(target:AssetRef,kind:AssetKind,name:string)=>m.Item.create({target,kind,revision:1n,fields:[textField('name',name)]});
     const range=Array.from({length:127},(_,i)=>`Peer ${i}`);
     let peers=range;
     let current=await revision();
     // Control page membership exactly. The real store decides its own link order.
     await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const {command}=sentRequest(route);
       if(command.oneofKind!=='networkNeighborhood')return route.continue();
       const start=Number(command.networkNeighborhood.cursor??0);
       const end=start+25;
       const bytes=m.Reply.toBinary(m.Reply.create({result:{oneofKind:'networkNeighborhood',networkNeighborhood:{
         root:item(host,m.AssetKind.DEVICE,'Full host'),
         neighbors:peers.slice(start,end).map(name=>({outsideScope:false,item:item({...host,assetId:name},m.AssetKind.PORT,name)})),
-        edges:[],next:end<peers.length?String(end):undefined,revision:current,
+        edges:[],...end<peers.length&&{next:String(end)},revision:current,
       }}}));
       const data=Buffer.alloc(bytes.length+5);
       data.writeUInt32BE(bytes.length,1);data.set(bytes,5);
@@ -1276,7 +1250,7 @@ test('a full scene keeps the position of a card that moves to a later page', asy
     }
     await expect(nodes).toHaveCount(128);
     const moved=graph.getByRole('button',{name:'Moved peer, port',exact:true});
-    const refresh=async next=>{
+    const refresh=async(next:string[])=>{
       peers=next;
       await create(m.AssetKind.DEVICE,'Inventory change');
       current=await revision();
@@ -1297,8 +1271,7 @@ test('a full scene keeps the position of a card that moves to a later page', asy
 // retry. Only Start from root discards the operator's choices.
 test('refreshing a settled neighborhood rechecks it without losing choices', async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc}=await workspaceClient(url);
-    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const {m,create}=workspaceClient(url);
     const host=await create(m.AssetKind.DEVICE,'Settled host');
     const port=await create(m.AssetKind.PORT,'Open port',host);
     await create(m.AssetKind.INTERFACE,'Open interface',port);
@@ -1312,7 +1285,7 @@ test('refreshing a settled neighborhood rechecks it without losing choices', asy
     const refresh=graph.getByRole('button',{name:'Refresh neighborhood'});
     const peer=graph.getByRole('button',{name:'Open interface, interface',exact:true});
     const kept=graph.getByRole('button',{name:'Kept interface, interface',exact:true});
-    for(const [label,card] of [['Closed port',kept],['Open port',peer]]){
+    for(const [label,card] of [['Closed port',kept],['Open port',peer]] as const){
       await choose(subject,label);
       await graph.getByRole('button',{name:'Expand',exact:true}).click();
       await expect(card).toBeVisible();
@@ -1327,11 +1300,11 @@ test('refreshing a settled neighborhood rechecks it without losing choices', asy
     const positions=await place();
     let reads=0,refuse=false;
     await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const request=sentRequest(route);
       if(request.command.oneofKind!=='networkNeighborhood'||request.command.networkNeighborhood.root?.assetId!==port.assetId)return route.continue();
       reads++;
       if(!refuse)return route.continue();
-      request.working.focus=other;
+      request.working!.focus=other;
       const bytes=m.Request.toBinary(request);
       const frame=Buffer.alloc(bytes.length+5);
       frame.writeUInt32BE(bytes.length,1);frame.set(bytes,5);
@@ -1359,8 +1332,7 @@ test('refreshing a settled neighborhood rechecks it without losing choices', asy
 // present the earlier scene as current: access may have narrowed since.
 test('a refresh interrupted by opening a card resumes on return', async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc}=await workspaceClient(url);
-    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const {m,create}=workspaceClient(url);
     const host=await create(m.AssetKind.DEVICE,'Interrupted host');
     const port=await create(m.AssetKind.PORT,'Interrupted port',host);
     await create(m.AssetKind.INTERFACE,'Interrupted interface',port);
@@ -1372,14 +1344,14 @@ test('a refresh interrupted by opening a card resumes on return', async ({page})
     await choose(graph.getByRole('combobox',{name:'Expansion subject'}),'Interrupted port');
     await graph.getByRole('button',{name:'Expand',exact:true}).click();
     await expect(peer).toBeVisible();
-    let reads=0,release;
-    const held=new Promise(resolve=>{release=resolve;});
+    let reads=0;
+    const held=Promise.withResolvers<void>();
     await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const request=sentRequest(route);
       if(request.command.oneofKind!=='networkNeighborhood'||request.command.networkNeighborhood.root?.assetId!==port.assetId)return route.continue();
-      if(++reads===1){await held;return route.continue();}
+      if(++reads===1){await held.promise;return route.continue();}
       // Access to the branch ends without a new inventory revision.
-      request.working.focus=other;
+      request.working!.focus=other;
       const bytes=m.Request.toBinary(request);
       const frame=Buffer.alloc(bytes.length+5);
       frame.writeUInt32BE(bytes.length,1);frame.set(bytes,5);
@@ -1397,7 +1369,7 @@ test('a refresh interrupted by opening a card resumes on return', async ({page})
       await expect(root).toBeVisible();
       await expect(peer).toHaveCount(0);
     }finally{
-      release();
+      held.resolve();
       await page.unrouteAll({behavior:'wait'});
     }
   });
@@ -1406,8 +1378,7 @@ test('a refresh interrupted by opening a card resumes on return', async ({page})
 // One refusal settles a card, whether its expansion or the card itself was read.
 test('a refused expansion does not repeat the read for its own card', async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc}=await workspaceClient(url);
-    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const {m,create}=workspaceClient(url);
     const host=await create(m.AssetKind.DEVICE,'Refusing host');
     const port=await create(m.AssetKind.PORT,'Refusing port',host);
     const iface=await create(m.AssetKind.INTERFACE,'Refused interface',port);
@@ -1432,10 +1403,10 @@ test('a refused expansion does not repeat the read for its own card', async ({pa
     await expect(card).toBeVisible();
     let reads=0;
     await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const request=sentRequest(route);
       if(request.command.oneofKind!=='networkNeighborhood'||request.command.networkNeighborhood.root?.assetId!==iface.assetId)return route.continue();
       reads++;
-      request.working.focus=other;
+      request.working!.focus=other;
       const bytes=m.Request.toBinary(request);
       const frame=Buffer.alloc(bytes.length+5);
       frame.writeUInt32BE(bytes.length,1);frame.set(bytes,5);
@@ -1454,8 +1425,7 @@ test('a refused expansion does not repeat the read for its own card', async ({pa
 // missing the recovery is over, so returning from a card reads nothing again.
 for(const another of [false,true])test(`a refusal settles a branch that was unavailable before it (${another?'beside another branch':'only branch'})`, async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc}=await workspaceClient(url);
-    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const {m,create}=workspaceClient(url);
     const host=await create(m.AssetKind.DEVICE,'Settling host');
     const port=await create(m.AssetKind.PORT,'Settling port',host);
     const iface=await create(m.AssetKind.INTERFACE,'Settling interface',port);
@@ -1490,13 +1460,13 @@ for(const another of [false,true])test(`a refusal settles a branch that was unav
     await expect(card).toBeVisible();
     let rootReads=0,cardReads=0,failedReads=0;
     await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const request=sentRequest(route);
       const id=request.command.oneofKind==='networkNeighborhood'?request.command.networkNeighborhood.root?.assetId:undefined;
       if(id===host.assetId)rootReads++;
       if(another&&id===failing.assetId){failedReads++;return route.fulfill({status:503,body:'Temporary service failure'});}
       if(id!==iface.assetId)return route.continue();
       if(++cardReads===1)return route.fulfill({status:503,body:'Temporary service failure'});
-      request.working.focus=other;
+      request.working!.focus=other;
       const bytes=m.Request.toBinary(request);
       const frame=Buffer.alloc(bytes.length+5);
       frame.writeUInt32BE(bytes.length,1);frame.set(bytes,5);
@@ -1525,17 +1495,16 @@ for(const another of [false,true])test(`a refusal settles a branch that was unav
 // Growth of the recorded connections must not displace a card the operator pinned.
 test('a pinned card keeps its place when the root fills the scene', async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc,revision}=await workspaceClient(url);
-    const create=async(kind,name)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0];
+    const {m,revision,create}=workspaceClient(url);
     const host=await create(m.AssetKind.DEVICE,'Crowded host');
     const kept=await create(m.AssetKind.PORT,'Kept card');
-    const item=(target,kind,name)=>({target,kind,revision:1n,fields:[{name:'name',value:{oneofKind:'text',text:name}}]});
-    const peer=name=>item(name==='Kept card'?kept:{...host,assetId:name},m.AssetKind.PORT,name);
+    const item=(target:AssetRef,kind:AssetKind,name:string)=>m.Item.create({target,kind,revision:1n,fields:[textField('name',name)]});
+    const peer=(name:string)=>item(name==='Kept card'?kept:{...host,assetId:name},m.AssetKind.PORT,name);
     const range=Array.from({length:127},(_,i)=>`Peer ${i}`);
     let peers=['Kept card',...range.slice(0,126)];
     let current=await revision();
     await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const {command}=sentRequest(route);
       if(command.oneofKind!=='networkNeighborhood')return route.continue();
       const isRoot=command.networkNeighborhood.root?.assetId===host.assetId;
       const start=Number(command.networkNeighborhood.cursor??0);
@@ -1544,7 +1513,7 @@ test('a pinned card keeps its place when the root fills the scene', async ({page
       const bytes=m.Reply.toBinary(m.Reply.create({result:{oneofKind:'networkNeighborhood',networkNeighborhood:{
         root:isRoot?item(host,m.AssetKind.DEVICE,'Crowded host'):peer('Kept card'),
         neighbors:isRoot?peers.slice(start,end).map(name=>({outsideScope:false,item:peer(name)})):[],
-        edges:[],next:isRoot&&end<peers.length?String(end):undefined,revision:current,
+        edges:[],...isRoot&&end<peers.length&&{next:String(end)},revision:current,
       }}}));
       const data=Buffer.alloc(bytes.length+5);
       data.writeUInt32BE(bytes.length,1);data.set(bytes,5);
@@ -1578,14 +1547,13 @@ test('a pinned card keeps its place when the root fills the scene', async ({page
 // recovery of an unrelated branch.
 test('loading more connections keeps an unavailable branch for the next refresh', async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc}=await workspaceClient(url);
-    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const {m,rpc,create}=workspaceClient(url);
     const host=await create(m.AssetKind.DEVICE,'Continued host');
     for(let i=0;i<27;i++)await create(m.AssetKind.PORT,`Continued port ${i}`,host);
     // The store decides which ports are on the first page.
     const first=(await rpc({oneofKind:'networkNeighborhood',networkNeighborhood:m.NetworkNeighborhoodQuery.create({root:host})},host)).networkNeighborhood;
     const {target:port,fields}=first.neighbors[0].item;
-    const portName=fields.find(field=>field.name==='name').value.text;
+    const portName=textOf(fields,'name')!;
     await create(m.AssetKind.INTERFACE,'Continued interface',port);
     await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
     const graph=page.getByRole('region',{name:'Current network topology'});
@@ -1597,7 +1565,7 @@ test('loading more connections keeps an unavailable branch for the next refresh'
     await expect(peer).toBeVisible();
     await create(m.AssetKind.DEVICE,'Inventory change');
     await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const {command}=sentRequest(route);
       if(command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.root?.assetId===port.assetId)return route.fulfill({status:503,body:'Temporary service failure'});
       await route.continue();
     });
@@ -1620,8 +1588,7 @@ test('loading more connections keeps an unavailable branch for the next refresh'
 // the root it already returned, nor the choices the next refresh restores.
 for(const busy of ['branch','root'])test(`a busy host keeps the neighborhood choices for the next refresh (${busy})`, async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc}=await workspaceClient(url);
-    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const {m,create}=workspaceClient(url);
     const host=await create(m.AssetKind.DEVICE,'Busy host');
     const port=await create(m.AssetKind.PORT,'Busy port',host);
     await create(m.AssetKind.INTERFACE,'Busy interface',port);
@@ -1636,7 +1603,7 @@ for(const busy of ['branch','root'])test(`a busy host keeps the neighborhood cho
     await expect(peer).toBeVisible();
     const target=busy==='root'?host:port;
     await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const {command}=sentRequest(route);
       if(command.oneofKind!=='networkNeighborhood'||command.networkNeighborhood.root?.assetId!==target.assetId)return route.continue();
       await route.fulfill({status:200,headers:{'content-type':'application/grpc-web+proto','grpc-status':'8','grpc-message':encodeURIComponent(message)},body:''});
     });
@@ -1656,8 +1623,7 @@ for(const busy of ['branch','root'])test(`a busy host keeps the neighborhood cho
 // A refused card is settled. Another failing branch must not repeat its read.
 test('a refused card is not read again while another branch is unavailable', async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc}=await workspaceClient(url);
-    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const {m,create}=workspaceClient(url);
     const host=await create(m.AssetKind.DEVICE,'Settled host');
     const refusedPort=await create(m.AssetKind.PORT,'Refused port',host);
     const refused=await create(m.AssetKind.INTERFACE,'Refused card',refusedPort);
@@ -1668,12 +1634,12 @@ test('a refused card is not read again while another branch is unavailable', asy
     const subject=graph.getByRole('combobox',{name:'Expansion subject'});
     const refusedCard=graph.getByRole('button',{name:'Refused card, interface',exact:true});
     const selectedCard=graph.getByRole('button',{name:'Selected card, interface',exact:true});
-    const inspect=async card=>{
+    const inspect=async(card:Locator)=>{
       await card.click();
       await page.getByRole('button',{name:'Close resource details'}).click();
       await expect(card).toBeFocused();
     };
-    for(const [label,card] of [['Refused port',refusedCard],['Failing port',selectedCard]]){
+    for(const [label,card] of [['Refused port',refusedCard],['Failing port',selectedCard]] as const){
       await choose(subject,label);
       await graph.getByRole('button',{name:'Expand',exact:true}).click();
       await expect(card).toBeVisible();
@@ -1686,12 +1652,12 @@ test('a refused card is not read again while another branch is unavailable', asy
     const other=await create(m.AssetKind.DEVICE,'Unrelated scope');
     let refusedReads=0,failedReads=0;
     await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-      const request=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const request=sentRequest(route);
       const id=request.command.oneofKind==='networkNeighborhood'?request.command.networkNeighborhood.root?.assetId:undefined;
       if(id===failingPort.assetId){failedReads++;return route.fulfill({status:503,body:'Temporary service failure'});}
       if(id!==refused.assetId)return route.continue();
       refusedReads++;
-      request.working.focus=other;
+      request.working!.focus=other;
       const bytes=m.Request.toBinary(request);
       const frame=Buffer.alloc(bytes.length+5);
       frame.writeUInt32BE(bytes.length,1);frame.set(bytes,5);
@@ -1713,12 +1679,12 @@ test('a refused card is not read again while another branch is unavailable', asy
 
 test('returning from named cable ends focuses the selected cable', async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc}=await workspaceClient(url);
+    const {m,rpc}=workspaceClient(url);
     const [cable]=(await rpc({oneofKind:'write',write:m.Write.create({
       kind:m.AssetKind.CABLE,changes:[{name:'name',value:{oneofKind:'text',text:'Named cable'}}],
     })})).mutation.targets;
     for(let i=0;i<26;i++)await rpc({oneofKind:'physical',physical:m.Physical.create({
-      action:{oneofKind:'cableEnd',cableEnd:{cable,end:{key:String(i),name:`End ${i}`,basis:'Observed labels'}}},
+      action:{oneofKind:'cableEnd',cableEnd:{cable,end:m.PhysicalCableEnd.create({key:String(i),name:`End ${i}`,basis:'Observed labels'})}},
     })});
     await page.setViewportSize({width:1440,height:900});
     await page.goto(`${url}/#/?view=1&networkRoot=${cable.assetId}&networkRootInc=${cable.incarnation}`);
@@ -1727,11 +1693,10 @@ test('returning from named cable ends focuses the selected cable', async ({page}
     await opener.click();
     const detail=page.getByRole('region',{name:'Resource details'});
     await expect(detail).toBeVisible();
-    let release;
-    const held=new Promise(resolve=>{release=resolve;});
+    const held=Promise.withResolvers<void>();
     await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
-      if(command.oneofKind==='prepare')await held;
+      const {command}=sentRequest(route);
+      if(command.oneofKind==='prepare')await held.promise;
       await route.continue();
     });
     try{
@@ -1739,7 +1704,7 @@ test('returning from named cable ends focuses the selected cable', async ({page}
       await expect(detail).toBeHidden();
       await expect(opener).toBeVisible();
     }finally{
-      release();
+      held.resolve();
       await page.unrouteAll({behavior:'wait'});
     }
     await expect(graph.getByRole('button',{name:'Named cable, cable',exact:true})).toBeFocused();
@@ -1748,8 +1713,7 @@ test('returning from named cable ends focuses the selected cable', async ({page}
 
 for(const mode of ['retained','selected','expanded','pinned'])test(`scene growth preserves earlier pages within the scene budget (${mode})`, async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc}=await workspaceClient(url);
-    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const {m,rpc,create}=workspaceClient(url);
     const host=await create(m.AssetKind.DEVICE,'Growing host');
     const ports=[];
     // Keep the 128-card boundary while preparing each port in one reviewed batch.
@@ -1812,8 +1776,7 @@ for(const mode of ['retained','selected','expanded','pinned'])test(`scene growth
 
 test('a failed root continuation keeps its freshly authorized first page', async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc}=await workspaceClient(url);
-    const create=async(kind,name,parent)=> (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];
+    const {m,create}=workspaceClient(url);
     const host=await create(m.AssetKind.DEVICE,'Paged host');
     for(let i=0;i<27;i++)await create(m.AssetKind.PORT,`Paged port ${i}`,host);
     await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
@@ -1824,7 +1787,7 @@ test('a failed root continuation keeps its freshly authorized first page', async
     await expect(graph.locator('.network-topology-node')).toHaveCount(28);
     await create(m.AssetKind.DEVICE,'Inventory change');
     await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-      const {command}=m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const {command}=sentRequest(route);
       if(command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.cursor)return route.fulfill({status:503,body:'Temporary service failure'});
       await route.continue();
     });
@@ -1841,13 +1804,7 @@ test('a failed root continuation keeps its freshly authorized first page', async
 test('dense topology bounds browser work and keeps the neighborhood inspectable', async ({ page }) => {
   // A bipartite cyclic graph with 25 nodes and 144 recorded links exceeds the edge budget.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
-    async function create(kind, name, parent) {
-      const response = await rpc({ oneofKind: 'write', write: m.Write.create({
-        kind, parent, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }],
-      }) }, parent);
-      return response.mutation.targets[0];
-    }
+    const { m, rpc, create } = workspaceClient(url);
     const host = await create(m.AssetKind.DEVICE, 'Edge host');
     const interfaces = [];
     for (let index = 0; index < 16; index++) interfaces.push(await create(m.AssetKind.INTERFACE, `Fabric port ${index}`, host));
@@ -1868,7 +1825,7 @@ test('dense topology bounds browser work and keeps the neighborhood inspectable'
     const heap = await cdp.send('Runtime.getHeapUsage');
     await graph.getByRole('button', { name: 'Arrange', exact: true }).click();
     const times = await graph.getByRole('button', { name: 'Fabric port 0, interface', exact: true }).evaluate(async node => {
-      const times = [];
+      const times: number[] = [];
       for (let index = 0; index < 50; index++) {
         const start = performance.now();
         node.dispatchEvent(new KeyboardEvent('keydown', { key: index % 2 ? 'ArrowLeft' : 'ArrowRight', bubbles: true }));

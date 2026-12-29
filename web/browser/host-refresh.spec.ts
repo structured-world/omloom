@@ -1,13 +1,13 @@
 import { test, expect } from '@playwright/test';
 import { withFieldHost } from './field-host.ts';
-import { workspaceClient } from './workspace-client.ts';
+import { sentRequest, textField, workspaceClient } from './workspace-client.ts';
 
 for (const width of [1440, 390]) test(`existing host package refresh and uncertain acceptance at ${width}px`, async ({ page }) => {
   // Use the real disk-backed host. A lost HTTP reply must not cause a second
   // import, and selecting a child must not refresh its unselected ancestors.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
-    const field = value => ({ name: 'name', value: { oneofKind: 'text', text: value } });
+    const { m, rpc } = workspaceClient(url);
+    const field = (value: string) => textField('name', value);
     const report = m.HostReport.create({ version: 1, platform: 'linux', sourceBasis: 'a'.repeat(64), bootBasis: 'b'.repeat(64), observedAt: 100n, findings: [
       { key: 'hardware', kind: m.AssetKind.DEVICE, fields: [field('Refresh host')] },
       { key: 'installation', kind: m.AssetKind.SOFTWARE_INSTALLATION, parent: 'hardware', fields: [field('Refresh OS')] },
@@ -53,7 +53,7 @@ for (const width of [1440, 390]) test(`existing host package refresh and uncerta
     await expect(dialog.getByText(/^Update existing observations for Refresh host /)).toBeVisible();
     let lost = false;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const request = sentRequest(route);
       if (!lost && request.command.oneofKind === 'hostImport' && request.command.hostImport.preview) {
         lost = true; await route.fetch(); await route.abort('failed');
       } else await route.continue();
@@ -83,33 +83,32 @@ test('late source lookup cannot replace the newly selected package', async ({ pa
   // Both lookups reach the real host. Only delivery is delayed, so an older
   // empty response cannot clear the current source selection or enable adoption.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     const report = m.HostReport.create({ version: 1, platform: 'linux', sourceBasis: 'a'.repeat(64), bootBasis: 'b'.repeat(64), observedAt: 100n, findings: [{ key: 'hardware', kind: m.AssetKind.DEVICE, fields: [{ name: 'name', value: { oneofKind: 'text', text: 'Late source host' } }] }] });
     const review = await rpc({ oneofKind: 'hostImport', hostImport: m.HostImport.create({ source: 'Retained source', report, selection: [{ key: 'hardware' }] }) });
     const host = (await rpc({ oneofKind: 'hostImport', hostImport: m.HostImport.create({ preview: review.preview.id }) })).mutation.targets[0];
     await page.goto(`${url}/#/?asset=${host.assetId}&incarnation=${host.incarnation}`);
     await page.getByRole('button', { name: 'Load observation package', exact: true }).click();
-    let release, started, delivered;
-    const hold = new Promise(resolve => { release = resolve; });
-    const oldStarted = new Promise(resolve => { started = resolve; });
-    const oldDelivered = new Promise(resolve => { delivered = resolve; });
+    const hold = Promise.withResolvers<void>();
+    const oldStarted = Promise.withResolvers<void>();
+    const oldDelivered = Promise.withResolvers<void>();
     let first = true;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const request = sentRequest(route);
       if (first && request.command.oneofKind === 'hostSources') {
         first = false;
-        const response = await route.fetch(); started(); await hold;
-        await route.fulfill({ response }); delivered();
+        const response = await route.fetch(); oldStarted.resolve(); await hold.promise;
+        await route.fulfill({ response }); oldDelivered.resolve();
       } else await route.continue();
     });
-    const file = (name, basis) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(m.Request.toBinary(m.Request.create({ command: { oneofKind: 'hostImport', hostImport: m.HostImport.create({ report: { ...report, sourceBasis: basis, observedAt: 200n } }) } }))) });
+    const file = (name: string, basis: string) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(m.Request.toBinary(m.Request.create({ command: { oneofKind: 'hostImport', hostImport: m.HostImport.create({ report: { ...report, sourceBasis: basis, observedAt: 200n } }) } }))) });
     const dialog = page.getByRole('dialog', { name: 'Refresh host observations', exact: true });
     await dialog.getByLabel('Host report file').setInputFiles(file('old.omloom', 'c'.repeat(64)));
-    await oldStarted;
+    await oldStarted.promise;
     await dialog.getByLabel('Host report file').setInputFiles(file('current.omloom', 'a'.repeat(64)));
     const select = dialog.getByRole('combobox', { name: 'Existing source', exact: true });
     await expect(select).toHaveValue('Retained source');
-    release(); await oldDelivered;
+    hold.resolve(); await oldDelivered.promise;
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
     await expect(select).toHaveValue('Retained source');
     await expect(dialog.getByRole('checkbox', { name: 'device: Late source host', exact: true })).toBeEnabled();

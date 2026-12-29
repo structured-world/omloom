@@ -18,7 +18,7 @@ async function record(page: Page, name: string) {
 test('a restored connection brings the current list and submits nothing again', async ({ page }) => {
   // Sending an interrupted change again without the person could record it twice.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     await page.route('**/omloom.workspace.v1.Workspace/Watch', route => route.abort('connectionrefused'));
     await page.goto(url);
     const lost = page.getByRole('status').filter({ hasText: 'Connection lost.' });
@@ -52,7 +52,7 @@ test('a restored connection brings the current list and submits nothing again', 
 test('a hidden page closes its connection and catches up when shown', async ({ page }) => {
   // Forgotten tabs would otherwise use up the streams the host can hold.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     const show = (visible: boolean) => page.evaluate(hidden => {
       Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
       document.dispatchEvent(new Event('visibilitychange'));
@@ -83,7 +83,7 @@ for (const width of [1440, 390]) {
   test(`a form reports only changes made after its page was read at ${width}px`, async ({ page }) => {
     // The report of a person's own save can arrive after they opened the next form.
     await withFieldHost(async (url: string) => {
-      const { m, rpc, revision } = await workspaceClient(url);
+      const { m, rpc, revision } = workspaceClient(url);
       const report = await reportedRevision(page, revision => m.InventoryRevision.toBinary({ revision }), revision);
       await page.setViewportSize({ width, height: 900 });
       await page.goto(url);
@@ -117,7 +117,7 @@ for (const width of [1440, 390]) {
   test(`a list that could not be refreshed says so at ${width}px`, async ({ page }) => {
     // Nobody asked for the background read, so its failure has no other sign.
     await withFieldHost(async (url: string) => {
-      const { m, rpc } = await workspaceClient(url);
+      const { m, rpc } = workspaceClient(url);
       const add = (name: string) => rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }] }) });
       await add('Known host');
       await page.setViewportSize({ width, height: 900 });
@@ -148,7 +148,7 @@ for (const width of [1440, 390]) {
   test(`another person's change appears without a refresh and leaves an open form alone at ${width}px`, async ({ page }) => {
     // The list waits for the form: replacing it would pull the page from under the input.
     await withFieldHost(async (url: string) => {
-      const { m, rpc } = await workspaceClient(url);
+      const { m, rpc } = workspaceClient(url);
       const add = (name: string) => rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }] }) });
       await page.setViewportSize({ width, height: 900 });
       await page.goto(url);

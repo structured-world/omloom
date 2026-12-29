@@ -4,7 +4,7 @@ import { micrometres, nonnegativeMicrometres, signedMicrometres, millimetres, up
 
 test('physical entry preserves exact decimal units without floating point rounding', () => {
   // A rendered millimetre value round-trips to the authoritative micrometre integer.
-  for (const [input, value, display] of [['482.600',482600n,'482.6'],['0.001',1n,'0.001'],['1000.125',1000125n,'1000.125'],['9999999999999.999',9999999999999999n,'9999999999999.999']]) {
+  for (const [input, value, display] of [['482.600',482600n,'482.6'],['0.001',1n,'0.001'],['1000.125',1000125n,'1000.125'],['9999999999999.999',9999999999999999n,'9999999999999.999']] as const) {
     assert.equal(micrometres(input),value);
     assert.equal(millimetres(value),display);
     assert.equal(micrometres(millimetres(value)),value);

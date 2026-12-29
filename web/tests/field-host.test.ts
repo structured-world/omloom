@@ -5,14 +5,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withFieldHost } from '../browser/field-host.ts';
 
-async function killRecordedChild(pidFile, known) {
+const failedWith = (error: unknown, code: string) => (error as NodeJS.ErrnoException).code === code;
+
+function killChild(pid: number) {
+  try { process.kill(pid, 'SIGKILL'); } catch (e) { if (!failedWith(e, 'ESRCH')) throw e; }
+}
+
+async function killRecordedChild(pidFile: string, known?: number) {
   let pid = known;
   if (pid === undefined) {
     try { pid = Number(await readFile(pidFile, 'utf8')); }
-    catch (e) { if (e.code !== 'ENOENT') throw e; }
+    catch (e) { if (!failedWith(e, 'ENOENT')) throw e; }
   }
-  if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return;
-  try { process.kill(pid, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') throw e; }
+  if (pid === undefined || !Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return;
+  killChild(pid);
 }
 
 test('field host cleans data after an early exit', async () => {
@@ -28,7 +34,7 @@ test('field host timeout cleans the process and data', async t => {
   // A child that never announces a URL must not survive the rejected startup.
   const parent = await mkdtemp(join(tmpdir(), 'omloom-host-lifecycle-'));
   const pidFile = join(parent, 'pid');
-  let pid;
+  let pid: number | undefined;
   t.after(async () => {
     // Separate teardown preserves the original test failure and always removes its directory.
     try { await killRecordedChild(pidFile, pid); }
@@ -36,8 +42,8 @@ test('field host timeout cleans the process and data', async t => {
   });
   const script = `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`;
   await assert.rejects(withFieldHost(() => assert.fail('unexpected startup'), { parent, command: [process.execPath, '-e', script, '--'], timeoutMs: 1000 }), /Startup timed out/);
-  pid = Number(await readFile(pidFile, 'utf8'));
-  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  const recorded = pid = Number(await readFile(pidFile, 'utf8'));
+  assert.throws(() => process.kill(recorded, 0), { code: 'ESRCH' });
   assert.deepEqual(await readdir(parent), ['pid']);
 });
 
@@ -45,8 +51,8 @@ test('recorded child cleanup ignores invalid and process-group PIDs', async t =>
   // Empty/partial pid files must never signal the test runner's process group.
   const parent = await mkdtemp(join(tmpdir(), 'omloom-child-pid-'));
   t.after(() => rm(parent, { recursive: true, force: true }));
-  const calls = [];
-  t.mock.method(process, 'kill', (...args) => { calls.push(args); return true; });
+  const calls: unknown[][] = [];
+  t.mock.method(process, 'kill', (...args: unknown[]) => { calls.push(args); return true; });
   const pidFile = join(parent, 'pid');
   for (const value of ['', '0', '-1', '1.5', 'not-a-pid', '4294967296']) {
     await writeFile(pidFile, value);
@@ -71,13 +77,11 @@ test('field host forces an unresponsive child to exit and preserves the test err
   // A child ignoring SIGINT must not hang teardown or replace the callback failure.
   const parent = await mkdtemp(join(tmpdir(), 'omloom-host-shutdown-'));
   const pidFile = join(parent, 'pid');
-  let pid, rescue;
+  let pid = 0, rescue: NodeJS.Timeout | undefined;
   t.after(async () => {
     clearTimeout(rescue);
     try {
-      if (Number.isInteger(pid) && pid > 0) {
-        try { process.kill(pid, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') throw e; }
-      }
+      if (Number.isInteger(pid) && pid > 0) killChild(pid);
     } finally { await rm(parent, { recursive: true, force: true }); }
   });
   const script = `process.on('SIGINT', () => {}); require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); console.log('http://127.0.0.1:1'); setInterval(() => {}, 1000);`;

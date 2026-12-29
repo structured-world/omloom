@@ -6,9 +6,9 @@
   "type": "module",
   "scripts": {
     "postinstall": "quasar prepare",
-    "lint": "eslint --max-warnings 0 src *.ts",
+    "lint": "eslint --max-warnings 0 src browser tests *.ts",
     "format": "prettier --write .",
-    "typecheck": "vue-tsc --noEmit",
+    "typecheck": "vue-tsc --noEmit && tsc -p tsconfig.tests.json",
     "dev": "quasar dev",
     "build": "quasar build --mode spa",
     "build:debug": "quasar build --mode spa --debug"
@@ -33,7 +33,6 @@
     "@types/node": "^26.0.0",
     "@types/three": "^0.188.0",
     "@vue/devtools-api": "^8.0.0",
-    "@vue/eslint-config-prettier": "^10",
     "@vue/eslint-config-typescript": "^14.0.0",
     "eslint": "^10.0.0",
     "eslint-plugin-vue": "^10.0.0",

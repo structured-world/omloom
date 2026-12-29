@@ -1,20 +1,23 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page, type Request, type Route } from '@playwright/test';
+import type { PartialMessage } from '@protobuf-ts/runtime';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { choose, openOptions, optionTexts, search } from './choose.ts';
-import type { AssetKind, AssetRef } from './messages.ts';
-import { workspaceClient } from './workspace-client.ts';
+import * as m from './messages.ts';
+import type { AssetKind, AssetRef, Detail, Field, Item, PhysicalCableEnd, PhysicalEndpointMapping, PhysicalReplacement, PhysicalReplacementReview, PhysicalStep, Query, Relation } from './messages.ts';
+import { extent, sentRequest, sizeFields, textField, textOf, workspaceClient, type Received } from './workspace-client.ts';
 
 for (const width of [1440, 390]) test(`segment rejection preserves the draft and uncertain retries at ${width}px`, async ({ page }) => {
   // Host-side revocation distinguishes a rejected first save from an uncertain prior attempt.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-segment-rejection-'));
   let server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     const vm = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.VIRTUAL_MACHINE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Revoked VM' } }] }) })).mutation.targets[0];
     const port = Number(new URL(server.url).port);
     const denied = join(dir, 'denied.json');
@@ -39,9 +42,8 @@ for (const width of [1440, 390]) test(`segment rejection preserves the draft and
     await server.stop(); server = await host(dir, 'operator', undefined, port);
     await dialog.getByRole('button', { name: 'Review participation', exact: true }).click();
     await expect(dialog.getByRole('region', { name: 'Membership summary' })).toBeVisible();
-    const lose = async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
-      if (request.command.oneofKind === 'segment') {
+    const lose = async (route: Route) => {
+      if (sentRequest(route).command.oneofKind === 'segment') {
         if (width === 1440) await route.fetch();
         await route.abort('failed');
       } else await route.continue();
@@ -71,9 +73,9 @@ test('segment panels use relation permissions on desktop and phone', async ({ pa
   const dir = await mkdtemp(join(tmpdir(), 'omloom-segment-viewer-'));
   let server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     const vm = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.VIRTUAL_MACHINE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Viewer VM' } }] }) })).mutation.targets[0];
-    const segment = (await rpc({ oneofKind: 'segment', segment: m.Segment.create({ name: 'Viewer segment', participants: [{ subject: vm }] }) })).mutation.targets.at(-1);
+    const segment = (await rpc({ oneofKind: 'segment', segment: m.Segment.create({ name: 'Viewer segment', participants: [{ subject: vm }] }) })).mutation.targets.at(-1)!;
     const nameOnly = join(dir, 'name-only.json');
     await writeFile(nameOnly, JSON.stringify([{ selection: { scope: 'all' }, read: { mode: 'all' }, write: { mode: 'selected', fields: ['name'] }, writable: true }]));
     for (const fixture of ['operator', 'viewer', 'name-only']) {
@@ -100,7 +102,7 @@ test('CSV keeps the selected prefix among multiple import contexts on desktop an
   // Choosing a network context creates membership, never ownership or an unscoped address.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-import-prefix-choice-')); const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       const prefixes = [];
       for (const [index, cidr] of ['192.0.2.0/24', '198.51.100.0/24'].entries()) prefixes.push((await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.PREFIX, name: `Import choice ${width}-${index}`, cidr, sharing: m.SharedUse.EXCLUSIVE }) })).mutation.targets[0]);
@@ -146,7 +148,7 @@ test('sparse address edits review explicit unspecified meaning and create a pref
   // Preserving an IP must still permit prefix creation, and explicit unknown meaning must be visible.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-sparse-address-review-')); const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       const target = (await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.9', meaning: m.AddressMeaning.DESTINATION }) })).mutation.targets[0];
       expect((await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item.fields.find(f => f.name === 'meaning')?.value.text).toBe('ADDRESS_MEANING_DESTINATION');
@@ -199,7 +201,7 @@ test('retained assignment masks create prefixes without resetting meaning on des
   // A retained mask must reach the relationship editor without resubmitting it as a change.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-retained-prefix-mask-')); const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       const target = (await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.9/24', meaning: m.AddressMeaning.DESTINATION }) })).mutation.targets[0];
       const page = await browser.newPage({ viewport: { width, height: 900 }, isMobile: width < 600, hasTouch: width < 600 });
@@ -229,9 +231,9 @@ test('network options retain earlier pages and reset unselected search results o
   // Loading another page must not lose choices; a new search retains only explicit selections.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-network-option-pages-')); const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
-    const spaces = [];
-    for (let i = 0; i < 32; i++) spaces.push((await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.ADDRESS_SPACE, changes: [{ name: 'name', value: { oneofKind: 'text', text: `Paged scope ${String(i).padStart(2, '0')}` } }] }) })).mutation.targets[0]);
+    const { rpc, create: record } = workspaceClient(server.url);
+    const spaces: AssetRef[] = [];
+    for (let i = 0; i < 32; i++) spaces.push(await record(m.AssetKind.ADDRESS_SPACE, `Paged scope ${String(i).padStart(2, '0')}`));
     for (const width of [1440, 390]) {
       const target = (await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.PREFIX, name: `Paged prefix ${width}`, cidr: width === 1440 ? '192.0.2.0/24' : '198.51.100.0/24', sharing: m.SharedUse.EXCLUSIVE }) })).mutation.targets[0];
       const page = await browser.newPage({ viewport: { width, height: 900 }, isMobile: width < 600, hasTouch: width < 600 });
@@ -241,7 +243,7 @@ test('network options retain earlier pages and reset unselected search results o
         await page.getByRole('button', { name: 'Review network settings', exact: true }).click();
         const dialog = page.getByRole('dialog', { name: 'Review network settings', exact: true });
         const options = dialog.getByRole('combobox', { name: 'Address space', exact: true });
-        const shown = index => `Paged scope ${String(index).padStart(2, '0')} · ${spaces[index].assetId.slice(-8)}`;
+        const shown = (index: number) => `Paged scope ${String(index).padStart(2, '0')} · ${spaces[index].assetId.slice(-8)}`;
         await expect(dialog.getByRole('button', { name: 'More scope options', exact: true })).toBeVisible();
         await expect.poll(() => optionTexts(options)).toHaveLength(25);
         await dialog.getByRole('button', { name: 'More scope options', exact: true }).click();
@@ -267,7 +269,7 @@ test('allocation form creates a canonical prefix without an optional label on de
   // The allocation form itself must accept an empty label, not just import or known-address paths.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-unnamed-prefix-allocation-')); const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       const space = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.ADDRESS_SPACE, changes: [{ name: 'name', value: { oneofKind: 'text', text: `Allocation namespace ${width}` } }] }) })).mutation.targets[0];
       const page = await browser.newPage({ viewport: { width, height: 900 } }); page.setDefaultTimeout(5000);
@@ -304,10 +306,10 @@ test('prefix correction reviews domain changes and allocation ownership before a
   // The confirmation must show canonical facts filled into an unresolved survivor, not internal keys.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-prefix-domain-review-')); const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { rpc, create: record } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
-      const scopes = [];
-      for (const [kind, name] of [[m.AssetKind.ADDRESS_SPACE, 'Address space'], [m.AssetKind.L2_DOMAIN, 'L2 domain'], [m.AssetKind.VRF, 'Routing context']]) scopes.push((await rpc({ oneofKind: 'write', write: m.Write.create({ kind, changes: [{ name: 'name', value: { oneofKind: 'text', text: `${name} ${width}` } }] }) })).mutation.targets[0]);
+      const scopes: AssetRef[] = [];
+      for (const [kind, name] of [[m.AssetKind.ADDRESS_SPACE, 'Address space'], [m.AssetKind.L2_DOMAIN, 'L2 domain'], [m.AssetKind.VRF, 'Routing context']] as const) scopes.push(await record(kind, `${name} ${width}`));
       const canonical = (await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.PREFIX, name: `Allocated subnet ${width}`, cidr: '192.0.2.0/24', addressSpace: scopes[0], link: scopes[1], routing: scopes[2], sharing: m.SharedUse.EXCLUSIVE }) })).mutation.targets[0];
       const retained = (await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.PREFIX, name: `Unresolved subnet ${width}`, cidr: '192.0.2.0/24', sharing: m.SharedUse.EXCLUSIVE }) })).mutation.targets[0];
       const comparison = (await rpc({ oneofKind: 'compareHostIdentity', compareHostIdentity: m.CompareHostIdentity.create({ left: canonical, right: retained }) })).hostIdentityComparison;
@@ -362,9 +364,9 @@ for (const width of [1440, 390]) test(`prefix correction opens and accepts with 
   // Retained memberships need server validation, not an unused full attachment list in the form.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-large-prefix-review-')); const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     {
-      const targets = [];
+      const targets: AssetRef[] = [];
       for (const name of [`Retained ${width}`, `Duplicate ${width}`]) targets.push((await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.PREFIX, name, cidr: '192.0.2.0/24', sharing: m.SharedUse.EXCLUSIVE }) })).mutation.targets[0]);
       for (let index = 1; index <= 129; index++) await rpc({ oneofKind: 'address', address: m.Address.create({ address: `192.0.2.${index}/24`, prefix: targets[0] }) });
       await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.240/24', prefix: targets[1] }) });
@@ -384,11 +386,11 @@ for (const width of [1440, 390]) test(`prefix correction opens and accepts with 
         await dialog.getByRole('button', { name: 'Prepare correction preview', exact: true }).click();
         await dialog.getByRole('button', { name: 'Accept identity correction', exact: true }).click();
         await expect(dialog.getByRole('heading', { name: 'Correction applied', exact: true })).toBeVisible();
-        let cursor; const relations = [];
+        let next = ''; const relations: Relation[] = [];
         do {
-          const detail = (await rpc({ oneofKind: 'read', read: m.Read.create({ target: targets[0], relationsCursor: cursor }) })).detail;
-          relations.push(...detail.relations); cursor = detail.relationsNext;
-        } while (cursor);
+          const detail: Detail = (await rpc({ oneofKind: 'read', read: m.Read.create({ target: targets[0], ...next && { relationsCursor: next } }) })).detail;
+          relations.push(...detail.relations); next = detail.relationsNext ?? '';
+        } while (next);
         expect(relations).toHaveLength(130);
         expect(relations.every(r => r.kind === m.RelationKind.MEMBER_OF && r.to?.assetId === targets[0].assetId)).toBe(true);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -401,8 +403,8 @@ test('separately entered assignment masks create the reviewed prefix including s
   // A submitted zero mask is known, and must behave exactly like a mask in the IP/CIDR input.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-prefix-mask-')); const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
-    for (const [width, mask, cidr] of [[1440, 24, '192.0.2.0/24'], [390, 0, '0.0.0.0/0']]) {
+    const { m, rpc } = workspaceClient(server.url);
+    for (const [width, mask, cidr] of [[1440, 24, '192.0.2.0/24'], [390, 0, '0.0.0.0/0']] as const) {
       const page = await browser.newPage({ viewport: { width, height: 900 } }); page.setDefaultTimeout(5000);
       try {
         await page.goto(`${server.url}/#/?view=1`);
@@ -424,9 +426,9 @@ test('separately entered assignment masks create the reviewed prefix including s
         await dialog.getByRole('button', { name: 'Save known address', exact: true }).click();
         await expect(dialog).toBeHidden();
         const detail = (await rpc({ oneofKind: 'read', read: m.Read.create({ target: await openedTarget(page) }) })).detail;
-        const membership = detail.relations.find(relation => relation.kind === m.RelationKind.MEMBER_OF);
+        const membership = detail.relations.find(relation => relation.kind === m.RelationKind.MEMBER_OF)!;
         expect(membership).toBeDefined();
-        const prefix = (await rpc({ oneofKind: 'read', read: m.Read.create({ target: membership.to }) })).detail.item;
+        const prefix =(await rpc({ oneofKind: 'read', read: m.Read.create({ target: membership.to }) })).detail.item;
         expect(prefix.fields.find(f => f.name === 'cidr')?.value.text).toBe(cidr);
         expect(prefix.fields.find(f => f.name === 'name')?.value.text).toBe(`Separate mask ${mask}`);
       } finally { await page.close(); }
@@ -439,7 +441,7 @@ test('changing the creation owner resets prefix choices without losing the addre
   const dir = await mkdtemp(join(tmpdir(), 'omloom-prefix-owner-')); const server = await host(dir);
   page.setDefaultTimeout(5000);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     const owners = [];
     for (const name of ['First server', 'Second server']) owners.push((await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }] }) })).mutation.targets[0]);
     const prefix = (await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.PREFIX, name: 'Previously selected subnet', cidr: '192.0.2.0/24', sharing: m.SharedUse.EXCLUSIVE }) })).mutation.targets[0];
@@ -471,7 +473,7 @@ test('an allocation waits for the revision it is based on', async ({ page }) => 
   const dir = await mkdtemp(join(tmpdir(), 'omloom-allocation-basis-')); const server = await host(dir);
   const held = Promise.withResolvers<void>();
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     const parent = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.L2_DOMAIN, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'LAN' } }] }) })).mutation.targets[0];
     await page.route(`**/${m.Workspace.typeName}/*`, async route => {
       const bytes = route.request().postDataBuffer();
@@ -497,18 +499,17 @@ test('network option searches cannot restore stale reference reads or cursors', 
   const dir = await mkdtemp(join(tmpdir(), 'omloom-network-option-race-')); const server = await host(dir);
   let release;
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     const space = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.ADDRESS_SPACE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Z retained namespace' } }] }) })).mutation.targets[0];
     const csv = 'external_id,name\n' + Array.from({ length: 26 }, (_, i) => `${i},Alpha scope ${String(i).padStart(2, '0')}`).join('\n');
     const preview = (await rpc({ oneofKind: 'import', import: m.Import.create({ source: 'option-race', kind: m.AssetKind.VRF, csv, mappings: [{ source: 'name', field: 'name' }] }) })).preview;
     await rpc({ oneofKind: 'import', import: m.Import.create({ preview: preview.id }) });
     const target = (await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.IP_ADDRESS, name: 'Scoped address', cidr: '192.0.2.10/32', addressSpace: space, sharing: m.SharedUse.EXCLUSIVE }) })).mutation.targets[0];
-    const waiting = Promise.withResolvers(); const held = Promise.withResolvers(); const delivered = Promise.withResolvers(); let first = true;
+    const waiting = Promise.withResolvers<void>(); const held = Promise.withResolvers<void>(); const delivered = Promise.withResolvers<void>(); let first = true;
     release = () => held.resolve();
-    await page.route(`**/${m.Workspace.typeName}/*`, async route => {
-      const bytes = route.request().postDataBuffer();
-      const request = bytes && m.Request.fromBinary(bytes.subarray(5, 5 + bytes.readUInt32BE(1)));
-      if (!first || request?.command.oneofKind !== 'read' || request.command.read.target?.assetId !== space.assetId) return route.continue();
+    await page.route(`**/${m.Workspace.typeName}/Call`, async route => {
+      const { command } = sentRequest(route);
+      if (!first || command.oneofKind !== 'read' || command.read.target?.assetId !== space.assetId) return route.continue();
       first = false; const response = await route.fetch(); waiting.resolve(); await held.promise;
       await route.fulfill({ response }); delivered.resolve();
     });
@@ -543,7 +544,7 @@ test('known address final review includes every submitted fact on desktop and ph
   // Reviewing an address must not silently conceal the meaning or accompanying accepted fields.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-address-review-')); const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     const definition = (await rpc({ oneofKind: 'definition', definition: m.Definition.create({ name: 'Purpose', type: m.FieldType.TEXT, kinds: [m.AssetKind.ADDRESS_REFERENCE] }) })).definitions.items[0];
     for (const width of [1440, 390]) {
       const page = await browser.newPage({ viewport: { width, height: 900 } }); page.setDefaultTimeout(5000);
@@ -581,7 +582,7 @@ test('phone local resources identify unnamed prefixes by CIDR', async ({ page })
   // The local navigation must describe a subnet, not substitute an opaque ID suffix.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-phone-prefix-')); const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     const space = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.ADDRESS_SPACE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Home namespace' } }] }) })).mutation.targets[0];
     await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.PREFIX, cidr: '192.0.2.0/24', addressSpace: space, sharing: m.SharedUse.EXCLUSIVE }) });
     await page.setViewportSize({ width: 390, height: 900 });
@@ -596,7 +597,7 @@ for (const width of [1440, 390]) test(`inventory CSV exports retain the visible 
   // Export must use the displayed projection rather than silently dropping its fallback identity.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-prefix-export-')); const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.PREFIX, cidr: '192.0.2.0/24', sharing: m.SharedUse.EXCLUSIVE }) });
     const columns = ['name'];
     for (let index = 0; index < 31; index++) {
@@ -638,7 +639,7 @@ for (const width of [1440, 390]) test(`inventory CSV exports retain the visible 
         await expect(dialog.getByRole('button', { name: 'Download CSV', exact: true })).toBeDisabled();
         await dialog.getByRole('button', { name: 'Preview CSV', exact: true }).click();
         await expect(dialog.getByLabel('CSV preview')).toBeVisible();
-        expect((await dialog.getByLabel('CSV preview').textContent()).split('\n')[0].split(',')).not.toContain('cidr');
+        expect((await dialog.getByLabel('CSV preview').innerText()).split('\n')[0].split(',')).not.toContain('cidr');
         await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
         if (width < 600) await page.getByRole('button', { name: 'Cancel selection', exact: true }).click();
       }
@@ -651,14 +652,13 @@ test('prefix searches invalidate old cursors and ignore late real responses', as
   const dir = await mkdtemp(join(tmpdir(), 'omloom-prefix-search-race-')); const server = await host(dir);
   let release;
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const name of ['Alpha 1', 'Alpha 2', 'Alpha 3', 'Alpha 4', 'Beta']) await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.PREFIX, name, cidr: '192.0.2.0/24', sharing: m.SharedUse.EXCLUSIVE }) });
-    const waiting = Promise.withResolvers(); const held = Promise.withResolvers(); const delivered = Promise.withResolvers();
+    const waiting = Promise.withResolvers<void>(); const held = Promise.withResolvers<void>(); const delivered = Promise.withResolvers<void>();
     release = () => held.resolve();
-    await page.route(`**/${m.Workspace.typeName}/*`, async route => {
-      const bytes = route.request().postDataBuffer();
-      const request = bytes && m.Request.fromBinary(bytes.subarray(5, 5 + bytes.readUInt32BE(1)));
-      if (request?.command.oneofKind !== 'query' || request.command.query.search !== 'Alpha') return route.continue();
+    await page.route(`**/${m.Workspace.typeName}/Call`, async route => {
+      const { command } = sentRequest(route);
+      if (command.oneofKind !== 'query' || command.query.search !== 'Alpha') return route.continue();
       const response = await route.fetch(); waiting.resolve(); await held.promise;
       await route.fulfill({ response }); delivered.resolve();
     });
@@ -690,7 +690,7 @@ test('CSV imports expose prefix allocations inside namespaces and canonical pref
   // Allocation-only parents must remain selectable in the same bounded import context.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-scoped-prefix-import-')); const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       const space = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.ADDRESS_SPACE, changes: [{ name: 'name', value: { oneofKind: 'text', text: `Import namespace ${width}` } }] }) })).mutation.targets[0];
       const prefix = (await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.PREFIX, name: `Import parent ${width}`, cidr: '192.0.2.0/24', addressSpace: space, sharing: m.SharedUse.EXCLUSIVE }) })).mutation.targets[0];
@@ -713,7 +713,7 @@ test('CSV imports expose prefix allocations inside namespaces and canonical pref
           await dialog.getByRole('button', { name: 'Accept reviewed rows', exact: true }).click();
           await expect(dialog).toBeHidden();
           const items = (await rpc({ oneofKind: 'query', query: m.Query.create({ view: m.View.NETWORK, roots: [space], kinds: [m.AssetKind.PREFIX], columns: ['cidr', 'address_space'], limit: 10 }) })).page.items;
-          const imported = items.find(item => item.fields.some(f => f.name === 'cidr' && f.value.text === cidr));
+          const imported = items.find(item => item.fields.some(f => f.name === 'cidr' && f.value.text === cidr))!;
           expect(imported).toBeDefined();
           expect(imported.fields.find(f => f.name === 'address_space')?.value.text).toBe(`${space.assetId}/${space.incarnation}`);
           if (index) {
@@ -747,7 +747,7 @@ test('prefix network edits explicitly remove labels on desktop and phone', async
   // Empty edited labels are explicit clears, not the preserve behavior of untouched fields.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-prefix-label-')); const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       const target = (await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.PREFIX, name: `Temporary label ${width}`, cidr: '192.0.2.0/24', sharing: m.SharedUse.EXCLUSIVE }) })).mutation.targets[0];
       const page = await browser.newPage({ viewport: { width, height: 900 } });
@@ -775,7 +775,7 @@ for (const width of [1440, 390]) test(`known prefix refinement, contextual creat
   const page = await browser.newPage({ viewport: { width, height: 900 }, isMobile: width < 600, hasTouch: width < 600 });
   page.setDefaultTimeout(5000);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     const namespace = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.ADDRESS_SPACE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Workshop namespace' } }] }) })).mutation.targets[0];
     const prefix = (await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.PREFIX, name: 'Workshop subnet', cidr: '192.0.2.0/24', sharing: m.SharedUse.EXCLUSIVE }) })).mutation.targets[0];
     const path = `/#/?view=1&asset=${prefix.assetId}&incarnation=${prefix.incarnation}`;
@@ -873,7 +873,7 @@ test('known IP/CIDR review preserves drafts and atomically creates an unresolved
   const dir = await mkdtemp(join(tmpdir(), 'omloom-known-prefix-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       const page = await browser.newPage({ viewport: { width, height: 900 }, isMobile: width < 600, hasTouch: width < 600 });
       page.setDefaultTimeout(5000);
@@ -952,13 +952,10 @@ async function create(page: Page, name: string, kind = 'DEVICE') {
   await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name, exact: true })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Resource details' })).toBeVisible();
-  const hash = new URL(page.url()).hash;
-  const params = new URLSearchParams(hash.slice(hash.indexOf('?') + 1));
-  return { asset_id: params.get('asset'), incarnation: params.get('incarnation') };
+  return openedTarget(page);
 }
 
-async function openedTarget(page: Page) {
+async function openedTarget(page: Page): Promise<AssetRef> {
   // Saving closes the dialog before the asynchronous route and detail read complete.
   await expect(page.getByRole('region', { name: 'Resource details', exact: true })).toBeVisible();
   const params = new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
@@ -971,7 +968,7 @@ test('saved physical plans return to their first page on desktop and phone',asyn
   // Paginating must not strand the earlier plans until the entire workspace is reopened.
   const dir=await mkdtemp(join(tmpdir(),'omloom-plan-pages-'));const server=await host(dir);
   try{
-    const {m,rpc}=await workspaceClient(server.url);
+    const {m,rpc}=workspaceClient(server.url);
     const owner=(await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.SITE,changes:[{name:'name',value:{oneofKind:'text',text:'Plan page owner'}}]})})).mutation.targets[0];
     for(let i=0;i<26;i++)await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'save',save:{plan:m.PhysicalPlan.create({name:`Paged draft ${i}`,materials:[{name:'Requested spare',kind:m.AssetKind.DEVICE,quantity:1}]})}}})});
     for(const width of [1440,390]){
@@ -997,7 +994,7 @@ test('component positions return to their previous page on desktop and phone',as
   // A successful next-page read must retain the cursor needed to return, without reloading the asset.
   const dir=await mkdtemp(join(tmpdir(),'omloom-position-pages-'));const server=await host(dir);
   try{
-    const {m,rpc}=await workspaceClient(server.url);
+    const {m,rpc}=workspaceClient(server.url);
     const owner=(await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.DEVICE,changes:[{name:'name',value:{oneofKind:'text',text:'Position page owner'}}]})})).mutation.targets[0];
     for(let i=0;i<26;i++)await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'position',position:{owner,structuralKey:`bay/${i}`,name:`Drive bay ${i}`,componentKind:m.PhysicalComponentKind.DISK}}})});
     for(const width of [1440,390]){
@@ -1023,8 +1020,7 @@ test('a move requires its source enclosure on desktop and phone',async({browser}
   // Target occupants cannot silently become the source of a requested move.
   const dir=await mkdtemp(join(tmpdir(),'omloom-move-source-'));const server=await host(dir);
   try{
-    const {m,rpc,revision}=await workspaceClient(server.url);
-    async function resource(kind,name){return (await rpc({oneofKind:'write',write:m.Write.create({kind,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0];}
+    const {rpc,revision,create:resource}=workspaceClient(server.url);
     const site=await resource(m.AssetKind.SITE,'Move destination'),old=await resource(m.AssetKind.DEVICE,'Established destination device');
     await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from:old,to:site,kind:m.RelationKind.INSTALLED_IN}})});
     for(const width of [1440,390]){
@@ -1051,8 +1047,7 @@ test('physical planning enters the enclosing selection on desktop and phone',asy
   // a rack plan to inspect sibling equipment, independently of the detail focus.
   const dir=await mkdtemp(join(tmpdir(),'omloom-plan-context-')),server=await host(dir);
   try{
-    const {m,rpc}=await workspaceClient(server.url);
-    const resource=async(kind,name)=>(await rpc({oneofKind:'write',write:m.Write.create({kind,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0];
+    const {rpc,create:resource}=workspaceClient(server.url);
     const site=await resource(m.AssetKind.SITE,'Selected site'),rack=await resource(m.AssetKind.RACK,'Selected rack'),equipment=await resource(m.AssetKind.DEVICE,'Sibling equipment');
     for(const from of [rack,equipment])await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from,to:site,kind:m.RelationKind.INSTALLED_IN}})});
     for(const width of [1440,390]){
@@ -1068,7 +1063,7 @@ test('physical planning enters the enclosing selection on desktop and phone',asy
           return command.oneofKind==='physical'&&command.physical.action.oneofKind==='read'&&command.physical.action.read.enclosure?.assetId===equipment.assetId;
         });
         await page.getByRole('option',{name:'Use equipment: Sibling equipment',exact:true}).click();
-        const working=m.Request.fromBinary((await reading).postDataBuffer().subarray(5)).working;
+        const working=sentRequest(await reading).working!;
         expect(working.roots).toEqual([site]);expect(working.focus).toBeUndefined();
         await expect(planner.getByLabel('Use an explicit plan-only allocation',{exact:true})).toBeVisible();
       }finally{await page.close();}
@@ -1080,12 +1075,11 @@ test('unsaved replacement drafts disable judgments on desktop and phone',async({
   // Cached evidence cannot enable an action that requires the last saved draft revision.
   const dir=await mkdtemp(join(tmpdir(),'omloom-unsaved-judgment-'));const server=await host(dir);
   try{
-    const {m,rpc,revision}=await workspaceClient(server.url);
-    async function resource(kind,name){return (await rpc({oneofKind:'write',write:m.Write.create({kind,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0];}
+    const {rpc,revision,create:resource}=workspaceClient(server.url);
     const site=await resource(m.AssetKind.SITE,'Judgment scope'),old=await resource(m.AssetKind.DEVICE,'Previous device'),incoming=await resource(m.AssetKind.DEVICE,'New device');
     await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from:old,to:site,kind:m.RelationKind.INSTALLED_IN}})});
-    const binding=(await rpc({oneofKind:'read',read:m.Read.create({target:old})})).detail.relations.find(r=>r.kind===m.RelationKind.INSTALLED_IN);
-    await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'save',save:{plan:m.PhysicalPlan.create({name:'Saved review draft',steps:[{action:{oneofKind:'replacement',replacement:{position:site,previous:old,replacement:incoming,previousBinding:binding.relationId,previousRevision:binding.revision}}}]})}}})});
+    const binding=(await rpc({oneofKind:'read',read:m.Read.create({target:old})})).detail.relations.find(r=>r.kind===m.RelationKind.INSTALLED_IN)!;
+    await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'save',save:{plan:m.PhysicalPlan.create({name:'Saved review draft',steps:[{action:{oneofKind:'replacement',replacement:{position:site,previous:old,replacement:incoming,previousBinding:binding.relationId,previousRevision:binding.revision,endpoints:[]}}}]})}}})});
     for(const width of [1440,390]){
       const page=await browser.newPage({viewport:{width,height:900},isMobile:width<600,hasTouch:width<600});
       try{
@@ -1111,8 +1105,7 @@ test('location and site chassis replacements work on desktop and phone',async({b
   // Whole devices installed outside racks use their real enclosing scope, not a component-only picker.
   const dir=await mkdtemp(join(tmpdir(),'omloom-enclosing-replacement-'));const server=await host(dir);
   try{
-    const {m,rpc}=await workspaceClient(server.url);
-    async function resource(kind,name){return (await rpc({oneofKind:'write',write:m.Write.create({kind,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0];}
+    const {rpc,create:resource}=workspaceClient(server.url);
     for(const width of [1440,390])for(const kind of [m.AssetKind.LOCATION,m.AssetKind.SITE]){
       const suffix=`${m.AssetKind[kind]} ${width}`;
       const enclosure=await resource(kind,`Enclosing ${suffix}`);
@@ -1151,14 +1144,13 @@ test('site facts qualify ordinary replacement on desktop and phone',async({brows
   // Site geometry and mounting can be recorded in the UI before reserving a replacement.
   const dir=await mkdtemp(join(tmpdir(),'omloom-site-facts-'));const server=await host(dir);
   try{
-    const {m,rpc}=await workspaceClient(server.url);
-    async function resource(kind,name){return (await rpc({oneofKind:'write',write:m.Write.create({kind,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0];}
+    const {rpc,create:resource}=workspaceClient(server.url);
     for(const width of [1440,390]){
       const site=await resource(m.AssetKind.SITE,`Site ${width}`);
       const old=await resource(m.AssetKind.DEVICE,`Old site chassis ${width}`);
       const incoming=await resource(m.AssetKind.DEVICE,`New site chassis ${width}`);
       const existing=(await rpc({oneofKind:'read',read:m.Read.create({target:incoming})})).detail.item;
-      const changes=[['width',500000n],['height',1000000n],['depth',500000n]].map(([name,value])=>({name,value:{oneofKind:'equipment',equipment:{basis:'Measured incoming chassis',assertion:{oneofKind:'quantity',quantity:{lower:value,upper:value,unit:'mm',scale:3}}}}}));
+      const changes=sizeFields('Measured incoming chassis',{width:500000n,height:1000000n,depth:500000n});
       await rpc({oneofKind:'write',write:m.Write.create({target:incoming,expected:existing.revision,kind:m.AssetKind.DEVICE,changes})});
       await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target:incoming,basis:'Reviewed chassis mounting and body-only service space',mounting:'floor-standing',clearance:{}})}}})});
       await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from:old,to:site,kind:m.RelationKind.INSTALLED_IN}})});
@@ -1205,25 +1197,25 @@ test('replacement judgments invalidate quality pagination on desktop and phone',
   // A new early-sorting bucket must not leave a continuation into the old quality page.
   const dir=await mkdtemp(join(tmpdir(),'omloom-review-cursor-'));const server=await host(dir);
   try{
-    const {m,rpc}=await workspaceClient(server.url);
-    async function resource(kind,name){return (await rpc({oneofKind:'write',write:m.Write.create({kind,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0];}
+    const {rpc,create:resource}=workspaceClient(server.url);
     const rack=await resource(m.AssetKind.RACK,'Quality scope');
     const old=await resource(m.AssetKind.DEVICE,'Quality predecessor');
     const incoming=await resource(m.AssetKind.DEVICE,'Quality incoming');
     await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from:old,to:rack,kind:m.RelationKind.INSTALLED_IN}})});
-    const binding=(await rpc({oneofKind:'read',read:m.Read.create({target:old})})).detail.relations.find(r=>r.kind===m.RelationKind.INSTALLED_IN);
+    const binding=(await rpc({oneofKind:'read',read:m.Read.create({target:old})})).detail.relations.find(r=>r.kind===m.RelationKind.INSTALLED_IN)!;
     expect(binding).toBeDefined();
-    async function draft(name,replacement){return (await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'save',save:{plan:m.PhysicalPlan.create({name,steps:[{action:{oneofKind:'replacement',replacement}}]})}}})})).physical.plan;}
+    async function draft(name:string,replacement:PartialMessage<PhysicalReplacement>){return (await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'save',save:{plan:m.PhysicalPlan.create({name,steps:[{action:{oneofKind:'replacement',replacement:m.PhysicalReplacement.create(replacement)}}]})}}})})).physical.plan;}
+    const review=async(judgment:PartialMessage<PhysicalReplacementReview>)=>(await rpc({oneofKind:'physical',physical:{action:{oneofKind:'reviewReplacement',reviewReplacement:m.PhysicalReplacementReview.create(judgment)}}})).physical;
     for(const width of [1440,390])await draft(`Quality cursor ${width}`,{position:rack,replacement:incoming});
     const reasons=[m.PhysicalReplacementReason.UNSPECIFIED,m.PhysicalReplacementReason.MOVED,m.PhysicalReplacementReason.ADDITIONAL,m.PhysicalReplacementReason.RESEATED,m.PhysicalReplacementReason.SOURCE_ERROR,m.PhysicalReplacementReason.WRONG_PREDECESSOR];
     const decisions=[m.PhysicalReplacementDecision.CONFIRMED,m.PhysicalReplacementDecision.REJECTED,m.PhysicalReplacementDecision.DEFERRED];
-    let external;
+    let external=m.PhysicalPlanKey.create();
     for(let i=0;i<26;i++){
       const plan=await draft(`Retained quality ${i}`,{position:rack,previous:old,replacement:i<18?incoming:old,previousBinding:binding.relationId,previousRevision:binding.revision});
       const key={id:plan.id,revision:plan.revision};
-      const hypothesis=(await rpc({oneofKind:'physical',physical:{action:{oneofKind:'reviewReplacement',reviewReplacement:{plan:key,step:0}}}})).physical.replacementHypothesis;
-      const judged=await rpc({oneofKind:'physical',physical:{action:{oneofKind:'reviewReplacement',reviewReplacement:{plan:key,step:0,decision:decisions[i%3],reason:reasons[Math.floor((i%18)/3)],basis:hypothesis.basis}}}});
-      if(i===0)external=judged.physical.plan;
+      const hypothesis=(await review({plan:key,step:0})).replacementHypothesis;
+      const judged=await review({plan:key,step:0,decision:decisions[i%3],reason:reasons[Math.floor((i%18)/3)],basis:hypothesis.basis});
+      if(i===0)external={id:judged.plan.id,revision:judged.plan.revision};
     }
     for(const width of [1440,390]){
       const page=await browser.newPage({viewport:{width,height:900},isMobile:width<600,hasTouch:width<600});
@@ -1236,21 +1228,21 @@ test('replacement judgments invalidate quality pagination on desktop and phone',
         await planner.getByRole('button',{name:'Load current review counts',exact:true}).click();
         const next=planner.getByRole('button',{name:'Next review count buckets',exact:true});
         await expect(next).toBeVisible();
-        const review=planner.locator('.replacement-review');
-        await review.getByText('Replacement evidence and event decision',{exact:true}).click();
-        await review.getByRole('button',{name:'Explain current replacement hypothesis',exact:true}).click();
-        await expect(review.getByRole('heading',{name:'Limited evidence',exact:true})).toBeVisible();
-        if(width<600)await review.getByRole('button',{name:'Continue to event decision',exact:true}).click();
-        await review.getByRole('button',{name:'Confirm replacement event',exact:true}).click();
-        await expect(review).toContainText('Current attributed judgment: confirmed');
+        const panel=planner.locator('.replacement-review');
+        await panel.getByText('Replacement evidence and event decision',{exact:true}).click();
+        await panel.getByRole('button',{name:'Explain current replacement hypothesis',exact:true}).click();
+        await expect(panel.getByRole('heading',{name:'Limited evidence',exact:true})).toBeVisible();
+        if(width<600)await panel.getByRole('button',{name:'Continue to event decision',exact:true}).click();
+        await panel.getByRole('button',{name:'Confirm replacement event',exact:true}).click();
+        await expect(panel).toContainText('Current attributed judgment: confirmed');
         await expect(next).toHaveCount(0);
         await planner.getByRole('button',{name:'Load current review counts',exact:true}).click();
         await expect(planner.getByText(/evidence class 1 · confirmed/)).toBeVisible();
         await expect(next).toBeVisible();
         // Another writer advances the inventory while this panel still holds its old count page.
-        const externalKey={id:external.id,revision:external.revision};
-        const explanation=(await rpc({oneofKind:'physical',physical:{action:{oneofKind:'reviewReplacement',reviewReplacement:{plan:externalKey,step:0}}}})).physical.replacementHypothesis;
-        external=(await rpc({oneofKind:'physical',physical:{action:{oneofKind:'reviewReplacement',reviewReplacement:{plan:externalKey,step:0,decision:width===1440?m.PhysicalReplacementDecision.REJECTED:m.PhysicalReplacementDecision.CONFIRMED,basis:explanation.basis}}}})).physical.plan;
+        const explanation=(await review({plan:external,step:0})).replacementHypothesis;
+        const {plan:advanced}=await review({plan:external,step:0,decision:width===1440?m.PhysicalReplacementDecision.REJECTED:m.PhysicalReplacementDecision.CONFIRMED,basis:explanation.basis});
+        external={id:advanced.id,revision:advanced.revision};
         await planner.getByRole('button',{name:'First installed-part page',exact:true}).click();
         await expect(next).toHaveCount(0);
         await expect(planner.getByText(/evidence class 1 · confirmed/)).toHaveCount(0);
@@ -1277,8 +1269,8 @@ test('replacement judgments invalidate quality pagination on desktop and phone',
         await planner.getByRole('button',{name:'Load current review counts',exact:true}).click();
         await expect(next).toBeVisible();
         // Deliver an actual old-scope response after switching, without replacing its contents.
-        let held=false,release;
-        const resumed=new Promise(resolve=>{release=resolve;});
+        let held=false;
+        const {promise:resumed,resolve:release}=Promise.withResolvers<void>();
         await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
           const bytes=route.request().postDataBuffer();
           const command=bytes?m.Request.fromBinary(bytes.subarray(5)).command:undefined;
@@ -1306,14 +1298,13 @@ test('physical report mode resets for new and loaded plans on desktop and phone'
   // Explicit actual-work declarations and unsent notes belong to one plan, including when reloading its ID.
   const dir=await mkdtemp(join(tmpdir(),'omloom-report-mode-'));const server=await host(dir);
   try{
-    const {m,rpc}=await workspaceClient(server.url);
-    async function resource(kind,name){return (await rpc({oneofKind:'write',write:m.Write.create({kind,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0];}
+    const {rpc,create:resource}=workspaceClient(server.url);
     const rack=await resource(m.AssetKind.RACK,'Report enclosure');
     const old=await resource(m.AssetKind.DEVICE,'Report predecessor');
     await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from:old,to:rack,kind:m.RelationKind.INSTALLED_IN}})});
-    const binding=(await rpc({oneofKind:'read',read:m.Read.create({target:old})})).detail.relations.find(r=>r.kind===m.RelationKind.INSTALLED_IN);
+    const binding=(await rpc({oneofKind:'read',read:m.Read.create({target:old})})).detail.relations.find(r=>r.kind===m.RelationKind.INSTALLED_IN)!;
     expect(binding).toBeDefined();
-    for(const width of [1440,390])await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'save',save:{plan:m.PhysicalPlan.create({name:`Report mode ${width}`,steps:[{action:{oneofKind:'replacement',replacement:{position:rack,previous:old,previousBinding:binding.relationId,previousRevision:binding.revision}}}]})}}})});
+    for(const width of [1440,390])await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'save',save:{plan:m.PhysicalPlan.create({name:`Report mode ${width}`,steps:[{action:{oneofKind:'replacement',replacement:{position:rack,previous:old,previousBinding:binding.relationId,previousRevision:binding.revision,endpoints:[]}}}]})}}})});
     for(const width of [1440,390]){
       const page=await browser.newPage({viewport:{width,height:900},isMobile:width<600,hasTouch:width<600});
       try{
@@ -1349,23 +1340,22 @@ test('replacement endpoint review follows shifted plan steps',async({browser})=>
   // Removing a preceding step must reset decisions and reload the open previous-port page.
   const dir=await mkdtemp(join(tmpdir(),'omloom-shifted-replacement-'));const server=await host(dir);
   try{
-    const {m,rpc}=await workspaceClient(server.url);
-    async function resource(kind,name){return (await rpc({oneofKind:'write',write:m.Write.create({kind,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0];}
-    const racks=[],steps=[];
+    const {rpc,create:resource}=workspaceClient(server.url);
+    const racks:AssetRef[]=[],steps:PhysicalStep[]=[];
     for(let i=0;i<2;i++){
       const rack=await resource(m.AssetKind.RACK,`Review enclosure ${i}`);racks.push(rack);
       const old=await resource(m.AssetKind.DEVICE,`Review previous ${i}`);
       const incoming=i===0?old:await resource(m.AssetKind.DEVICE,'Review distinct incoming');
       await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from:old,to:rack,kind:m.RelationKind.INSTALLED_IN}})});
       const detail=await rpc({oneofKind:'read',read:m.Read.create({target:old})});
-      const binding=detail.detail.relations.find(r=>r.kind===m.RelationKind.INSTALLED_IN);
-      expect(binding).toBeDefined();const endpoints=[];
+      const binding=detail.detail.relations.find(r=>r.kind===m.RelationKind.INSTALLED_IN)!;
+      expect(binding).toBeDefined();const endpoints:PhysicalEndpointMapping[]=[];
       for(let j=0;j<(i===0?26:1);j++){
         const port=await resource(m.AssetKind.PORT,`Previous ${i} socket ${j}`);
         await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from:old,to:port,kind:m.RelationKind.HAS_PORT}})});
-        endpoints.push({previous:port,decision:m.PhysicalMappingDecision.UNRESOLVED});
+        endpoints.push(m.PhysicalEndpointMapping.create({previous:port,decision:m.PhysicalMappingDecision.UNRESOLVED}));
       }
-      steps.push({action:{oneofKind:'replacement',replacement:{position:rack,previous:old,replacement:incoming,previousBinding:binding.relationId,previousRevision:binding.revision,endpoints}}});
+      steps.push(m.PhysicalStep.create({action:{oneofKind:'replacement',replacement:{position:rack,previous:old,replacement:incoming,previousBinding:binding.relationId,previousRevision:binding.revision,endpoints}}}));
     }
     const saved=await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'save',save:{plan:m.PhysicalPlan.create({name:'Two replacement reviews',steps})}}})});
     expect(saved.oneofKind).toBe('physical');
@@ -1417,8 +1407,7 @@ test('installed parts are paged in desktop and phone physical planners',async({b
   // Large inventories expose bounded pages, including parts without drawable coordinates.
   const dir=await mkdtemp(join(tmpdir(),'omloom-occupant-pages-'));const server=await host(dir);
   try{
-    const {m,rpc}=await workspaceClient(server.url);
-    async function resource(kind,name){return (await rpc({oneofKind:'write',write:m.Write.create({kind,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0];}
+    const {rpc,create:resource}=workspaceClient(server.url);
     const rack=await resource(m.AssetKind.RACK,'Paged enclosure');
     for(let i=0;i<26;i++){
       const part=await resource(m.AssetKind.DEVICE,`Paged installed part ${i}`);
@@ -1448,11 +1437,9 @@ test('binding postcondition picker reaches permitted relations beyond the first 
   // A binding outside the first authorized page must remain selectable, without loading the estate.
   const dir=await mkdtemp(join(tmpdir(),'omloom-binding-picker-'));const server=await host(dir);
   try{
-    const {m,rpc}=await workspaceClient(server.url);
-    async function resource(kind,name){const result=await rpc({oneofKind:'write',write:m.Write.create({kind,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})});return result.mutation.targets[0];}
+    const {rpc,create:resource}=workspaceClient(server.url);
     const rack=await resource(m.AssetKind.RACK,'Binding picker rack');
     const device=await resource(m.AssetKind.DEVICE,'Binding picker subject');
-    const ids=[];
     for(let i=0;i<26;i++){
       const port=await resource(m.AssetKind.PORT,`Binding picker port ${i}`);
       const result=await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from:device,to:port,kind:m.RelationKind.HAS_PORT}})});
@@ -1460,9 +1447,9 @@ test('binding postcondition picker reaches permitted relations beyond the first 
     }
     const first=await rpc({oneofKind:'read',read:m.Read.create({target:device})});
     const second=await rpc({oneofKind:'read',read:m.Read.create({target:device,relationsCursor:first.detail.relationsNext})});
-    ids.push(...second.detail.relations.map(r=>r.relationId));expect(ids).toHaveLength(1);
-    const extent={startUm:0n,lengthUm:1000n};
-    await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'save',save:{plan:m.PhysicalPlan.create({name:'Paged binding review',steps:[{action:{oneofKind:'placement',placement:{item:device,enclosure:rack,volume:{x:extent,y:extent,z:extent}}}}]})}}})});
+    expect(second.detail.relations).toHaveLength(1);
+    const side=extent(1000n);
+    await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'save',save:{plan:m.PhysicalPlan.create({name:'Paged binding review',steps:[{action:{oneofKind:'placement',placement:{item:device,enclosure:rack,volume:{x:side,y:side,z:side}}}}]})}}})});
     await page.goto(`${server.url}/#/?asset=${rack.assetId}&incarnation=${rack.incarnation}`);
     await page.getByText('Plan installation from enclosing scope',{exact:true}).click();
     const planner=page.locator('.physical-planner');
@@ -1488,7 +1475,7 @@ test('material quantities stay plan-local and partial receiving survives reload 
   // Real UI/API keeps unreceived demand out of inventory and current physical occupancy.
   const dir=await mkdtemp(join(tmpdir(),'omloom-material-receiving-'));const server=await host(dir);
   try{
-    const {m,rpc}=await workspaceClient(server.url);
+    const {m,rpc}=workspaceClient(server.url);
     for(const width of [1440,390]){
       const page=await browser.newPage({viewport:{width,height:900},isMobile:width<600,hasTouch:width<600});
       try{
@@ -1518,9 +1505,8 @@ test('material quantities stay plan-local and partial receiving survives reload 
         await expect(planner).toContainText('0 allocated of 3 requested');
         await planner.getByLabel('Installation plan name',{exact:true}).fill(`Receiving plan ${width}`);
         // A global refresh must update the open physical view without erasing this unsaved draft.
-        const extent=lengthUm=>({startUm:0n,lengthUm});
         const updatedVolume={x:extent(800000n),y:extent(3000000n),z:extent(1000000n)};
-        await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target:{assetId:enclosure.asset_id,incarnation:enclosure.incarnation},basis:'Updated enclosure survey',volume:updatedVolume,occupancyCoverage:updatedVolume})}}})});
+        await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target:enclosure,basis:'Updated enclosure survey',volume:updatedVolume,occupancyCoverage:updatedVolume})}}})});
         if(width<600){await page.getByText('Usable enclosure space and physical constraints',{exact:true}).click();await page.locator('.physical-facts').getByLabel('Measurement or specification source',{exact:true}).fill('Survey reviewed on phone');await page.locator('.physical-facts').getByRole('button',{name:'Save physical facts',exact:true}).click();}
         else await page.getByRole('button',{name:'Refresh',exact:true}).click();
         await expect(planner.getByRole('group',{name:'Rack physical placement',exact:true})).toHaveAttribute('viewBox','0 0 800 3000',{timeout:2000});
@@ -1538,9 +1524,9 @@ test('material quantities stay plan-local and partial receiving survives reload 
         await planner.getByRole('button',{name:'Save installation plan',exact:true}).click();
         await expect(planner.getByRole('status')).toHaveText('Plan saved. Nothing is reserved or installed.');
         const summaries=await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'list',list:{limit:25}}})});
-        const saved=summaries.physical.plans.find(p=>p.name===`Receiving plan ${width}`);
+        const saved=summaries.physical.plans.find(p=>p.name===`Receiving plan ${width}`)!;
         expect(saved).toBeDefined();
-        const receipt=await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'receive',receive:{plan:{id:saved.id,revision:saved.revision},material:0,allocation:{unit:2,item:{assetId:actual.asset_id,incarnation:actual.incarnation},basis:'Receiving note corrected by operator'}}}})});
+        const receipt=await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'receive',receive:{plan:{id:saved.id,revision:saved.revision},material:0,allocation:{unit:2,item:actual,basis:'Receiving note corrected by operator'}}}})});
         expect(receipt.physical.plan.materials[0].allocations[0].basis).toBe('Receiving note corrected by operator');
         await page.reload();await page.getByText('Plan installation from enclosing scope',{exact:true}).click();
         await planner.getByRole('button',{name:`Receiving plan ${width} · draft`,exact:true}).click();
@@ -1548,8 +1534,7 @@ test('material quantities stay plan-local and partial receiving survives reload 
         await expect(planner).toContainText('1 allocated of 3 requested');
         await expect(planner).toContainText(`Unit 3: Received material ${width}`);
         await expect(planner).toContainText('Receiving note corrected by operator');
-        const target={assetId:actual.asset_id,incarnation:actual.incarnation};
-        const resource=await rpc({oneofKind:'read',read:m.Read.create({target})});
+        const resource=await rpc({oneofKind:'read',read:m.Read.create({target:actual})});
         expect(resource.detail.relations).toEqual([]);
         const inventory=await rpc({oneofKind:'query',query:m.Query.create({search:`Future hardware ${width}`,limit:25})});
         expect(inventory.page.items).toEqual([]);
@@ -1563,9 +1548,9 @@ test('oversized future envelopes cannot retain another unit geometry on desktop 
   // A failed conversion must show a useful error and clear the prior selectable reservation envelope.
   const dir=await mkdtemp(join(tmpdir(),'omloom-envelope-range-'));const server=await host(dir);
   try{
-    const {m,rpc,revision}=await workspaceClient(server.url);
+    const {m,rpc,revision}=workspaceClient(server.url);
     const rack=(await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.RACK,changes:[{name:'name',value:{oneofKind:'text',text:'Envelope scope'}}]})})).mutation.targets[0];
-    const specification=(value,scale)=>['width','height','depth'].map(name=>({name,value:{oneofKind:'equipment',equipment:{basis:'Explicit envelope fixture',assertion:{oneofKind:'quantity',quantity:{upper:value,unit:'mm',scale}}}}}));
+    const specification=(upper:bigint,scale:number)=>['width','height','depth'].map(name=>m.Field.create({name,value:{oneofKind:'equipment',equipment:{basis:'Explicit envelope fixture',assertion:{oneofKind:'quantity',quantity:{upper,unit:'mm',scale}}}}}));
     await rpc({oneofKind:'physical',physical:{action:{oneofKind:'save',save:{plan:m.PhysicalPlan.create({name:'Bounded future units',materials:[
       {name:'Usable dimensions',kind:m.AssetKind.DEVICE,quantity:1,specifications:specification(100000n,3)},
       {name:'Oversized dimensions',kind:m.AssetKind.DEVICE,quantity:1,specifications:specification(9223372036854776n,0)}
@@ -1603,21 +1588,19 @@ test('future material layout reserves space before receiving and installs the se
   // A requested unit is a plan reference, not a fabricated asset or an installed body.
   const dir=await mkdtemp(join(tmpdir(),'omloom-future-layout-'));const server=await host(dir);
   try{
-    const {m,rpc}=await workspaceClient(server.url);
+    const {m,rpc}=workspaceClient(server.url);
     for(const width of [1440,390]){
       const page=await browser.newPage({viewport:{width,height:900},isMobile:width<600,hasTouch:width<600,timezoneId:'UTC'});
       try{
         await page.goto(server.url);
-        const item=await create(page,`Actual receiving unit ${width}`);
-        const rack=await create(page,`Future layout rack ${width}`,'RACK');
-        const target={assetId:item.asset_id,incarnation:item.incarnation};
+        const target=await create(page,`Actual receiving unit ${width}`);
+        const enclosure=await create(page,`Future layout rack ${width}`,'RACK');
         const existing=await rpc({oneofKind:'read',read:m.Read.create({target})});
-        const changes=[['width',440000n],['height',44450n],['depth',500000n]].map(([name,value])=>({name,value:{oneofKind:'equipment',equipment:{basis:'Measured fixture model specification',assertion:{oneofKind:'quantity',quantity:{lower:value,upper:value,unit:'mm',scale:3}}}}}));
+        const changes=sizeFields('Measured fixture model specification',{width:440000n,height:44450n,depth:500000n});
         await rpc({oneofKind:'write',write:m.Write.create({target,expected:existing.detail.item.revision,kind:m.AssetKind.DEVICE,changes})});
         await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target,basis:'Measured receiving-unit service margins',clearance:{}})}}})});
-        const [x,y,z]=[482600n,1866900n,1000000n].map(lengthUm=>({startUm:0n,lengthUm}));
-        const enclosure={assetId:rack.asset_id,incarnation:rack.incarnation};
-        await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target:enclosure,basis:'Measured fixture enclosure and complete recorded occupancy',volume:{x,y,z},occupancyCoverage:{x,y,z}})}}})});
+        const volume={x:extent(482600n),y:extent(1866900n),z:extent(1000000n)};
+        await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target:enclosure,basis:'Measured fixture enclosure and complete recorded occupancy',volume,occupancyCoverage:volume})}}})});
         await page.reload();await page.getByText('Plan installation from enclosing scope',{exact:true}).click();
         const planner=page.locator('.physical-planner');
         await planner.getByText('Required materials and receiving (0 lines)',{exact:true}).click();
@@ -1669,16 +1652,15 @@ test('recorded power paths use explicit boundaries and expose a visible shared U
   // Actual current graph changes invalidate separation; incomplete boundaries never certify power.
   const dir=await mkdtemp(join(tmpdir(),'omloom-power-paths-'));const server=await host(dir);
   try{
-    const client=await workspaceClient(server.url);const {m}=client;
-    const reference=target=>({assetId:target.asset_id,incarnation:target.incarnation});
+    const client=workspaceClient(server.url);
     for(const width of [1440,390]){
       const page=await browser.newPage({viewport:{width,height:900},isMobile:width<600,hasTouch:width<600});
       try{
         await page.goto(server.url);
-        const ups=reference(await create(page,`Shared UPS ${width}`));
-        const feeds=[];
+        const ups=await create(page,`Shared UPS ${width}`);
+        const feeds:{name:string;target:AssetRef}[]=[];
         for(const side of ['A','B']){
-          const name=`Power ${side} ${width}`;const target=reference(await create(page,name,'POWER_FEED'));feeds.push({name,target});
+          const name=`Power ${side} ${width}`;const target=await create(page,name,'POWER_FEED');feeds.push({name,target});
           const facts=page.locator('.physical-facts');
           await facts.getByText('Power source coverage',{exact:true}).click();
           await facts.getByLabel('Measurement or specification source',{exact:true}).fill('Reviewed current supply connections');
@@ -1691,7 +1673,7 @@ test('recorded power paths use explicit boundaries and expose a visible shared U
         await panel.getByText('Compare recorded power paths',{exact:true}).click();
         await expect(panel.getByRole('region',{name:'Input feed 1',exact:true})).toContainText(feeds[1].name);
         await panel.getByRole('button',{name:'Change input A',exact:true}).click();
-        async function choose(scope,name){await search(scope.getByRole('combobox'),name);await page.getByRole('option',{name:`Use power: ${name}`,exact:true}).click();}
+        async function choose(scope:Locator,name:string){await search(scope.getByRole('combobox'),name);await page.getByRole('option',{name:`Use power: ${name}`,exact:true}).click();}
         for(let i=0;i<feeds.length;i++)await choose(panel.getByRole('region',{name:`Input feed ${i+1}`,exact:true}),feeds[i].name);
         const boundary=panel.getByRole('region',{name:'Terminal power boundaries',exact:true});
         await panel.getByText('Where the check ends',{exact:true}).click();
@@ -1750,27 +1732,26 @@ test('rack elevations mirror rear coordinates and order reported bodies by depth
   // Opposing half-width bodies share XY without being the same visible front/rear surface.
   const dir=await mkdtemp(join(tmpdir(),'omloom-elevation-'));const server=await host(dir);
   try{
-    const {m,rpc}=await workspaceClient(server.url);const reference=t=>({assetId:t.asset_id,incarnation:t.incarnation});
+    const {rpc}=workspaceClient(server.url);
     for(const width of [1440,390]){
       const page=await browser.newPage({viewport:{width,height:900},isMobile:width<600,hasTouch:width<600});
       try{
         await page.goto(server.url);
-        const front=reference(await create(page,`Front half ${width}`));
-        const rear=reference(await create(page,`Rear half ${width}`));
-        const spare=reference(await create(page,`Rear placement spare ${width}`));
-        const rack=reference(await create(page,`Depth-aware rack ${width}`,'RACK'));
+        const front=await create(page,`Front half ${width}`);
+        const rear=await create(page,`Rear half ${width}`);
+        const spare=await create(page,`Rear placement spare ${width}`);
+        const rack=await create(page,`Depth-aware rack ${width}`,'RACK');
         for(const target of [front,rear,spare]){
           const detail=await rpc({oneofKind:'read',read:m.Read.create({target})});
-          const changes=[['width',250000n],['height',44450n],['depth',400000n]].map(([name,value])=>({name,value:{oneofKind:'equipment',equipment:{basis:'Measured half-width body',assertion:{oneofKind:'quantity',quantity:{lower:value,upper:value,unit:'mm',scale:3}}}}}));
+          const changes=sizeFields('Measured half-width body',{width:250000n,height:44450n,depth:400000n});
           await rpc({oneofKind:'write',write:m.Write.create({target,kind:detail.detail.item.kind,expected:detail.detail.item.revision,changes})});
         }
-        const axis=(startUm,lengthUm)=>({startUm,lengthUm});
-        const volume={x:axis(0n,500000n),y:axis(0n,2000000n),z:axis(0n,1000000n)};
+        const volume={x:extent(500000n),y:extent(2000000n),z:extent(1000000n)};
         await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target:rack,basis:'Measured enclosure and complete current occupancy',volume,occupancyCoverage:volume})}}})});
-        const steps=[[front,0n],[rear,600000n]].map(([item,z])=>({action:{oneofKind:'placement',placement:{item,enclosure:rack,volume:{x:axis(0n,250000n),y:axis(0n,44450n),z:axis(z,400000n)}}}}));
+        const steps=([[front,0n],[rear,600000n]] as const).map(([item,start])=>m.PhysicalStep.create({action:{oneofKind:'placement',placement:{item,enclosure:rack,volume:{x:extent(250000n),y:extent(44450n),z:extent(400000n,start)}}}}));
         const saved=await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'save',save:{plan:m.PhysicalPlan.create({name:'Recorded opposing faces',steps})}}})});
         const plan=saved.physical.plan;
-        await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'complete',complete:{plan:{id:plan.id,revision:plan.revision},completedSteps:[0,1],actualState:true}}})});
+        await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'complete',complete:m.PhysicalCompletion.create({plan:{id:plan.id,revision:plan.revision},completedSteps:[0,1],actualState:true})}})});
         await page.reload();await page.getByText('Plan installation from enclosing scope',{exact:true}).click();
         const planner=page.locator('.physical-planner');
         const bodies=planner.locator('rect.installed');
@@ -1804,7 +1785,7 @@ test('rack elevations mirror rear coordinates and order reported bodies by depth
         await expect(planner.getByText('X allocation: 250 mm + 250 mm',{exact:true})).toBeVisible();
         if(width>600){
           await planner.getByRole('button',{name:'Remove proposed step',exact:true}).click();
-          const location=await canvas.evaluate(el=>{const p=new DOMPoint(125,66.675).matrixTransform(el.getScreenCTM());const r=el.getBoundingClientRect();return{x:p.x-r.x,y:p.y-r.y};});
+          const location=await canvas.evaluate((el:SVGSVGElement)=>{const p=new DOMPoint(125,66.675).matrixTransform(el.getScreenCTM()!);const r=el.getBoundingClientRect();return{x:p.x-r.x,y:p.y-r.y};});
           await planner.getByRole('button',{name:'Drag selected equipment onto elevation, or add at chosen coordinates',exact:true}).dragTo(canvas,{targetPosition:location});
           await expect(planner.locator('rect.proposed')).toHaveAttribute('x','0');
           await expect(planner.getByText('X allocation: 250 mm + 250 mm',{exact:true})).toBeVisible();
@@ -1820,26 +1801,24 @@ test('space reuse follows reviewed removal prerequisites on desktop and phone',a
   // A future removal frees space for its dependent placement, not an independent work item.
   const dir=await mkdtemp(join(tmpdir(),'omloom-space-reuse-'));const server=await host(dir);
   try{
-    const {m,rpc}=await workspaceClient(server.url);
+    const {rpc,create:record}=workspaceClient(server.url);
     for(const width of [1440,390]){
       const page=await browser.newPage({viewport:{width,height:900},isMobile:width<600,hasTouch:width<600,timezoneId:'UTC'});
       try{
         await page.goto(server.url);
-        const reference=t=>({assetId:t.asset_id,incarnation:t.incarnation});
-        const old=reference(await create(page,`Current occupant ${width}`));
-        const incoming=reference(await create(page,`Space reuse spare ${width}`));
-        const rack=reference(await create(page,`Single unit enclosure ${width}`,'RACK'));
+        const old=await create(page,`Current occupant ${width}`);
+        const incoming=await create(page,`Space reuse spare ${width}`);
+        const rack=await create(page,`Single unit enclosure ${width}`,'RACK');
         for(const target of [old,incoming]){
           const detail=await rpc({oneofKind:'read',read:m.Read.create({target})});
-          const changes=[['width',500000n],['height',44450n],['depth',1000000n]].map(([name,value])=>({name,value:{oneofKind:'equipment',equipment:{basis:'Measured enclosing allocation',assertion:{oneofKind:'quantity',quantity:{lower:value,upper:value,unit:'mm',scale:3}}}}}));
+          const changes=sizeFields('Measured enclosing allocation',{width:500000n,height:44450n,depth:1000000n});
           await rpc({oneofKind:'write',write:m.Write.create({target,kind:m.AssetKind.DEVICE,expected:detail.detail.item.revision,changes})});
           await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target,basis:'Qualified fixture rack attachment and service margins',mounting:'Fixture rail interface v1',clearance:{}})}}})});
         }
-        const extent=lengthUm=>({startUm:0n,lengthUm});
         const volume={x:extent(500000n),y:extent(44450n),z:extent(1000000n)};
         await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target:rack,basis:'Measured current enclosure occupancy and fixture rails',volume,occupancyCoverage:volume,mounting:'Fixture rail interface v1'})}}})});
         const draft=await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'save',save:{plan:m.PhysicalPlan.create({name:'Establish actual occupant',steps:[{action:{oneofKind:'placement',placement:{item:old,enclosure:rack,volume}}}]})}}})});
-        await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'complete',complete:{plan:{id:draft.physical.plan.id,revision:draft.physical.plan.revision},completedSteps:[0],actualState:true}}})});
+        await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'complete',complete:m.PhysicalCompletion.create({plan:{id:draft.physical.plan.id,revision:draft.physical.plan.revision},completedSteps:[0],actualState:true})}})});
         await page.reload();await page.getByText('Plan installation from enclosing scope',{exact:true}).click();
         const planner=page.locator('.physical-planner');
         await planner.getByLabel('Installation plan name',{exact:true}).fill(`Reviewed space reuse ${width}`);
@@ -1873,9 +1852,9 @@ test('space reuse follows reviewed removal prerequisites on desktop and phone',a
         const current=await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'read',read:{enclosure:rack,occupants:true}}})});
         expect(current.physical.occupancy.map(o=>o.placement.item)).toEqual([incoming]);
         // Reusing the established spare is one atomic replacement, not a separate move/pose step.
-        for(const [owner,name] of [[incoming,`Previous socket ${width}`],[old,`Incoming socket ${width}`]]){
-          const created=await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.PORT,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})});
-          await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from:owner,to:created.mutation.targets[0],kind:m.RelationKind.HAS_PORT}})});
+        for(const [owner,name] of [[incoming,`Previous socket ${width}`],[old,`Incoming socket ${width}`]] as const){
+          const port=await record(m.AssetKind.PORT,name);
+          await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from:owner,to:port,kind:m.RelationKind.HAS_PORT}})});
         }
         await planner.getByRole('button',{name:'New installation plan',exact:true}).click();
         await planner.getByLabel('Installation plan name',{exact:true}).fill(`Atomic enclosure replacement ${width}`);
@@ -1948,34 +1927,34 @@ test('acknowledged partial physical work and remaining reservations survive a pr
   // Kill after the acknowledged commit, then retry and cancel without freeing unresolved work.
   const dir=await mkdtemp(join(tmpdir(),'omloom-physical-crash-'));let server=await host(dir);
   try{
-    let {m,rpc}=await workspaceClient(server.url);
-    const create=async(kind,name)=>(await rpc({oneofKind:'write',write:m.Write.create({kind,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0];
-    const rack=await create(m.AssetKind.RACK,'Crash recovery enclosure');
-    const parts=[];for(const name of ['Installed part','Unresolved spare','Conflicting spare'])parts.push(await create(m.AssetKind.DEVICE,name));
-    const volume={x:{startUm:0n,lengthUm:500000n},y:{startUm:0n,lengthUm:44450n},z:{startUm:0n,lengthUm:1000000n}};
+    const before=workspaceClient(server.url);let {rpc}=before;
+    const rack=await before.create(m.AssetKind.RACK,'Crash recovery enclosure');
+    const parts:AssetRef[]=[];for(const name of ['Installed part','Unresolved spare','Conflicting spare'])parts.push(await before.create(m.AssetKind.DEVICE,name));
+    const volume={x:extent(500000n),y:extent(44450n),z:extent(1000000n)};
     await rpc({oneofKind:'physical',physical:{action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target:rack,basis:'Measured fixture enclosure and recorded occupants',volume,occupancyCoverage:volume,mounting:'Fixture rails'})}}}});
     for(const target of parts){
       const item=(await rpc({oneofKind:'read',read:m.Read.create({target})})).detail.item;
-      const changes=[['width',250000n],['height',44450n],['depth',1000000n]].map(([name,value])=>({name,value:{oneofKind:'equipment',equipment:{basis:'Measured fixture body',assertion:{oneofKind:'quantity',quantity:{lower:value,upper:value,unit:'mm',scale:3}}}}}));
+      const changes=sizeFields('Measured fixture body',{width:250000n,height:44450n,depth:1000000n});
       await rpc({oneofKind:'write',write:m.Write.create({target,expected:item.revision,kind:m.AssetKind.DEVICE,changes})});
       await rpc({oneofKind:'physical',physical:{action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target,basis:'Qualified fixture rails and service margins',mounting:'Fixture rails',clearance:{}})}}}});
     }
     let plan=(await rpc({oneofKind:'physical',physical:{action:{oneofKind:'save',save:{plan:m.PhysicalPlan.create({name:'Recover partial installation',steps:parts.slice(0,2).map((item,index)=>({action:{oneofKind:'placement',placement:{item,enclosure:rack,volume:{...volume,x:{startUm:BigInt(index)*250000n,lengthUm:250000n}}}}}))})}}}})).physical.plan;
     plan=(await rpc({oneofKind:'physical',physical:{action:{oneofKind:'reserve',reserve:{plan:{id:plan.id,revision:plan.revision},untilMs:BigInt(Date.now()+600000)}}}})).physical.plan;
     const admitted={id:plan.id,revision:plan.revision};
-    await rpc({oneofKind:'physical',physical:{action:{oneofKind:'complete',complete:{plan:admitted,completedSteps:[0]}}}});
-    await server.crash();server=await host(dir);({m,rpc}=await workspaceClient(server.url));
+    const installFirst=m.PhysicalCompletion.create({plan:admitted,completedSteps:[0]});
+    await rpc({oneofKind:'physical',physical:{action:{oneofKind:'complete',complete:installFirst}}});
+    await server.crash();server=await host(dir);({rpc}=workspaceClient(server.url));
     plan=(await rpc({oneofKind:'physical',physical:{action:{oneofKind:'load',load:{id:admitted.id,revision:0n}}}})).physical.plan;
     expect(plan.state).toBe(m.PhysicalPlanState.PARTIAL);
     expect(plan.steps.map(s=>s.state)).toEqual([m.PhysicalStepState.RECORDED,m.PhysicalStepState.RESERVED]);
     const occupied=(await rpc({oneofKind:'physical',physical:{action:{oneofKind:'read',read:{enclosure:rack,occupants:true}}}})).physical.occupancy;
     expect(occupied.map(o=>o.placement.item)).toEqual([parts[0]]);
-    await expect(rpc({oneofKind:'physical',physical:{action:{oneofKind:'complete',complete:{plan:admitted,completedSteps:[0]}}}})).rejects.toThrow();
+    await expect(rpc({oneofKind:'physical',physical:{action:{oneofKind:'complete',complete:installFirst}}})).rejects.toThrow();
     plan=(await rpc({oneofKind:'physical',physical:{action:{oneofKind:'cancel',cancel:{id:plan.id,revision:plan.revision}}}})).physical.plan;
     const proposal=m.PhysicalPlan.create({name:'Cannot consume unresolved recovery space',steps:[{action:{oneofKind:'placement',placement:{item:parts[2],enclosure:rack,volume:{...volume,x:{startUm:250000n,lengthUm:250000n}}}}}]});
     const blocked=(await rpc({oneofKind:'physical',physical:{action:{oneofKind:'preview',preview:{plan:proposal}}}})).physical;
     expect(blocked.state).toBe(m.RequirementState.FAILED);
-    const done=(await rpc({oneofKind:'physical',physical:{action:{oneofKind:'complete',complete:{plan:{id:plan.id,revision:plan.revision},notPerformedSteps:[1]}}}})).physical.plan;
+    const done=(await rpc({oneofKind:'physical',physical:{action:{oneofKind:'complete',complete:m.PhysicalCompletion.create({plan:{id:plan.id,revision:plan.revision},notPerformedSteps:[1]})}}})).physical.plan;
     expect(done.steps.map(s=>s.state)).toEqual([m.PhysicalStepState.RECORDED,m.PhysicalStepState.NOT_PERFORMED]);
     const released=(await rpc({oneofKind:'physical',physical:{action:{oneofKind:'preview',preview:{plan:proposal}}}})).physical;
     expect(released.state).toBe(m.RequirementState.SATISFIED);
@@ -1986,7 +1965,7 @@ test('named cable ends preserve definitions on desktop and phone',async({browser
   // Ends belong to the retained cable, not the optic that may later be replaced.
   const dir=await mkdtemp(join(tmpdir(),'omloom-cable-ends-'));const server=await host(dir);
   try{
-    const {m,rpc}=await workspaceClient(server.url);
+    const {rpc}=workspaceClient(server.url);
     for(const width of [1440,390]){
       const page=await browser.newPage({viewport:{width,height:900},isMobile:width<600,hasTouch:width<600});
       try{
@@ -2016,11 +1995,11 @@ test('named cable ends preserve definitions on desktop and phone',async({browser
         await panel.getByRole('textbox',{name:'End label',exact:true}).fill('Rack-facing end');
         // A failed post-commit read must not hide the successful mutation or its parent refresh.
         let writes=0,parentReads=0,failRefresh=false;
-        const failCommittedRefresh=async route=>{
-          const bytes=route.request().postDataBuffer();const command=bytes?m.Request.fromBinary(bytes.subarray(5)).command:undefined;
-          if(command?.oneofKind==='physical'&&command.physical.action.oneofKind==='cableEnd'){writes++;failRefresh=true;}
-          else if(command?.oneofKind==='physical'&&command.physical.action.oneofKind==='cableEnds'&&failRefresh){failRefresh=false;await route.abort('failed');return;}
-          else if(writes>0&&command?.oneofKind==='query')parentReads++;
+        const failCommittedRefresh=async(route:Route)=>{
+          const {command}=sentRequest(route);
+          if(command.oneofKind==='physical'&&command.physical.action.oneofKind==='cableEnd'){writes++;failRefresh=true;}
+          else if(command.oneofKind==='physical'&&command.physical.action.oneofKind==='cableEnds'&&failRefresh){failRefresh=false;await route.abort('failed');return;}
+          else if(writes>0&&command.oneofKind==='query')parentReads++;
           await route.continue();
         };
         await page.route('**/omloom.workspace.v1.Workspace/Call',failCommittedRefresh);
@@ -2028,7 +2007,7 @@ test('named cable ends preserve definitions on desktop and phone',async({browser
         await expect(panel.getByRole('alert')).toContainText('End definition saved.');
         await expect.poll(()=>parentReads).toBeGreaterThan(0);
         expect(writes).toBe(1);
-        const stored=(await rpc({oneofKind:'physical',physical:{action:{oneofKind:'cableEnds',cableEnds:{cable:{assetId:cable.asset_id,incarnation:cable.incarnation}}}}})).physical.cableEnds;
+        const stored=(await rpc({oneofKind:'physical',physical:{action:{oneofKind:'cableEnds',cableEnds:{cable}}}})).physical.cableEnds;
         expect(stored.find(end=>end.key==='A')?.name).toBe('Rack-facing end');
         await page.unroute('**/omloom.workspace.v1.Workspace/Call',failCommittedRefresh);
         await panel.getByRole('button',{name:'First end page',exact:true}).click();
@@ -2048,11 +2027,10 @@ test('cable wiring reports preserve intent on desktop and phone',async({browser}
       const page=await browser.newPage({viewport:{width,height:900},isMobile:width<600,hasTouch:width<600});
       try{
         await page.goto(server.url);
-        const port=await create(page,`Fiber socket ${width}`,'PORT');
-        const {m,rpc}=await workspaceClient(server.url);
-        const target={assetId:port.asset_id,incarnation:port.incarnation};
-        const mating=role=>({profile:{issuer:'private:manual',key:'lc-duplex',basis:'Operator measured pair 1'},role});
-        await rpc({oneofKind:'physical',physical:{action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target,basis:'Measured socket',mating:mating(m.PhysicalMatingRole.SIDE_B)})}}}});
+        const target=await create(page,`Fiber socket ${width}`,'PORT');
+        const {rpc}=workspaceClient(server.url);
+        const mating={profile:{issuer:'private:manual',key:'lc-duplex',basis:'Operator measured pair 1'},role:m.PhysicalMatingRole.SIDE_B};
+        await rpc({oneofKind:'physical',physical:{action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target,basis:'Measured socket',mating})}}}});
         await create(page,`Fiber cable ${width}`,'CABLE');
         const ends=page.getByRole('region',{name:'Cable ends',exact:true});
         await ends.getByRole('button',{name:'Inspect named cable ends',exact:true}).click();
@@ -2065,11 +2043,11 @@ test('cable wiring reports preserve intent on desktop and phone',async({browser}
         await ends.getByLabel('Contract revision or source',{exact:true}).fill('Operator measured pair 1');
         // An undeclared side must be a missing form value, not a valid mating side.
         const side=ends.getByRole('combobox',{name:'Mating side',exact:true});
-        const submitted=[];
+        const submitted:(PhysicalCableEnd|undefined)[]=[];
         page.on('request',request=>{
-          const bytes=request.url().endsWith('/omloom.workspace.v1.Workspace/Call')?request.postDataBuffer():null;
-          const command=bytes?m.Request.fromBinary(bytes.subarray(5)).command:undefined;
-          if(command?.oneofKind==='physical'&&command.physical.action.oneofKind==='cableEnd')submitted.push(command.physical.action.cableEnd.end);
+          if(!request.url().endsWith('/omloom.workspace.v1.Workspace/Call'))return;
+          const {command}=sentRequest(request);
+          if(command.oneofKind==='physical'&&command.physical.action.oneofKind==='cableEnd')submitted.push(command.physical.action.cableEnd.end);
         });
         await expect(side).toHaveValue('');
         await ends.getByRole('button',{name:'Save end definition',exact:true}).click();
@@ -2079,7 +2057,7 @@ test('cable wiring reports preserve intent on desktop and phone',async({browser}
         await expect(ends.getByRole('alert')).toHaveCount(0);
         await ends.getByRole('button',{name:'Save end definition',exact:true}).click();
         await expect(ends.getByRole('button',{name:'Edit end: Near end',exact:true})).toBeEnabled();
-        expect(submitted.map(end=>end.mating?.role)).toEqual([m.PhysicalMatingRole.SIDE_A]);
+        expect(submitted.map(end=>end?.mating?.role)).toEqual([m.PhysicalMatingRole.SIDE_A]);
         await page.getByText('Plan installation from enclosing scope',{exact:true}).click();
         const planner=page.locator('.physical-planner');
         await planner.getByLabel('Installation plan name',{exact:true}).fill('Connect fiber');
@@ -2092,16 +2070,17 @@ test('cable wiring reports preserve intent on desktop and phone',async({browser}
         await expect(planner.getByRole('button',{name:'Check and reserve capacity',exact:true})).toBeVisible();
         const deadline=await page.evaluate(()=>{const date=new Date(Date.now()+600000);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);});
         await planner.getByLabel('Reserve until',{exact:true}).fill(deadline);
-        const sent=page.waitForRequest(request=>{
-          if(!request.url().endsWith('/omloom.workspace.v1.Workspace/Call'))return false;
-          const data=request.postDataBuffer();if(!data)return false;
-          return m.Request.fromBinary(data.subarray(5)).command?.physical?.action.oneofKind==='reserve';
-        });
+        const reserved=(request:Request)=>{
+          if(!request.url().endsWith('/omloom.workspace.v1.Workspace/Call'))return undefined;
+          const {command}=sentRequest(request);
+          return command.oneofKind==='physical'&&command.physical.action.oneofKind==='reserve'?command.physical.action.reserve:undefined;
+        };
+        const sent=page.waitForRequest(request=>!!reserved(request));
         await planner.getByRole('button',{name:'Check and reserve capacity',exact:true}).click();
-        const reservation=m.Request.fromBinary((await sent).postDataBuffer().subarray(5)).command.physical.action.reserve;
+        const reservation=reserved(await sent)!;
         expect(Number(reservation.untilMs)).toBeGreaterThan(Date.now());
         expect(Number(reservation.untilMs)-Date.now()).toBeLessThanOrEqual(600000);
-        expect(reservation.plan.revision).toBeGreaterThan(0n);
+        expect(reservation.plan?.revision).toBeGreaterThan(0n);
         await expect(planner.getByRole('status')).toHaveText('Capacity reserved. Installation is not confirmed.');
         await planner.getByLabel('Cable-end outcome reported',{exact:true}).check();
         await planner.getByRole('button',{name:'Record selected installation',exact:true}).click();
@@ -2123,10 +2102,9 @@ test('selected capacity offers can be inspected and revoked on desktop and phone
       const page=await browser.newPage({viewport:{width,height:900},isMobile:width<600,hasTouch:width<600});
       try{
         await page.goto(server.url);const rack=await create(page,`Offer rack ${width}`,'RACK');
-        const {m,rpc}=await workspaceClient(server.url);
-        const axis=lengthUm=>({startUm:0n,lengthUm});
-        const recorded={x:axis(500000n),y:axis(2000000n),z:axis(1000000n)};
-        await rpc({oneofKind:'physical',physical:{action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target:{assetId:rack.asset_id,incarnation:rack.incarnation},basis:'Measured rack interior and recorded fixture occupancy',volume:recorded,occupancyCoverage:recorded})}}}});
+        const {rpc}=workspaceClient(server.url);
+        const recorded={x:extent(500000n),y:extent(2000000n),z:extent(1000000n)};
+        await rpc({oneofKind:'physical',physical:{action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target:rack,basis:'Measured rack interior and recorded fixture occupancy',volume:recorded,occupancyCoverage:recorded})}}}});
         await page.reload();await page.getByText('Offer selected capacity without occupant access',{exact:true}).click();
         const panel=page.locator('.physical-offers');
         await panel.getByLabel('Offer name',{exact:true}).fill(`Approved region ${width}`);
@@ -2134,11 +2112,11 @@ test('selected capacity offers can be inspected and revoked on desktop and phone
         await panel.getByRole('button',{name:'Use current usable enclosure region',exact:true}).click();
         await expect(panel.getByLabel('Z length (mm)',{exact:true})).toHaveValue('1000');
         let writes=0,parentReads=0,failRefresh=false;
-        const failCommittedRefresh=async route=>{
-          const bytes=route.request().postDataBuffer();const command=bytes?m.Request.fromBinary(bytes.subarray(5)).command:undefined;
-          if(command?.oneofKind==='physical'&&command.physical.action.oneofKind==='offer'){writes++;failRefresh=true;}
-          else if(command?.oneofKind==='physical'&&command.physical.action.oneofKind==='offers'&&failRefresh){failRefresh=false;await route.abort('failed');return;}
-          else if(writes>0&&command?.oneofKind==='query')parentReads++;
+        const failCommittedRefresh=async(route:Route)=>{
+          const {command}=sentRequest(route);
+          if(command.oneofKind==='physical'&&command.physical.action.oneofKind==='offer'){writes++;failRefresh=true;}
+          else if(command.oneofKind==='physical'&&command.physical.action.oneofKind==='offers'&&failRefresh){failRefresh=false;await route.abort('failed');return;}
+          else if(writes>0&&command.oneofKind==='query')parentReads++;
           await route.continue();
         };
         await page.route('**/omloom.workspace.v1.Workspace/Call',failCommittedRefresh);
@@ -2157,17 +2135,16 @@ test('selected capacity offers can be inspected and revoked on desktop and phone
         await panel.getByRole('button',{name:'Save reviewed offer',exact:true}).click();
         const edit=panel.getByRole('button',{name:`Edit offer: Approved region ${width}`,exact:true});await expect(edit).toBeEnabled();
         await expect(panel.locator('code')).toHaveCount(1);
-        const id=await panel.locator('code').textContent();expect(id).toMatch(/^[0-9a-f-]{36}$/);
+        const id=await panel.locator('code').innerText();expect(id).toMatch(/^[0-9a-f-]{36}$/);
         await page.getByText('Inspect offered capacity',{exact:true}).click();
         const access=page.locator('.availability-access');await access.getByLabel('Availability profile ID',{exact:true}).fill(id);
         await access.getByRole('button',{name:'Check offered region',exact:true}).click();
         await expect(access.getByRole('status')).toHaveText('Available within supplied constraints');
         for(const failed of [false,true]){
-          let arrive,release;
-          const arrived=new Promise(resolve=>arrive=resolve),held=new Promise(resolve=>release=resolve);
-          const delayed=async route=>{
-            const bytes=route.request().postDataBuffer();const command=bytes?m.Request.fromBinary(bytes.subarray(5)).command:undefined;
-            if(command?.oneofKind!=='physical'||command.physical.action.oneofKind!=='availability'){await route.continue();return;}
+          const {promise:arrived,resolve:arrive}=Promise.withResolvers<void>(),{promise:held,resolve:release}=Promise.withResolvers<void>();
+          const delayed=async(route:Route)=>{
+            const {command}=sentRequest(route);
+            if(command.oneofKind!=='physical'||command.physical.action.oneofKind!=='availability'){await route.continue();return;}
             const response=await route.fetch();arrive();await held;
             if(failed)await route.abort('failed');else await route.fulfill({response});
           };
@@ -2197,7 +2174,7 @@ test('selected capacity offers can be inspected and revoked on desktop and phone
         await panel.getByLabel('Offer name',{exact:true}).fill(`Edited revoked region ${width}`);
         await panel.getByRole('button',{name:'Save reviewed offer',exact:true}).click();
         await expect(panel.getByRole('button',{name:`Edit offer: Edited revoked region ${width}`,exact:true})).toBeVisible();
-        const listed=await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'offers',offers:{enclosure:{assetId:rack.asset_id,incarnation:rack.incarnation}}}})});
+        const listed=await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'offers',offers:{enclosure:rack}}})});
         expect(listed.physical.offers).toHaveLength(1);
         expect(listed.physical.offers[0].revoked).toBe(true);
         expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
@@ -2210,7 +2187,7 @@ test('partial equipment can use a saved unvalidated allocation on desktop and ph
   // A proposed box never creates source dimensions or a free-space claim when knowledge is incomplete.
   const dir=await mkdtemp(join(tmpdir(),'omloom-partial-plan-'));const server=await host(dir);
   try{
-    const {m,rpc}=await workspaceClient(server.url);
+    const {m,rpc}=workspaceClient(server.url);
     for(const width of [1440,390]){
       const page=await browser.newPage({viewport:{width,height:900},isMobile:width<600,hasTouch:width<600});
       try{
@@ -2238,7 +2215,7 @@ test('partial equipment can use a saved unvalidated allocation on desktop and ph
         await page.reload();await page.getByText('Plan installation from enclosing scope',{exact:true}).click();
         await planner.getByRole('button',{name:`Unvalidated allocation ${width} · draft`,exact:true}).click();
         await expect(planner).toContainText('Z allocation: 0 mm + 500 mm');
-        const current=await rpc({oneofKind:'read',read:m.Read.create({target:{assetId:equipment.asset_id,incarnation:equipment.incarnation}})});
+        const current=await rpc({oneofKind:'read',read:m.Read.create({target:equipment})});
         expect(current.detail.item.fields.filter(f=>['width','height','depth'].includes(f.name))).toEqual([]);
         expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
       }finally{await page.close();}
@@ -2318,23 +2295,20 @@ test('physical plan reserves then records installation on desktop and phone',asy
   // Real commands keep drafts, reservations and manual installation distinct across reloads.
   const dir=await mkdtemp(join(tmpdir(),'omloom-physical-plan-'));const server=await host(dir);
   try{
-    const {m,rpc}=await workspaceClient(server.url);
+    const {m,rpc}=workspaceClient(server.url);
     for(const width of [1440,390]){
       const page=await browser.newPage({viewport:{width,height:900},isMobile:width<600,hasTouch:width<600,timezoneId:'UTC'});
       try{
         await page.goto(server.url);
         const equipment=await create(page,`Planned equipment ${width}`);
         const rack=await create(page,`Installation rack ${width}`,'RACK');
-        const reference=t=>({assetId:t.asset_id,incarnation:t.incarnation});
-        const equipmentTarget=reference(equipment);
-        const existing=await rpc({oneofKind:'read',read:m.Read.create({target:equipmentTarget})});
+        const existing=await rpc({oneofKind:'read',read:m.Read.create({target:equipment})});
         expect(existing.oneofKind).toBe('detail');
-        const changes=[['width',440000n],['height',44450n],['depth',500000n]].map(([name,value])=>({name,value:{oneofKind:'equipment',equipment:{basis:'Measured test fixture equipment',assertion:{oneofKind:'quantity',quantity:{lower:value,upper:value,unit:'mm',scale:3}}}}}));
-        changes.push({name:'serial',value:{oneofKind:'text',text:`material-serial-${width}`}});
-        await rpc({oneofKind:'write',write:m.Write.create({target:equipmentTarget,expected:existing.detail.item.revision,kind:existing.detail.item.kind,changes})});
-        await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target:equipmentTarget,basis:'Measured body-only fixture service space',clearance:{}})}}})});
-        const [x,y,z]=[482600n,1866900n,1000000n].map(lengthUm=>({startUm:0n,lengthUm}));
-        await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target:reference(rack),basis:'Measured usable space, rails and recorded fixture occupancy',volume:{x,y,z},occupancyCoverage:{x,y,z},rackGrid:{topUm:30000n,unitCount:40,firstUnit:10,direction:m.PhysicalRackDirection.BOTTOM_UP}})}}})});
+        const changes=[...sizeFields('Measured test fixture equipment',{width:440000n,height:44450n,depth:500000n}),textField('serial',`material-serial-${width}`)];
+        await rpc({oneofKind:'write',write:m.Write.create({target:equipment,expected:existing.detail.item.revision,kind:existing.detail.item.kind,changes})});
+        await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target:equipment,basis:'Measured body-only fixture service space',clearance:{}})}}})});
+        const volume={x:extent(482600n),y:extent(1866900n),z:extent(1000000n)};
+        await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target:rack,basis:'Measured usable space, rails and recorded fixture occupancy',volume,occupancyCoverage:volume,rackGrid:{topUm:30000n,unitCount:40,firstUnit:10,direction:m.PhysicalRackDirection.BOTTOM_UP}})}}})});
         await page.reload();
         await page.getByText('Plan installation from enclosing scope',{exact:true}).click();
         const planner=page.locator('.physical-planner');
@@ -2363,11 +2337,11 @@ test('physical plan reserves then records installation on desktop and phone',asy
         const downloadPromise=page.waitForEvent('download');
         await bill.getByRole('button',{name:'Export authorized plan and materials',exact:true}).click();
         const download=await downloadPromise;
-        const exported=JSON.parse(await readFile(await download.path(),'utf8'));
+        const exported=JSON.parse(await readFile(await download.path(),'utf8')) as {format:string;plan:{steps:unknown[]};items:{target:AssetRef;fields:{name:string;text?:string}[]}[]};
         expect(exported.format).toBe('omloom.physical-plan.v1');
         expect(exported.plan.steps).toHaveLength(1);
-        expect(exported.items.some(i=>i.target.assetId===equipment.asset_id&&i.fields.some(f=>f.name==='serial'&&f.text===`material-serial-${width}`))).toBe(true);
-        expect((await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'read',read:{enclosure:reference(rack),occupants:true}}})})).physical.occupancy).toEqual([]);
+        expect(exported.items.some(i=>i.target.assetId===equipment.assetId&&i.fields.some(f=>f.name==='serial'&&f.text===`material-serial-${width}`))).toBe(true);
+        expect((await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'read',read:{enclosure:rack,occupants:true}}})})).physical.occupancy).toEqual([]);
         await page.reload();
         await page.getByText('Plan installation from enclosing scope',{exact:true}).click();
         await planner.getByRole('button',{name:`Installation ${width} · draft`,exact:true}).click();
@@ -2378,8 +2352,8 @@ test('physical plan reserves then records installation on desktop and phone',asy
         await planner.getByLabel('Installation discrepancies',{exact:true}).fill('Installed manually; cable connectivity not checked.');
         await planner.getByRole('button',{name:'Record selected installation',exact:true}).click();
         await expect(planner.getByRole('status')).toHaveText('Reported installation recorded. Live health has not been asserted.');
-        const read=await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'read',read:{enclosure:reference(rack),occupants:true}}})});
-        expect(read.physical.occupancy.map(o=>o.placement.item)).toEqual([reference(equipment)]);
+        const read=await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'read',read:{enclosure:rack,occupants:true}}})});
+        expect(read.physical.occupancy.map(o=>o.placement.item)).toEqual([equipment]);
         expect(read.physical.occupancy[0].placement.volume.y).toEqual({startUm:1763550n,lengthUm:44450n});
         await expect(planner.getByRole('group',{name:'Rack physical placement',exact:true})).toBeVisible();
         await expect(page.getByRole('region',{name:'Resource details'}).getByRole('button',{name:`installed in · Planned equipment ${width}`,exact:true})).toBeVisible();
@@ -2399,23 +2373,21 @@ test('plan checkpoints gate successive installation on desktop and phone',async(
   // Native storage and real UI preserve unknown checks, block dependent work and recheck without replay.
   const dir=await mkdtemp(join(tmpdir(),'omloom-plan-checkpoints-'));const server=await host(dir);
   try{
-    const {m,rpc}=await workspaceClient(server.url);
+    const {m,rpc}=workspaceClient(server.url);
     for(const width of [1440,390]){
       const page=await browser.newPage({viewport:{width,height:900},isMobile:width<600,hasTouch:width<600,timezoneId:'UTC'});
       try{
         await page.goto(server.url);
         const a=await create(page,`Checkpoint A ${width}`);const b=await create(page,`Checkpoint B ${width}`);
         const rack=await create(page,`Checkpoint rack ${width}`,'RACK');
-        const reference=t=>({assetId:t.asset_id,incarnation:t.incarnation});
-        for(const item of [a,b]){
-          const target=reference(item);const detail=await rpc({oneofKind:'read',read:m.Read.create({target})});
-          const changes=[['width',440000n],['height',44450n],['depth',500000n]].map(([name,value])=>({name,value:{oneofKind:'equipment',equipment:{basis:'Explicit physical specification',assertion:{oneofKind:'quantity',quantity:{lower:value,upper:value,unit:'mm',scale:3}}}}}));
+        for(const target of [a,b]){
+          const detail=await rpc({oneofKind:'read',read:m.Read.create({target})});
+          const changes=sizeFields('Explicit physical specification',{width:440000n,height:44450n,depth:500000n});
           await rpc({oneofKind:'write',write:m.Write.create({target,kind:m.AssetKind.DEVICE,expected:detail.detail.item.revision,changes})});
           await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target,basis:'Measured body-only service envelope for checkpoint fixture',clearance:{}})}}})});
         }
-        const extent=lengthUm=>({startUm:0n,lengthUm});
         const recorded={x:extent(500000n),y:extent(2000000n),z:extent(1000000n)};
-        const rackDefinition=m.PhysicalDefinition.create({target:reference(rack),basis:'Measured usable space and recorded fixture occupancy',volume:recorded,occupancyCoverage:recorded});
+        const rackDefinition=m.PhysicalDefinition.create({target:rack,basis:'Measured usable space and recorded fixture occupancy',volume:recorded,occupancyCoverage:recorded});
         await rpc({
           oneofKind:'physical',
           physical:m.Physical.create({action:{oneofKind:'define',define:{definition:rackDefinition}}}),
@@ -2460,8 +2432,8 @@ test('plan checkpoints gate successive installation on desktop and phone',async(
         await planner.getByRole('checkbox',{name:`Actually installed: Checkpoint A ${width}`,exact:true}).check();
         await planner.getByRole('button',{name:'Record selected installation',exact:true}).click();
         await expect(first).toContainText('Current result: unknown');await expect(next).toBeDisabled();
-        const target=reference(a);const detail=await rpc({oneofKind:'read',read:m.Read.create({target})});
-        await rpc({oneofKind:'write',write:m.Write.create({target,kind:m.AssetKind.DEVICE,expected:detail.detail.item.revision,changes:[{name:'description',value:{oneofKind:'text',text:'Ready for next step'}}]})});
+        const detail=await rpc({oneofKind:'read',read:m.Read.create({target:a})});
+        await rpc({oneofKind:'write',write:m.Write.create({target:a,kind:m.AssetKind.DEVICE,expected:detail.detail.item.revision,changes:[{name:'description',value:{oneofKind:'text',text:'Ready for next step'}}]})});
         const before=await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'list',list:{limit:25}}})});
         await planner.getByRole('button',{name:'Recheck postconditions',exact:true}).click();
         await expect(first).toContainText('Current result: satisfied');await expect(next).toBeEnabled();
@@ -2483,14 +2455,13 @@ test('requirements explain current and incomplete equipment on desktop and phone
       const page=await browser.newPage({viewport:{width,height:900},isMobile:width<600,hasTouch:width<600});
       try{
         await page.goto(server.url);
-        const created=await create(page,`Requirements ${width}`);
-        const target={assetId:created.asset_id,incarnation:created.incarnation};
-        const {m,rpc,revision}=await workspaceClient(server.url);
+        const target=await create(page,`Requirements ${width}`);
+        const {rpc,revision}=workspaceClient(server.url);
         const detail=(await rpc({oneofKind:'read',read:m.Read.create({target})})).detail;
         await rpc({oneofKind:'write',write:m.Write.create({target,kind:m.AssetKind.DEVICE,expected:detail.item.revision,changes:[
           {name:'drive_bays',value:{oneofKind:'integer',integer:12n}},
           {name:'width',value:{oneofKind:'equipment',equipment:{basis:'Measured enclosure',assertion:{oneofKind:'quantity',quantity:{lower:440n,upper:440n,unit:'mm',scale:0}}}}},
-          {name:'model',value:{oneofKind:'equipment',equipment:{basis:'Visible shape, exact model unconfirmed',assertion:{oneofKind:'alternatives',alternatives:{candidates:[{value:'Model A',scorePpm:950000}],exhaustive:false,domain:'Rack models'}}}}}
+          {name:'model',value:{oneofKind:'equipment',equipment:{basis:'Visible shape, exact model unconfirmed',assertion:{oneofKind:'alternatives',alternatives:{candidates:[{value:'Model A',scorePpm:950000}],excluded:[],exhaustive:false,domain:'Rack models'}}}}}
         ]})});
         const beforeRequirementRevision=await revision();
         await page.reload();
@@ -2600,9 +2571,9 @@ test('partial equipment is created and refined on desktop and phone without chan
       await choose(dialog.getByLabel('Knowledge for model',{exact:true}),'Reviewed model reference');await dialog.getByLabel('Evidence basis for model',{exact:true}).fill('Reviewed rear chassis label');await dialog.getByLabel('Model issuer',{exact:true}).fill('private/owner');await dialog.getByLabel('Model key',{exact:true}).fill('confirmed-dl160');await dialog.getByLabel('Model basis',{exact:true}).fill('label/v1');
       await dialog.getByRole('button',{name:'Save resource',exact:true}).click();await expect(dialog).toBeHidden();await expect(detail).toContainText('Known reference: issuer: "private/owner"; key: "confirmed-dl160"; basis: "label/v1"');expect(page.url()).toBe(originalUrl);await expect(detail).toContainText('At least 12 bays; total unknown');
       await page.screenshot({path:`test-results/equipment-${width}.png`,fullPage:true});
-      const hash=new URL(page.url()).hash;const params=new URLSearchParams(hash.slice(hash.indexOf('?')+1));
-      const {m,rpc}=await workspaceClient(server.url);
-      const exported=await rpc({oneofKind:'export',export:m.Export.create({selection:{oneofKind:'query',query:m.Query.create({roots:[{assetId:params.get('asset'),incarnation:params.get('incarnation')}],columns:['model'],limit:25})},spreadsheet:false})});
+      const opened=await openedTarget(page);
+      const {rpc}=workspaceClient(server.url);
+      const exported=await rpc({oneofKind:'export',export:m.Export.create({selection:{oneofKind:'query',query:m.Query.create({roots:[opened],columns:['model'],limit:25})},spreadsheet:false})});
       const cell=exported.download.csv.match(/equipment\/claim\/v1:[a-f0-9]+/)?.[0];expect(cell).toBeDefined();
       await page.goto(server.url);if(width<600)await page.getByRole('button',{name:'More',exact:true}).tap();
       await page.getByRole('button',{name:'Import CSV',exact:true}).click();dialog=page.getByRole('dialog',{name:'Import inventory',exact:true});
@@ -2644,8 +2615,8 @@ test('denied equipment fields stay hidden and unchanged after editing on desktop
   // A restricted editor cannot expose, clear or replace an undisclosed model.
   const dir=await mkdtemp(join(tmpdir(),'omloom-equipment-grants-'));let server=await host(dir);
   try{
-    let {m,rpc}=await workspaceClient(server.url);
-    const model={name:'model',value:{oneofKind:'equipment',equipment:{basis:'Reviewed label',assertion:{oneofKind:'model',model:{issuer:'catalog.example',key:'hidden-model',basis:'v1'}}}}};
+    let {rpc}=workspaceClient(server.url);
+    const model=m.Field.create({name:'model',value:{oneofKind:'equipment',equipment:{basis:'Reviewed label',assertion:{oneofKind:'model',model:{issuer:'catalog.example',key:'hidden-model',basis:'v1'}}}}});
     const target=(await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.DEVICE,changes:[{name:'name',value:{oneofKind:'text',text:'Restricted equipment'}},model]})})).mutation.targets[0];
     const before=(await rpc({oneofKind:'read',read:m.Read.create({target})})).detail.item.fields.find(f=>f.name==='model');
     await server.stop();const grants=join(dir,'grants.json');
@@ -2661,7 +2632,7 @@ test('denied equipment fields stay hidden and unchanged after editing on desktop
         await choose(dialog.getByLabel('Name change',{exact:true}),'Set');await dialog.getByLabel('Name',{exact:true}).fill(`Restricted equipment ${width}`);await dialog.getByRole('button',{name:'Save resource',exact:true}).click();await expect(dialog).toBeHidden();
       }finally{await page.close();}
     }
-    await server.stop();server=await host(dir);({m,rpc}=await workspaceClient(server.url));
+    await server.stop();server=await host(dir);({rpc}=workspaceClient(server.url));
     expect((await rpc({oneofKind:'read',read:m.Read.create({target})})).detail.item.fields.find(f=>f.name==='model')).toEqual(before);
   }finally{await server.stop();await rm(dir,{recursive:true,force:true});}
 });
@@ -2670,15 +2641,15 @@ test('equipment conflicts use exact reference identity, not display aliases or s
   // Reference fields are opaque. Display spelling is neither identity nor a join key.
   const dir=await mkdtemp(join(tmpdir(),'omloom-equipment-identity-'));const server=await host(dir);
   try{
-    const {m,rpc}=await workspaceClient(server.url);
+    const {m,rpc}=workspaceClient(server.url);
     const created=await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.DEVICE,changes:[{name:'name',value:{oneofKind:'text',text:'Model identity review'}}]})});const target=created.mutation.targets[0];
     const reference={issuer:'private/catalog',key:'one-model',basis:'v1'};
     const initial=(await rpc({oneofKind:'read',read:m.Read.create({target})})).detail.item;
-    await expect(rpc({oneofKind:'write',write:m.Write.create({target,expected:initial.revision,kind:m.AssetKind.DEVICE,changes:[{name:'model',value:{oneofKind:'equipment',equipment:{basis:'Two labels of the same model',assertion:{oneofKind:'alternatives',alternatives:{candidates:[{value:'Model label',reference},{value:'Model alias',reference}]}}}}}]})})).rejects.toMatchObject({code:'INVALID_ARGUMENT'});
+    await expect(rpc({oneofKind:'write',write:m.Write.create({target,expected:initial.revision,kind:m.AssetKind.DEVICE,changes:[{name:'model',value:{oneofKind:'equipment',equipment:{basis:'Two labels of the same model',assertion:{oneofKind:'alternatives',alternatives:m.EquipmentAlternatives.create({candidates:[{value:'Model label',reference},{value:'Model alias',reference}]})}}}}]})})).rejects.toMatchObject({code:'INVALID_ARGUMENT'});
     expect((await rpc({oneofKind:'read',read:m.Read.create({target})})).detail.item.revision).toEqual(initial.revision);
-    for(const [same,left,right] of [[true,{issuer:'private/catalog',key:'one-model',basis:'v1'},{issuer:'private/catalog',key:'one-model',basis:'v1'}],[false,{issuer:'a / b',key:'c',basis:'v1'},{issuer:'a',key:'b / c',basis:'v1'}]]){
+    for(const [same,left,right] of [[true,{issuer:'private/catalog',key:'one-model',basis:'v1'},{issuer:'private/catalog',key:'one-model',basis:'v1'}],[false,{issuer:'a / b',key:'c',basis:'v1'},{issuer:'a',key:'b / c',basis:'v1'}]] as const){
       const current=(await rpc({oneofKind:'read',read:m.Read.create({target})})).detail.item;
-      await rpc({oneofKind:'write',write:m.Write.create({target,expected:current.revision,kind:m.AssetKind.DEVICE,changes:[{name:'model',value:{oneofKind:'equipment',equipment:{basis:'Reviewed labels and rear mounting pattern',assertion:{oneofKind:'alternatives',alternatives:{candidates:[{value:same?'Model label':'Same label',reference:left}],excluded:[{value:same?'Model alias':'Same label',reference:right,reason:'Rear pattern differs',coverage:'Rear inspected'}]}}}}}]})});
+      await rpc({oneofKind:'write',write:m.Write.create({target,expected:current.revision,kind:m.AssetKind.DEVICE,changes:[{name:'model',value:{oneofKind:'equipment',equipment:{basis:'Reviewed labels and rear mounting pattern',assertion:{oneofKind:'alternatives',alternatives:m.EquipmentAlternatives.create({candidates:[{value:same?'Model label':'Same label',reference:left}],excluded:[{value:same?'Model alias':'Same label',reference:right,reason:'Rear pattern differs',coverage:'Rear inspected'}]})}}}}]})});
       const url=`${server.url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`;
       if(page.url()===url)await page.reload();else await page.goto(url);
       const detail=page.getByRole('region',{name:'Resource details'});
@@ -2693,7 +2664,6 @@ test('typed DNS and contact values validate on desktop and phone', async ({ page
   // values at the server; phone inputs also explain E.164 errors before submission.
   const dir=await mkdtemp(join(tmpdir(),'omloom-typed-values-'));const server=await host(dir);
   try {
-    const {m}=await workspaceClient(server.url);
     for(const width of [1440,390]) {
       await page.setViewportSize({width,height:900});await page.goto(server.url);
       await create(page,`Domain label ${width}`,'DOMAIN');
@@ -2711,7 +2681,7 @@ test('typed DNS and contact values validate on desktop and phone', async ({ page
       await expect(page.getByRole('region',{name:'Resource details'}).getByText('münchen.de',{exact:true})).toBeVisible();
       await page.getByRole('button',{name:'Edit claimed owner',exact:true}).click();dialog=page.getByRole('dialog');
       await expect(dialog.getByLabel('Assignment',{exact:true})).toHaveValue('Explicit assignment');
-      const refusedAt=(label)=>dialog.locator('.q-field',{has:page.getByLabel(label,{exact:true})}).getByRole('alert');
+      const refusedAt=(label:string)=>dialog.locator('.q-field',{has:page.getByLabel(label,{exact:true})}).getByRole('alert');
       await dialog.getByLabel('Party namespace',{exact:true}).fill('opaque namespace');
       await dialog.getByLabel('Party identity',{exact:true}).fill('team/7');
       await dialog.getByLabel('Party label',{exact:true}).fill('Operations');
@@ -2756,18 +2726,18 @@ test('host report adoption is selective and scoped on desktop and phone', async 
   // components remain inside their parent rather than flattening global lists.
   const dir=await mkdtemp(join(tmpdir(),'omloom-host-import-'));const server=await host(dir);
   try {
-    const {m,rpc}=await workspaceClient(server.url);
+    const {m,rpc}=workspaceClient(server.url);
     for(const width of [1440,390]) {
       await page.setViewportSize({width,height:900});await page.goto(server.url);
       if(width===390)await page.getByRole('button',{name:'More',exact:true}).click();
       await page.getByRole('button',{name:'Import host report',exact:true}).click();
       const dialog=page.getByRole('dialog');
-      const field=(text)=>({name:'name',value:{oneofKind:'text',text}});
+      const field=(text:string)=>textField('name',text);
       const hardwareKey=width===390?'constructor':'hardware';
       const report=m.HostReport.create({version:1,platform:'macos',sourceBasis:String(width).padEnd(64,'a'),bootBasis:'b'.repeat(64),observedAt:100n,findings:[
         {key:hardwareKey,kind:m.AssetKind.DEVICE,fields:[field(`Collected host ${width}`)]},
         {key:'installation',kind:m.AssetKind.SOFTWARE_INSTALLATION,parent:hardwareKey,fields:[field(`Collected OS ${width}`)]},
-        {key:'interface/en0',kind:m.AssetKind.INTERFACE,parent:'installation',fields:[field(`Collected NIC ${width}`)],addresses:[{address:'192.0.2.7',prefixLength:24,addressStability:undefined,stability:m.AddressStability.STABLE,state:m.AddressState.PREFERRED}],addressesComplete:true},
+        {key:'interface/en0',kind:m.AssetKind.INTERFACE,parent:'installation',fields:[field(`Collected NIC ${width}`)],addresses:[{address:'192.0.2.7',prefixLength:24,stability:m.AddressStability.STABLE,state:m.AddressState.PREFERRED}],addressesComplete:true},
       ],coverage:[{module:'interfaces',status:'verified',detail:'Synthetic current interface fixture'}]});
       const buffer=Buffer.from(m.Request.toBinary(m.Request.create({command:{oneofKind:'hostImport',hostImport:m.HostImport.create({report})}})));
       await dialog.getByLabel('Host report file').setInputFiles({name:'host.omloom',mimeType:'application/octet-stream',buffer});
@@ -2794,9 +2764,9 @@ test('VM placement uses desktop drag and phone selection without changing guest 
   // current guest addresses. No hypervisor call or migration result is mocked.
   const dir=await mkdtemp(join(tmpdir(),'omloom-vm-placement-'));const server=await host(dir);
   try {
-    const {m,rpc}=await workspaceClient(server.url);
-    async function resource(kind,name,parent,extra=[]){const result=await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}},...extra]})});return result.mutation.targets[0];}
-    const role={name:'virtualization_role',value:{oneofKind:'text',text:'VIRTUALIZATION_ROLE_HYPERVISOR'}};
+    const {m,rpc}=workspaceClient(server.url);
+    async function resource(kind:AssetKind,name:string,parent?:AssetRef,extra:Field[]=[]){const result=await rpc({oneofKind:'write',write:m.Write.create({kind,...parent&&{parent},changes:[textField('name',name),...extra]})});return result.mutation.targets[0];}
+    const role=textField('virtualization_role','VIRTUALIZATION_ROLE_HYPERVISOR');
     const chassisA=await resource(m.AssetKind.DEVICE,'Compute chassis A');
     const chassisB=await resource(m.AssetKind.DEVICE,'Compute chassis B');
     const a=await resource(m.AssetKind.SOFTWARE_INSTALLATION,'Migration host A',chassisA,[role]);
@@ -2806,12 +2776,12 @@ test('VM placement uses desktop drag and phone selection without changing guest 
     const nic=await resource(m.AssetKind.INTERFACE,'Guest eth0',os);
     const service=await resource(m.AssetKind.SERVICE,'Guest listener',os);
     await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from:vm,to:a,kind:m.RelationKind.RUNS_ON}})});
-    async function address(value,time){await rpc({oneofKind:'interfaceAddresses',interfaceAddresses:m.InterfaceAddresses.create({interface:nic,source:'Guest report',observedAt:BigInt(time),complete:true,addresses:[{address:value,stability:m.AddressStability.STABLE,state:m.AddressState.PREFERRED}]})});}
+    async function address(value:string,time:number){await rpc({oneofKind:'interfaceAddresses',interfaceAddresses:m.InterfaceAddresses.create({interface:nic,source:'Guest report',observedAt:BigInt(time),complete:true,addresses:[{address:value,stability:m.AddressStability.STABLE,state:m.AddressState.PREFERRED}]})});}
     await address('192.0.2.40',50);
-    const originalChildren=[];
+    const originalChildren:Received<Item>[]=[];
     for(const target of [os,nic,service]) originalChildren.push((await rpc({oneofKind:'read',read:m.Read.create({target})})).detail.item);
     let expectedIp='192.0.2.40';
-    for(const [width,from,to,name] of [[1440,a,b,'Migration host B'],[390,b,a,'Migration host A']]) {
+    for(const [width,from,to,name] of [[1440,a,b,'Migration host B'],[390,b,a,'Migration host A']] as const) {
       await page.setViewportSize({width,height:900});
       await page.goto(`${server.url}/#/?view=3&kind=${m.AssetKind.DEVICE}&scope=${from.assetId}&scopeInc=${from.incarnation}&asset=${vm.assetId}&incarnation=${vm.incarnation}`);
       await page.getByRole('button',{name:'Change hypervisor after migration',exact:true}).click();
@@ -2850,10 +2820,10 @@ test('VM placement uses desktop drag and phone selection without changing guest 
 test('hypervisor pagination resets for edited searches on desktop and phone', async ({page})=>{
   // A cursor belongs to the submitted query, not a later edit of its search field.
   const dir=await mkdtemp(join(tmpdir(),'omloom-placement-search-'));const server=await host(dir);
-  let release;
+  let release=()=>{};
   try {
-    const {m,rpc}=await workspaceClient(server.url);
-    const guest=(await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.VIRTUAL_MACHINE,changes:[{name:'name',value:{oneofKind:'text',text:'Pagination guest'}}]})})).mutation.targets[0];
+    const {rpc,create:record}=workspaceClient(server.url);
+    const guest=await record(m.AssetKind.VIRTUAL_MACHINE,'Pagination guest');
     for(let index=0;index<21;index++) await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.SOFTWARE_INSTALLATION,changes:[{name:'name',value:{oneofKind:'text',text:`Paginated host ${String(index).padStart(2,'0')}`}},{name:'virtualization_role',value:{oneofKind:'text',text:'VIRTUALIZATION_ROLE_HYPERVISOR'}}]})});
     for(const width of [1440,390]) {
       await page.setViewportSize({width,height:900});await page.goto(`${server.url}/#/?view=3&asset=${guest.assetId}&incarnation=${guest.incarnation}`);
@@ -2874,11 +2844,9 @@ test('hypervisor pagination resets for edited searches on desktop and phone', as
       await expect(next).toBeHidden();await expect(dialog.getByRole('alert')).toHaveCount(0);
       // Delay, then forward a real request; an old response cannot resurrect its cursor.
       let held=false;
-      const resumed=new Promise(resolve=>{release=resolve;});
+      const resumed=new Promise<void>(resolve=>{release=resolve;});
       await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-        const bytes=route.request().postDataBuffer();
-        const command=bytes?m.Request.fromBinary(bytes.subarray(5)).command:undefined;
-        if(!held&&command?.oneofKind==='query'){held=true;await resumed;}
+        if(!held&&sentRequest(route).command.oneofKind==='query'){held=true;await resumed;}
         await route.continue();
       });
       await dialog.getByRole('button',{name:'Search',exact:true}).click();
@@ -2893,18 +2861,18 @@ test('hypervisor pagination resets for edited searches on desktop and phone', as
       await dialog.getByRole('button',{name:'Close dialog',exact:true}).click();
       await expect(dialog).toBeHidden();
     }
-  } finally {release?.();await page.unrouteAll({behavior:'wait'});await server.stop();await rm(dir,{recursive:true,force:true});}
+  } finally {release();await page.unrouteAll({behavior:'wait'});await server.stop();await rm(dir,{recursive:true,force:true});}
 });
 
 test('accepted correction and exact retry survive an abrupt host exit', async ({page})=>{
   // Process crash after acknowledgement, not a claim about device power loss.
   const dir=await mkdtemp(join(tmpdir(),'omloom-correction-crash-'));let server=await host(dir);
   try {
-    let {m,rpc}=await workspaceClient(server.url);const targets=[];
-    for(const name of ['Crash retained','Crash duplicate']){const saved=await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.DEVICE,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})});targets.push(saved.mutation.targets[0]);}
+    const before=workspaceClient(server.url);let {rpc}=before;const targets:AssetRef[]=[];
+    for(const name of ['Crash retained','Crash duplicate'])targets.push(await before.create(m.AssetKind.DEVICE,name));
     const prepared=await rpc({oneofKind:'correctIdentity',correctIdentity:m.IdentityCorrection.create({decision:m.IdentityDecision.DISTINCT_INSTALLATIONS,mappings:[{duplicate:targets[1],retained:targets[0],fields:[{name:'name',useDuplicate:false}]}]})});
     const accepted=await rpc({oneofKind:'correctIdentity',correctIdentity:m.IdentityCorrection.create({preview:prepared.identityCorrection.id})});
-    await server.crash();server=await host(dir);({m,rpc}=await workspaceClient(server.url));
+    await server.crash();server=await host(dir);({rpc}=workspaceClient(server.url));
     const retry=await rpc({oneofKind:'correctIdentity',correctIdentity:m.IdentityCorrection.create({preview:prepared.identityCorrection.id})});expect(retry.identityCorrected).toEqual(accepted.identityCorrected);
     const alias=await rpc({oneofKind:'resolveIdentity',resolveIdentity:m.ResolveIdentity.create({original:targets[1]})});expect(alias.resolvedIdentity.canonical.target).toEqual(targets[0]);
     await rpc({oneofKind:'correctIdentity',correctIdentity:m.IdentityCorrection.create({undo:accepted.identityCorrected.id})});
@@ -2917,9 +2885,9 @@ test('reviewed identity correction keeps both boots and reverses on desktop and 
   // their interfaces. Back preserves the reviewed draft; reversal restores it.
   const dir=await mkdtemp(join(tmpdir(),'omloom-correction-'));const server=await host(dir);
   try {
-    const {m,rpc}=await workspaceClient(server.url);
+    const {m,rpc}=workspaceClient(server.url);
     for(const width of [1440,390]) {
-      const prefix=`Correction ${width}`;const targets=[];
+      const prefix=`Correction ${width}`;const targets:AssetRef[][]=[];
       for(const side of ['left','right']) {
         const report=m.HostReport.create({version:1,platform:'linux',sourceBasis:`${width}${side==='left'?'1':'2'}`.padEnd(64,'a'),bootBasis:'b'.repeat(64),observedAt:100n,findings:[
           {key:'hardware',kind:m.AssetKind.DEVICE,fields:[{name:'name',value:{oneofKind:'text',text:`${prefix} ${side}`}}],identity:[{kind:m.HostIdentityKind.HARDWARE_UUID,namespace:'smbios/system-uuid',digest:'a'.repeat(64),quality:m.HostIdentityQuality.REPORTED}]},
@@ -2965,11 +2933,11 @@ test('duplicate installation review maps only selected layers on desktop and pho
   // separate source bindings, and reversal restores both source namespaces.
   const dir=await mkdtemp(join(tmpdir(),'omloom-layer-correction-'));const server=await host(dir);
   try {
-    const {m,rpc}=await workspaceClient(server.url);
+    const {m,rpc}=workspaceClient(server.url);
     for(const width of [1440,390]) {
-      const prefix=`Layer ${width}`;const targets=[];
+      const prefix=`Layer ${width}`;const targets:AssetRef[][]=[];
       for(const side of ['left','right']) {
-        const field=text=>({name:'name',value:{oneofKind:'text',text}});
+        const field=(text:string)=>textField('name',text);
         const report=m.HostReport.create({version:1,platform:'linux',sourceBasis:`${width}${side==='left'?'1':'2'}`.padEnd(64,'a'),bootBasis:'b'.repeat(64),observedAt:100n,findings:[
           {key:'hardware',kind:m.AssetKind.DEVICE,fields:[field(`${prefix} ${side}`)]},
           {key:'installation',parent:'hardware',kind:m.AssetKind.SOFTWARE_INSTALLATION,fields:[field(`${prefix} OS ${side}`)]},
@@ -2985,7 +2953,7 @@ test('duplicate installation review maps only selected layers on desktop and pho
       await dialog.getByRole('button',{name:'Plan identity correction',exact:true}).click();await dialog.getByRole('radio',{name:'Duplicate records of the same hardware and installation',exact:true}).check();await dialog.getByRole('button',{name:'Continue',exact:true}).click();
       await choose(dialog.getByRole('combobox',{name:'Retained identity',exact:true}),`${prefix} left`);await dialog.getByRole('button',{name:'Keep all retained field values',exact:true}).click();
       await dialog.getByText('Add an installation or interface mapping',{exact:true}).click();
-      for(const [index,layer,name] of [[2,'OS installation','OS'],[3,'Interface','NIC']]) {
+      for(const [index,layer,name] of [[2,'OS installation','OS'],[3,'Interface','NIC']] as const) {
         await choose(dialog.getByRole('combobox',{name:'Layer',exact:true}),layer);await dialog.getByRole('button',{name:'Find layer resources',exact:true}).click();
         for(const [side,action] of [['right','Use as duplicate'],['left','Use as retained']])await dialog.locator('li').filter({hasText:`${prefix} ${name} ${side}`}).getByRole('button',{name:action,exact:true}).click();
         await dialog.getByRole('button',{name:'Add layer mapping',exact:true}).click();
@@ -3019,7 +2987,7 @@ test('identity comparison keeps two selected machines distinct on desktop and ph
   const dir = await mkdtemp(join(tmpdir(), 'omloom-identity-pair-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       const prefix = `Identity pair ${width}`;
       for (const side of ['left', 'right']) {
@@ -3030,7 +2998,7 @@ test('identity comparison keeps two selected machines distinct on desktop and ph
         expect(prepared.oneofKind).toBe('preview');
         await rpc({ oneofKind: 'hostImport', hostImport: m.HostImport.create({ preview: prepared.preview.id }) });
       }
-      const query = { oneofKind: 'query', query: m.Query.create({ search: prefix, limit: 25 }) };
+      const query = { oneofKind: 'query' as const, query: m.Query.create({ search: prefix, limit: 25 }) };
       const before = await rpc(query);
       expect(before.page.total).toBe(2n);
       await page.setViewportSize({ width, height: 900 });
@@ -3059,14 +3027,11 @@ test('retired scoped links open the retained identity on desktop and phone', asy
   // Alias navigation replaces only its exact retired root, retaining other scope and query choices.
   const dir=await mkdtemp(join(tmpdir(),'omloom-scoped-alias-'));const server=await host(dir);
   try {
-    const {m,rpc}=await workspaceClient(server.url);
+    const {rpc,create:record}=workspaceClient(server.url);
     for(const width of [1440,390]) {
-      const targets=[];
-      for(const name of [`Retained ${width}`,`Retired ${width}`,`Unrelated ${width}`]) {
-        const result=await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.DEVICE,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})});
-        targets.push(result.mutation.targets[0]);
-      }
-      const [retained,retired,other]=targets;
+      const retained=await record(m.AssetKind.DEVICE,`Retained ${width}`);
+      const retired=await record(m.AssetKind.DEVICE,`Retired ${width}`);
+      const other=await record(m.AssetKind.DEVICE,`Unrelated ${width}`);
       const preview=await rpc({oneofKind:'correctIdentity',correctIdentity:m.IdentityCorrection.create({decision:m.IdentityDecision.DISTINCT_INSTALLATIONS,mappings:[{duplicate:retired,retained,fields:[{name:'name',useDuplicate:false}]}]})});
       await rpc({oneofKind:'correctIdentity',correctIdentity:m.IdentityCorrection.create({preview:preview.identityCorrection.id})});
       const query=new URLSearchParams({view:'2',asset:retired.assetId,incarnation:retired.incarnation,columns:'name,description'});
@@ -3090,11 +3055,11 @@ test('host address replacement is reviewed without adopting another identity on 
   const dir = await mkdtemp(join(tmpdir(), 'omloom-address-delta-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       const source = `Address source ${width}`;
-      const field = text => ({ name: 'name', value: { oneofKind: 'text', text } });
-      const address = value => m.CurrentAddress.create({ address: value, prefixLength: 24, stability: m.AddressStability.STABLE, state: m.AddressState.PREFERRED });
+      const field = (text: string) => textField('name', text);
+      const address = (value: string) => m.CurrentAddress.create({ address: value, prefixLength: 24, stability: m.AddressStability.STABLE, state: m.AddressState.PREFERRED });
       const report = m.HostReport.create({ version: 1, platform: 'linux', sourceBasis: `${width}`.padEnd(64, 'a'), bootBasis: 'b'.repeat(64), observedAt: 100n, findings: [
         { key: 'hardware', kind: m.AssetKind.DEVICE, fields: [field(`Address host ${width}`)] },
         { key: 'installation', kind: m.AssetKind.SOFTWARE_INSTALLATION, parent: 'hardware', fields: [field(`Address OS ${width}`)] },
@@ -3134,7 +3099,7 @@ test('execution host reports match the current VM scope on desktop and phone', a
   // Guest collection cannot invent a physical server or rename the accepted VM.
   const dir=await mkdtemp(join(tmpdir(),'omloom-host-vm-'));const server=await host(dir);
   try {
-    const {m,rpc}=await workspaceClient(server.url);
+    const {m,rpc}=workspaceClient(server.url);
     for(const width of [1440,390]) {
       await page.setViewportSize({width,height:900});await page.goto(server.url);
       const target=await create(page,`Known VM ${width}`,'VIRTUAL_MACHINE');
@@ -3142,7 +3107,7 @@ test('execution host reports match the current VM scope on desktop and phone', a
       if(width===390)await page.getByRole('button',{name:'More',exact:true}).click();
       await page.getByRole('button',{name:'Import host report',exact:true}).click();
       const dialog=page.getByRole('dialog');
-      const field=text=>({name:'name',value:{oneofKind:'text',text}});
+      const field=(text:string)=>textField('name',text);
       const report=m.HostReport.create({version:1,platform:'linux',sourceBasis:String(width).padEnd(64,'a'),bootBasis:'b'.repeat(64),observedAt:100n,findings:[
         {key:'hardware',kind:m.AssetKind.UNSPECIFIED,fields:[field('Guest hostname')]},
         {key:'installation',kind:m.AssetKind.SOFTWARE_INSTALLATION,parent:'hardware',fields:[field(`Guest OS ${width}`)]},
@@ -3157,9 +3122,9 @@ test('execution host reports match the current VM scope on desktop and phone', a
       await expect(dialog.getByRole('heading',{name:'Review 2 selected resources',exact:true})).toBeVisible();
       await dialog.getByRole('button',{name:'Accept selected observations',exact:true}).click();await expect(dialog).toBeHidden();
       await expect(page.getByRole('button',{name:`Guest OS ${width}`,exact:true})).toBeVisible();
-      const actual=await rpc({oneofKind:'read',read:m.Read.create({target:{assetId:target.asset_id,incarnation:target.incarnation}})});
+      const actual=await rpc({oneofKind:'read',read:m.Read.create({target})});
       expect(actual.detail.item.kind).toBe(m.AssetKind.VIRTUAL_MACHINE);
-      expect(actual.detail.item.fields.find(v=>v.name==='name').value.text).toBe(`Known VM ${width}`);
+      expect(textOf(actual.detail.item.fields,'name')).toBe(`Known VM ${width}`);
     }
   }finally{await server.stop();await rm(dir,{recursive:true,force:true});}
 });
@@ -3188,10 +3153,11 @@ test('native collector file imports into the actual disk-backed UI', async ({ pa
     await expect(dialog.getByRole('heading', { name: 'Review 2 selected resources', exact: true })).toBeVisible();
     await dialog.getByRole('button', { name: 'Accept selected observations', exact: true }).click();
     await expect(dialog).toBeHidden();
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     const response = await rpc({ oneofKind: 'query', query: m.Query.create({ kinds: [m.AssetKind.DEVICE], limit: 25 }) });
     expect(response.page.total).toBe(1n);
     const frame=m.Request.fromBinary(new Uint8Array(await readFile(filename)));
+    if(frame.command.oneofKind!=='hostImport'||!frame.command.hostImport.report)throw new Error('The collector wrote no host report');
     const report=frame.command.hostImport.report;
     const open=page.getByRole('button',{name:'Import host report',exact:true});
     if(!await open.isVisible())await page.getByRole('button',{name:'More',exact:true}).click();
@@ -3210,7 +3176,7 @@ test('native collector file imports into the actual disk-backed UI', async ({ pa
       const actual=await rpc({oneofKind:'query',query:m.Query.create({kinds:[kind],limit:25})});
       expect(actual.page.total).toBe(BigInt(report.findings.filter(v=>v.kind===kind).length));
     }
-    const name=key=>report.findings.find(v=>v.key===key).fields.find(v=>v.name==='name').value.text;
+    const name=(key:string)=>textOf(report.findings.find(v=>v.key===key)!.fields,'name')!;
     await page.getByRole('button',{name:name('hardware'),exact:true}).click();
     await page.getByRole('button',{name:'Use as scope',exact:true}).click();
     await page.getByRole('button',{name:name('installation'),exact:true}).click();
@@ -3222,7 +3188,7 @@ test('native collector file imports into the actual disk-backed UI', async ({ pa
     if(report.binds.some(v=>v.owner))await expect(sockets.getByRole('list').first()).toBeVisible();
     const routes=network.filter({hasText:'Native acceptance source / routes'});
     await routes.getByRole('button',{name:/^Routes \(/}).click();
-    if(report.network.routes.length)await expect(routes.getByRole('list').first()).toBeVisible();
+    if(report.network?.routes.length)await expect(routes.getByRole('list').first()).toBeVisible();
     const firewall=network.filter({hasText:'Native acceptance source / application-fw'});
     await firewall.getByRole('button',{name:/^Firewall \(/}).click();
     await expect(firewall).toContainText('Effective per-port decision: unknown');
@@ -3256,23 +3222,24 @@ test('selecting another report cannot be overwritten by a pending file read', as
   // Its pending bytes cannot replace the user's newer explicit selection.
   const dir=await mkdtemp(join(tmpdir(),'omloom-report-read-'));const server=await host(dir);
   try {
-    const {m}=await workspaceClient(server.url);
-    const bytes=name=>Buffer.from(m.Request.toBinary(m.Request.create({command:{oneofKind:'hostImport',hostImport:m.HostImport.create({report:m.HostReport.create({version:1,platform:'macos',observedAt:100n,sourceBasis:'a'.repeat(64),bootBasis:'b'.repeat(64),findings:[{key:'hardware',kind:m.AssetKind.DEVICE,fields:[{name:'name',value:{oneofKind:'text',text:name}}]}]})})}})));
+    const bytes=(name:string)=>Buffer.from(m.Request.toBinary(m.Request.create({command:{oneofKind:'hostImport',hostImport:m.HostImport.create({report:m.HostReport.create({version:1,platform:'macos',observedAt:100n,sourceBasis:'a'.repeat(64),bootBasis:'b'.repeat(64),findings:[{key:'hardware',kind:m.AssetKind.DEVICE,fields:[{name:'name',value:{oneofKind:'text',text:name}}]}]})})}})));
     await page.goto(server.url);await page.getByRole('button',{name:'Import host report',exact:true}).click();
-    await page.evaluate(()=>{
-      const original=File.prototype.arrayBuffer;
-      const gate=new Promise(resolve=>{globalThis.releaseReportRead=resolve;});
-      File.prototype.arrayBuffer=function(){
-        const result=this.name==='earlier.omloom'?gate.then(()=>original.call(this)):original.call(this);
-        if(this.name==='earlier.omloom')globalThis.pendingReportRead=result;
-        return result;
+    const slowRead=await page.evaluateHandle(()=>{
+      const original=Object.getOwnPropertyDescriptor(Blob.prototype,'arrayBuffer')!.value as (this:Blob)=>Promise<ArrayBuffer>;
+      const {promise:gate,resolve:release}=Promise.withResolvers<void>();
+      const slow={release,pending:undefined as Promise<ArrayBuffer>|undefined};
+      File.prototype.arrayBuffer=function(this:File){
+        if(this.name!=='earlier.omloom')return original.call(this);
+        return slow.pending=gate.then(()=>original.call(this));
       };
+      return slow;
     });
     const dialog=page.getByRole('dialog');const file=dialog.getByLabel('Host report file');
     await file.setInputFiles({name:'earlier.omloom',mimeType:'application/octet-stream',buffer:bytes('Earlier file')});
     await file.setInputFiles({name:'selected.omloom',mimeType:'application/octet-stream',buffer:bytes('Selected file')});
     await expect(dialog.getByRole('checkbox',{name:'device: Selected file',exact:true})).toBeVisible();
-    await page.evaluate(()=>{globalThis.releaseReportRead();return globalThis.pendingReportRead;});
+    // The replaced file was really being read, and its read has ended before the check.
+    expect(await slowRead.evaluate(async slow=>{slow.release();return (await slow.pending)?.byteLength;})).toBe(bytes('Earlier file').length);
     await expect(dialog.getByRole('checkbox',{name:'device: Selected file',exact:true})).toBeVisible();
     await expect(dialog.getByRole('checkbox',{name:'device: Earlier file',exact:true})).toHaveCount(0);
   }finally{await server.stop();await rm(dir,{recursive:true,force:true});}
@@ -3283,7 +3250,7 @@ test('optional runtime definitions and workload facts work on desktop and phone'
   // deployment and runtime lifetimes without inferring launch commands or owners.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-software-')); const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 }); await page.goto(`${server.url}/#/?view=4`);
       await expect(page.getByRole('region', { name: 'Resource details' })).toBeHidden();
@@ -3300,9 +3267,8 @@ test('optional runtime definitions and workload facts work on desktop and phone'
         await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
         await expect(dialog).toBeHidden();
         await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name: `${suffix} ${width}`, exact: true })).toBeVisible();
-        const hash = new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
-        const target = { assetId: hash.get('asset'), incarnation: hash.get('incarnation') };
-        await rpc({ oneofKind: 'relation', relation: m.Relationship.create({ relation: { from: target, to: { assetId: product.asset_id, incarnation: product.incarnation }, kind: m.RelationKind.RELEASE_OF } }) });
+        const target = await openedTarget(page);
+        await rpc({ oneofKind: 'relation', relation: m.Relationship.create({ relation: { from: target, to: product, kind: m.RelationKind.RELEASE_OF } }) });
       }
       await page.reload();
       await expect(page.getByRole('region', { name: 'Resource details' })).toContainText('r2026 / build 7');
@@ -3321,7 +3287,7 @@ test('optional runtime definitions and workload facts work on desktop and phone'
       await expect(page.getByRole('region', { name: 'Ownership and responsibility' }).locator('dt').filter({ hasText: /^Claimed owner$/ }).locator('+ dd')).toHaveText('unknown');
       await expect(page.getByRole('button', { name: /start workload|stop workload/i })).toHaveCount(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-      expect(workload.asset_id).toBeTruthy();
+      expect(workload.assetId).toBeTruthy();
       await page.getByRole('button', { name: 'Close resource details', exact: true }).click();
       await expect(page.getByRole('region', { name: 'Resource details' })).toBeHidden();
       await page.getByRole('button', { name: 'Add filter', exact: true }).click();
@@ -3342,7 +3308,7 @@ test('runtime context creates workloads and their containers without flattening 
   // Runtime identity links do not pull all instances into the enclosing list.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-runtime-')); const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       const runtime = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.SOFTWARE_INSTALLATION, changes: [{ name: 'name', value: { oneofKind: 'text', text: `Runtime ${width}` } }, { name: 'installation_kind', value: { oneofKind: 'text', text: 'INSTALLATION_KIND_CONTAINER_RUNTIME' } }] }) })).mutation.targets[0];
       await page.setViewportSize({ width, height: 900 });
@@ -3358,8 +3324,7 @@ test('runtime context creates workloads and their containers without flattening 
       await editor.getByLabel('Name', { exact: true }).fill(`Deployment ${width}`);
       await editor.getByRole('button', { name: 'Save resource', exact: true }).click(); await expect(editor).toBeHidden();
       await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name: `Deployment ${width}`, exact: true })).toBeVisible();
-      const deploymentHash = new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
-      const deployment = { assetId: deploymentHash.get('asset'), incarnation: deploymentHash.get('incarnation') };
+      const deployment = await openedTarget(page);
       const current = await rpc({ oneofKind: 'read', read: m.Read.create({ target: deployment }) });
       await rpc({ oneofKind: 'responsibility', responsibility: m.Responsibility.create({ target: deployment, expected: current.detail.item.revision, action: m.ResponsibilityAction.APPLY,
         changes: [{ facet: m.ResponsibilityFacet.CLAIMED_OWNER, mode: m.AssignmentMode.EXPLICIT, party: { issuer: 'fixture.company', subject: `team-${width}`, name: `Team ${width}`, kind: m.PartyKind.TEAM } }] }) });
@@ -3378,8 +3343,7 @@ test('runtime context creates workloads and their containers without flattening 
       const inheritedOwner = page.getByRole('region', { name: 'Ownership and responsibility' }).locator('dt').filter({ hasText: /^Claimed owner$/ }).locator('+ dd');
       await expect(inheritedOwner).toContainText(`Team ${width}`);
       await expect(inheritedOwner).toContainText('inherited');
-      const hash = new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
-      await rpc({ oneofKind: 'relation', relation: m.Relationship.create({ relation: { from: { assetId: hash.get('asset'), incarnation: hash.get('incarnation') }, to: runtime, kind: m.RelationKind.RUNS_ON } }) });
+      await rpc({ oneofKind: 'relation', relation: m.Relationship.create({ relation: { from: await openedTarget(page), to: runtime, kind: m.RelationKind.RUNS_ON } }) });
       await page.goto(`${server.url}/#/?view=4&scope=${runtime.assetId}&scopeInc=${runtime.incarnation}`);
       await expect(page.getByRole('region', { name: 'Resource details' })).toBeHidden();
       const inventory = page.getByRole('region', { name: 'Inventory', exact: true });
@@ -3388,7 +3352,7 @@ test('runtime context creates workloads and their containers without flattening 
       await page.getByRole('navigation', { name: 'Resource categories' }).getByRole('button', { name: 'Workloads', exact: true }).click();
       await inventory.getByRole('button', { name: `Show resources owned by Team ${width}`, exact: true }).click();
       await expect(inventory.getByRole('button', { name: `Deployment ${width}`, exact: true })).toBeVisible();
-      expect(JSON.parse(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('responsibility')).subject).toBe(`team-${width}`);
+      expect(JSON.parse(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('responsibility')!)).toMatchObject({ subject: `team-${width}` });
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     }
   } finally { await server.stop(); await rm(dir, { recursive: true, force: true }); }
@@ -3398,11 +3362,10 @@ test('responsibility editing, inherited components and typed import work on desk
   // A real component inherits its accepted source; an explicit stop survives parent edits and reload.
   const dir=await mkdtemp(join(tmpdir(),'omloom-responsibility-')); const server=await host(dir);
   try {
-    const {m,rpc}=await workspaceClient(server.url);
+    const {m,rpc}=workspaceClient(server.url);
     for(const width of [1440,390]) {
       await page.setViewportSize({width,height:900});await page.goto(server.url);
-      const created=await create(page,`Server ${width}`);
-      const parent={assetId:created.asset_id,incarnation:created.incarnation};
+      const parent=await create(page,`Server ${width}`);
       const panel=page.getByRole('region',{name:'Ownership and responsibility'});
       await page.getByRole('button',{name:'Edit claimed owner',exact:true}).click();
       let dialog=page.getByRole('dialog');
@@ -3427,7 +3390,7 @@ test('responsibility editing, inherited components and typed import work on desk
       await page.getByRole('button',{name:'Import responsibility',exact:true}).click();dialog=page.getByRole('dialog');
       await dialog.getByLabel('Typed JSON import',{exact:true}).fill(JSON.stringify(m.ResponsibilityTransfer.toJson(transfer)));
       await dialog.getByRole('button',{name:'Review import',exact:true}).click();await expect(dialog.getByText('1 resources validated. No changes have been saved.',{exact:true})).toBeVisible();
-      const bounds=await dialog.boundingBox();expect(bounds.width).toBeLessThanOrEqual(width);
+      const bounds=await dialog.boundingBox();expect(bounds!.width).toBeLessThanOrEqual(width);
       await dialog.getByRole('button',{name:'Apply import',exact:true}).click();await expect(dialog).toBeHidden();await expect(panel.getByText('Developer A',{exact:true})).toBeVisible();
       await page.goto(`${server.url}/#/?view=1`);
       await page.getByRole('button',{name:'Add filter',exact:true}).click();dialog=page.getByRole('dialog');
@@ -3450,7 +3413,6 @@ test('personal registrar owner requests retain exact changes without claiming pr
   // Metadata, bindings, approval and an owner assertion traverse the real API and durable store.
   const dir=await mkdtemp(join(tmpdir(),'omloom-owner-request-'));const server=await host(dir);
   try {
-    const {m}=await workspaceClient(server.url);
     for(const width of [1440,390]) {
       await page.setViewportSize({width,height:900});await page.goto(server.url);
       await create(page,`Company domain ${width}`,'DOMAIN');
@@ -3489,7 +3451,7 @@ test('personal registrar owner requests retain exact changes without claiming pr
       await dialog.getByRole('button',{name:'Approve requested change',exact:true}).click();await expect(dialog.getByText('Approved; waiting for the account owner.',{exact:true})).toBeVisible();
       await choose(dialog.getByLabel('Owner-reported outcome',{exact:true}),'Confirmed');await dialog.getByRole('button',{name:'Record owner report',exact:true}).click();
       await expect(dialog.getByText('Owner-reported result. Independent provider verification is still required.',{exact:true})).toBeVisible();
-      expect((await dialog.boundingBox()).width).toBeLessThanOrEqual(width);
+      expect((await dialog.boundingBox())!.width).toBeLessThanOrEqual(width);
       await dialog.getByRole('button',{name:'Close dialog',exact:true}).click();await page.reload();
       await page.getByRole('button',{name:`Company domain ${width} · Needs independent verification`,exact:true}).click();await expect(page.getByRole('dialog').getByText(`Company-managed domain ${width}`,{exact:true})).toBeVisible();
       await page.getByRole('dialog').getByRole('button',{name:'Close dialog',exact:true}).click();
@@ -3501,7 +3463,7 @@ test('partial account metadata cannot be cleared by a write-only replacement for
   // Hidden metadata is absent from replies, so a whole-record editor must not turn it into a clear.
   const dir=await mkdtemp(join(tmpdir(),'omloom-account-fields-'));let server=await host(dir);
   try {
-    const {m,rpc}=await workspaceClient(server.url);
+    const {m,rpc}=workspaceClient(server.url);
     const account=(await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.PROVIDER_ACCOUNT,changes:[{name:'name',value:{oneofKind:'text',text:'Partially disclosed account'}}]})})).mutation.targets[0];
     const binding=account.assetId;
     await rpc({oneofKind:'externalAccount',externalAccount:m.ExternalAccount.create({target:account,expected:1n,metadata:{issuer:'provider.example',subject:'selected-account',kind:m.ExternalAccountKind.ADMINISTRATION,delegation:m.AccountDelegation.OWNER_ONLY,credentialBindingId:binding}})},account);
@@ -3518,7 +3480,7 @@ test('partial account metadata cannot be cleared by a write-only replacement for
       await expect(panel).not.toContainText(binding);
     }
     await server.stop();server=await host(dir);
-    const full=await workspaceClient(server.url);
+    const full=workspaceClient(server.url);
     const saved=(await full.rpc({oneofKind:'externalAccount',externalAccount:full.m.ExternalAccount.create({target:account})},account)).externalAccount;
     expect(saved.metadata.credentialBindingId).toBe(binding);
   }finally{await server.stop();await rm(dir,{recursive:true,force:true});}
@@ -3528,7 +3490,7 @@ test('hidden responsibility contacts cannot be cleared through the replacement f
   // Contact write permission is independent of disclosure; absence in a reply is not an empty value.
   const dir=await mkdtemp(join(tmpdir(),'omloom-contact-fields-'));let server=await host(dir);
   try {
-    const {m,rpc}=await workspaceClient(server.url);
+    const {m,rpc}=workspaceClient(server.url);
     const target=(await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.DEVICE,changes:[{name:'name',value:{oneofKind:'text',text:'Restricted contact'}}]})})).mutation.targets[0];
     await rpc({oneofKind:'responsibility',responsibility:m.Responsibility.create({target,expected:1n,action:m.ResponsibilityAction.APPLY,changes:[{facet:m.ResponsibilityFacet.CLAIMED_OWNER,mode:m.AssignmentMode.EXPLICIT,party:{issuer:'company.example',subject:'devops',kind:m.PartyKind.TEAM,name:'DevOps'},contact:'mailto:private@example.test'}]})},target);
     await server.stop();const grants=join(dir,'grants.json');
@@ -3549,7 +3511,7 @@ test('leaving hypervisor through another resource kind discards its role', async
   const dir = await mkdtemp(join(tmpdir(), 'omloom-kind-roundtrip-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await page.goto(`${server.url}/#/?view=0`);
@@ -3564,9 +3526,8 @@ test('leaving hypervisor through another resource kind discards its role', async
       await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
       await expect(dialog).toBeHidden();
       await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name: `Ordinary installation ${width}`, exact: true })).toBeVisible();
-      const params = new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
-      const target = { assetId: params.get('asset'), incarnation: params.get('incarnation') };
-      const saved = await rpc({ oneofKind: 'read', read: m.Read.create({ target }) }, target);
+      const target = await openedTarget(page);
+      const saved =await rpc({ oneofKind: 'read', read: m.Read.create({ target }) }, target);
       expect(saved.detail.item.fields.some(f => f.name === 'virtualization_role')).toBe(false);
     }
   } finally { await server.stop(); await rm(dir, { recursive: true, force: true }); }
@@ -3577,13 +3538,12 @@ test('a VLAN tag requires an initial IP before a creation request is sent', asyn
   const dir = await mkdtemp(join(tmpdir(), 'omloom-vlan-only-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     let mutations = 0;
     page.on('request', request => {
       if (!request.url().includes('/omloom.workspace.v1.Workspace/')) return;
-      const body = request.postDataBuffer();
-      if (!body) return;
-      const command = m.Request.fromBinary(body.subarray(5)).command;
+      if (!request.postDataBuffer()) return;
+      const { command } = sentRequest(request);
       if (command.oneofKind === 'create' || command.oneofKind === 'write') mutations++;
     });
     for (const width of [1440, 390]) {
@@ -3614,9 +3574,8 @@ test('relationship review excludes ineligible hypervisors but permits removing t
   const dir = await mkdtemp(join(tmpdir(), 'omloom-role-connections-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { rpc, create: make } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
-      const make = async (kind, name) => (await rpc({ oneofKind: 'write', write: m.Write.create({ kind, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }] }) })).mutation.targets[0];
       const host = await make(m.AssetKind.SOFTWARE_INSTALLATION, `OS ${width}`);
       const guest = await make(m.AssetKind.VIRTUAL_MACHINE, `Guest ${width}`);
       await page.setViewportSize({ width, height: 900 });
@@ -3651,10 +3610,10 @@ test('a VM cannot run on its own installation through the relationship editor', 
   const dir = await mkdtemp(join(tmpdir(), 'omloom-cycle-review-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       const guest = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.VIRTUAL_MACHINE, changes: [{ name: 'name', value: { oneofKind: 'text', text: `Cycle guest ${width}` } }] }) })).mutation.targets[0];
-      const host = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.SOFTWARE_INSTALLATION, parent: guest, changes: [{ name: 'name', value: { oneofKind: 'text', text: `Nested hypervisor ${width}` } }, { name: 'virtualization_role', value: { oneofKind: 'text', text: 'VIRTUALIZATION_ROLE_HYPERVISOR' } }] }) }, guest)).mutation.targets[0];
+      await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.SOFTWARE_INSTALLATION, parent: guest, changes: [textField('name', `Nested hypervisor ${width}`), textField('virtualization_role', 'VIRTUALIZATION_ROLE_HYPERVISOR')] }) }, guest);
       await page.setViewportSize({ width, height: 900 });
       await page.goto(`${server.url}/#/?view=3&asset=${guest.assetId}&incarnation=${guest.incarnation}`);
       await page.getByRole('button', { name: 'Connections in broader scope', exact: true }).click();
@@ -3708,20 +3667,21 @@ test('placement defaults to unknown and description is editable immediately', as
 test('observation previews remain read only and reviewed interface addresses save atomically', async ({ page }) => {
   // The protocol fixture exercises the real observer, draft review and disk store together.
   const provider = createServer((request, response) => {
-    const responses = {
+    const responses: Record<string, unknown> = {
       '/api2/json/version': { version: '9.2.21' },
       '/api2/json/nodes': [{ node: 'Observed node' }],
       '/api2/json/nodes/Observed%20node/status': { cpuinfo: { model: 'Test CPU' }, memory: { total: 17179869184 } },
       '/api2/json/nodes/Observed%20node/network': [{ iface: 'vmbr0', cidr: '192.0.2.10/24', cidr6: '2001:db8::10/64', 'vlan-id': 42 }],
     };
     response.setHeader('Content-Type', 'application/json');
-    response.end(JSON.stringify({ data: responses[request.url] }));
+    response.end(JSON.stringify({ data: responses[request.url ?? ''] }));
   });
-  await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>(resolve => provider.listen(0, '127.0.0.1', resolve));
+  const endpoint = `http://127.0.0.1:${(provider.address() as AddressInfo).port}`;
   const dir = await mkdtemp(join(tmpdir(), 'omloom-observe-review-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await page.goto(`${server.url}/#/?view=3`);
@@ -3731,7 +3691,7 @@ test('observation previews remain read only and reviewed interface addresses sav
       const dialog = page.getByRole('dialog');
       await choose(dialog.getByLabel('Resource kind', { exact: true }), 'Hypervisor (OS installation)');
       await dialog.getByLabel('Name', { exact: true }).fill(`Reviewed node ${width}`);
-      await dialog.getByLabel('API endpoint', { exact: true }).fill(`http://127.0.0.1:${provider.address().port}`);
+      await dialog.getByLabel('API endpoint', { exact: true }).fill(endpoint);
       await dialog.getByText('Optional one-time credentials', { exact: true }).click();
       await choose(dialog.getByLabel('Authentication', { exact: true }), 'API token');
       await dialog.getByLabel('Token ID', { exact: true }).fill('test@pve!reader');
@@ -3748,18 +3708,17 @@ test('observation previews remain read only and reviewed interface addresses sav
       await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
       await expect(dialog).toBeHidden();
       await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name: `Reviewed node ${width}`, exact: true })).toBeVisible();
-      const params = new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
-      const parent = { assetId: params.get('asset'), incarnation: params.get('incarnation') };
+      const parent = await openedTarget(page);
       const local = (await rpc({ oneofKind: 'read', read: m.Read.create({ target: parent }) })).detail.related;
       expect(local).toHaveLength(1);
       expect(local[0].kind).toBe(m.AssetKind.INTERFACE);
       const interfaceDetail = (await rpc({ oneofKind: 'read', read: m.Read.create({ target: local[0].target }) })).detail;
       const addresses = interfaceDetail.related.filter(item => item.kind === m.AssetKind.ADDRESS_REFERENCE);
       expect(addresses).toHaveLength(2);
-      const ipv4 = addresses.find(item => item.fields.some(field => field.name === 'name' && field.value.text === '192.0.2.10'));
+      const ipv4 = addresses.find(item => textOf(item.fields, 'name') === '192.0.2.10')!;
       const fields = (await rpc({ oneofKind: 'read', read: m.Read.create({ target: ipv4.target }) })).detail.item.fields;
       expect(fields.some(field => field.name === 'prefix_length')).toBe(false);
-      expect(fields.find(field => field.name === 'vlan_tag')?.value.integer).toBe(42n);
+      expect(fields.find(field => field.name === 'vlan_tag')?.value).toEqual({ oneofKind: 'integer', integer: 42n });
     }
   } finally { await server.stop(); await rm(dir, { recursive: true, force: true }); await new Promise(resolve => provider.close(resolve)); }
 });
@@ -3768,7 +3727,7 @@ test('Enter in observation credentials never saves the resource on desktop and p
   // Credential Enter must run the read-only observer and leave inventory unchanged until review/save.
   test.setTimeout(60_000);
   const provider = createServer((request, response) => {
-    const responses = {
+    const responses: Record<string, unknown> = {
       '/api2/json/access/ticket': { ticket: 'test-ticket' },
       '/api2/json/version': { version: '9.2.21' },
       '/api2/json/nodes': [{ node: 'Credential node' }],
@@ -3776,13 +3735,14 @@ test('Enter in observation credentials never saves the resource on desktop and p
       '/api2/json/nodes/Credential%20node/network': [],
     };
     response.setHeader('Content-Type', 'application/json');
-    response.end(JSON.stringify({ data: responses[request.url] }));
+    response.end(JSON.stringify({ data: responses[request.url ?? ''] }));
   });
-  await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>(resolve => provider.listen(0, '127.0.0.1', resolve));
+  const endpoint = `http://127.0.0.1:${(provider.address() as AddressInfo).port}`;
   const dir = await mkdtemp(join(tmpdir(), 'omloom-observe-enter-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     const before = (await rpc({ oneofKind: 'query', query: m.Query.create({ limit: 1 }) })).page.revision;
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
@@ -3793,7 +3753,7 @@ test('Enter in observation credentials never saves the resource on desktop and p
           const dialog = page.getByRole('dialog');
           await choose(dialog.getByLabel('Resource kind', { exact: true }), 'Hypervisor (OS installation)');
           await dialog.getByLabel('Name', { exact: true }).fill('Unsaved credential draft');
-          await dialog.getByLabel('API endpoint', { exact: true }).fill(`http://127.0.0.1:${provider.address().port}`);
+          await dialog.getByLabel('API endpoint', { exact: true }).fill(endpoint);
           await dialog.getByText('Optional one-time credentials', { exact: true }).click();
           await choose(dialog.getByLabel('Authentication', { exact: true }), method === 'login' ? 'Login and password' : 'API token');
           const labels = method === 'login' ? ['Login including realm', 'Password'] : ['Token ID', 'Token secret'];
@@ -3818,24 +3778,24 @@ test('description edits persist for every resource kind on desktop and phone', a
   const dir = await mkdtemp(join(tmpdir(), 'omloom-description-kinds-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
-    const targets = new Map();
-    const object = async kind => (await rpc({ oneofKind: 'write', write: m.Write.create({ kind, changes: [{ name: 'name', value: { oneofKind: 'text', text: `Description ${m.AssetKind[kind]}` } }] }) })).mutation.targets[0];
-    for (const kind of Object.values(m.AssetKind).filter(value => typeof value === 'number' && value !== m.AssetKind.UNSPECIFIED)) {
+    const { rpc, create: record } = workspaceClient(server.url);
+    const targets = new Map<AssetKind, AssetRef>();
+    const object = (kind: AssetKind) => record(kind, `Description ${m.AssetKind[kind]}`);
+    for (const kind of Object.values(m.AssetKind).filter(value => typeof value === 'number').filter(value => value !== m.AssetKind.UNSPECIFIED)) {
       if ([m.AssetKind.IP_ADDRESS, m.AssetKind.PREFIX, m.AssetKind.VLAN, m.AssetKind.ADDRESS_GROUP, m.AssetKind.ADDRESS_REFERENCE,m.AssetKind.PHYSICAL_POSITION].includes(kind)) continue;
       targets.set(kind, await object(kind));
     }
     // Structural positions are created through their actual owner, not as unscoped assets.
-    const position=await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'position',position:{owner:targets.get(m.AssetKind.DEVICE),structuralKey:'description/slot',name:'Description structural position',componentKind:m.PhysicalComponentKind.UNSPECIFIED}}})});
+    const position=await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'position',position:{owner:targets.get(m.AssetKind.DEVICE)!,structuralKey:'description/slot',name:'Description structural position',componentKind:m.PhysicalComponentKind.UNSPECIFIED}}})});
     targets.set(m.AssetKind.PHYSICAL_POSITION,position.physical.positions[0].target);
     for (const kind of [m.AssetKind.IP_ADDRESS, m.AssetKind.PREFIX, m.AssetKind.VLAN]) {
       const allocation = kind === m.AssetKind.VLAN
-        ? { link: targets.get(m.AssetKind.L2_DOMAIN), vlanId: 42, sharing: m.SharedUse.EXCLUSIVE }
-        : { cidr: kind === m.AssetKind.PREFIX ? '192.0.2.0/24' : '192.0.2.10/32', addressSpace: targets.get(m.AssetKind.ADDRESS_SPACE), sharing: m.SharedUse.EXCLUSIVE };
+        ? { link: targets.get(m.AssetKind.L2_DOMAIN)!, vlanId: 42, sharing: m.SharedUse.EXCLUSIVE }
+        : { cidr: kind === m.AssetKind.PREFIX ? '192.0.2.0/24' : '192.0.2.10/32', addressSpace: targets.get(m.AssetKind.ADDRESS_SPACE)!, sharing: m.SharedUse.EXCLUSIVE };
       targets.set(kind, (await rpc({ oneofKind: 'network', network: m.Network.create({ kind, name: `Description ${m.AssetKind[kind]}`, ...allocation }) })).mutation.targets[0]);
     }
     targets.set(m.AssetKind.ADDRESS_REFERENCE, (await rpc({ oneofKind: 'address', address: m.Address.create({ address: '198.51.100.10' }) })).mutation.targets[0]);
-    const grouped = (await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.IP_ADDRESS, name: 'Grouped IP', cidr: '192.0.2.20/32', addressSpace: targets.get(m.AssetKind.ADDRESS_SPACE), sharing: m.SharedUse.ANYCAST, groupName: 'Description group' }) })).mutation.targets[0];
+    const grouped = (await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.IP_ADDRESS, name: 'Grouped IP', cidr: '192.0.2.20/32', addressSpace: targets.get(m.AssetKind.ADDRESS_SPACE)!, sharing: m.SharedUse.ANYCAST, groupName: 'Description group' }) })).mutation.targets[0];
     const groupDetail = (await rpc({ oneofKind: 'read', read: m.Read.create({ target: grouped }) })).detail;
     targets.set(m.AssetKind.ADDRESS_GROUP, groupDetail.group.target);
     for (const width of [1440, 390]) {
@@ -3870,7 +3830,7 @@ test('role changes clear a remounted server placement on desktop and phone', asy
   const dir = await mkdtemp(join(tmpdir(), 'omloom-role-placement-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
       const hardware = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: `Role server ${width}` } }] }) })).mutation.targets[0];
@@ -3891,9 +3851,8 @@ test('role changes clear a remounted server placement on desktop and phone', asy
       await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
       await expect(dialog).toBeHidden();
       await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name: `Role installation ${width}`, exact: true })).toBeVisible();
-      const params = new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
-      const target = { assetId: params.get('asset'), incarnation: params.get('incarnation') };
-      const detail = (await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail;
+      const target = await openedTarget(page);
+      const detail =(await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail;
       expect(detail.relations.some(r => r.from.assetId === hardware.assetId || r.to.assetId === hardware.assetId)).toBe(false);
       await page.reload();
       await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name: `Role installation ${width}`, exact: true })).toBeVisible();
@@ -3908,7 +3867,7 @@ test('hypervisor OS and VM placement work from estate and parent on desktop and 
   const dir = await mkdtemp(join(tmpdir(), 'omloom-hypervisor-placement-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
       const hardware = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: `Server ${width}` } }] }) })).mutation.targets[0];
@@ -3923,8 +3882,7 @@ test('hypervisor OS and VM placement work from estate and parent on desktop and 
       await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
       await expect(dialog).toBeHidden();
       await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name: `Hypervisor ${width}`, exact: true })).toBeVisible();
-      const params = new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
-      const hypervisor = { assetId: params.get('asset'), incarnation: params.get('incarnation') };
+      const hypervisor = await openedTarget(page);
       const hostDetail = (await rpc({ oneofKind: 'read', read: m.Read.create({ target: hypervisor }) })).detail;
       expect(hostDetail.item.kind).toBe(m.AssetKind.SOFTWARE_INSTALLATION);
       expect(hostDetail.relations.some(r => r.from.assetId === hardware.assetId && r.to.assetId === hypervisor.assetId)).toBe(true);
@@ -3991,14 +3949,12 @@ test('phone placement pages are bounded and preserve the resource draft', async 
   const dir = await mkdtemp(join(tmpdir(), 'omloom-placement-pages-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (let i = 0; i < 26; i++) await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: `Node ${String(i).padStart(2, '0')}` } }] }) });
-    const queries = [];
+    const queries: Query[] = [];
     page.on('request', request => {
       if (!request.url().endsWith('/omloom.workspace.v1.Workspace/Call')) return;
-      const body = request.postDataBuffer();
-      if (!body) return;
-      const command = m.Request.fromBinary(body.subarray(5)).command;
+      const { command } = sentRequest(request);
       if (command.oneofKind === 'query') queries.push(command.query);
     });
     await page.setViewportSize({ width: 390, height: 900 });
@@ -4028,7 +3984,7 @@ test('Unplaced combines with text and scoped address search in the browser', asy
   const dir = await mkdtemp(join(tmpdir(), 'omloom-unplaced-search-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'needle' } }] }) });
     const space = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.ADDRESS_SPACE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'space' } }] }) })).mutation.targets[0];
     await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.IP_ADDRESS, name: 'Address', cidr: '192.0.2.5/32', addressSpace: space, sharing: m.SharedUse.EXCLUSIVE }) });
@@ -4053,7 +4009,7 @@ test('VLAN allocated inside an L2 domain remains visible on desktop and phone', 
   const dir = await mkdtemp(join(tmpdir(), 'omloom-l2-vlan-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       const parent = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.L2_DOMAIN, changes: [{ name: 'name', value: { oneofKind: 'text', text: `LAN ${width}` } }] }) })).mutation.targets[0];
       await page.setViewportSize({ width, height: 900 });
@@ -4082,7 +4038,7 @@ test('large network evidence pages cross the real transport on desktop and phone
   const dir = await mkdtemp(join(tmpdir(), 'omloom-evidence-pages-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     const target = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.SOFTWARE_INSTALLATION, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Observed OS' } }] }) })).mutation.targets[0];
     for (let base = 0; base < 2048; base += 128) await rpc({ oneofKind: 'hostNetwork', hostNetwork: m.HostNetwork.create({ installation: target, source: 'collector', basis: 'b'.repeat(128), observedAt: BigInt(100 + base), socketCoverage: 'not collected', routeCoverage: 'not collected', applicationCoverage: 'verified', packetFilterCoverage: 'not collected', rules: Array.from({ length: 128 }, (_, i) => ({ subject: String(base + i).padStart(4,'0') + 'x'.repeat(96), action: 'allow incoming' })) }) }, target);
     const first = (await rpc({ oneofKind: 'read', read: m.Read.create({ target }) }, target)).detail;
@@ -4115,14 +4071,12 @@ test('workload detail opens while the enclosing list is still loading', async ({
   // A selected resource is independently readable. A slow enclosing page must
   // not delay its detail or replace it when the older list request completes.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-detail-first-')); const server = await host(dir);
-  let release;
-  const held = new Promise(resolve => { release = resolve; });
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     const target = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.WORKLOAD, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Selected workload' } }] }) })).mutation.targets[0];
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
-      if (request.command.oneofKind === 'query') await held;
+      if (sentRequest(route).command.oneofKind === 'query') await held;
       await route.continue();
     });
     await page.goto(`${server.url}/#/?view=4&asset=${target.assetId}&incarnation=${target.incarnation}`);
@@ -4138,12 +4092,11 @@ test('saved mutation reports metadata refresh failure without an unhandled rejec
   const dir = await mkdtemp(join(tmpdir(), 'omloom-save-refresh-'));
   const server = await host(dir);
   try {
-    const { m } = await workspaceClient(server.url);
-    const failures = [];
+    const failures: string[] = [];
     page.on('pageerror', error => failures.push(error.message));
     let written = false; let interrupted = false;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const request = sentRequest(route);
       if (request.command.oneofKind === 'write') written = true;
       if (written && !interrupted && request.command.oneofKind === 'definitions') { interrupted = true; await route.abort('failed'); }
       else await route.continue();
@@ -4168,11 +4121,9 @@ test('reload selection retries a failed query when its URL is unchanged', async 
   const dir = await mkdtemp(join(tmpdir(), 'omloom-query-retry-'));
   const server = await host(dir);
   try {
-    const { m } = await workspaceClient(server.url);
     let queries = 0;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
-      if (request.command.oneofKind === 'query' && ++queries === 1) await route.abort('failed');
+      if (sentRequest(route).command.oneofKind === 'query' && ++queries === 1) await route.abort('failed');
       else await route.continue();
     });
     await page.goto(server.url);
@@ -4189,7 +4140,6 @@ test('reload selection discards malformed saved navigation', async ({ page }) =>
   const dir = await mkdtemp(join(tmpdir(), 'omloom-query-retry-'));
   const server = await host(dir);
   try {
-    const { m } = await workspaceClient(server.url);
     const query = new URLSearchParams();
     query.set('origin', '{');
     query.append('trail', '[]');
@@ -4201,8 +4151,7 @@ test('reload selection discards malformed saved navigation', async ({ page }) =>
     // A live update may read again by itself, so every read fails until the person retries.
     let failing = true, retried = 0;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer()!.subarray(5));
-      if (request.command.oneofKind !== 'query') return route.continue();
+      if (sentRequest(route).command.oneofKind !== 'query') return route.continue();
       if (failing) return route.abort('failed');
       retried++;
       await route.continue();
@@ -4225,16 +4174,16 @@ test('saved view capacity refusal preserves desktop and phone startup', async ({
   const dir = await mkdtemp(join(tmpdir(), 'omloom-view-budget-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
-    const predicates = Array.from({ length: 8 }, () => ({ field: 'description', value: { name: 'description', value: { oneofKind: 'text', text: 'x'.repeat(950) } } }));
+    const { m, rpc } = workspaceClient(server.url);
+    const predicates = Array.from({ length: 8 }, () => ({ field: 'description', value: textField('description', 'x'.repeat(950)) }));
     let refused = false;
     for (let i = 0; i < 80; i++) {
       try { await rpc({ oneofKind: 'saveView', saveView: m.SaveView.create({ view: { name: `Large ${i}`, query: { columns: ['name'], predicates } } }) }); }
-      catch (error) { expect(error.code).toBe('RESOURCE_EXHAUSTED'); refused = true; break; }
+      catch (error) { expect(error).toMatchObject({ code: 'RESOURCE_EXHAUSTED' }); refused = true; break; }
     }
     expect(refused).toBe(true);
-    const metadata = await rpc({ oneofKind: 'views', views: {} });
-    expect(m.Reply.toBinary({ result: metadata }).length).toBeLessThanOrEqual(512 * 1024);
+    const { views } = await rpc({ oneofKind: 'views', views: {} });
+    expect(m.Reply.toBinary(m.Reply.create({ result: { oneofKind: 'views', views } })).length).toBeLessThanOrEqual(512 * 1024);
     await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Readable inventory' } }] }) });
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
@@ -4250,20 +4199,20 @@ test('definition capacity refusal preserves desktop and phone startup', async ({
   const dir = await mkdtemp(join(tmpdir(), 'omloom-schema-budget-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     let refused = false;
     for (let i = 0; i < 52; i++) {
       try {
         await rpc({ oneofKind: 'definition', definition: m.Definition.create({ name: `Choices ${i}`, type: m.FieldType.CHOICE, kinds: [m.AssetKind.DEVICE], choices: Array.from({ length: 64 }, (_, n) => String(n).padStart(3, '0') + 'x'.repeat(157)) }) });
       } catch (error) {
-        expect(error.code).toBe('RESOURCE_EXHAUSTED');
+        expect(error).toMatchObject({ code: 'RESOURCE_EXHAUSTED' });
         refused = true;
         break;
       }
     }
     expect(refused).toBe(true);
-    const metadata = await rpc({ oneofKind: 'definitions', definitions: {} });
-    expect(m.Reply.toBinary({ result: metadata }).length).toBeLessThanOrEqual(512 * 1024);
+    const { definitions } = await rpc({ oneofKind: 'definitions', definitions: {} });
+    expect(m.Reply.toBinary(m.Reply.create({ result: { oneofKind: 'definitions', definitions } })).length).toBeLessThanOrEqual(512 * 1024);
     await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Readable inventory' } }] }) });
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
@@ -4280,12 +4229,12 @@ test('accepted wide columns remain browsable across byte-sized pages', async ({ 
   const dir = await mkdtemp(join(tmpdir(), 'omloom-wide-pages-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     const columns = ['name'];
     for (let i = 0; i < 11; i++) {
       const name = `Payload ${i}`;
       const result = await rpc({ oneofKind: 'definition', definition: m.Definition.create({ name, kinds: [m.AssetKind.DEVICE], type: m.FieldType.TEXT }) });
-      columns.push(result.definitions.items.find(d => d.name === name).id);
+      columns.push(result.definitions.items.find(d => d.name === name)!.id);
     }
     for (let i = 0; i < 25; i++) await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: columns.map(name => ({ name, value: { oneofKind: 'text', text: name === 'name' ? `wide-${String(i).padStart(2,'0')}` : 'x'.repeat(2048) } })) }) });
     await page.goto(`${server.url}/#/?columns=${columns.join(',')}`);
@@ -4303,9 +4252,9 @@ test('mutations reset ordinary and local continuations on desktop and phone', as
   test.setTimeout(90_000);
   const dir = await mkdtemp(join(tmpdir(), 'omloom-mutation-cursors-'));
   const server = await host(dir);
-  let release;
+  let release = () => {};
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     const csv = 'external_id,name\n' + Array.from({ length: 26 }, (_, i) => `${i},root-${String(i).padStart(2,'0')}`).join('\n');
     const preview = (await rpc({ oneofKind: 'import', import: m.Import.create({ source: 'cursor-fixture', kind: m.AssetKind.DEVICE, csv, mappings: [{ source: 'name', field: 'name' }] }) })).preview;
     const imported = await rpc({ oneofKind: 'import', import: m.Import.create({ preview: preview.id }) });
@@ -4318,11 +4267,10 @@ test('mutations reset ordinary and local continuations on desktop and phone', as
       if(width===390)await page.getByRole('button',{name:'Select',exact:true}).click();
       // The previous page stays visible while its replacement loads, but cannot be selected.
       let held = false;
-      const resumed = new Promise(resolve => { release = resolve; });
+      const resumed = new Promise<void>(resolve => { release = resolve; });
       await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-        const bytes = route.request().postDataBuffer();
-        const command = bytes ? m.Request.fromBinary(bytes.subarray(5)).command : undefined;
-        if (!held && command?.oneofKind === 'query' && command.query.cursor) { held = true; await resumed; }
+        const { command } = sentRequest(route);
+        if (!held && command.oneofKind === 'query' && command.query.cursor) { held = true; await resumed; }
         await route.continue();
       });
       await page.getByRole('button', { name: 'Next page →', exact: true }).click();
@@ -4372,19 +4320,19 @@ test('mutations reset ordinary and local continuations on desktop and phone', as
       await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name: `root-00 Updated parent ${width}`, exact: true })).toBeVisible();
       await expect(page.getByRole('alert')).toHaveCount(0);
     }
-  } finally { release?.(); await page.unrouteAll({ behavior: 'wait' }); await server.stop(); await rm(dir, { recursive: true, force: true }); }
+  } finally { release(); await page.unrouteAll({ behavior: 'wait' }); await server.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
 test('responsibility and account mutations discard enclosing page continuations', async ({ page }) => {
   // These panels mutate the same revision as resource edits; returning must never reuse an old cursor.
   test.setTimeout(90_000);
-  for (const kindName of ['DEVICE','PROVIDER_ACCOUNT']) {
+  for (const kindName of ['DEVICE','PROVIDER_ACCOUNT'] as const) {
     const dir=await mkdtemp(join(tmpdir(),'omloom-panel-cursors-'));const server=await host(dir);
     try {
-      const {m,rpc}=await workspaceClient(server.url);
-      let parent;
-      for(let i=0;i<26;i++) parent=(await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind[kindName],changes:[{name:'name',value:{oneofKind:'text',text:`Root ${String(i).padStart(2,'0')}`}}]})})).mutation.targets[0];
-      if(kindName==='DEVICE') for(let i=0;i<26;i++) await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.PORT,parent,changes:[{name:'name',value:{oneofKind:'text',text:`Port ${String(i).padStart(2,'0')}`}}]})},parent);
+      const {create:record}=workspaceClient(server.url);
+      for(let i=0;i<25;i++) await record(m.AssetKind[kindName],`Root ${String(i).padStart(2,'0')}`);
+      const parent=await record(m.AssetKind[kindName],'Root 25');
+      if(kindName==='DEVICE') for(let i=0;i<26;i++) await record(m.AssetKind.PORT,`Port ${String(i).padStart(2,'0')}`,parent);
       for(const width of [1440,390]) {
         await page.setViewportSize({width,height:900});await page.goto(server.url);
         await page.getByRole('button',{name:'Next page →',exact:true}).click();
@@ -4511,7 +4459,7 @@ test('network rename preserves scopes beyond the bounded options window', async 
   const dir = await mkdtemp(join(tmpdir(), 'omloom-network-options-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     async function object(kind: AssetKind, name: string) {
       return (await rpc({ oneofKind: 'write', write: m.Write.create({ kind, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }] }) })).mutation.targets[0];
     }
@@ -4540,7 +4488,7 @@ test('network rename preserves scopes beyond the bounded options window', async 
       await dialog.getByRole('button', { name:'Apply reviewed settings', exact:true }).click();
       await expect(dialog).toBeHidden();
       const item = (await rpc({ oneofKind:'read', read:m.Read.create({ target }) })).detail.item;
-      const field = key => item.fields.find(f => f.name === key)?.value.text;
+      const field = (key: string) => textOf(item.fields, key);
       expect(field('name')).toBe(name);
       expect(field('link_scope')).toBe(`${link.assetId}/${link.incarnation}`);
       expect(field('routing_context')).toBe(`${routing.assetId}/${routing.incarnation}`);
@@ -4553,7 +4501,7 @@ test('local network evidence keeps service ownership, coverage and phone navigat
   const dir = await mkdtemp(join(tmpdir(), 'omloom-network-evidence-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     async function object(kind: AssetKind, name: string, parent?: AssetRef) {
       const result = await rpc({ oneofKind: 'write', write: m.Write.create({ kind, ...parent && { parent }, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }] }) }, parent);
       return result.mutation.targets[0];
@@ -4652,8 +4600,8 @@ test('local network evidence keeps service ownership, coverage and phone navigat
       await expect(section).toContainText('*:51821');
       await expect(section).not.toContainText('[*]');
       const ownerBox = await section.getByRole('button', { name: 'Observed tunnel', exact: true }).first().boundingBox();
-      expect(ownerBox.width).toBeGreaterThan(100);
-      expect(ownerBox.height).toBeLessThan(80);
+      expect(ownerBox!.width).toBeGreaterThan(100);
+      expect(ownerBox!.height).toBeLessThan(80);
       await expect(section).not.toContainText('127.0.0.1:9000');
       await expect(section.getByLabel('Non-loopback binds only')).toHaveCount(0);
       await expect(section).not.toContainText('127.0.0.1:9000');
@@ -4709,7 +4657,7 @@ test('phone creates local components and returns through the original context', 
     await page.getByRole('button', { name: 'Close resource details', exact: true }).click();
     await expect(page.getByRole('region', { name: 'Resource details' })).toContainText('eth0');
     await page.getByRole('button', { name: 'Close resource details', exact: true }).click();
-    expect(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('asset')).toBe(vm.asset_id);
+    expect(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('asset')).toBe(vm.assetId);
     await expect(page.getByRole('region', { name: 'Resource details' })).toContainText('Guest under review');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.screenshot({ path: 'test-results/local-components-phone.png', fullPage: true });
@@ -4755,14 +4703,14 @@ test('inventory choices apply together, cancel cleanly and keep the list compact
     await expect(page.locator('select[multiple]')).toHaveCount(0);
     const searchBox = await page.getByLabel('Search inventory').boundingBox();
     const table = await page.locator('table').boundingBox();
-    expect(searchBox.width).toBeGreaterThan(280);
-    expect(table.y).toBeLessThan(380);
+    expect(searchBox!.width).toBeGreaterThan(280);
+    expect(table!.y).toBeLessThan(380);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.getByRole('button', { name: 'Rack host', exact: true }).click();
     await expect(page.getByRole('region', { name: 'Resource details' })).toBeVisible();
     const inventory = await page.getByRole('region', { name: 'Inventory', exact: true }).boundingBox();
     const detail = await page.getByRole('region', { name: 'Resource details' }).boundingBox();
-    expect(detail.x).toBeGreaterThanOrEqual(inventory.x + inventory.width);
+    expect(detail!.x).toBeGreaterThanOrEqual(inventory!.x + inventory!.width);
     await page.screenshot({ path: 'test-results/inventory-wide-inspector.png', fullPage: true });
   } finally { await server.stop(); await rm(dir, { recursive: true, force: true }); }
 });
@@ -4771,7 +4719,7 @@ test('broader connections page beyond 25 peers and remove a later relationship',
   // A focused inspector hides peer links; the broader dialog must expose every authorized page.
   const dir=await mkdtemp(join(tmpdir(),'omloom-peer-pages-')); const server=await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     async function object(name: string) { return (await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.SERVICE,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0]; }
     const anchor=await object('Application');
     for(let i=0;i<30;i++) {
@@ -4783,8 +4731,8 @@ test('broader connections page beyond 25 peers and remove a later relationship',
       expect(first.relations).toHaveLength(25);
       const second=(await rpc({oneofKind:'read',read:m.Read.create({target:anchor,relationsCursor:first.relationsNext})})).detail;
       const relation=second.relations[0];
-      const item=second.related.find(i=>i.target.assetId===relation.to.assetId);
-      const name=item.fields.find(f=>f.name==='name').value.text;
+      const item=second.related.find(i=>i.target.assetId===relation.to.assetId)!;
+      const name=textOf(item.fields,'name')!;
       await page.setViewportSize({width,height:900});
       await page.goto(`${server.url}/#/?asset=${anchor.assetId}&incarnation=${anchor.incarnation}`);
       await page.getByRole('button',{name:'Connections in broader scope',exact:true}).click();
@@ -4797,7 +4745,7 @@ test('broader connections page beyond 25 peers and remove a later relationship',
       await dialog.getByRole('listitem').filter({has:page.getByText(name,{exact:true})}).getByRole('button',{name:'Review removal',exact:true}).click();
       await dialog.getByRole('button',{name:'Remove reviewed relationship',exact:true}).click();
       await expect(dialog).toBeHidden();
-      const remaining=(await rpc({oneofKind:'read',read:m.Read.create({target:anchor,relationsCursor:undefined})})).detail;
+      const remaining=(await rpc({oneofKind:'read',read:m.Read.create({target:anchor})})).detail;
       const last=(await rpc({oneofKind:'read',read:m.Read.create({target:anchor,relationsCursor:remaining.relationsNext})})).detail;
       const all=[...remaining.relations,...last.relations];
       expect(all).toHaveLength(29-index);
@@ -4810,18 +4758,17 @@ test('visible relationship removal keeps its endpoints during navigation on desk
   // A pending detail navigation must not change the context of an action still shown on screen.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-relation-navigation-'));
   const server = await host(dir);
-  let release;
+  let release = () => {};
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       const parent = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: `Parent ${width}` } }] }) })).mutation.targets[0];
       const child = (await rpc({ oneofKind: 'write', write: m.Write.create({ parent, kind: m.AssetKind.PORT, changes: [{ name: 'name', value: { oneofKind: 'text', text: `Port ${width}` } }] }) }, parent)).mutation.targets[0];
       let held = false;
-      const gate = new Promise(resolve => { release = resolve; });
+      const gate = new Promise<void>(resolve => { release = resolve; });
       await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-        const bytes = route.request().postDataBuffer();
-        const command = bytes ? m.Request.fromBinary(bytes.subarray(5)).command : undefined;
-        if (!held && command?.oneofKind === 'read' && command.read.target?.assetId === child.assetId) { held = true; await gate; }
+        const { command } = sentRequest(route);
+        if (!held && command.oneofKind === 'read' && command.read.target?.assetId === child.assetId) { held = true; await gate; }
         await route.continue();
       });
       await page.setViewportSize({ width, height: 900 });
@@ -4835,10 +4782,10 @@ test('visible relationship removal keeps its endpoints during navigation on desk
       await expect(page.getByRole('alert')).toHaveCount(0);
       const result = await rpc({ oneofKind: 'read', read: m.Read.create({ target: parent }) });
       expect(result.detail.relations).toHaveLength(0);
-      release(); release = undefined;
+      release();
       await page.unrouteAll({ behavior: 'wait' });
     }
-  } finally { release?.(); await page.unrouteAll({ behavior: 'wait' }); await server.stop(); await rm(dir, { recursive: true, force: true }); }
+  } finally { release(); await page.unrouteAll({ behavior: 'wait' }); await server.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
 test('peer connection review preserves the resource context through edit and removal', async ({ page }) => {
@@ -4847,8 +4794,8 @@ test('peer connection review preserves the resource context through edit and rem
   try {
     await page.goto(server.url);
     await create(page,'Application','SERVICE');
-    const backup = await create(page,'Backup','SERVICE');
-    const archive = await create(page,'Archive','SERVICE');
+    await create(page,'Backup','SERVICE');
+    await create(page,'Archive','SERVICE');
     await page.getByRole('button',{name:'Close resource details',exact:true}).click();
     await page.getByLabel('Search inventory').fill('Application'); await page.getByRole('button',{name:'Search',exact:true}).click();
     await page.getByRole('button',{name:'Application',exact:true}).click(); const original = page.url();
@@ -4888,7 +4835,7 @@ test('assigned allocations identify interfaces and services on desktop and phone
   // A real participant assignment must supply row hints without an address reference or observation.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-assignment-hints-')); const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     async function object(kind: AssetKind,name: string,parent?: AssetRef) { return (await rpc({oneofKind:'write',write:m.Write.create({kind,...parent&&{parent},changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0]; }
     const space=await object(m.AssetKind.ADDRESS_SPACE,'Assignment namespace');
     const service=await object(m.AssetKind.SERVICE,'Assigned service');
@@ -4917,7 +4864,7 @@ test('VRRP reconciliation submits intended priority for existing and prepared al
   // All three reconciliation paths commit real membership, including a prepared address in an existing group.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-vrrp-binding-')); const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     async function object(kind: AssetKind,name: string) { return (await rpc({oneofKind:'write',write:m.Write.create({kind,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0]; }
     const space=await object(m.AssetKind.ADDRESS_SPACE,'VRRP namespace');
     const link=await object(m.AssetKind.L2_DOMAIN,'VRRP link');
@@ -4961,7 +4908,7 @@ test('VRRP reconciliation submits intended priority for existing and prepared al
       await dialog.getByRole('button',{name:'Apply reviewed mapping',exact:true}).click();
       await expect(dialog).toBeHidden();
       const item=(await rpc({oneofKind:'read',read:m.Read.create({target:fact})})).detail.item;
-      const binding=item.fields.find(f=>f.name==='binding').value.text.split('/');
+      const binding=textOf(item.fields,'binding')!.split('/');
       const detail=(await rpc({oneofKind:'read',read:m.Read.create({target:{assetId:binding[0],incarnation:binding[1]}})})).detail;
       expect(detail.participants).toHaveLength(1);
       expect(detail.participants[0].interface).toEqual(iface);
@@ -5001,7 +4948,7 @@ test('address mapping reviews a new allocation and commits its explicit assignme
     const hash = new URL(page.url()).hash; await server.stop(); server = await host(dir); await page.goto(server.url+hash);
     await expect(page.getByRole('region',{name:'Resource details'})).toContainText('192.0.2.80');
     await page.goto(server.url); await page.getByRole('button',{name:'Guest allocation',exact:true}).click();
-    await expect(page.getByRole('button',{name:`Interface ${iface.asset_id.slice(-8)}`,exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:`Interface ${iface.assetId.slice(-8)}`,exact:true})).toBeVisible();
   } finally { await server.stop(); await rm(dir,{recursive:true,force:true}); }
 });
 
@@ -5037,7 +4984,7 @@ test('scoped allocation edits review their enclosing network references', async 
   const dir = await mkdtemp(join(tmpdir(), 'omloom-network-review-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     const space = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.ADDRESS_SPACE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Reviewed namespace' } }] }) })).mutation.targets[0];
     const prefix = (await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.PREFIX, name: 'Reviewed subnet', cidr: '192.0.2.0/24', addressSpace: space, sharing: m.SharedUse.EXCLUSIVE }) })).mutation.targets[0];
     const target = (await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.IP_ADDRESS, name: 'Reviewed IP', cidr: '192.0.2.10/32', addressSpace: space, sharing: m.SharedUse.EXCLUSIVE }) })).mutation.targets[0];
@@ -5051,12 +4998,10 @@ test('scoped allocation edits review their enclosing network references', async 
       await dialog.getByRole('button', { name: 'Apply reviewed settings', exact: true }).click();
       await expect(dialog).toBeVisible();
       // Delay the real prepare reply while the user edits; it must not certify the new values.
-      let release, received;
-      const pending = new Promise(resolve => { received = resolve; });
-      const gate = new Promise(resolve => { release = resolve; });
-      const delayed = async route => {
-        const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
-        if (request.command.oneofKind !== 'prepare') return route.continue();
+      const { promise: pending, resolve: received } = Promise.withResolvers<void>();
+      const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+      const delayed = async (route: Route) => {
+        if (sentRequest(route).command.oneofKind !== 'prepare') return route.continue();
         const response = await route.fetch(); received(); await gate;
         await route.fulfill({ response });
       };
@@ -5076,8 +5021,8 @@ test('scoped allocation edits review their enclosing network references', async 
       await dialog.getByRole('button', { name: 'Apply reviewed settings', exact: true }).click();
       await expect(dialog).toBeHidden();
       const item = (await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item;
-      expect(item.fields.find(f => f.name === 'name').value.text).toBe(`Reviewed IP ${width}`);
-      expect(item.fields.find(f => f.name === 'address_space').value.text).toBe(`${space.assetId}/${space.incarnation}`);
+      expect(textOf(item.fields, 'name')).toBe(`Reviewed IP ${width}`);
+      expect(textOf(item.fields, 'address_space')).toBe(`${space.assetId}/${space.incarnation}`);
       expect(new URL(page.url()).hash).toContain(`scope=${prefix.assetId}`);
     }
   } finally { await server.stop(); await rm(dir, { recursive: true, force: true }); }
@@ -5088,8 +5033,7 @@ test('network replacement cannot clear undisclosed references', async ({ page })
   const dir = await mkdtemp(join(tmpdir(), 'omloom-network-projection-'));
   let server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
-    const object = async (kind, name) => (await rpc({ oneofKind: 'write', write: m.Write.create({ kind, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }] }) })).mutation.targets[0];
+    const { rpc, create: object } = workspaceClient(server.url);
     const space = await object(m.AssetKind.ADDRESS_SPACE, 'Visible namespace');
     const routing = await object(m.AssetKind.VRF, 'Private routing');
     const link = await object(m.AssetKind.L2_DOMAIN, 'Private link');
@@ -5113,9 +5057,9 @@ test('network replacement cannot clear undisclosed references', async ({ page })
     await page.goto('about:blank');
     await server.stop();
     server = await host(dir);
-    const client = await workspaceClient(server.url);
+    const client = workspaceClient(server.url);
     const item = (await client.rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item;
-    const field = name => item.fields.find(f => f.name === name).value.text;
+    const field = (name: string) => textOf(item.fields, name);
     expect(field('name')).toBe('Protected allocation');
     expect(field('routing_context')).toBe(`${routing.assetId}/${routing.incarnation}`);
     expect(field('link_scope')).toBe(`${link.assetId}/${link.incarnation}`);
@@ -5164,7 +5108,7 @@ test('scope transitions discard enclosing pagination and preserve back navigatio
   const dir = await mkdtemp(join(tmpdir(), 'omloom-scope-page-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     let chassis!: AssetRef;
     for (let i = 0; i < 26; i++) chassis = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: `Chassis ${String(i).padStart(2, '0')}` } }] }) })).mutation.targets[0];
     const port = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.PORT, parent: chassis, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Scoped port' } }] }) }, chassis)).mutation.targets[0];
@@ -5204,7 +5148,7 @@ test('dense containers paginate and restore the enclosing view on desktop and ph
   test.setTimeout(60_000);
   const dir=await mkdtemp(join(tmpdir(),'omloom-dense-ui-'));const server=await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     async function object(kind: AssetKind,name: string,parent?: AssetRef){return (await rpc({oneofKind:'write',write:m.Write.create({kind,...parent&&{parent},changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];}
     const device=await object(m.AssetKind.DEVICE,'Dense chassis');
     for(let i=0;i<129;i++) await object(m.AssetKind.PORT,`Port ${String(i).padStart(3,'0')}`,device);
@@ -5275,7 +5219,7 @@ test('phone inventory opens a dedicated detail and returns to the same search', 
     await expect(page.getByRole('button', { name: 'Refresh inventory', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('button', { name: 'More', exact: true })).toHaveAttribute('aria-expanded', 'false');
-    expect((await page.getByRole('region', { name: 'Inventory', exact: true }).getByRole('listitem').first().boundingBox()).y).toBeLessThan(560);
+    expect((await page.getByRole('region', { name: 'Inventory', exact: true }).getByRole('listitem').first().boundingBox())!.y).toBeLessThan(560);
     await page.getByLabel('Search inventory').fill('Field');
     await page.getByRole('button', { name: 'Search', exact: true }).click();
     await expect(page.getByRole('checkbox', { name: 'Select Field router', exact: true })).toBeHidden();
@@ -5322,7 +5266,7 @@ test('known address display names work as typed name filters', async ({ page }) 
   const dir = await mkdtemp(join(tmpdir(), 'omloom-address-name-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
+    const { m, rpc } = workspaceClient(server.url);
     for (const address of ['192.0.2.10', '2001:db8::10']) await rpc({ oneofKind: 'address', address: m.Address.create({ address }) });
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
@@ -5350,14 +5294,13 @@ test('scoped participants explicitly review allocation group and interface', asy
   const dir = await mkdtemp(join(tmpdir(), 'omloom-member-context-'));
   const server = await host(dir);
   try {
-    const { m, rpc } = await workspaceClient(server.url);
-    const object = async (kind, name) => (await rpc({ oneofKind: 'write', write: m.Write.create({ kind, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }] }) })).mutation.targets[0];
+    const { rpc, create: object } = workspaceClient(server.url);
     const space = await object(m.AssetKind.ADDRESS_SPACE, 'Participant namespace');
     const prefix = (await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.PREFIX, name: 'Participant subnet', cidr: '192.0.2.0/24', addressSpace: space, sharing: m.SharedUse.EXCLUSIVE }) })).mutation.targets[0];
     const link = await object(m.AssetKind.L2_DOMAIN, 'Participant LAN');
     const iface = await object(m.AssetKind.INTERFACE, 'Reviewed uplink');
     for (const sharing of [m.SharedUse.EXCLUSIVE, m.SharedUse.VRRP]) {
-      const target = (await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.IP_ADDRESS, name: `Participant allocation ${sharing}`, cidr: `192.0.2.${10 + sharing}/32`, addressSpace: space, sharing, link: sharing === m.SharedUse.VRRP ? link : undefined, vrid: sharing === m.SharedUse.VRRP ? 7 : undefined, groupName: sharing === m.SharedUse.VRRP ? 'Reviewed routers' : '' }) })).mutation.targets[0];
+      const target = (await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.IP_ADDRESS, name: `Participant allocation ${sharing}`, cidr: `192.0.2.${10 + sharing}/32`, addressSpace: space, sharing, ...sharing === m.SharedUse.VRRP && { link, vrid: 7, groupName: 'Reviewed routers' } }) })).mutation.targets[0];
       for (const [index, root] of [space, prefix].entries()) {
         await page.setViewportSize({ width: index ? 390 : 1440, height: 900 });
         await page.goto(`${server.url}/#/?view=1&scope=${root.assetId}&scopeInc=${root.incarnation}&asset=${target.assetId}&incarnation=${target.incarnation}`);
@@ -5465,7 +5408,7 @@ test('removing a saved audience also removes its editor grant on desktop and pho
   const dir = await mkdtemp(join(tmpdir(), 'omloom-view-audience-'));
   const server = await host(dir);
   try {
-    const { m, read: rpc } = await workspaceClient(server.url);
+    const { m, read: rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       const view = (await rpc({ oneofKind: 'saveView', saveView: m.SaveView.create({ publish: true, view: m.SavedView.create({ name: `Shared selection ${width}`, query: m.Query.create({ columns: ['name'], limit: 25 }), audiences: ['operations', 'engineering'], editors: ['operations', 'engineering'] }) }) })).views.items[0];
       await page.setViewportSize({ width, height: 900 });
@@ -5481,18 +5424,15 @@ test('removing a saved audience also removes its editor grant on desktop and pho
       await expect(dialog).toContainText('Publish the name, selected roots, predicates and columns to engineering');
       await dialog.getByRole('button', { name: 'Publish reviewed definition', exact: true }).click();
       await expect(dialog).toBeHidden();
-      let saved = (await rpc({ oneofKind: 'views', views: {} })).views.items.find(v => v.id === view.id);
-      expect(saved.audiences).toEqual(['engineering']);
-      expect(saved.editors).toEqual(['engineering']);
+      const saved = async () => (await rpc({ oneofKind: 'views', views: {} })).views.items.find(v => v.id === view.id);
+      expect(await saved()).toMatchObject({ audiences: ['engineering'], editors: ['engineering'] });
       await page.reload();
       await expect(page.getByRole('button', { name: 'Reset adjustments', exact: true })).toBeVisible();
       await page.getByRole('button', { name: 'Save view', exact: true }).click();
       await dialog.getByRole('checkbox', { name: 'engineering', exact: true }).uncheck();
       await dialog.getByRole('button', { name: 'Save personal view', exact: true }).click();
       await expect(dialog).toBeHidden();
-      saved = (await rpc({ oneofKind: 'views', views: {} })).views.items.find(v => v.id === view.id);
-      expect(saved.audiences).toEqual([]);
-      expect(saved.editors).toEqual([]);
+      expect(await saved()).toMatchObject({ audiences: [], editors: [] });
     }
   } finally { await server.stop(); await rm(dir, { recursive: true, force: true }); }
 });
@@ -5593,7 +5533,7 @@ test('departments share one backup host while namespace and host projections rem
     const devopsStorage = await create(page, 'Operations backup namespace', 'STORAGE');
     const serviceStorage = await create(page, 'Engineering backup namespace', 'STORAGE');
     for (const storage of [devopsStorage, serviceStorage]) {
-      await page.goto(`${server.url}/#/?asset=${storage.asset_id}&incarnation=${storage.incarnation}`);
+      await page.goto(`${server.url}/#/?asset=${storage.assetId}&incarnation=${storage.incarnation}`);
       await page.getByRole('button', { name: 'Connections in broader scope', exact: true }).click();
       const dialog = page.getByRole('dialog');
       await dialog.getByRole('button', { name: 'Choose connection endpoints', exact: true }).click();
@@ -5607,7 +5547,7 @@ test('departments share one backup host while namespace and host projections rem
       await expect(dialog).toContainText('Shared backup host');
       await dialog.getByRole('button', { name: 'Return to resource', exact: true }).click();
     }
-    const grant = targets => ({ selection: { scope: 'targets', targets }, read: { mode: 'all' }, write: { mode: 'all' }, writable: true });
+    const grant = (targets: AssetRef[]) => ({ selection: { scope: 'targets', targets: targets.map(({ assetId, incarnation }) => ({ asset_id: assetId, incarnation })) }, read: { mode: 'all' }, write: { mode: 'all' }, writable: true });
     const operationsFile = join(dir, 'operations.json');
     const engineeringFile = join(dir, 'engineering.json');
     const developerFile = join(dir, 'developer.json');
@@ -5621,7 +5561,7 @@ test('departments share one backup host while namespace and host projections rem
     await expect(page.getByRole('button', { name: 'Engineering backup namespace', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Service engineering host', exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: 'Shared backup host', exact: true }).click();
-    expect(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('asset')).toBe(backup.asset_id);
+    expect(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('asset')).toBe(backup.assetId);
     await expect(page.getByRole('button', { name: 'on · Operations backup namespace', exact: true })).toBeVisible();
     await expect(page.getByRole('region', { name: 'Resource details' })).not.toContainText('Engineering backup namespace');
     await server.stop(); server = await host(join(dir, 'db'), 'engineer', engineeringFile);
@@ -5758,7 +5698,7 @@ test('selected roots survive view changes, personal save and reload', async ({ p
     // Selected roots define the enclosing level; they are not their own children.
     await expect(page.getByRole('heading',{name:'No resources at this level in this view',exact:true})).toBeVisible();
     const restored = new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
-    expect(restored.getAll('scope').sort()).toEqual([firstRoot.asset_id,secondRoot.asset_id].sort());
+    expect(restored.getAll('scope').sort()).toEqual([firstRoot.assetId,secondRoot.assetId].sort());
     expect(restored.getAll('scopeInc').sort()).toEqual([firstRoot.incarnation,secondRoot.incarnation].sort());
     await expect(page.getByRole('button', { name: 'First scope host', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Second scope VM', exact: true })).toHaveCount(0);

@@ -1,12 +1,13 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Route } from '@playwright/test';
 import { choose } from './choose.ts';
 import { withFieldHost } from './field-host.ts';
-import { workspaceClient } from './workspace-client.ts';
+import type { AssetKind, AssetRef } from './messages.ts';
+import { sentRequest, workspaceClient } from './workspace-client.ts';
 
 for (const width of [1440, 390]) test(`membership load failure removes the previous page at ${width}px`, async ({ page }) => {
   // A failed continuation must not present old assertions or resurrect them during recovery.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     const vm = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.VIRTUAL_MACHINE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Paged VM' } }] }) })).mutation.targets[0];
     for (let i = 0; i < 26; i++) await rpc({ oneofKind: 'segment', segment: m.Segment.create({ name: `Paged segment ${i}`, participants: [{ subject: vm }] }) });
     await page.setViewportSize({ width, height: 900 });
@@ -14,8 +15,8 @@ for (const width of [1440, 390]) test(`membership load failure removes the previ
     const panel = page.getByRole('region', { name: 'L2 participation', exact: true });
     await panel.getByRole('button', { name: 'Show memberships', exact: true }).click();
     await expect(panel.getByRole('list', { name: 'Selected network projection', exact: true }).getByRole('listitem')).toHaveCount(25);
-    const failed = async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+    const failed = async (route: Route) => {
+      const request = sentRequest(route);
       if (request.command.oneofKind === 'segmentMemberships') await route.abort('failed');
       else await route.continue();
     };
@@ -35,7 +36,7 @@ for (const width of [1440, 390]) test(`membership load failure removes the previ
 for (const width of [1440, 390]) test(`segment names validate UTF-8 bytes before preview at ${width}px`, async ({ page }) => {
   // Unicode labels at the byte limit remain valid; longer drafts must not reach the server.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     const vm = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.VIRTUAL_MACHINE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Unicode VM' } }] }) })).mutation.targets[0];
     await page.setViewportSize({ width, height: 900 });
     await page.goto(`${url}/#/?asset=${vm.assetId}&incarnation=${vm.incarnation}`);
@@ -43,7 +44,7 @@ for (const width of [1440, 390]) test(`segment names validate UTF-8 bytes before
     const dialog = page.getByRole('dialog', { name: 'Shared L2 segment', exact: true });
     let previews = 0;
     page.on('request', request => {
-      if (request.url().endsWith('/omloom.workspace.v1.Workspace/Call') && m.Request.fromBinary(request.postDataBuffer().subarray(5)).command.oneofKind === 'previewSegment') previews++;
+      if (request.url().endsWith('/omloom.workspace.v1.Workspace/Call') && sentRequest(request).command.oneofKind === 'previewSegment') previews++;
     });
     const name = dialog.getByLabel('Name (optional)', { exact: true });
     await name.fill('é'.repeat(81));
@@ -67,8 +68,8 @@ for (const width of [1440, 390]) test(`segment names validate UTF-8 bytes before
 for (const width of [1440, 390]) test(`segment revision conflict preserves an editable draft at ${width}px`, async ({ page }) => {
   // A confirmed rejection permits a fresh review without losing the selected VM or interface.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
-    const create = async (kind, name, parent) => (await rpc({ oneofKind: 'write', write: m.Write.create({ kind, parent, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }] }) }, parent)).mutation.targets[0];
+    const { m, rpc } = workspaceClient(url);
+    const create = async (kind: AssetKind, name: string, parent?: AssetRef) => (await rpc({ oneofKind: 'write', write: m.Write.create({ kind, ...parent && { parent }, changes:[{ name: 'name', value: { oneofKind: 'text', text: name } }] }) }, parent)).mutation.targets[0];
     const vm = await create(m.AssetKind.VIRTUAL_MACHINE, 'Conflict VM');
     const nic = await create(m.AssetKind.INTERFACE, 'eth-conflict', vm);
     await page.setViewportSize({ width, height: 900 });
@@ -104,8 +105,8 @@ for (const width of [1440, 390]) test(`selected VMs share and refine a segment a
   // Real disk-backed commands and browser actions preserve unknown interfaces,
   // relation identity and other participation after a lost mutation response.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
-    const create = async (kind, name, parent) => (await rpc({ oneofKind: 'write', write: m.Write.create({ kind, parent, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }] }) }, parent)).mutation.targets[0];
+    const { m, rpc } = workspaceClient(url);
+    const create = async (kind: AssetKind, name: string, parent?: AssetRef) => (await rpc({ oneofKind: 'write', write: m.Write.create({ kind, ...parent && { parent }, changes:[{ name: 'name', value: { oneofKind: 'text', text: name } }] }) }, parent)).mutation.targets[0];
     const first = await create(m.AssetKind.VIRTUAL_MACHINE, 'Segment VM one');
     const second = await create(m.AssetKind.VIRTUAL_MACHINE, 'Segment VM two');
     const nic = await create(m.AssetKind.INTERFACE, 'eth0', first);
@@ -128,7 +129,7 @@ for (const width of [1440, 390]) test(`selected VMs share and refine a segment a
     expect((await rpc({ oneofKind: 'query', query: m.Query.create({ kinds: [m.AssetKind.L2_DOMAIN], limit: 1 }) })).page.total).toBe(0n);
     let commands = 0;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const request = sentRequest(route);
       if (request.command.oneofKind === 'segment') {
         commands++;
         if (commands === 1) { await route.fetch(); await route.abort('failed'); return; }
@@ -146,7 +147,7 @@ for (const width of [1440, 390]) test(`selected VMs share and refine a segment a
     const before = (await rpc({ oneofKind: 'segmentMemberships', segmentMemberships: m.SegmentMemberships.create({ targets: [first, second] }) })).segmentMembershipPage;
     expect(before.entries).toHaveLength(2);
     expect(before.entries.every(e => e.source.kind === m.AssetKind.VIRTUAL_MACHINE)).toBe(true);
-    const assertion = before.entries.find(e => e.source.target.assetId === first.assetId).relation.relationId;
+    const assertion = before.entries.find(e => e.source.target.assetId === first.assetId)!.relation.relationId;
     await page.goto(`${url}/#/?scope=${first.assetId}&scopeInc=${first.incarnation}&asset=${first.assetId}&incarnation=${first.incarnation}`);
     const panel = page.getByRole('region', { name: 'L2 participation', exact: true });
     await panel.getByRole('button', { name: 'Show memberships', exact: true }).click();
@@ -163,9 +164,10 @@ for (const width of [1440, 390]) test(`selected VMs share and refine a segment a
     const after = (await rpc({ oneofKind: 'segmentMemberships', segmentMemberships: m.SegmentMemberships.create({ targets: [first, second] }) })).segmentMembershipPage;
     expect(after.entries).toHaveLength(2);
     const refined = after.entries.find(e => e.relation.relationId === assertion);
-    expect(refined.source.target).toEqual(nic);
-    expect(refined.subject.target).toEqual(first);
-    expect(after.entries.find(e => e.source.target.assetId === second.assetId).relation).toEqual(before.entries.find(e => e.source.target.assetId === second.assetId).relation);
+    expect(refined?.source.target).toEqual(nic);
+    expect(refined?.subject.target).toEqual(first);
+    const untouched = after.entries.find(e => e.source.target.assetId === second.assetId)!;
+    expect(untouched.relation).toEqual(before.entries.find(e => e.source.target.assetId === second.assetId)!.relation);
     await panel.getByRole('button', { name: 'Show memberships', exact: true }).click();
     await expect(panel.getByRole('list', { name: 'Selected network projection' })).toContainText('eth0');
     await panel.getByRole('button', { name: new RegExp(segments.items[0].target.assetId.slice(-8)) }).click();
@@ -185,7 +187,7 @@ for (const width of [1440,390]) test(`CSV segment import and reviewed merge at $
   // The import form, correction preview and common reversal operate on the same actual disk state.
   await withFieldHost(async url=>{
     page.setDefaultTimeout(5000);
-    const {m,rpc}=await workspaceClient(url);
+    const {m,rpc}=workspaceClient(url);
     const vm=(await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.VIRTUAL_MACHINE,changes:[{name:'name',value:{oneofKind:'text',text:'Import VM'}}]})})).mutation.targets[0];
     await page.setViewportSize({width,height:900});await page.goto(url);
     if (width < 700) await page.getByRole('button',{name:'More',exact:true}).click();

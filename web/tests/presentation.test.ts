@@ -5,8 +5,15 @@ import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
 import { parse, compileScript } from 'vue/compiler-sfc';
+import type * as apiModule from '../src/components/api';
+import type { EquipmentReference, Field } from '../src/generated/omloom/v1/contracts';
 
-async function renderer(name) {
+/** What the interface code reads of the page's address when no browser provides it. */
+function servedFrom(origin: string) {
+  Object.assign(globalThis, { location: new URL(origin) });
+}
+
+async function renderer(name: string): Promise<(props: object) => Promise<string>> {
   const outfile = resolve(`dist/presentation/${name}.mjs`);
   await build({
     stdin: { contents: `
@@ -28,24 +35,24 @@ async function renderer(name) {
       });
     } }],
   });
-  globalThis.location = new URL('http://127.0.0.1');
+  servedFrom('http://127.0.0.1');
   return (await import(pathToFileURL(outfile).href)).render;
 }
 
-async function apiFormatter(name = 'input') {
+async function api(): Promise<typeof apiModule> {
   const outfile=resolve('dist/presentation/equipment-api.mjs');
   await build({entryPoints:['web/src/components/api.ts'],alias:{'@':'./web/src'},bundle:true,platform:'node',format:'esm',packages:'external',outfile});
-  globalThis.location=new URL('http://127.0.0.1');
-  return (await import(pathToFileURL(outfile).href))[name];
+  servedFrom('http://127.0.0.1');
+  return await import(pathToFileURL(outfile).href) as typeof apiModule;
 }
 
 test('equipment references keep opaque issuer key and basis distinguishable',async()=>{
   // Delimiters in opaque components cannot disguise distinct references.
-  const input=await apiFormatter();
+  const {input}=await api();
   const left={issuer:'a / b',key:'c',basis:'v1'};
   const right={issuer:'a',key:'b / c',basis:'v1'};
   for(const mode of ['model','alternatives']){
-    const show=reference=>input({name:'model',value:{oneofKind:'equipment',equipment:{basis:'Reviewed label',assertion:mode==='model'?{oneofKind:'model',model:reference}:{oneofKind:'alternatives',alternatives:{candidates:[{value:'Same label',reference}],excluded:[],exhaustive:false}}}}});
+    const show=(reference:EquipmentReference)=>input({name:'model',value:{oneofKind:'equipment',equipment:{basis:'Reviewed label',assertion:mode==='model'?{oneofKind:'model',model:reference}:{oneofKind:'alternatives',alternatives:{candidates:[{value:'Same label',reference}],excluded:[],exhaustive:false,domain:''}}}}});
     assert.notEqual(show(left),show(right));
     assert.match(show(left),/issuer: "a \/ b"; key: "c"; basis: "v1"/);
   }
@@ -53,23 +60,21 @@ test('equipment references keep opaque issuer key and basis distinguishable',asy
 
 test('incomplete equipment alternatives name the field that remains unknown',async()=>{
   // A drive bus or manufacturer alternative is not an unresolved model identity.
-  const input=await apiFormatter();
+  const {input}=await api();
   for(const name of ['model','variant','manufacturer','drive_bus']){
-    const claim={name,value:{oneofKind:'equipment',equipment:{basis:'Partial label',assertion:{oneofKind:'alternatives',alternatives:{candidates:[],excluded:[],exhaustive:false}}}}};
+    const claim:Field={name,value:{oneofKind:'equipment',equipment:{basis:'Partial label',assertion:{oneofKind:'alternatives',alternatives:{candidates:[],excluded:[],exhaustive:false,domain:''}}}}};
     assert.ok(input(claim).includes(`Incomplete alternatives; other ${name.replaceAll('_',' ')} values remain unknown`));
   }
 });
 
 test('unnamed prefix labels use CIDR instead of clear markers', async () => {
   // Clearing an optional label must preserve a useful, distinguishable identity choice.
-  const resourceName = await apiFormatter('resourceName');
-  const identityName = await apiFormatter('identityName');
-  const kinds = await apiFormatter('AssetKind');
-  const nulls = await apiFormatter('NullValue');
+  const { resourceName, identityName, AssetKind, NullValue, model } = await api();
   const target = { assetId: 'example-resource', incarnation: 'current' };
-  const cidr = { name: 'cidr', value: { oneofKind: 'text', text: '192.0.2.0/24' } };
-  for (const name of [undefined, { name: 'name', value: { oneofKind: 'clear', clear: nulls.NULL_VALUE } }]) {
-    const item = { kind: kinds.PREFIX, target, fields: name ? [name] : [] };
+  const cidr: Field = { name: 'cidr', value: { oneofKind: 'text', text: '192.0.2.0/24' } };
+  const cleared: Field = { name: 'name', value: { oneofKind: 'clear', clear: NullValue.NULL_VALUE } };
+  for (const name of [undefined, cleared]) {
+    const item = model.Item.create({ kind: AssetKind.PREFIX, target, fields: name ? [name] : [] });
     assert.equal(resourceName(item, [cidr]), '192.0.2.0/24');
     assert.equal(identityName(item, [cidr]), '192.0.2.0/24 (resource)');
   }

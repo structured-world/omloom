@@ -13,6 +13,9 @@ function silent(abort: AbortSignal): Promise<never> {
   });
 }
 
+/** A call answers after its caller has continued, never at once. */
+const answered = () => Promise.resolve();
+
 function recorder() {
   const log: string[] = [];
   return {
@@ -75,6 +78,7 @@ test('a normally ended stream reconnects', async () => {
   await followInventory(
     async function* () {
       connections++;
+      await answered();
       yield { revision: BigInt(connections) };
       if (connections === 2) stop.abort();
     },
@@ -94,6 +98,7 @@ test('the retry delay doubles up to its limit and a message resets it', async (c
   const following = followInventory(
     async function* () {
       connections++;
+      await answered();
       if (connections === 5) yield { revision: 1n };
       throw new Error('unavailable');
     },
@@ -124,6 +129,7 @@ test('stopping reports nothing more and does not reconnect', async () => {
   await followInventory(
     async function* () {
       connections++;
+      await answered();
       yield { revision: 1n };
       stop.abort();
       yield { revision: 2n };

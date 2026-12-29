@@ -3,12 +3,20 @@ import { resolve } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
+import type * as runtime from '@protobuf-ts/runtime-rpc';
+import type * as any from '../src/generated/google/protobuf/any';
+import type * as details from '../src/generated/google/rpc/error_details';
+import type * as status from '../src/generated/google/rpc/status';
+import type * as workspace from '../src/generated/omloom/v1/workspace';
+import type * as refusedInputs from '../src/services/refused-input';
 
-type Refusal = typeof import('../src/services/refused-input');
-type RpcErrorClass = typeof import('@protobuf-ts/runtime-rpc').RpcError;
-type StatusType = typeof import('../src/generated/google/rpc/status').Status;
-type Details = typeof import('../src/generated/google/rpc/error_details');
-type AnyType = typeof import('../src/generated/google/protobuf/any').Any;
+/** What the bundle below exports. */
+type Bundle = typeof refusedInputs &
+  Pick<typeof runtime, 'RpcError'> &
+  Pick<typeof any, 'Any'> &
+  Pick<typeof details, 'BadRequest' | 'ErrorInfo'> &
+  Pick<typeof status, 'Status'> &
+  Pick<typeof workspace, 'Address'>;
 
 // The generated protocol uses extensionless imports, so one bundle serves the module and its types.
 const outfile = resolve('dist/presentation/refused-input.mjs');
@@ -18,7 +26,8 @@ await build({
       export { RpcError } from '@protobuf-ts/runtime-rpc';
       export { Status } from './web/src/generated/google/rpc/status';
       export { BadRequest, ErrorInfo } from './web/src/generated/google/rpc/error_details';
-      export { Any } from './web/src/generated/google/protobuf/any';`,
+      export { Any } from './web/src/generated/google/protobuf/any';
+      export { Address } from './web/src/generated/omloom/v1/workspace';`,
     resolveDir: process.cwd()
   },
   alias: { '@': './web/src' },
@@ -28,12 +37,9 @@ await build({
   packages: 'external',
   outfile
 });
-const { refusedInput, RefusedInput, RpcError, Status, BadRequest, ErrorInfo, Any } = (await import(
+const { refusedInput, RefusedInput, RpcError, Status, BadRequest, ErrorInfo, Any, Address } = (await import(
   pathToFileURL(outfile).href
-)) as Refusal & { RpcError: RpcErrorClass; Status: StatusType; Any: AnyType } & Pick<
-    Details,
-    'BadRequest' | 'ErrorInfo'
-  >;
+)) as Bundle;
 
 function refusal(...fields: [path: string, description: string][]) {
   const details = [
@@ -73,7 +79,7 @@ test('a refused change is known by the name of its field', () => {
 });
 
 test('other values keep their place inside the command', () => {
-  const address = { oneofKind: 'address' as const, address: { changes: [], createPrefix: false } };
+  const address = { oneofKind: 'address' as const, address: Address.create() };
   assert.deepEqual(
     fieldsOf(
       refusedInput(

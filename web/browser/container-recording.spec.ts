@@ -1,20 +1,20 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Route } from '@playwright/test';
 import { withFieldHost } from './field-host.ts';
-import { workspaceClient } from './workspace-client.ts';
+import type { AssetKind, Field } from './messages.ts';
+import { sentRequest, textField as field, textOf, workspaceClient } from './workspace-client.ts';
 
 for (const width of [1440, 390]) test(`record container recreation and recover lost response at ${width}px`, async ({ page }) => {
   // The server commits before the response is lost. Reload reads its accepted
   // result without resubmitting the command.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
-    const field = (name, value) => ({ name, value: { oneofKind: 'text', text: value } });
-    async function create(kind, changes) {
+    const { m, rpc } = workspaceClient(url);
+    async function create(kind: AssetKind, changes: Field[]) {
       return (await rpc({ oneofKind: 'write', write: m.Write.create({ kind, changes }) })).mutation.targets[0];
     }
     const workload = await create(m.AssetKind.WORKLOAD, [field('name', 'Deployment')]);
     const runtime = await create(m.AssetKind.SOFTWARE_INSTALLATION, [field('name', 'Docker runtime'), field('installation_kind', 'INSTALLATION_KIND_CONTAINER_RUNTIME')]);
     const old = await create(m.AssetKind.CONTAINER, [field('name', 'Worker'), field('runtime_object_id', 'old-id'), field('runtime_lifetime', 'before')]);
-    for (const [from, to, kind] of [[workload, old, m.RelationKind.CONTAINS], [workload, runtime, m.RelationKind.RUNS_ON], [old, runtime, m.RelationKind.RUNS_ON]]) {
+    for (const [from, to, kind] of [[workload, old, m.RelationKind.CONTAINS], [workload, runtime, m.RelationKind.RUNS_ON], [old, runtime, m.RelationKind.RUNS_ON]] as const) {
       await rpc({ oneofKind: 'relation', relation: m.Relationship.create({ relation: { from, to, kind } }) });
     }
     await page.setViewportSize({ width, height: 900 });
@@ -32,8 +32,8 @@ for (const width of [1440, 390]) test(`record container recreation and recover l
     await dialog.getByLabel('Record former instance as retired').check();
     let lost = false;
     let submissions = 0;
-    const lose = async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+    const lose = async (route: Route) => {
+      const request = sentRequest(route);
       if (request.command.oneofKind === 'recordContainer') {
         submissions++;
         if (!lost) { lost = true; await route.fetch(); }
@@ -51,7 +51,7 @@ for (const width of [1440, 390]) test(`record container recreation and recover l
     await expect(page.getByRole('button', { name: 'Open recorded instance' })).toBeVisible();
     const instances = (await rpc({ oneofKind: 'query', query: m.Query.create({ kinds: [m.AssetKind.CONTAINER], columns: ['name', 'runtime_object_id', 'lifecycle'], limit: 25 }) })).page.items;
     expect(instances).toHaveLength(2);
-    expect(instances.find(item => item.target.assetId === old.assetId).fields.find(f => f.name === 'lifecycle').value.text).toBe('ASSET_LIFECYCLE_RETIRED');
+    expect(textOf(instances.find(item => item.target.assetId === old.assetId)!.fields, 'lifecycle')).toBe('ASSET_LIFECYCLE_RETIRED');
     expect(instances.filter(item => item.fields.some(f => f.name === 'runtime_object_id' && f.value.text === 'new-id'))).toHaveLength(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.getByRole('dialog').getByRole('button', { name: 'Open recorded instance' }).click();
@@ -67,21 +67,20 @@ for (const width of [1440, 390]) test(`record container recreation and recover l
   });
 });
 
-async function recordingFixture(url) {
-  const { m, rpc, revision } = await workspaceClient(url);
-  const field = (name, value) => ({ name, value: { oneofKind: 'text', text: value } });
-  const create = async (kind, changes) => (await rpc({ oneofKind: 'write', write: m.Write.create({ kind, changes }) })).mutation.targets[0];
+async function recordingFixture(url: string) {
+  const { m, rpc, revision } = workspaceClient(url);
+  const create = async (kind: AssetKind, changes: Field[]) => (await rpc({ oneofKind: 'write', write: m.Write.create({ kind, changes }) })).mutation.targets[0];
   const workload = await create(m.AssetKind.WORKLOAD, [field('name', 'Deployment')]);
   const runtime = await create(m.AssetKind.SOFTWARE_INSTALLATION, [field('name', 'Runtime'), field('installation_kind', 'INSTALLATION_KIND_CONTAINER_RUNTIME')]);
   await rpc({ oneofKind: 'relation', relation: m.Relationship.create({ relation: { from: workload, to: runtime, kind: m.RelationKind.RUNS_ON } }) });
-  return { m, rpc, revision, create, field, workload, runtime, target: `${url}/#/?asset=${workload.assetId}&incarnation=${workload.incarnation}` };
+  return { m, rpc, revision, create, workload, runtime, target: `${url}/#/?asset=${workload.assetId}&incarnation=${workload.incarnation}` };
 }
 
 test('a complete runtime identity can find an existing instance without retyping its name', async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc,create,field,workload,runtime,target} = await recordingFixture(url);
+    const {m,rpc,create,workload,runtime,target} = await recordingFixture(url);
     const existing = await create(m.AssetKind.CONTAINER,[field('name','Recorded worker'),field('runtime_object_id','existing-id'),field('runtime_lifetime','existing-lifetime')]);
-    for (const [from,to,kind] of [[workload,existing,m.RelationKind.CONTAINS],[existing,runtime,m.RelationKind.RUNS_ON]]) await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from,to,kind}})});
+    for (const [from,to,kind] of [[workload,existing,m.RelationKind.CONTAINS],[existing,runtime,m.RelationKind.RUNS_ON]] as const) await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from,to,kind}})});
     await page.goto(target);
     await page.getByRole('button',{name:'Record new instance'}).click();
     const dialog = page.getByRole('dialog',{name:'Record new instance'});
@@ -101,15 +100,15 @@ test('a complete runtime identity can find an existing instance without retyping
     const result = await rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],columns:['name'],limit:25})});
     expect(result.page.total).toBe(1n);
     expect(result.page.items[0].target).toEqual(existing);
-    expect(result.page.items[0].fields.find(f=>f.name==='name').value.text).toBe('Recorded worker');
+    expect(textOf(result.page.items[0].fields,'name')).toBe('Recorded worker');
   });
 });
 
 test('a retired exact match is visible for review without becoming a current replacement', async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc,create,field,workload,runtime,target} = await recordingFixture(url);
+    const {m,rpc,create,workload,runtime,target} = await recordingFixture(url);
     const historical = await create(m.AssetKind.CONTAINER,[field('name','Retired worker'),field('runtime_object_id','historical-id'),field('runtime_lifetime','historical-lifetime'),field('lifecycle','ASSET_LIFECYCLE_RETIRED')]);
-    for (const [from,to,kind] of [[workload,historical,m.RelationKind.CONTAINS],[historical,runtime,m.RelationKind.RUNS_ON]]) await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from,to,kind}})});
+    for (const [from,to,kind] of [[workload,historical,m.RelationKind.CONTAINS],[historical,runtime,m.RelationKind.RUNS_ON]] as const) await rpc({oneofKind:'relation',relation:m.Relationship.create({relation:{from,to,kind}})});
     await page.goto(target);
     await page.getByRole('button',{name:'Record new instance'}).click();
     const dialog = page.getByRole('dialog',{name:'Record new instance'});
@@ -131,8 +130,8 @@ test('a definitively rejected recording leaves an editable draft and no result',
     const dialog = page.getByRole('dialog',{name:'Record new instance'});
     await dialog.getByLabel('Name',{exact:true}).fill('Partial worker');
     const base = await revision();
-    const reject = async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+    const reject = async (route: Route) => {
+      const request = sentRequest(route);
       if (request.command.oneofKind !== 'recordContainer') return route.continue();
       // The server rejects retirement on a workload-only recording.
       request.command.recordContainer.retireOld = true;
@@ -162,7 +161,7 @@ test('a second independent browser reads an accepted recording without browser c
     await dialog.getByLabel('Name',{exact:true}).fill('Partial worker');
     let submissions = 0;
     await page.route('**/omloom.workspace.v1.Workspace/Call',async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const request = sentRequest(route);
       if (request.command.oneofKind==='recordContainer') {
         submissions++;
         await route.fetch();
@@ -196,26 +195,25 @@ test('record and next recovers when interrupted during next preparation', async 
     const dialog = page.getByRole('dialog',{name:'Record new instance'});
     await dialog.getByLabel('Name',{exact:true}).fill('First worker');
     let committed = false;
-    let release, reached;
-    const gate = new Promise(resolve => { release = resolve; });
-    const nextPreparation = new Promise(resolve => { reached = resolve; });
-    const delay = async route => {
-      const {command} = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+    const gate = Promise.withResolvers<void>();
+    const nextPreparation = Promise.withResolvers<void>();
+    const delay = async (route: Route) => {
+      const {command} = sentRequest(route);
       if (command.oneofKind==='recordContainer') {
         const response = await route.fetch(); committed = true;
         return route.fulfill({response});
       }
       if (committed && command.oneofKind==='prepareContainerRecording') {
-        reached(); await gate; return route.abort('failed');
+        nextPreparation.resolve(); await gate.promise; return route.abort('failed');
       }
       await route.continue();
     };
     await page.route('**/omloom.workspace.v1.Workspace/Call',delay);
     try {
       await dialog.getByRole('button',{name:'Record and next'}).click();
-      await nextPreparation;
+      await nextPreparation.promise;
       await page.reload();
-    } finally { release(); await page.unrouteAll({behavior:'wait'}); }
+    } finally { gate.resolve(); await page.unrouteAll({behavior:'wait'}); }
     await page.getByRole('button',{name:'Record new instance'}).click();
     await expect(dialog.getByRole('button',{name:'Open recorded instance'})).toBeVisible();
     await expect(dialog.getByLabel('Name',{exact:true})).toHaveValue('');
@@ -232,7 +230,7 @@ test('a confirmed recording can finish when next preparation is unavailable', as
     await dialog.getByLabel('Name',{exact:true}).fill('First worker');
     let commits = 0;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const {command} = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const {command} = sentRequest(route);
       if (command.oneofKind==='recordContainer') {
         const response = await route.fetch(); commits++;
         return route.fulfill({response});
@@ -258,31 +256,30 @@ test('a confirmed recording can finish when next preparation is unavailable', as
 
 test('a confirmed result remains recoverable if navigation interrupts the response', async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc,create,field,target} = await recordingFixture(url);
+    const {m,rpc,create,target} = await recordingFixture(url);
     const other = await create(m.AssetKind.WORKLOAD,[field('name','Other workload')]);
     await page.goto(target);
     await page.getByRole('button',{name:'Record new instance'}).click();
     const dialog = page.getByRole('dialog',{name:'Record new instance'});
     await dialog.getByLabel('Name',{exact:true}).fill('First worker');
-    let reached, release;
-    const committed = new Promise(resolve => { reached = resolve; });
-    const gate = new Promise(resolve => { release = resolve; });
-    const hold = async route => {
-      const {command} = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+    const committed = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const hold = async (route: Route) => {
+      const {command} = sentRequest(route);
       if (command.oneofKind!=='recordContainer') return route.continue();
       await route.fetch();
-      reached();
-      await gate;
+      committed.resolve();
+      await gate.promise;
       await route.abort('failed');
     };
     await page.route('**/omloom.workspace.v1.Workspace/Call',hold);
     try {
       await dialog.getByRole('button',{name:'Save',exact:true}).click();
-      await committed;
+      await committed.promise;
       await page.evaluate(({assetId,incarnation}) => { location.hash=`/?asset=${assetId}&incarnation=${incarnation}`; },other);
       await expect(dialog).toBeHidden();
     } finally {
-      release();
+      gate.resolve();
       await page.unrouteAll({behavior:'wait'});
     }
     await page.goto(target);
@@ -294,14 +291,14 @@ test('a confirmed result remains recoverable if navigation interrupts the respon
 
 test('an unavailable older result cannot create another instance automatically', async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc,create,field,target} = await recordingFixture(url);
+    const {m,rpc,create,target} = await recordingFixture(url);
     await page.goto(target);
     await page.getByRole('button',{name:'Record new instance'}).click();
     const dialog = page.getByRole('dialog',{name:'Record new instance'});
     await dialog.getByLabel('Name',{exact:true}).fill('Unconfirmed worker');
     let interrupted = false;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const request = sentRequest(route);
       if (!interrupted && request.command.oneofKind==='recordContainer') {
         interrupted=true;
         await create(m.AssetKind.WORKLOAD,[field('name','Independent one')]);

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -24,10 +25,10 @@ test('Docker inspect template renders selected network attachments', { timeout: 
     Config: { Labels: { 'com.docker.compose.project': 'fixture', 'com.docker.compose.service': 'web', 'com.docker.compose.project.working_dir': '/workspace/fixture' } },
     NetworkSettings: { Networks: index === 0 ? Object.fromEntries(Object.entries(networks).map(([name, value]) => [name, { ...value, Gateway: '192.0.2.1', DriverOpts: { unused: 'must not be rendered' } }])) : {} },
   }));
-  const requests = [];
+  const requests: { method: string | undefined; path: string }[] = [];
   const engine = createServer((request, response) => {
-    const path = new URL(request.url, 'http://fixture').pathname;
-    if (path === '/_ping' && ['HEAD', 'GET'].includes(request.method)) {
+    const path = new URL(request.url!, 'http://fixture').pathname;
+    if (path === '/_ping' && ['HEAD', 'GET'].includes(request.method!)) {
       response.writeHead(200, { 'API-Version': '1.48', OSType: 'linux', 'Content-Type': 'text/plain' });
       response.end('OK');
       return;
@@ -39,14 +40,14 @@ test('Docker inspect template renders selected network attachments', { timeout: 
   });
   const config = await mkdtemp(join(tmpdir(), 'omloom-docker-template-'));
   try {
-    await new Promise((resolve, reject) => { engine.once('error', reject); engine.listen(0, '127.0.0.1', resolve); });
+    await new Promise<void>((resolve, reject) => { engine.once('error', reject); engine.listen(0, '127.0.0.1', resolve); });
     const env = { ...process.env };
     for (const name of Object.keys(env)) if (name.startsWith('DOCKER_')) delete env[name];
     // The synthetic engine speaks this explicit API version.
     env.DOCKER_API_VERSION = '1.48';
     env.NO_PROXY = '*';
     const { stdout } = await promisify(execFile)('docker', [
-      '--config', config, '--host', `tcp://127.0.0.1:${engine.address().port}`,
+      '--config', config, '--host', `tcp://127.0.0.1:${(engine.address() as AddressInfo).port}`,
       'inspect', '--type', 'container', '--format', template, ...ids,
     ], { env, timeout: 10_000, maxBuffer: 1_048_576 });
     const rendered = stdout.trim().split('\n').map(line => JSON.parse(line));
@@ -58,7 +59,7 @@ test('Docker inspect template renders selected network attachments', { timeout: 
     assert.deepEqual(requests, ids.map(id => ({ method: 'GET', path: `/v1.48/containers/${id}/json` })));
   } finally {
     if (engine.listening) {
-      const closed = new Promise((resolve, reject) => engine.close(error => error ? reject(error) : resolve()));
+      const closed = new Promise<void>((resolve, reject) => engine.close(error => error ? reject(error) : resolve()));
       engine.closeAllConnections();
       await closed;
     }

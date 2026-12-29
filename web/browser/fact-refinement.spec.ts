@@ -1,11 +1,19 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import { choose } from './choose.ts';
 import { withFieldHost } from './field-host.ts';
-import { workspaceClient } from './workspace-client.ts';
+import type { AssetKind, AssetRef, Read, Write } from './messages.ts';
+import { framed, sentRequest, textOf, valueOf, workspaceClient, type Result } from './workspace-client.ts';
 
-async function setup(page, url, width = 1440) {
+/** Replies that the page has received and the test lets through one by one. */
+interface HeldReplies {
+  heldFactReplies: { release(): void; consumed: boolean; bytes: number[] }[];
+  restoreFactFetch(): void;
+  isRequirementRequest(body: number[]): Promise<boolean>;
+}
+
+async function setup(page: Page, url: string, width = 1440) {
   page.setDefaultTimeout(5000);
-  const client = await workspaceClient(url); const { m, rpc } = client;
+  const client = workspaceClient(url); const { m, rpc } = client;
   const target = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Measured server' } }, { name: 'description', value: { oneofKind: 'text', text: 'Preserve this description' } }] }) })).mutation.targets[0];
   await page.setViewportSize({ width, height: 900 });
   await page.goto(`${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
@@ -20,17 +28,16 @@ async function setup(page, url, width = 1440) {
   await expect(panel.getByRole('heading', { name: 'Requirement not established', exact: true })).toBeVisible();
   return { ...client, target, panel };
 }
-function request(m, route) { return m.Request.fromBinary(route.request().postDataBuffer().subarray(5)); }
-async function fillExact(dialog, number) {
+async function fillExact(dialog: Locator, number: string) {
   await dialog.getByLabel('Exact drive bays', { exact: true }).fill(number);
   await dialog.getByLabel('Evidence basis for drive bays', { exact: true }).fill('Counted physical bays');
 }
-for (const [width,moveFocus] of [[1440,false],[390,false],[1440,true]]) test(`clarify from an expanded neighborhood at ${width}px${moveFocus?' with intervening focus':''}`, async ({ page }) => {
+for (const [width,moveFocus] of [[1440,false],[390,false],[1440,true]] as const) test(`clarify from an expanded neighborhood at ${width}px${moveFocus?' with intervening focus':''}`, async ({ page }) => {
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
-    async function create(kind, name, parent) {
+    const { m, rpc } = workspaceClient(url);
+    async function create(kind: AssetKind, name: string, parent?: AssetRef) {
       return (await rpc({ oneofKind:'write', write:m.Write.create({
-        kind, parent, changes:[{name:'name',value:{oneofKind:'text',text:name}}],
+        kind, ...parent&&{parent}, changes:[{name:'name',value:{oneofKind:'text',text:name}}],
       }) }, parent)).mutation.targets[0];
     }
     const device = await create(m.AssetKind.DEVICE,'Measured device');
@@ -57,7 +64,7 @@ for (const [width,moveFocus] of [[1440,false],[390,false],[1440,true]]) test(`cl
     let writes = 0;
     let fail = width === 390;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const {command} = request(m,route);
+      const {command} = sentRequest(route);
       if (command.oneofKind==='write') writes++;
       if (command.oneofKind==='evaluateRequirements' && fail) return route.abort('connectionreset');
       await route.continue();
@@ -74,10 +81,9 @@ for (const [width,moveFocus] of [[1440,false],[390,false],[1440,true]]) test(`cl
     expect(writes).toBe(1);
     const close=page.getByRole('button',{name:'Close resource details'});
     if(moveFocus){
-      let release;
-      const held=new Promise(resolve=>{release=resolve;});
+      const held=Promise.withResolvers<void>();
       await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-        if(request(m,route).command.oneofKind==='networkNeighborhood')await held;
+        if(sentRequest(route).command.oneofKind==='networkNeighborhood')await held.promise;
         await route.continue();
       });
       const search=page.getByRole('textbox',{name:'Search inventory',exact:true});
@@ -87,7 +93,7 @@ for (const [width,moveFocus] of [[1440,false],[390,false],[1440,true]]) test(`cl
         await expect(page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true})).toBeEnabled();
         await search.fill('New search');
       }finally{
-        release();
+        held.resolve();
         await page.unrouteAll({behavior:'wait'});
       }
       await expect(peer).toBeVisible();
@@ -112,7 +118,7 @@ for (const [width,moveFocus] of [[1440,false],[390,false],[1440,true]]) test(`cl
 });
 test('a quick neighborhood reopen restores the question after the fresh detail read', async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc}=await workspaceClient(url);
+    const {m,rpc}=workspaceClient(url);
     const device=(await rpc({oneofKind:'write',write:m.Write.create({
       kind:m.AssetKind.DEVICE,changes:[{name:'name',value:{oneofKind:'text',text:'Quick reopen'}}],
     })})).mutation.targets[0];
@@ -127,25 +133,24 @@ test('a quick neighborhood reopen restores the question after the fresh detail r
     await panel.getByRole('button',{name:'Check requirement',exact:true}).click();
     await expect(answer).toBeVisible();
     // Keep the old detail mounted across both route transitions.
-    let release,readStarted;
-    const held=new Promise(resolve=>{release=resolve;});
-    const reading=new Promise(resolve=>{readStarted=resolve;});
+    const held=Promise.withResolvers<void>();
+    const reading=Promise.withResolvers<void>();
     let checks=0;
     await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
-      const {command}=request(m,route);
-      if(command.oneofKind==='query')await held;
-      if(command.oneofKind==='read'){readStarted();await held;}
+      const {command}=sentRequest(route);
+      if(command.oneofKind==='query')await held.promise;
+      if(command.oneofKind==='read'){reading.resolve();await held.promise;}
       if(command.oneofKind==='evaluateRequirements')checks++;
       await route.continue();
     });
     try{
       await page.getByRole('button',{name:'Close resource details'}).click();
       await card.click();
-      await reading;
+      await reading.promise;
       await expect(answer).toHaveCount(0);
       expect(checks).toBe(0);
     }finally{
-      release();
+      held.resolve();
       await page.unrouteAll({behavior:'wait'});
     }
     await expect(answer).toBeVisible();
@@ -154,9 +159,9 @@ test('a quick neighborhood reopen restores the question after the fresh detail r
 });
 test('editing another device does not clear the checked neighborhood question', async ({page}) => {
   await withFieldHost(async url => {
-    const {m,rpc}=await workspaceClient(url);
-    const create=async(kind,name,parent)=>(await rpc({oneofKind:'write',write:m.Write.create({
-      kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}],
+    const {m,rpc}=workspaceClient(url);
+    const create=async(kind:AssetKind,name:string,parent?:AssetRef)=>(await rpc({oneofKind:'write',write:m.Write.create({
+      kind,...parent&&{parent},changes:[{name:'name',value:{oneofKind:'text',text:name}}],
     })},parent)).mutation.targets[0];
     const root=await create(m.AssetKind.DEVICE,'First device');
     await create(m.AssetKind.DEVICE,'Second device',root);
@@ -189,9 +194,9 @@ for (const width of [1440, 390]) test(`one fact returns to its unchanged questio
   // Exercise real storage, focused reads, one-field writes, ranges, no-op and keyboard return.
   await withFieldHost(async url => {
     const { m, rpc, target, panel } = await setup(page, url, width);
-    const writes = []; const reads = [];
+    const writes: Write[] = []; const reads: Read[] = [];
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const value = request(m, route);
+      const value = sentRequest(route);
       if (value.command.oneofKind === 'write') writes.push(value.command.write);
       if (value.command.oneofKind === 'read' && value.command.read.acceptedField) reads.push(value.command.read);
       await route.continue();
@@ -207,8 +212,7 @@ for (const width of [1440, 390]) test(`one fact returns to its unchanged questio
     await expect(dialog.getByLabel('Evidence basis for drive bays', { exact: true })).toBeFocused();
     await page.keyboard.type('Counted physical bays');
     if (width === 390) {
-      const box = await dialog.boundingBox();
-      expect(box.y).toBe(0); expect(box.width).toBe(390); expect(box.height).toBe(900);
+      expect(await dialog.boundingBox()).toMatchObject({ y: 0, width: 390, height: 900 });
     }
     await page.screenshot({ path: test.info().outputPath('fact-editor.png') });
     await expect(dialog.getByRole('region', { name: 'Review fact change' })).toContainText('Unknown');
@@ -218,10 +222,10 @@ for (const width of [1440, 390]) test(`one fact returns to its unchanged questio
     await expect(failed).toBeVisible(); await expect(failed).toBeFocused();
     await expect(panel.getByRole('textbox', { name: 'Required value (count)', exact: true })).toHaveValue('10');
     await expect(panel.getByRole('combobox', { name: 'Required comparison', exact: true })).toHaveValue('At least');
-    expect(writes).toHaveLength(1); expect(writes[0].changes.map(f => f.name)).toEqual(['drive_bays']);
+    expect(writes).toHaveLength(1); expect(writes[0]?.changes.map(f => f.name)).toEqual(['drive_bays']);
     expect(reads.map(r => r.acceptedField)).toEqual(['drive_bays']);
     const item = (await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item;
-    expect(item.fields.find(f => f.name === 'description').value.text).toBe('Preserve this description');
+    expect(textOf(item.fields, 'description')).toBe('Preserve this description');
     const correct = panel.getByRole('button', { name: 'Correct recorded fact', exact: true });
     await expect(correct).toBeVisible();
     await expect(panel).toContainText('A correctly recorded shortage is not fixed by changing the record.');
@@ -253,7 +257,7 @@ test('a lost Write response reads current fact without inventing a receipt or re
     const { m, rpc, target, panel } = await setup(page, url);
     let writes = 0;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      if (request(m, route).command.oneofKind !== 'write') return route.continue();
+      if (sentRequest(route).command.oneofKind !== 'write') return route.continue();
       writes++; await route.fetch(); await route.abort('connectionreset');
     });
     await panel.getByRole('button', { name: 'Clarify this fact', exact: true }).click();
@@ -271,7 +275,7 @@ test('a lost Write response reads current fact without inventing a receipt or re
     await expect(panel.getByRole('heading', { name: 'Requirement not satisfied', exact: true })).toBeVisible();
     expect(writes).toBe(1);
     const item = (await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item;
-    expect(item.fields.find(f => f.name === 'drive_bays').value.equipment.assertion.quantity.lower).toBe(8n);
+    expect(valueOf(item.fields, 'drive_bays')?.equipment.assertion.quantity.lower).toBe(8n);
     await expect(panel).not.toContainText('Fact saved.');
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   });
@@ -280,10 +284,10 @@ test('a lost Write response reads current fact without inventing a receipt or re
 test('a confirmed fact survives unavailable evaluation and retries only the check', async ({ page }) => {
   // Save and evaluation are separate requests; a failed second request cannot resend the first.
   await withFieldHost(async url => {
-    const { m, panel } = await setup(page, url);
+    const { panel } = await setup(page, url);
     let writes = 0; let fail = true;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const value = request(m, route);
+      const value = sentRequest(route);
       if (value.command.oneofKind === 'write') writes++;
       if (value.command.oneofKind === 'evaluateRequirements' && fail) return route.abort('connectionreset');
       return route.continue();
@@ -309,7 +313,7 @@ test('terminal recheck denial removes an uncertain single-fact editor', async ({
     const dialog = page.getByRole('dialog', { name: 'Clarify recorded fact', exact: true });
     await fillExact(dialog, '8'); let writes = 0;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const value = request(m, route);
+      const value = sentRequest(route);
       if (value.command.oneofKind === 'write') { writes++; await route.fetch(); return route.abort('connectionreset'); }
       if (value.command.oneofKind !== 'evaluateRequirements') return route.continue();
       value.working = m.WorkingContext.create({ roots: [other], focus: other });
@@ -336,10 +340,12 @@ test('a restricted result removes an uncertain single-fact editor without a tran
     const dialog = page.getByRole('dialog', { name: 'Clarify recorded fact', exact: true });
     await fillExact(dialog, '8'); let writes = 0;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const value = request(m, route);
+      const value = sentRequest(route);
       if (value.command.oneofKind === 'write') { writes++; await route.fetch(); return route.abort('connectionreset'); }
       if (value.command.oneofKind !== 'evaluateRequirements') return route.continue();
-      value.command.evaluateRequirements.nodes[0].expression.field.target.incarnation = other.incarnation;
+      const expression = value.command.evaluateRequirements.nodes[0].expression;
+      if (expression.oneofKind !== 'field') throw new Error('The check must start with a field');
+      expression.field.target!.incarnation = other.incarnation;
       const bytes = m.Request.toBinary(value); const frame = Buffer.alloc(bytes.length + 5);
       frame.writeUInt32BE(bytes.length, 1); frame.set(bytes, 5);
       await route.continue({ postData: frame });
@@ -357,35 +363,34 @@ test('a restricted result removes an uncertain single-fact editor without a tran
 test('a pending save keeps its reviewed input and cannot pretend to cancel', async ({ page }) => {
   // Delay an actual committed response, not execution, so Escape cannot undo the effect.
   await withFieldHost(async url => {
-    const { m, panel } = await setup(page, url);
-    let release, received;
-    const pending = new Promise(resolve => { received = resolve; });
-    const gate = new Promise(resolve => { release = resolve; });
+    const { panel } = await setup(page, url);
+    const pending = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      if (request(m, route).command.oneofKind !== 'write') return route.continue();
-      const response = await route.fetch(); received(); await gate; await route.fulfill({ response });
+      if (sentRequest(route).command.oneofKind !== 'write') return route.continue();
+      const response = await route.fetch(); pending.resolve(); await gate.promise; await route.fulfill({ response });
     });
     try {
       await panel.getByRole('button', { name: 'Clarify this fact', exact: true }).click();
       const dialog = page.getByRole('dialog', { name: 'Clarify recorded fact', exact: true });
       await fillExact(dialog, '8'); await dialog.getByRole('button', { name: 'Save and recheck', exact: true }).click();
-      await pending;
+      await pending.promise;
       await expect(dialog.getByLabel('Exact drive bays', { exact: true })).toBeDisabled();
       await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeDisabled();
       await page.keyboard.press('Escape'); await expect(dialog).toBeVisible();
-      release(); await expect(dialog).toBeHidden();
+      gate.resolve(); await expect(dialog).toBeHidden();
       await expect(panel.getByRole('heading', { name: 'Requirement not satisfied', exact: true })).toBeVisible();
-    } finally { release(); }
+    } finally { gate.resolve(); }
   });
 });
 
 test('an unavailable current reread keeps the uncertain draft recoverable', async ({ page }) => {
   // Losing a later read does not turn a transport error into permanent permission denial.
   await withFieldHost(async url => {
-    const { m, panel } = await setup(page, url);
+    const { panel } = await setup(page, url);
     let failRead = false; let writes = 0;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const command = request(m, route).command;
+      const command = sentRequest(route).command;
       if (command.oneofKind === 'write') { writes++; await route.fetch(); return route.abort('connectionreset'); }
       if (command.oneofKind === 'read' && command.read.acceptedField && failRead) return route.abort('connectionreset');
       return route.continue();
@@ -419,7 +424,7 @@ test('an untouched unknown text fact stays unknown instead of becoming empty tex
     await panel.getByRole('button', { name: 'Check requirement', exact: true }).click();
     await expect(panel.getByRole('heading', { name: 'Requirement not established', exact: true })).toBeVisible();
     let writes = 0;
-    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => { if (request(m, route).command.oneofKind === 'write') writes++; return route.continue(); });
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => { if (sentRequest(route).command.oneofKind === 'write') writes++; return route.continue(); });
     await panel.getByRole('button', { name: 'Clarify this fact', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Clarify recorded fact', exact: true });
     await expect(dialog.getByLabel('Description', { exact: true })).toBeEditable();
@@ -436,21 +441,22 @@ test('an obsolete answer cannot finish or replace a newer question', async ({ pa
     const { m, rpc, target, panel } = await setup(page, url);
     const item = (await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item;
     await rpc({ oneofKind: 'write', write: m.Write.create({ target, expected: item.revision, kind: m.AssetKind.DEVICE, changes: [{ name: 'drive_bays', value: { oneofKind: 'integer', integer: 8n } }] }) });
-    await page.exposeFunction('isRequirementRequest', body => m.Request.fromBinary(Uint8Array.from(body).subarray(5)).command.oneofKind === 'evaluateRequirements');
+    await page.exposeFunction('isRequirementRequest', (body: number[]) => m.Request.fromBinary(framed(Buffer.from(body))).command.oneofKind === 'evaluateRequirements');
     await page.evaluate(() => {
-      const nativeFetch = window.fetch;
-      window.heldFactReplies = [];
-      window.restoreFactFetch = () => { window.fetch = nativeFetch; };
+      const held = window as Window & typeof globalThis & HeldReplies;
+      const nativeFetch = window.fetch.bind(window);
+      held.heldFactReplies = [];
+      held.restoreFactFetch = () => { window.fetch = nativeFetch; };
       window.fetch = async (input, init) => {
         const response = await nativeFetch(input, init);
-        if (!init?.body || !await window.isRequirementRequest(Array.from(init.body))) return response;
+        if (!(init?.body instanceof Uint8Array) || !await held.isRequirementRequest(Array.from(init.body))) return response;
         // Finish the real HTTP transfer before holding the application response.
         // Protocol interception must not turn deliberate answer ordering into an aborted transfer.
         const bytes = new Uint8Array(await response.arrayBuffer());
-        let release; const gate = new Promise(resolve => { release = resolve; });
-        const entry = { release, consumed: false, bytes: Array.from(bytes) };
-        window.heldFactReplies.push(entry);
-        await gate;
+        const gate = Promise.withResolvers<void>();
+        const entry = { release: gate.resolve, consumed: false, bytes: Array.from(bytes) };
+        held.heldFactReplies.push(entry);
+        await gate.promise;
         let sent = false;
         const body = new ReadableStream({ pull(controller) {
           if (!sent) { sent = true; controller.enqueue(bytes); }
@@ -459,27 +465,29 @@ test('an obsolete answer cannot finish or replace a newer question', async ({ pa
         return new Response(body, { status: response.status, headers: response.headers });
       };
     });
+    const heldPage = await page.evaluateHandle(() => window as Window & typeof globalThis & HeldReplies);
     try {
       await panel.getByRole('button', { name: 'Check requirement', exact: true }).click();
-      await expect.poll(() => page.evaluate(() => window.heldFactReplies.length)).toBe(1);
+      await expect.poll(() => heldPage.evaluate(held => held.heldFactReplies.length)).toBe(1);
       await page.getByRole('button', { name: 'Refresh', exact: true }).click();
       await expect(panel.getByRole('button', { name: 'Check requirement', exact: true })).toBeEnabled();
       await choose(panel.getByRole('combobox', { name: 'Required comparison', exact: true }), 'At most');
       await panel.getByRole('textbox', { name: 'Required value (count)', exact: true }).fill('12');
       await panel.getByRole('button', { name: 'Check requirement', exact: true }).click();
-      await expect.poll(() => page.evaluate(() => window.heldFactReplies.length)).toBe(2);
-      const oldBody = Buffer.from(await page.evaluate(() => window.heldFactReplies[0].bytes));
-      expect(m.Reply.fromBinary(oldBody.subarray(5, 5 + oldBody.readUInt32BE(1))).result.requirementEvaluation.state).toBe(m.RequirementState.FAILED);
-      await page.evaluate(() => window.heldFactReplies[0].release());
-      await expect.poll(() => page.evaluate(() => window.heldFactReplies[0].consumed)).toBe(true);
+      await expect.poll(() => heldPage.evaluate(held => held.heldFactReplies.length)).toBe(2);
+      const oldBody = Buffer.from(await heldPage.evaluate(held => held.heldFactReplies[0].bytes));
+      const old = m.Reply.fromBinary(framed(oldBody)).result as unknown as Result;
+      expect(old.requirementEvaluation.state).toBe(m.RequirementState.FAILED);
+      await heldPage.evaluate(held => held.heldFactReplies[0].release());
+      await expect.poll(() => heldPage.evaluate(held => held.heldFactReplies[0].consumed)).toBe(true);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await expect(panel.getByRole('region', { name: 'Requirement result' })).toHaveCount(0);
       await expect(panel.getByRole('button', { name: 'Checking…', exact: true })).toBeDisabled();
-      await page.evaluate(() => window.heldFactReplies[1].release());
+      await heldPage.evaluate(held => held.heldFactReplies[1].release());
       await expect(panel.getByRole('heading', { name: 'Recorded evidence matches', exact: true })).toBeVisible();
       await expect(panel.getByRole('textbox', { name: 'Required value (count)', exact: true })).toHaveValue('12');
     } finally {
-      await page.evaluate(() => { for (const reply of window.heldFactReplies) reply.release(); window.restoreFactFetch(); });
+      await heldPage.evaluate(held => { for (const reply of held.heldFactReplies) reply.release(); held.restoreFactFetch(); });
     }
   });
 });
@@ -489,7 +497,7 @@ test('exact quantities reject overflow and keep zero distinct from clear', async
   await withFieldHost(async url => {
     const { m, rpc, target, panel } = await setup(page, url);
     let writes = 0;
-    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => { if (request(m, route).command.oneofKind === 'write') writes++; return route.continue(); });
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => { if (sentRequest(route).command.oneofKind === 'write') writes++; return route.continue(); });
     await panel.getByRole('button', { name: 'Clarify this fact', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Clarify recorded fact', exact: true });
     await fillExact(dialog, '9223372036854775808');
@@ -499,7 +507,8 @@ test('exact quantities reject overflow and keep zero distinct from clear', async
     await dialog.getByRole('button', { name: 'Save and recheck', exact: true }).click();
     await expect(dialog).toBeHidden();
     await expect(panel.getByRole('heading', { name: 'Requirement not satisfied', exact: true })).toBeVisible();
-    const zero = (await rpc({ oneofKind: 'read', read: m.Read.create({ target, acceptedField: 'drive_bays' }) })).detail.item.fields.find(f => f.name === 'drive_bays').value.equipment.assertion.quantity;
+    const counted = (await rpc({ oneofKind: 'read', read: m.Read.create({ target, acceptedField: 'drive_bays' }) })).detail.item;
+    const zero = valueOf(counted.fields, 'drive_bays')!.equipment.assertion.quantity;
     expect(zero.lower).toBe(0n); expect(zero.upper).toBe(0n);
     await panel.getByRole('button', { name: 'Correct recorded fact', exact: true }).click();
     await choose(dialog.getByRole('combobox', { name: 'Knowledge for drive bays', exact: true }), 'Clear explicitly');
@@ -507,7 +516,7 @@ test('exact quantities reject overflow and keep zero distinct from clear', async
     await expect(dialog).toBeHidden();
     await expect(panel.getByRole('heading', { name: 'Requirement not established', exact: true })).toBeVisible();
     const cleared = (await rpc({ oneofKind: 'read', read: m.Read.create({ target, acceptedField: 'drive_bays' }) })).detail.item;
-    expect(cleared.fields.find(f => f.name === 'drive_bays').value).toEqual({ oneofKind: 'clear', clear: m.NullValue.NULL_VALUE });
+    expect(valueOf(cleared.fields, 'drive_bays')).toEqual({ oneofKind: 'clear', clear: m.NullValue.NULL_VALUE });
     expect(writes).toBe(2);
     await panel.getByRole('button', { name: 'Clarify this fact', exact: true }).click();
     await expect(dialog.getByLabel('Exact drive bays', { exact: true })).toHaveValue('');
@@ -537,7 +546,7 @@ for (const width of [1440, 390]) test(`a competing fact preserves the draft for 
     await expect(dialog).toBeHidden();
     await expect(panel.getByRole('heading', { name: 'Requirement not satisfied', exact: true })).toBeVisible();
     const after = (await rpc({ oneofKind: 'read', read: m.Read.create({ target, acceptedField: 'drive_bays' }) })).detail.item;
-    expect(after.fields.find(f => f.name === 'drive_bays').value.equipment.assertion.quantity.lower).toBe(8n);
+    expect(valueOf(after.fields, 'drive_bays')?.equipment.assertion.quantity.lower).toBe(8n);
   });
 });
 
@@ -551,7 +560,7 @@ test('a stale incarnation never retargets its pending edit to an identically nam
     const replacement = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Measured server' } }] }) })).mutation.targets[0];
     expect(replacement).not.toEqual(target);
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const value = request(m, route);
+      const value = sentRequest(route);
       const ref = value.command.oneofKind === 'write' ? value.command.write.target : value.command.oneofKind === 'read' && value.command.read.acceptedField ? value.command.read.target : undefined;
       if (!ref) return route.continue();
       ref.incarnation = replacement.incarnation;
@@ -582,7 +591,7 @@ test('denied edit admission redacts the fact and cannot issue another write', as
     const other = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Another device' } }] }) })).mutation.targets[0];
     const basis = await revision(); let writes = 0;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const value = request(m, route);
+      const value = sentRequest(route);
       if (value.command.oneofKind !== 'write') return route.continue();
       writes++; value.working = m.WorkingContext.create({ focus: other, expected: basis });
       const bytes = m.Request.toBinary(value); const frame = Buffer.alloc(bytes.length + 5);
@@ -603,10 +612,10 @@ test('denied edit admission redacts the fact and cannot issue another write', as
 test('a transient card reread does not discard the question after a confirmed save', async ({ page }) => {
   // A failed presentation refresh must not erase the separately reusable check or invent a failed save.
   await withFieldHost(async url => {
-    const { m, panel } = await setup(page, url);
+    const { panel } = await setup(page, url);
     let writes = 0; let failRead = true;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const command = request(m, route).command;
+      const command = sentRequest(route).command;
       if (command.oneofKind === 'write') writes++;
       if (writes && failRead && command.oneofKind === 'read' && !command.read.acceptedField) return route.abort('connectionreset');
       return route.continue();
@@ -632,7 +641,7 @@ test('the focused journey removes field hunting and duplicate quantity entry', a
   await withFieldHost(async url => {
     const generic = { preparation: 0, quantityEntries: 0, manualRechecks: 0, visibleErrors: 0 };
     const focused = { preparation: 0, quantityEntries: 0, manualRechecks: 0, visibleErrors: 0 };
-    const step = async (counts, action) => { counts.preparation++; await action(); };
+    const step = async (counts: typeof generic, action: () => Promise<void>) => { counts.preparation++; await action(); };
     let { panel } = await setup(page, url);
     await step(generic, () => page.getByRole('button', { name: 'Edit resource', exact: true }).click());
     let dialog = page.getByRole('dialog', { name: 'Edit resource', exact: true });
@@ -687,25 +696,24 @@ test('a resource refresh invalidates the answer without changing the accepted re
   await withFieldHost(async url => {
     const { m, rpc, target, panel } = await setup(page, url);
     const before = (await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item.revision;
-    let release;
-    const gate = new Promise(resolve => { release = resolve; });
+    const gate = Promise.withResolvers<void>();
     let reads = 0;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      if (request(m, route).command.oneofKind === 'read') { reads++; const response = await route.fetch(); await gate; return route.fulfill({ response }); }
+      if (sentRequest(route).command.oneofKind === 'read') { reads++; const response = await route.fetch(); await gate.promise; return route.fulfill({ response }); }
       return route.continue();
     });
     try {
       await page.getByRole('button', { name: 'Refresh', exact: true }).click();
       await expect(panel.getByRole('region', { name: 'Requirement result' })).toHaveCount(0);
       await expect(panel.getByRole('button', { name: 'Retry check', exact: true })).toBeDisabled();
-      release();
+      gate.resolve();
       await expect(panel.getByRole('button', { name: 'Retry check', exact: true })).toBeEnabled();
       expect(reads).toBe(1);
       await expect(panel.getByRole('textbox', { name: 'Required value (count)', exact: true })).toHaveValue('10');
       await panel.getByRole('button', { name: 'Retry check', exact: true }).click();
       await expect(panel.getByRole('heading', { name: 'Requirement not established', exact: true })).toBeVisible();
       expect((await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item.revision).toBe(before);
-    } finally { release(); await page.unrouteAll({ behavior: 'wait' }); }
+    } finally { gate.resolve(); await page.unrouteAll({ behavior: 'wait' }); }
   });
 });
 
@@ -714,43 +722,43 @@ test('a loading resource cannot check the previous target', async ({ page }) => 
   await withFieldHost(async url => {
     const { m, rpc, target, panel } = await setup(page, url);
     const next = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Next device' } }] }) })).mutation.targets[0];
-    let release, ready; let evaluations = 0;
-    const gate = new Promise(resolve => { release = resolve; }); const held = new Promise(resolve => { ready = resolve; });
+    let evaluations = 0;
+    const gate = Promise.withResolvers<void>(); const held = Promise.withResolvers<void>();
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const command = request(m, route).command;
+      const command = sentRequest(route).command;
       if (command.oneofKind === 'evaluateRequirements') evaluations++;
-      if (command.oneofKind === 'read' && command.read.target?.assetId === next.assetId) { const response = await route.fetch(); ready(); await gate; return route.fulfill({ response }); }
+      if (command.oneofKind === 'read' && command.read.target?.assetId === next.assetId) { const response = await route.fetch(); held.resolve(); await gate.promise; return route.fulfill({ response }); }
       return route.continue();
     });
     try {
-      await page.goto(`${url}/#/?asset=${next.assetId}&incarnation=${next.incarnation}`); await held;
+      await page.goto(`${url}/#/?asset=${next.assetId}&incarnation=${next.incarnation}`); await held.promise;
       await expect(page.getByRole('region', { name: 'Resource details' }).getByText(target.assetId, { exact: true })).toBeVisible();
       await expect(panel.getByRole('button', { name: 'Check requirement', exact: true })).toBeDisabled();
-      await panel.locator('form').evaluate(form => form.requestSubmit());
+      await panel.locator('form').evaluate(form => (form as HTMLFormElement).requestSubmit());
       expect(evaluations).toBe(0);
-      release();
+      gate.resolve();
       await expect(page.getByRole('region', { name: 'Resource details' }).getByText(next.assetId, { exact: true })).toBeVisible();
-    } finally { release(); }
+    } finally { gate.resolve(); }
   });
 });
 
 test('a ready resource can recheck while its enclosing list is still loading', async ({ page }) => {
   // Detail admission owns this check; an unrelated slow list must not keep it disabled.
   await withFieldHost(async url => {
-    const { m, panel } = await setup(page, url);
-    let release, ready; let intercepted = false;
-    const gate = new Promise(resolve => { release = resolve; }); const held = new Promise(resolve => { ready = resolve; });
+    const { panel } = await setup(page, url);
+    let intercepted = false;
+    const gate = Promise.withResolvers<void>(); const held = Promise.withResolvers<void>();
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      if (!intercepted && request(m, route).command.oneofKind === 'query') { intercepted = true; const response = await route.fetch(); ready(); await gate; return route.fulfill({ response }); }
+      if (!intercepted && sentRequest(route).command.oneofKind === 'query') { intercepted = true; const response = await route.fetch(); held.resolve(); await gate.promise; return route.fulfill({ response }); }
       return route.continue();
     });
     try {
-      await page.getByRole('button', { name: 'Refresh', exact: true }).click(); await held;
+      await page.getByRole('button', { name: 'Refresh', exact: true }).click(); await held.promise;
       await expect(panel.getByRole('region', { name: 'Requirement result' })).toHaveCount(0);
       await expect(panel.getByRole('button', { name: 'Retry check', exact: true })).toBeEnabled();
       await panel.getByRole('button', { name: 'Retry check', exact: true }).click();
       await expect(panel.getByRole('heading', { name: 'Requirement not established', exact: true })).toBeVisible();
-    } finally { release(); }
+    } finally { gate.resolve(); }
   });
 });
 
@@ -772,25 +780,24 @@ for (const paginated of [false, true]) test(`saving rechecks after detail refres
     await panel.getByRole('button', { name: 'Clarify this fact', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Clarify recorded fact', exact: true });
     await fillExact(dialog, '8');
-    let releaseDetail, releaseList, detailReady, listReady;
-    const detailGate = new Promise(resolve => { releaseDetail = resolve; });
-    const listGate = new Promise(resolve => { releaseList = resolve; });
-    const detailHeld = new Promise(resolve => { detailReady = resolve; });
-    const listHeld = new Promise(resolve => { listReady = resolve; });
+    const detailGate = Promise.withResolvers<void>();
+    const listGate = Promise.withResolvers<void>();
+    const detailHeld = Promise.withResolvers<void>();
+    const listHeld = Promise.withResolvers<void>();
     let writes = 0; let evaluations = 0;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const command = request(m, route).command;
+      const command = sentRequest(route).command;
       if (command.oneofKind === 'write') writes++;
       if (command.oneofKind === 'evaluateRequirements') evaluations++;
-      if (command.oneofKind === 'read' && !command.read.acceptedField) { const response = await route.fetch(); detailReady(); await detailGate; return route.fulfill({ response }); }
-      if (command.oneofKind === 'query') { const response = await route.fetch(); listReady(); await listGate; return route.fulfill({ response }); }
+      if (command.oneofKind === 'read' && !command.read.acceptedField) { const response = await route.fetch(); detailHeld.resolve(); await detailGate.promise; return route.fulfill({ response }); }
+      if (command.oneofKind === 'query') { const response = await route.fetch(); listHeld.resolve(); await listGate.promise; return route.fulfill({ response }); }
       return route.continue();
     });
     try {
       await dialog.getByRole('button', { name: 'Save and recheck', exact: true }).click();
-      await Promise.all([detailHeld, listHeld]);
+      await Promise.all([detailHeld.promise, listHeld.promise]);
       expect(evaluations).toBe(0);
-      releaseDetail();
+      detailGate.resolve();
       await expect(panel.getByRole('heading', { name: 'Requirement not satisfied', exact: true })).toBeVisible();
       expect(evaluations).toBe(1); expect(writes).toBe(1);
       await expect(panel.getByRole('textbox', { name: 'Required value (count)', exact: true })).toHaveValue('10');
@@ -799,17 +806,17 @@ for (const paginated of [false, true]) test(`saving rechecks after detail refres
       const refresh = page.getByRole('banner').getByRole('button', { name: 'Refresh', exact: true });
       if (paginated) await expect(refresh).toHaveCount(0);
       else await expect(refresh).toBeDisabled();
-    } finally { releaseDetail(); releaseList(); await page.unrouteAll({ behavior: 'wait' }); }
+    } finally { detailGate.resolve(); listGate.resolve(); await page.unrouteAll({ behavior: 'wait' }); }
   });
 });
 
 for (const status of [503, 504]) test(`an unavailable clarify read can retry without repeating evaluation (${status})`, async ({ page }) => {
   // A temporary service outage preserves the dated answer; retry still performs a fresh authorized read.
   await withFieldHost(async url => {
-    const { m, panel } = await setup(page, url);
+    const { panel } = await setup(page, url);
     let fail = true; let evaluations = 0; let writes = 0;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const command = request(m, route).command;
+      const command = sentRequest(route).command;
       if (command.oneofKind === 'evaluateRequirements') evaluations++;
       if (command.oneofKind === 'write') writes++;
       if (fail && command.oneofKind === 'read' && command.read.acceptedField) return route.fulfill({ status, body: 'Service unavailable' });
@@ -831,13 +838,13 @@ for (const failure of ['scope', 'revision', 'incarnation', 'ambiguous']) test(`a
     const other = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Other device' } }] }) })).mutation.targets[0];
     let writes = 0;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const value = request(m, route); const command = value.command;
+      const value = sentRequest(route); const command = value.command;
       if (command.oneofKind === 'write') writes++;
       if (command.oneofKind !== 'read' || !command.read.acceptedField) return route.continue();
       if (failure === 'ambiguous') return route.fulfill({ status: 500, body: 'Unknown server failure' });
       if (failure === 'revision') return route.fulfill({ status: 412, body: 'Read basis expired' });
-      if (failure === 'scope') value.working.focus = other;
-      if (failure === 'incarnation') command.read.target.incarnation = other.incarnation;
+      if (failure === 'scope') value.working!.focus = other;
+      if (failure === 'incarnation') command.read.target!.incarnation = other.incarnation;
       const bytes = m.Request.toBinary(value); const frame = Buffer.alloc(bytes.length + 5); frame.writeUInt32BE(bytes.length, 1); frame.set(bytes, 5);
       return route.continue({ postData: frame });
     });

@@ -1,7 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { decodeWire, Record, OperationState, EffectOutcome } from '../../dist/codec.js';
+import type { Received } from '../browser/workspace-client.ts';
+import type * as codec from '../src/codec';
+import type { Evidence, Record as WireRecord } from '../src/generated/omloom/v1/contracts';
+
+// The built codec is checked, with the types of its source.
+const { decodeWire, Record, OperationState, EffectOutcome } = await import(new URL('../../dist/codec.js', import.meta.url).href) as typeof codec;
 
 const root = new URL('../../dist/corpus/', import.meta.url);
 const manifest = readFileSync(new URL('manifest.tsv', root), 'utf8').trim().split('\n');
@@ -17,8 +22,9 @@ for (const row of manifest) {
       assert.throws(() => decodeWire(bytes), { message: expected });
       return;
     }
-    const record = decodeWire(bytes);
-    const encoded = Record.toBinary(record);
+    const decoded = decodeWire(bytes);
+    const record = decoded as unknown as Received<WireRecord>;
+    const encoded = Record.toBinary(decoded);
     assert.deepEqual(encoded, bytes);
     if (expected === 'ok') writeFileSync(new URL(`${name}.ts.bin`, root), encoded);
     if (name === 'asset') {
@@ -37,7 +43,7 @@ for (const row of manifest) {
       const asset = record.body.asset;
       const groups = name === 'partial_import' ? asset.imported : asset.observed;
       assert.equal(groups.length, 2);
-      const [old, fresh] = groups.map(group => group.evidence);
+      const [old, fresh] = groups.map(group => group.evidence) as [Received<Evidence>, Received<Evidence>];
       assert.equal(old.sourceId, fresh.sourceId);
       assert.deepEqual(old.fields.map(field => field.name), ['name', 'delta']);
       assert.deepEqual(fresh.fields.map(field => field.name), ['description', 'enabled']);

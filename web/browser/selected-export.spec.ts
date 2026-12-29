@@ -1,12 +1,12 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { withFieldHost } from './field-host.ts';
-import { workspaceClient } from './workspace-client.ts';
+import { sentRequest, workspaceClient } from './workspace-client.ts';
 
 for (const width of [1440, 390]) test(`refresh selected preview after an independent inventory change at ${width}px`, async ({ page }) => {
   // An explicit refresh must obtain current bytes even when the list is stale.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     const target = (await rpc({ oneofKind: 'write', write: m.Write.create({
       kind: m.AssetKind.DEVICE,
       changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Before change' } }],
@@ -53,7 +53,7 @@ for (const width of [1440, 390]) test(`refresh selected preview after an indepen
 test('plain preview keeps prepared bytes after inventory changes', async ({ page }) => {
   // Only an explicit refresh or changed settings may replace prepared bytes.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     const target = (await rpc({ oneofKind: 'write', write: m.Write.create({
       kind: m.AssetKind.DEVICE,
       changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Original name' } }],
@@ -64,7 +64,7 @@ test('plain preview keeps prepared bytes after inventory changes', async ({ page
     const dialog = page.getByRole('dialog', { name: 'Fields and preview' });
     await dialog.getByRole('button', { name: 'Preview CSV', exact: true }).click();
     await expect(dialog.getByLabel('CSV preview')).toContainText('Original name');
-    const original = await dialog.getByLabel('CSV preview').textContent();
+    const original = (await dialog.getByLabel('CSV preview').textContent())!;
     await rpc({ oneofKind: 'write', write: m.Write.create({
       target, expected: 1n, kind: m.AssetKind.DEVICE,
       changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Updated name' } }],
@@ -88,8 +88,8 @@ for (const width of [1440, 390]) test(`exact selected export across pages at ${w
   // Two equal names and a third resource on the next page must retain their
   // identities; preview and repeated download must reuse the prepared file.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
-    async function create(name) {
+    const { m, rpc } = workspaceClient(url);
+    async function create(name: string) {
       return (await rpc({ oneofKind: 'write', write: m.Write.create({
         kind: m.AssetKind.DEVICE,
         changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }],
@@ -139,7 +139,7 @@ for (const width of [1440, 390]) test(`exact selected export across pages at ${w
     await expect(dialog.getByRole('button', { name: 'Download CSV', exact: true })).toBeDisabled();
     await dialog.getByRole('button', { name: 'Preview CSV', exact: true }).click();
     await expect(dialog.getByLabel('CSV preview')).toBeVisible();
-    expect((await dialog.getByLabel('CSV preview').textContent()).split('\n')[0]).not.toContain('description');
+    expect((await dialog.getByLabel('CSV preview').textContent())!.split('\n')[0]).not.toContain('description');
     await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
     await expect(dialog).toBeHidden();
     await expect(settings).toBeFocused();
@@ -163,35 +163,34 @@ test('a late selected export cannot download after its selection is cleared', as
   // The actual server prepares the bytes, but a delayed response must not
   // download once the user removes the selection that authorized the request.
   await withFieldHost(async url => {
-    const { m, rpc } = await workspaceClient(url);
+    const { m, rpc } = workspaceClient(url);
     await rpc({ oneofKind: 'write', write: m.Write.create({
       kind: m.AssetKind.DEVICE,
       changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Selected device' } }],
     }) });
     await page.goto(url);
     await page.getByRole('checkbox', { name: /^Select Selected device/ }).check();
-    let responseReady, release, completed;
-    const ready = new Promise(resolve => { responseReady = resolve; });
-    const gate = new Promise(resolve => { release = resolve; });
-    const done = new Promise(resolve => { completed = resolve; });
+    const ready = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<void>();
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const request = sentRequest(route);
       if (request.command.oneofKind !== 'export') return route.continue();
       const response = await route.fetch();
-      responseReady();
-      await gate;
+      ready.resolve();
+      await gate.promise;
       try { await route.fulfill({ response }); }
       catch (error) {
         if (!route.request().failure()) throw error;
-      } finally { completed(); }
+      } finally { done.resolve(); }
     });
     let downloads = 0;
     page.on('download', () => downloads++);
     await page.getByRole('button', { name: 'Download selected (1)', exact: true }).click();
-    await ready;
+    await ready.promise;
     await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
-    release();
-    await done;
+    gate.resolve();
+    await done.promise;
     await expect(page.getByRole('button', { name: /^Download selected/ })).toHaveCount(0);
     expect(downloads).toBe(0);
   });

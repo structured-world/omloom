@@ -56,7 +56,7 @@ for(const width of [390,1440])test(`search controls retain their individual focu
   // A clipped compound search must show which control is focused, including
   // the input-to-button keyboard transition, without clipping its outline.
   await withFieldHost(async url=>{
-    const {m,rpc}=await workspaceClient(url);
+    const {m,rpc}=workspaceClient(url);
     await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.DEVICE,changes:[{name:'name',value:{oneofKind:'text',text:'Searchable device'}}]})});
     await page.setViewportSize({width,height:900});await page.goto(url);
     const input=page.getByRole('textbox',{name:'Search inventory',exact:true});

@@ -1,17 +1,18 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Locator, type Page, type Route } from '@playwright/test';
 import { choose } from './choose.ts';
 import { withFieldHost } from './field-host.ts';
+import type { AssetKind } from './messages.ts';
 import { reportedRevision } from './reported-revision.ts';
-import { workspaceClient } from './workspace-client.ts';
+import { sentRequest, workspaceClient } from './workspace-client.ts';
 
-async function fixture(url) {
-  const { m, rpc, revision } = await workspaceClient(url);
-  async function create(kind, name) {
+async function fixture(url: string) {
+  const { m, rpc, revision } = workspaceClient(url);
+  async function create(kind: AssetKind, name: string) {
     return (await rpc({ oneofKind: 'write', write: m.Write.create({ kind, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }] }) })).mutation.targets[0];
   }
   const target = await create(m.AssetKind.DOMAIN, 'Managed domain');
   const account = await create(m.AssetKind.PROVIDER_ACCOUNT, 'Personal registrar');
-  for (const [name, type] of [['TTL', m.FieldType.INTEGER], ['Enabled', m.FieldType.BOOLEAN], ['Alias', m.FieldType.TEXT]]) {
+  for (const [name, type] of [['TTL', m.FieldType.INTEGER], ['Enabled', m.FieldType.BOOLEAN], ['Alias', m.FieldType.TEXT]] as const) {
     await rpc({ oneofKind: 'definition', definition: m.Definition.create({ name, type, kinds: [m.AssetKind.DOMAIN] }) });
   }
   await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account, expected: 1n,
@@ -33,7 +34,7 @@ test('a saved request does not ask to review input it no longer holds', async ({
     await dialog.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
     const held = Promise.withResolvers<void>();
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const { command } = sentRequest(route);
       if (command.oneofKind === 'query') await held.promise;
       await route.continue();
     });
@@ -66,8 +67,8 @@ for (const width of [1440, 390]) test(`typed owner request recovers a lost creat
     await choose(dialog.getByRole('combobox', { name: 'Alias change', exact: true }), 'Clear explicitly');
     await dialog.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
     let creates = 0;
-    const lose = async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+    const lose = async (route: Route) => {
+      const request = sentRequest(route);
       if (request.command.oneofKind === 'ownerRequest') {
         const action = request.command.ownerRequest.action;
         if (action === m.OwnerRequestAction.CREATE) { creates++; await route.fetch(); await route.abort('failed'); return; }
@@ -96,8 +97,8 @@ for (const width of [1440, 390]) test(`typed owner request recovers a lost creat
     expect(state.requests).toHaveLength(1);
     const saved = (await rpc({ oneofKind: 'ownerRequest', ownerRequest: m.OwnerRequest.create({ action: m.OwnerRequestAction.READ, account, operationId: state.requests[0].operationId }) })).ownerRequest;
     expect(saved.arguments.map(field => field.value.oneofKind).sort()).toEqual(['clear', 'flag', 'integer']);
-    expect(saved.arguments.find(field => field.value.oneofKind === 'integer').value.integer).toBe(0n);
-    expect(saved.arguments.find(field => field.value.oneofKind === 'flag').value.flag).toBe(false);
+    expect(saved.arguments.find(field => field.value.oneofKind === 'integer')?.value.integer).toBe(0n);
+    expect(saved.arguments.find(field => field.value.oneofKind === 'flag')?.value.flag).toBe(false);
     expect(saved.operation.state).toBe(m.OperationState.BLOCKED);
     await expect(page.getByText(`Current accepted state · revision ${await revision()}`, { exact: true })).toHaveCount(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -114,14 +115,14 @@ for (const approvedElsewhere of [false, true]) test(`owner approval waits for a 
     await choose(editor.getByRole('combobox', { name: 'TTL change', exact: true }), 'Set requested value');
     await editor.getByLabel('TTL requested value', { exact: true }).fill('0');
     await editor.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
-    let created = false, interrupted = false, release;
-    const gate = new Promise(resolve => { release = resolve; });
-    const delay = async route => {
-      const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+    let created = false, interrupted = false;
+    const gate = Promise.withResolvers<void>();
+    const delay = async (route: Route) => {
+      const { command } = sentRequest(route);
       if (command.oneofKind === 'ownerRequest' && command.ownerRequest.action === m.OwnerRequestAction.CREATE) created = true;
       if (created && !interrupted && command.oneofKind === 'externalAccount') {
         interrupted = true;
-        await gate;
+        await gate.promise;
         await route.abort('failed');
       } else await route.continue();
     };
@@ -132,7 +133,7 @@ for (const approvedElsewhere of [false, true]) test(`owner approval waits for a 
       const approve = dialog.getByRole('button', { name: 'Approve requested change', exact: true });
       await expect(approve).toBeDisabled();
       await expect(dialog.getByRole('button', { name: 'Close dialog' })).toBeDisabled();
-      release();
+      gate.resolve();
       await expect(dialog.getByRole('alert')).toBeVisible();
       await expect(approve).toBeDisabled();
       if (approvedElsewhere) {
@@ -143,7 +144,7 @@ for (const approvedElsewhere of [false, true]) test(`owner approval waits for a 
       await dialog.getByRole('button', { name: 'Refresh account', exact: true }).click();
       if (!approvedElsewhere) { await expect(approve).toBeEnabled(); await approve.click(); }
       await expect(dialog.getByText('Approved; waiting for the account owner.', { exact: true })).toBeVisible();
-    } finally { release(); await page.unrouteAll({ behavior: 'wait' }); }
+    } finally { gate.resolve(); await page.unrouteAll({ behavior: 'wait' }); }
   });
 });
 
@@ -157,9 +158,9 @@ test('a late original create preserves the differently reviewed draft', async ({
     await choose(dialog.getByRole('combobox', { name: 'TTL change', exact: true }), 'Set requested value');
     await dialog.getByLabel('TTL requested value', { exact: true }).fill('0');
     await dialog.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
-    let original;
-    const race = async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+    let original: Buffer | null = null;
+    const race = async (route: Route) => {
+      const request = sentRequest(route);
       if (request.command.oneofKind === 'ownerRequest' && request.command.ownerRequest.action === m.OwnerRequestAction.CREATE) {
         if (!original) { original = route.request().postDataBuffer(); await route.abort('failed'); return; }
         await route.fetch({ postData: original });
@@ -188,7 +189,7 @@ test('recovering another approved request resets the report outcome', async ({ p
     const other = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DOMAIN, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Other domain' } }] }) })).mutation.targets[0];
     const accountState = async () => (await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount;
     await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account, expected: (await accountState()).item.revision, add: [{ kind: m.AccountLinkKind.MANAGED_RESOURCE, target: other }] }) });
-    const approve = async operation => rpc({ oneofKind: 'ownerRequest', ownerRequest: m.OwnerRequest.create({ action: m.OwnerRequestAction.APPROVE, account, accountRevision: (await accountState()).item.revision, operationId: operation.operationId, expected: operation.revision }) });
+    const approve = async (operation: { operationId: string; revision: bigint }) => rpc({ oneofKind: 'ownerRequest', ownerRequest: m.OwnerRequest.create({ action: m.OwnerRequestAction.APPROVE, account, accountRevision: (await accountState()).item.revision, operationId: operation.operationId, expected: operation.revision }) });
     const created = (await rpc({ oneofKind: 'ownerRequest', ownerRequest: m.OwnerRequest.create({ action: m.OwnerRequestAction.CREATE, account, target: other, accountRevision: (await accountState()).item.revision, targetRevision: (await rpc({ oneofKind: 'read', read: m.Read.create({ target: other }) })).detail.item.revision, change: 'set-description', arguments: [{ name: 'description', value: { oneofKind: 'text', text: 'Other change' } }], retryKey: crypto.randomUUID(), expiresAtMs: BigInt(Date.now() + 86400000) }) })).ownerRequest;
     await approve(created.operation);
     const second = await context.newPage();
@@ -200,7 +201,7 @@ test('recovering another approved request resets the report outcome', async ({ p
       await editor.getByLabel('TTL requested value', { exact: true }).fill('0');
       await editor.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
       await second.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-        const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+        const { command } = sentRequest(route);
         if (command.oneofKind === 'ownerRequest') {
           if (command.ownerRequest.action === m.OwnerRequestAction.CREATE) { await route.fetch(); await route.abort('failed'); return; }
           if (command.ownerRequest.action === m.OwnerRequestAction.LOOKUP) { await route.abort('failed'); return; }
@@ -209,7 +210,7 @@ test('recovering another approved request resets the report outcome', async ({ p
       });
       await editor.getByRole('button', { name: 'Save request', exact: true }).click();
       await expect(editor.getByRole('button', { name: 'Check saved request' })).toBeVisible();
-      const recovered = (await accountState()).requests.find(operation => operation.target.assetId === target.assetId);
+      const recovered = (await accountState()).requests.find(operation => operation.target.assetId === target.assetId)!;
       await approve(recovered);
       await page.goto(`${url}/#/?asset=${account.assetId}&incarnation=${account.incarnation}`);
       await page.getByRole('button', { name: 'Other domain · Waiting for owner action', exact: true }).click();
@@ -229,57 +230,55 @@ for (const commitBeforeRejection of [false, true]) test(`a late rejected submiss
   await withFieldHost(async url => {
     const { m, rpc, target, account } = await fixture(url);
     const location = `${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`;
-    const entry = async tab => {
+    const entry = async (tab: Page) => {
       await tab.goto(location);
       await tab.getByRole('button', { name: 'Request account owner action', exact: true }).click();
       return tab.getByRole('dialog', { name: 'Request account owner action' });
     };
-    const fill = async (dialog, dns) => {
+    const fill = async (dialog: Locator, dns: string) => {
       await choose(dialog.getByRole('combobox', { name: 'DNS name change', exact: true }), 'Set requested value');
       await dialog.getByLabel('DNS name requested value', { exact: true }).fill(dns);
       await dialog.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
     };
     const first = await entry(page);
     await fill(first, 'invalid name');
-    let release, rejectionReady;
-    const gate = new Promise(resolve => { release = resolve; });
-    const ready = new Promise(resolve => { rejectionReady = resolve; });
-    const keys = [];
+    const gate = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    const keys: (string | undefined)[] = [];
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const { command } = sentRequest(route);
       if (command.oneofKind === 'ownerRequest' && command.ownerRequest.action === m.OwnerRequestAction.CREATE) {
         keys.push(command.ownerRequest.retryKey);
         const response = await route.fetch();
         expect(response.headers()['omloom-mutation-outcome']).toBe('not-committed');
-        rejectionReady(); await gate; await route.fulfill({ response });
+        ready.resolve(); await gate.promise; await route.fulfill({ response });
       } else await route.continue();
     });
     const second = await context.newPage();
-    let releaseSecond, secondReady;
-    const secondGate = new Promise(resolve => { releaseSecond = resolve; });
-    const secondSubmitted = new Promise(resolve => { secondReady = resolve; });
+    const secondGate = Promise.withResolvers<void>();
+    const secondSubmitted = Promise.withResolvers<void>();
     try {
       await first.getByRole('button', { name: 'Save request', exact: true }).click();
-      await ready;
+      await ready.promise;
       const editor = await entry(second);
       await editor.getByRole('button', { name: 'Review current values for this request' }).click();
       await fill(editor, 'example.test');
       let submitted = false;
       await second.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-        const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+        const { command } = sentRequest(route);
         if (command.oneofKind === 'ownerRequest') {
-          if (command.ownerRequest.action === m.OwnerRequestAction.CREATE) { keys.push(command.ownerRequest.retryKey); submitted = true; secondReady(); await secondGate; await route.fetch(); await route.abort('failed'); return; }
+          if (command.ownerRequest.action === m.OwnerRequestAction.CREATE) { keys.push(command.ownerRequest.retryKey); submitted = true; secondSubmitted.resolve(); await secondGate.promise; await route.fetch(); await route.abort('failed'); return; }
           if (submitted && command.ownerRequest.action === m.OwnerRequestAction.LOOKUP) { await route.abort('failed'); return; }
         }
         await route.continue();
       });
       await editor.getByRole('button', { name: 'Save request', exact: true }).click();
-      await secondSubmitted;
+      await secondSubmitted.promise;
       expect(keys).toHaveLength(2); expect(keys[1]).toBe(keys[0]);
       if (commitBeforeRejection) {
-        releaseSecond();
+        secondGate.resolve();
         await expect(editor.getByRole('button', { name: 'Check saved request' })).toBeVisible();
-        release();
+        gate.resolve();
         await expect(first.getByRole('status')).toContainText('Earlier request recovered');
         await first.getByRole('button', { name: 'Continue editing' }).click();
         await expect(first.getByLabel('DNS name requested value', { exact: true })).toHaveValue('invalid name');
@@ -290,16 +289,16 @@ for (const commitBeforeRejection of [false, true]) test(`a late rejected submiss
         expect((await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount.requests).toHaveLength(1);
         return;
       }
-      release();
+      gate.resolve();
       await expect(first.getByRole('alert').filter({ hasText: 'Review the current fields' })).toBeVisible();
-      releaseSecond();
+      secondGate.resolve();
       await expect(editor.getByRole('button', { name: 'Check saved request' })).toBeVisible();
       await second.unrouteAll({ behavior: 'wait' });
       await second.reload();
       await second.getByRole('button', { name: 'Request account owner action', exact: true }).click();
       await expect(editor.getByRole('status')).toContainText('Request saved');
       expect((await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount.requests).toHaveLength(1);
-    } finally { release(); releaseSecond(); await page.unrouteAll({ behavior: 'wait' }); await second.unrouteAll({ behavior: 'wait' }); await second.close(); }
+    } finally { gate.resolve(); secondGate.resolve(); await page.unrouteAll({ behavior: 'wait' }); await second.unrouteAll({ behavior: 'wait' }); await second.close(); }
   });
 });
 
@@ -308,41 +307,40 @@ for (const scenario of ['same draft', 'different draft', 'distinct pending keys'
   await withFieldHost(async url => {
     const { m, rpc, target, account } = await fixture(url);
     const location = `${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`;
-    const entry = async tab => {
+    const entry = async (tab: Page) => {
       await tab.goto(location);
       await tab.getByRole('button', { name: 'Request account owner action', exact: true }).click();
       return tab.getByRole('dialog', { name: 'Request account owner action' });
     };
     const validity = new Date(Date.now() + 86400000).toISOString().slice(0, 16);
-    const fill = async editor => {
+    const fill = async (editor: Locator) => {
       await choose(editor.getByRole('combobox', { name: 'TTL change', exact: true }), 'Set requested value');
       await editor.getByLabel('TTL requested value', { exact: true }).fill('0');
       await editor.getByLabel('Valid until', { exact: true }).fill(validity);
     };
-    let release, started;
-    const gate = new Promise(resolve => { release = resolve; });
-    const ready = new Promise(resolve => { started = resolve; });
+    const gate = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
     const first = await entry(page);
     await fill(first);
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
-      if (command.oneofKind === 'ownerRequest' && command.ownerRequest.action === m.OwnerRequestAction.CREATE) { started(); await gate; }
+      const { command } = sentRequest(route);
+      if (command.oneofKind === 'ownerRequest' && command.ownerRequest.action === m.OwnerRequestAction.CREATE) { ready.resolve(); await gate.promise; }
       await route.continue();
     });
     const second = await context.newPage();
     try {
       await first.getByRole('button', { name: 'Save request', exact: true }).click();
-      await ready;
+      await ready.promise;
       const editor = await entry(second);
       await expect(editor.getByRole('button', { name: 'Review current values for this request' })).toBeVisible();
-      release();
+      gate.resolve();
       await expect(first.getByRole('status')).toContainText('Request saved');
       await editor.getByRole('button', { name: 'Review current values for this request' }).click();
       await fill(editor);
       if (scenario !== 'same draft') {
         await editor.getByLabel('TTL requested value', { exact: true }).fill('1');
         await second.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-          const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+          const { command } = sentRequest(route);
           if (command.oneofKind === 'ownerRequest') {
             if (command.ownerRequest.action === m.OwnerRequestAction.CREATE) { await route.fetch(); await route.abort('failed'); return; }
             if (command.ownerRequest.action === m.OwnerRequestAction.LOOKUP) { await route.abort('failed'); return; }
@@ -361,7 +359,7 @@ for (const scenario of ['same draft', 'different draft', 'distinct pending keys'
             await third.getByRole('button', { name: 'Request account owner action', exact: true }).click();
             await fill(recovered);
             await third.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-              const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+              const { command } = sentRequest(route);
               if (command.oneofKind === 'ownerRequest' && command.ownerRequest.action === m.OwnerRequestAction.CREATE) await route.abort('failed');
               else await route.continue();
             });
@@ -380,7 +378,7 @@ for (const scenario of ['same draft', 'different draft', 'distinct pending keys'
       // The dialog may also report that the other tab changed the inventory.
       await expect(editor.getByRole('status').filter({ hasText: 'Request saved' })).toBeVisible();
       expect((await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount.requests).toHaveLength(1);
-    } finally { release(); await page.unrouteAll({ behavior: 'wait' }); await second.close(); }
+    } finally { gate.resolve(); await page.unrouteAll({ behavior: 'wait' }); await second.close(); }
   });
 });
 
@@ -411,12 +409,12 @@ test('switching pending resources cannot retry a previous resource draft', async
     const other = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DOMAIN, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Other domain' } }] }) })).mutation.targets[0];
     const state = (await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount;
     await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account, expected: state.item.revision, add: [{ kind: m.AccountLinkKind.MANAGED_RESOURCE, target: other }] }) });
-    const disconnected = async route => {
-      const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+    const disconnected = async (route: Route) => {
+      const { command } = sentRequest(route);
       if (command.oneofKind === 'ownerRequest' && command.ownerRequest.action === m.OwnerRequestAction.CREATE) await route.abort('failed');
       else await route.continue();
     };
-    const fill = async dialog => {
+    const fill = async (dialog: Locator) => {
       await choose(dialog.getByRole('combobox', { name: 'TTL change', exact: true }), 'Set requested value');
       await dialog.getByLabel('TTL requested value', { exact: true }).fill('123');
       await dialog.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
@@ -469,7 +467,7 @@ test('invalid property preserves the draft and a missing attempt resumes with th
     await entry.click();
     const dialog = page.getByRole('dialog', { name: 'Request account owner action' });
     await expect(dialog.getByText('Recorded in Omloom: example.test', { exact: true })).toBeVisible();
-    async function fill(dns) {
+    async function fill(dns: string) {
       await choose(dialog.getByRole('combobox', { name: 'DNS name change', exact: true }), 'Set requested value');
       await dialog.getByLabel('DNS name requested value', { exact: true }).fill(dns);
       await choose(dialog.getByRole('combobox', { name: 'TTL change', exact: true }), 'Set requested value');
@@ -480,16 +478,16 @@ test('invalid property preserves the draft and a missing attempt resumes with th
     await dialog.getByRole('button', { name: 'Save request', exact: true }).click();
     await expect(dialog.getByRole('alert').filter({ hasText: 'Review the current fields' })).toBeVisible();
     // The server names the refused property; only that one is marked.
-    const refusedAt = name => dialog.locator('.q-field', { has: page.getByLabel(name, { exact: true }) }).getByRole('alert');
+    const refusedAt = (name: string) => dialog.locator('.q-field', { has: page.getByLabel(name, { exact: true }) }).getByRole('alert');
     await expect(refusedAt('DNS name requested value')).toContainText('DNS name');
     await expect(refusedAt('TTL requested value')).toHaveCount(0);
     await expect(dialog.getByLabel('DNS name requested value', { exact: true })).toHaveValue('invalid name');
     await expect(dialog.getByLabel('TTL requested value', { exact: true })).toHaveValue('0');
     expect((await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount.requests).toHaveLength(0);
     await dialog.getByLabel('DNS name requested value', { exact: true }).fill('example.test');
-    const attempts = [];
-    const disconnect = async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+    const attempts: (string | undefined)[] = [];
+    const disconnect = async (route: Route) => {
+      const request = sentRequest(route);
       if (request.command.oneofKind === 'ownerRequest' && request.command.ownerRequest.action === m.OwnerRequestAction.CREATE) {
         attempts.push(request.command.ownerRequest.retryKey);
         if (attempts.length === 1) { await route.abort('failed'); return; }
@@ -511,7 +509,7 @@ test('invalid property preserves the draft and a missing attempt resumes with th
     expect(state.requests).toHaveLength(1);
     expect((await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item).toEqual(initial);
     await dialog.getByRole('button', { name: 'Return to resource' }).click();
-    const { revision } = await workspaceClient(url);
+    const { revision } = workspaceClient(url);
     await expect(page.getByText(`Current accepted state · revision ${await revision()}`, { exact: true })).toHaveCount(1);
   });
 });
@@ -587,23 +585,22 @@ test('owner action cannot open the departing card while detail is loading', asyn
     await page.goto(`${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
     const entry = page.getByRole('button', { name: 'Request account owner action', exact: true });
     await expect(entry).toBeEnabled();
-    let release, started;
-    const gate = new Promise(resolve => { release = resolve; });
-    const ready = new Promise(resolve => { started = resolve; });
+    const gate = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
-      if (command.oneofKind === 'read' && command.read.target?.assetId === other.assetId) { started(); await gate; }
+      const { command } = sentRequest(route);
+      if (command.oneofKind === 'read' && command.read.target?.assetId === other.assetId) { ready.resolve(); await gate.promise; }
       await route.continue();
     });
     try {
       await page.evaluate(item => { location.hash = `/?asset=${item.assetId}&incarnation=${item.incarnation}`; }, other);
-      await ready;
+      await ready.promise;
       await expect(entry).toBeDisabled();
-      release();
+      gate.resolve();
       await expect(page.getByRole('heading', { name: 'Unbound domain', exact: true })).toBeVisible();
       await entry.click();
       await expect(page.getByRole('dialog').getByText('No eligible binding is available.', { exact: true })).toBeVisible();
-    } finally { release(); await page.unrouteAll({ behavior: 'wait' }); }
+    } finally { gate.resolve(); await page.unrouteAll({ behavior: 'wait' }); }
   });
 });
 
@@ -618,30 +615,30 @@ test('saving an owner request does not override subsequent navigation', async ({
     await choose(editor.getByRole('combobox', { name: 'TTL change', exact: true }), 'Set requested value');
     await editor.getByLabel('TTL requested value', { exact: true }).fill('0');
     await editor.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
-    let release, started, created = false;
-    const gate = new Promise(resolve => { release = resolve; });
-    const ready = new Promise(resolve => { started = resolve; });
+    let created = false;
+    const gate = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      const { command } = sentRequest(route);
       if (command.oneofKind === 'ownerRequest' && command.ownerRequest.action === m.OwnerRequestAction.CREATE) created = true;
-      if (created && command.oneofKind === 'definitions') { started(); await gate; }
+      if (created && command.oneofKind === 'definitions') { ready.resolve(); await gate.promise; }
       await route.continue();
     });
     try {
       await editor.getByRole('button', { name: 'Save request', exact: true }).click();
-      await ready;
+      await ready.promise;
       await page.evaluate(item => { location.hash = `/?asset=${item.assetId}&incarnation=${item.incarnation}`; }, other);
       await expect(page.getByRole('heading', { name: 'Unbound domain', exact: true })).toBeVisible();
       const finished = page.waitForEvent('requestfinished', { predicate: request => {
         const body = request.postDataBuffer();
         return !!body && request.url().endsWith('/omloom.workspace.v1.Workspace/Call') && m.Request.fromBinary(body.subarray(5)).command.oneofKind === 'definitions';
       } });
-      release();
+      gate.resolve();
       await finished;
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await expect(page.getByRole('heading', { name: 'Unbound domain', exact: true })).toBeVisible();
       expect(new URL(page.url()).hash).toContain(other.assetId);
-    } finally { release(); await page.unrouteAll({ behavior: 'wait' }); }
+    } finally { gate.resolve(); await page.unrouteAll({ behavior: 'wait' }); }
   });
 });
 
@@ -650,15 +647,14 @@ test('a late owner preparation cannot reopen a departed resource context', async
   await withFieldHost(async url => {
     const { m, rpc, target } = await fixture(url);
     const other = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DOMAIN, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Unbound domain' } }] }) })).mutation.targets[0];
-    let responseReady, release;
-    const ready = new Promise(resolve => { responseReady = resolve; });
-    const gate = new Promise(resolve => { release = resolve; });
-    const delay = async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+    const ready = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const delay = async (route: Route) => {
+      const request = sentRequest(route);
       if (request.command.oneofKind === 'ownerRequest' && request.command.ownerRequest.action === m.OwnerRequestAction.PREPARE && request.command.ownerRequest.target?.assetId === target.assetId) {
         const response = await route.fetch();
-        responseReady();
-        await gate;
+        ready.resolve();
+        await gate.promise;
         await route.fulfill({ response });
       } else await route.continue();
     };
@@ -666,7 +662,7 @@ test('a late owner preparation cannot reopen a departed resource context', async
     try {
       await page.goto(`${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
       await page.getByRole('button', { name: 'Request account owner action', exact: true }).click();
-      await ready;
+      await ready.promise;
       await page.evaluate(item => { location.hash = `/?asset=${item.assetId}&incarnation=${item.incarnation}`; }, other);
       await expect(page.getByRole('heading', { name: 'Unbound domain', exact: true })).toBeVisible();
       const completed = page.waitForEvent('requestfinished', { predicate: request => {
@@ -675,12 +671,12 @@ test('a late owner preparation cannot reopen a departed resource context', async
         const { command } = m.Request.fromBinary(body.subarray(5));
         return command.oneofKind === 'ownerRequest' && command.ownerRequest.action === m.OwnerRequestAction.PREPARE && command.ownerRequest.target?.assetId === target.assetId;
       } });
-      release();
+      gate.resolve();
       await completed;
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await expect(page.getByRole('dialog')).toHaveCount(0);
       await page.getByRole('button', { name: 'Request account owner action', exact: true }).click();
       await expect(page.getByRole('dialog').getByText('No eligible binding is available.', { exact: true })).toBeVisible();
-    } finally { release(); await page.unroute('**/omloom.workspace.v1.Workspace/Call', delay); }
+    } finally { gate.resolve(); await page.unroute('**/omloom.workspace.v1.Workspace/Call', delay); }
   });
 });
