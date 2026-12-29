@@ -1,3 +1,4 @@
+import addressBinding from './address-binding';
 import addressPrefix from './address-prefix';
 import assetEditor from './asset-editor';
 import availability from './availability';
@@ -12,12 +13,15 @@ import filterEditor from './filter-editor';
 import identityCandidate from './identity-candidate';
 import importEditor from './import-editor';
 import memberEditor from './member-editor';
+import networkEditor from './network-editor';
 import observeHypervisor from './observe-hypervisor';
 import physicalMaterials from './physical-materials';
 import placement from './placement';
 import powerPaths from './power-paths';
+import relationEditor from './relation-editor';
 import requirements from './requirements';
 import responsibility from './responsibility';
+import rules from './rules';
 import schemaEditor from './schema-editor';
 import segmentPanel from './segment-panel';
 import selectedRequirements from './selected-requirements';
@@ -27,6 +31,7 @@ import viewEditor from './view-editor';
 import workspace from './workspace';
 
 export default {
+  addressBinding,
   addressPrefix,
   assetEditor,
   availability,
@@ -41,12 +46,15 @@ export default {
   identityCandidate,
   importEditor,
   memberEditor,
+  networkEditor,
   observeHypervisor,
   physicalMaterials,
   placement,
   powerPaths,
+  relationEditor,
   requirements,
   responsibility,
+  rules,
   schemaEditor,
   segmentPanel,
   selectedRequirements,

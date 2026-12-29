@@ -2,7 +2,8 @@
 import { computed, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import Dialog from './FormDialog.vue';
-import { call, model, kinds, label, display, requestMessage } from './api';
+import { call, model, kinds, label, display } from './api';
+import { useFieldErrors } from '@/composables/use-field-errors';
 
 const props = defineProps<{ definitions: model.Definition[]; revision: bigint }>();
 const emit = defineEmits<{ close: []; saved: [] }>();
@@ -24,12 +25,18 @@ const definitionOptions = computed(() => [
 const types = computed(() => TYPES.map(type => ({ value: type, label: t(`schemaEditor.types.${model.FieldType[type]}`) })));
 const required = [(value: string) => !!value || t('schemaEditor.nameRequired')];
 
+/** The server names a refused value alike in a definition and in its migration. */
+const places = (name: string) => [name, `definition.${name}`];
+const choicePlaces = computed(() => ['choices', ...choices.value.split('\n').map((_, i) => `choices[${i}]`)].flatMap(places));
+const { fieldErrors, refuse } = useFieldErrors(() => [...['name', 'description', 'kinds'].flatMap(places), ...(draft.type === model.FieldType.CHOICE ? choicePlaces.value : [])]);
+const refusedAt = (names: string[]) => names.map(name => fieldErrors.value[name]).find(Boolean);
+
 watch(selected, id => {
   Object.assign(draft, model.Definition.create(props.definitions.find(definition => definition.id === id) ?? {}));
   choices.value = draft.choices.join('\n');
 });
 // A preview describes exactly the reviewed draft, so any edit withdraws it.
-watch([draft, choices, convert, remove], () => { edits++; preview.value = undefined; }, { deep: true, flush: 'sync' });
+watch([draft, choices, convert, remove], () => { edits++; preview.value = undefined; fieldErrors.value = {}; }, { deep: true, flush: 'sync' });
 
 function same(left: readonly unknown[], right: readonly unknown[]) {
   return left.length === right.length && left.every((value, i) => value === right[i]);
@@ -57,7 +64,7 @@ async function save(apply = false) {
     }
     emit('saved');
   } catch (e) {
-    error.value = requestMessage(e);
+    error.value = refuse(e);
   } finally {
     busy.value = false;
   }
@@ -69,12 +76,13 @@ async function save(apply = false) {
     <q-form @submit="save(false)">
       <q-card-section class="q-gutter-y-md">
         <q-select v-model="selected" v-bind="control" emit-value map-options :options="definitionOptions" :disable="busy" :label="$t('schemaEditor.definition')" />
-        <q-input v-model="draft.name" v-bind="control" maxlength="100" :disable="busy" :label="$t('schemaEditor.name')" :rules="required" lazy-rules />
-        <q-input v-model="draft.description" v-bind="control" type="textarea" autogrow maxlength="1000" :disable="busy" :label="$t('schemaEditor.help')" />
+        <q-input v-model="draft.name" v-bind="control" maxlength="100" :disable="busy" :label="$t('schemaEditor.name')" :rules="required" lazy-rules :error="refusedAt(places('name')) ? true : null" :error-message="refusedAt(places('name'))" />
+        <q-input v-model="draft.description" v-bind="control" type="textarea" autogrow maxlength="1000" :disable="busy" :label="$t('schemaEditor.help')" :error="!!refusedAt(places('description'))" :error-message="refusedAt(places('description'))" />
         <q-select v-model="draft.type" v-bind="control" emit-value map-options :options="types" :disable="busy" :label="$t('schemaEditor.type')" />
-        <q-input v-if="draft.type === model.FieldType.CHOICE" v-model="choices" v-bind="control" type="textarea" autogrow :disable="busy" :label="$t('schemaEditor.choices')" />
+        <q-input v-if="draft.type === model.FieldType.CHOICE" v-model="choices" v-bind="control" type="textarea" autogrow :disable="busy" :label="$t('schemaEditor.choices')" :error="!!refusedAt(choicePlaces)" :error-message="refusedAt(choicePlaces)" />
         <div role="group" :aria-label="$t('schemaEditor.appliesTo')">
           <div class="text-weight-medium">{{ $t('schemaEditor.appliesTo') }}</div>
+          <div v-if="refusedAt(places('kinds'))" role="alert" class="text-negative">{{ $t('schemaEditor.kindsRequired') }}</div>
           <div class="row">
             <q-checkbox v-for="kind in kinds" :key="kind" v-model="draft.kinds" class="col-12 col-sm-6" :val="kind" :label="label(kind)" :disable="busy" />
           </div>

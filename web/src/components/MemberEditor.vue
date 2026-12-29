@@ -2,46 +2,35 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import Dialog from './FormDialog.vue';
-import { call, model, display, key, requestMessage, AssetKind, type AssetRef } from './api';
+import { call, model, display, key, AssetKind, type AssetRef } from './api';
+import { useExclusive } from '@/composables/use-exclusive';
+import { useRules, wholeNumber, type NumberInput } from '@/composables/use-rules';
 import { present } from '@/services/present';
 
 const props = defineProps<{ detail: model.Detail; working: model.WorkingContext; removal?: model.Participant | undefined }>();
 const emit = defineEmits<{ close: []; saved: [] }>();
 const { t } = useI18n();
+const { chosen: choiceRequired, within } = useRules();
 
-const MAX_PRIORITY = 255;
 const control = { outlined: true, dense: true };
 
 const items = ref<model.Item[]>([]); const next = ref<string>(); const loaded = ref(false);
-const selected = ref<string | null>(null); const priority = ref<number | string | null>(null);
+const selected = ref<string | null>(null); const priority = ref<NumberInput>(null);
 const search = ref(''); const bounds = ref([...props.working.roots]);
-const reviewed = ref<model.WorkingContext>(); const busy = ref(false); const error = ref('');
+const reviewed = ref<model.WorkingContext>();
+const { busy, error, exclusively } = useExclusive();
 
 const chosen = computed(() => items.value.find(item => key(item.target) === selected.value));
 const options = computed(() => items.value.map(item => ({ value: key(item.target), label: `${title(item)} · ${item.target?.assetId.slice(-8)}` })));
 const context = computed(() => [props.detail.item, props.detail.group, chosen.value].filter(item => !!item));
 const submitLabel = computed(() => t(`memberEditor.${props.removal ? 'removal' : 'assignment'}.${reviewed.value ? 'confirm' : 'review'}`));
 const isVrrp = props.detail.item?.fields.some(field => field.name === 'sharing' && display(field) === 'SHARED_USE_VRRP');
-const interfaceRequired = [(value: string | null) => !!value || t('memberEditor.errors.choose')];
-const priorityRange = [(value: number | string | null) => (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_PRIORITY) || t('memberEditor.errors.priority', { most: MAX_PRIORITY })];
 
 let generation = 0;
 watch([selected, priority], () => { generation++; reviewed.value = undefined; }, { flush: 'sync' });
 
 function title(item: model.Item) { return display(item.fields.find(field => field.name === 'name')); }
 
-async function exclusively(action: () => Promise<void>) {
-  if (busy.value) return;
-  busy.value = true;
-  error.value = '';
-  try {
-    await action();
-  } catch (e) {
-    error.value = requestMessage(e);
-  } finally {
-    busy.value = false;
-  }
-}
 function load(cursor?: string) {
   return exclusively(async () => {
     reviewed.value = undefined;
@@ -83,7 +72,7 @@ function save(working: model.WorkingContext) {
     const { detail, removal } = props;
     await call({ oneofKind: 'member', member: model.Member.create(present({
       address: detail.item?.target, expected: detail.item?.revision, expectedGroup: detail.group?.revision, interface: chosen.value?.target,
-      priority: !removal && typeof priority.value === 'number' ? priority.value : undefined, remove: !!removal
+      priority: removal ? undefined : wholeNumber(priority.value), remove: !!removal
     })) }, working);
     emit('saved');
   });
@@ -108,9 +97,9 @@ function submit() { return reviewed.value ? save(reviewed.value) : review(); }
           </q-input>
           <q-select
             v-model="selected" v-bind="control" clearable emit-value map-options :options="options" :loading="busy" :label="$t('memberEditor.interface')"
-            :hint="loaded && !items.length ? $t('memberEditor.none') : undefined" :rules="interfaceRequired" lazy-rules />
+            :hint="loaded && !items.length ? $t('memberEditor.none') : undefined" :rules="choiceRequired" lazy-rules />
           <q-btn v-if="next" flat rounded no-caps color="primary" :disable="busy" :label="$t('memberEditor.next')" @click="load(next)" />
-          <q-input v-if="isVrrp" v-model.number="priority" v-bind="control" type="number" :label="$t('memberEditor.priority')" :rules="priorityRange" lazy-rules />
+          <q-input v-if="isVrrp" v-model.number="priority" v-bind="control" type="number" :label="$t('memberEditor.priority')" :rules="within(1, 255)" lazy-rules />
         </template>
         <section v-if="reviewed" :aria-label="$t('memberEditor.context.region')">
           <p>{{ $t('memberEditor.context.hint') }}</p>

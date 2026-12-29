@@ -1,160 +1,330 @@
 <script setup lang="ts">
-import { ref, onMounted, computed, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
 import Dialog from './FormDialog.vue';
 import AssetEditor from './AssetEditor.vue';
-import { call, model, AssetKind as K, display, input, key, type AssetRef } from './api';
+import { call, model, AssetKind as K, display, input, key, requestMessage, type AssetRef } from './api';
+import { useExclusive } from '@/composables/use-exclusive';
+import { useFieldErrors } from '@/composables/use-field-errors';
+import { useRules, wholeNumber, type NumberInput } from '@/composables/use-rules';
 import { present } from '@/services/present';
+
 const props = defineProps<{ item?: model.Item | undefined; group?: model.Item | undefined; definitions: model.Definition[]; working: model.WorkingContext; allocations: model.Creation[]; view: model.View; reviewOnly?: boolean }>();
-const parents = computed(() => [...new Map(props.allocations.filter(a => a.parent?.target).map(a => [a.parent!.target!.assetId,a.parent!])).values()]);
-const parent = ref(parents.value.length === 1 ? parents.value[0]!.target!.assetId : '');
-const container = computed(() => parents.value.find(p => p.target?.assetId === parent.value));
-const availableKinds = computed(() => props.allocations.filter(a => (a.parent?.target?.assetId ?? '') === parent.value).map(a => a.kind));
 const emit = defineEmits<{ close: []; saved: []; refresh: []; reviewed: [request: model.Network, working: model.WorkingContext, sharing: model.SharedUse] }>();
-const creatingScope = ref(false);
-async function scopeSaved() { creatingScope.value = false; await loadOptions(); emit('refresh'); }
-const value = (field: string) => input(props.item?.fields.find(f => f.name === field));
-const referenceId = (field: string) => value(field).split('/')[0] ?? '';
-const items = ref<model.Item[]>([]); const error = ref(''); const name = ref(value('name')); const cidr = ref(value('cidr')); const space = ref(referenceId('address_space')); const link = ref(referenceId('link_scope')); const routing = ref(referenceId('routing_context')); const kind = ref(props.item?.kind ?? K.IP_ADDRESS);
-watch(availableKinds, choices => { if (!props.item && choices.length && !choices.includes(kind.value)) kind.value = choices[0]!; }, { immediate: true });
-const sharingValue = value('sharing');
-const sharing = ref(sharingValue === 'SHARED_USE_VRRP' ? model.SharedUse.VRRP : sharingValue === 'SHARED_USE_ANYCAST' ? model.SharedUse.ANYCAST : model.SharedUse.EXCLUSIVE); const vrid = ref<number | undefined>(value('vrid') ? Number(value('vrid')) : undefined); const next = ref(false);
-const vlanId = ref<number | undefined>(value('vlan_id') ? Number(value('vlan_id')) : undefined);
-const groupMode = ref(props.group ? 'existing' : 'new');
-const selectedGroup = ref(props.group?.target?.assetId ?? ''); const groupName = ref('');
-const lookup = ref(''); const coverage = ref('');
-const revision = ref<bigint>();
-const nameTouched = ref(false);
-const optionsCursor = ref<string>();
-let optionsTurn = 0;
-watch(lookup, () => { optionsTurn++; optionsCursor.value = undefined; coverage.value = ''; error.value = ''; }, { flush: 'sync' });
-const reviewed = ref<model.WorkingContext>();
-const contextItems = computed(() => {
-  const selected = [space.value, link.value, routing.value, selectedGroup.value];
-  const previous = ['address_space', 'link_scope', 'routing_context'].map(referenceId);
-  const references = [...selected, ...previous];
-  return items.value.filter(i => references.includes(i.target?.assetId ?? '') || key(i.target) === key(props.group?.target));
+const { t } = useI18n();
+const { optional, required, chosen: choiceRequired, within } = useRules();
+
+const control = { outlined: true, dense: true };
+const inline = { flat: true, rounded: true, noCaps: true, color: 'primary' };
+
+const SCOPES = [
+  { id: 'space', kind: K.ADDRESS_SPACE, field: 'address_space' },
+  { id: 'link', kind: K.L2_DOMAIN, field: 'link_scope' },
+  { id: 'routing', kind: K.VRF, field: 'routing_context' }
+] as const;
+type Scope = (typeof SCOPES)[number]['id'];
+const ALLOCATED = [K.IP_ADDRESS, K.PREFIX, K.VLAN];
+const USES = [model.SharedUse.EXCLUSIVE, model.SharedUse.VRRP, model.SharedUse.ANYCAST];
+const { EXCLUSIVE, VRRP } = model.SharedUse;
+
+const fieldOf = (item: model.Item | undefined, name: string) => item?.fields.find(field => field.name === name);
+const value = (name: string) => input(fieldOf(props.item, name));
+const referenceId = (name: string) => value(name).split('/')[0] ?? '';
+const storedNumber = (name: string): NumberInput => value(name) ? Number(value(name)) : null;
+const sharingName = (sharing: model.SharedUse) => `SHARED_USE_${model.SharedUse[sharing]}`;
+const title = (item: model.Item) => display(fieldOf(item, 'name'));
+
+const parents = computed(() => [...new Map(props.allocations.flatMap(({ parent }) => parent?.target ? [[parent.target.assetId, parent] as const] : [])).values()]);
+const draft = reactive({
+  parent: parents.value.length === 1 ? parents.value[0]!.target!.assetId : null,
+  kind: props.item?.kind ?? K.IP_ADDRESS,
+  name: value('name'),
+  cidr: value('cidr'),
+  vlanId: storedNumber('vlan_id'),
+  space: referenceId('address_space'),
+  link: referenceId('link_scope'),
+  routing: referenceId('routing_context'),
+  sharing: USES.find(use => sharingName(use) === value('sharing')) ?? EXCLUSIVE,
+  groupMode: props.group ? 'existing' : 'new',
+  group: props.group?.target?.assetId ?? '',
+  groupName: '',
+  vrid: storedNumber('vrid'),
+  nextAvailable: false
 });
+const nameTouched = ref(false);
+const creatingScope = ref(false);
+
+const container = computed(() => parents.value.find(parent => parent.target?.assetId === draft.parent));
+const parentOptions = computed(() => parents.value.map(parent => ({ value: parent.target?.assetId, label: title(parent) })));
+const availableKinds = computed(() => props.allocations.filter(({ parent }) => (parent?.target?.assetId ?? null) === draft.parent).map(({ kind }) => kind));
+const kindOptions = computed(() => (props.item ? [props.item.kind] : ALLOCATED.filter(kind => availableKinds.value.includes(kind))).map(kind => ({ value: kind, label: t(`networkEditor.kinds.${K[kind]}`) })));
+const useOptions = computed(() => USES.map(use => ({ value: use, label: t(`networkEditor.uses.${model.SharedUse[use]}`) })));
+const groupModes = computed(() => (['new', 'existing'] as const).map(mode => ({ value: mode, label: t(`networkEditor.groupModes.${mode}`) })));
+watch(availableKinds, kinds => { if (!props.item && kinds.length && !kinds.includes(draft.kind)) draft.kind = kinds[0]!; }, { immediate: true });
+
+const shareable = computed(() => draft.kind === K.IP_ADDRESS || draft.kind === K.ADDRESS_GROUP);
+/** Only addresses and their groups are shared, whatever was chosen before the kind changed. */
+const sharing = computed(() => shareable.value ? draft.sharing : EXCLUSIVE);
+const grouped = computed(() => draft.kind === K.IP_ADDRESS && sharing.value !== EXCLUSIVE);
+const joinsGroup = computed(() => grouped.value && draft.groupMode === 'existing');
+const needsVrid = computed(() => sharing.value === VRRP && !joinsGroup.value);
+const leavesGroup = computed(() => !!props.group && (!joinsGroup.value || draft.group !== props.group.target?.assetId));
+
+const items = ref<model.Item[]>([]);
+const scopes = computed(() => SCOPES.filter(({ id }) => {
+  // The container fixes its own scope.
+  if (container.value && (id === 'space' || (id === 'link' && container.value.kind === K.L2_DOMAIN))) return false;
+  if (draft.kind === K.VLAN) return id === 'link';
+  if (draft.kind === K.ADDRESS_GROUP) return id === 'link' && sharing.value === VRRP;
+  // An existing VRRP group already has its link.
+  return id !== 'link' || !(joinsGroup.value && sharing.value === VRRP);
+}).map(({ id, kind }) => ({
+  id,
+  options: choices(items.value.filter(item => item.kind === kind)),
+  rules: (id === 'space' && draft.kind === K.IP_ADDRESS) || (id === 'link' && (draft.kind === K.VLAN || sharing.value === VRRP)) ? choiceRequired : optional
+})));
+const groups = computed(() => items.value.filter(item => item.kind === K.ADDRESS_GROUP && input(fieldOf(item, 'sharing')) === sharingName(sharing.value)));
+const groupOptions = computed(() => choices(groups.value));
+
+function choices(found: model.Item[]) {
+  return found.map(item => ({ value: item.target?.assetId, label: `${title(item)} · ${item.target?.assetId.slice(-8)}` }));
+}
+/** A reference has a readable name only once its resource is loaded. */
+const loaded = (options: { value: string | undefined }[], id: string) => options.some(option => option.value === id) ? id : null;
+
+const PLACES: Record<Scope, string> = { space: 'address_space', link: 'link', routing: 'routing' };
+const { fieldErrors, refuse } = useFieldErrors(() => [
+  'name',
+  ...(draft.kind === K.VLAN ? ['vlan_id'] : draft.kind === K.ADDRESS_GROUP ? [] : ['cidr']),
+  ...scopes.value.map(({ id }) => PLACES[id]),
+  ...(grouped.value && !joinsGroup.value ? ['group_name'] : []),
+  ...(needsVrid.value ? ['vrid'] : [])
+]);
+const { busy, error, exclusively } = useExclusive(refuse);
+const refusal = (place: string) => ({ error: fieldErrors.value[place] ? true : null, errorMessage: fieldErrors.value[place] });
+
+const selectedIds = () => [draft.space, draft.link, draft.routing, draft.group];
+const isSelected = (item: model.Item) => !!item.target && selectedIds().includes(item.target.assetId);
+
+const reviewed = ref<model.WorkingContext>(); const reviewing = ref(false);
 const needsReview = computed(() => !!props.item && (props.working.roots.length > 0 || !!props.working.focus));
+const contextItems = computed(() => {
+  const previous = SCOPES.map(({ field }) => referenceId(field));
+  return items.value.filter(item => isSelected(item) || previous.includes(item.target?.assetId ?? '') || key(item.target) === key(props.group?.target));
+});
 let reviewTurn = 0;
-watch([space, link, routing, selectedGroup, sharing, groupMode, vrid, vlanId, name, cidr], () => { reviewTurn++; reviewed.value = undefined; }, { flush: 'sync' });
+watch(draft, () => {
+  reviewTurn++;
+  reviewing.value = false;
+  reviewed.value = undefined;
+  fieldErrors.value = {};
+}, { flush: 'sync' });
+
 async function reviewContext() {
   const turn = ++reviewTurn;
   reviewed.value = undefined;
+  reviewing.value = true;
+  error.value = '';
   try {
-    error.value = '';
-    const roots = [props.item?.target, ...contextItems.value.map(i => i.target)].filter((t): t is AssetRef => !!t);
-    const working = model.WorkingContext.create({ roots: [...new Map(roots.map(t => [key(t), t])).values()] });
+    const roots = [props.item?.target, ...contextItems.value.map(item => item.target)].filter((target): target is AssetRef => !!target);
+    const working = model.WorkingContext.create({ roots: [...new Map(roots.map(target => [key(target), target])).values()] });
     const reply = await call({ oneofKind: 'prepare', prepare: model.Prepare.create({ view: model.View.NETWORK }) }, working);
-    if (reply.oneofKind !== 'actions') throw Error('Network context review is unavailable');
+    if (reply.oneofKind !== 'actions') throw Error(t('networkEditor.errors.review'));
     if (turn === reviewTurn) reviewed.value = model.WorkingContext.create({ ...working, expected: reply.actions.revision });
-  } catch (e) { if (turn === reviewTurn) error.value = String(e); }
+  } catch (e) {
+    if (turn === reviewTurn) error.value = requestMessage(e);
+  } finally {
+    if (turn === reviewTurn) reviewing.value = false;
+  }
 }
-const matchingGroups = computed(() => items.value.filter(i => i.kind === K.ADDRESS_GROUP && input(i.fields.find(f => f.name === 'sharing')) === `SHARED_USE_${model.SharedUse[sharing.value]}`));
-async function loadOptions(cursor?: string) {
+
+const lookup = ref(''); const cursor = ref<string>(); const bounded = ref(false); const loading = ref(false);
+const revision = ref<bigint>();
+let optionsTurn = 0;
+watch(lookup, () => {
+  optionsTurn++;
+  loading.value = false;
+  cursor.value = undefined;
+  bounded.value = false;
+  error.value = '';
+}, { flush: 'sync' });
+
+/** The accepted references of the edited resource that the draft still uses. */
+function acceptedReferences(): AssetRef[] {
+  const references = SCOPES.flatMap(({ field }) => {
+    const encoded = value(field);
+    if (!encoded) return [];
+    const [assetId, incarnation] = encoded.split('/');
+    if (!assetId || !incarnation) throw Error(t('networkEditor.errors.incomplete'));
+    return [{ assetId, incarnation }];
+  });
+  if (props.group?.target) references.push(props.group.target);
+  return references.filter(({ assetId }) => selectedIds().includes(assetId));
+}
+async function loadOptions(more = false) {
   const turn = ++optionsTurn;
+  loading.value = true;
+  error.value = '';
+  bounded.value = false;
   try {
-    error.value = ''; coverage.value = '';
-    const r = await call({ oneofKind: 'query', query: model.Query.create(present({ roots: props.working.roots, kinds: [K.ADDRESS_SPACE, K.L2_DOMAIN, K.VRF, K.ADDRESS_GROUP], columns: ['name', 'sharing', 'vrid', 'link_scope'], search: lookup.value, limit: 25, cursor })) });
+    const reply = await call({ oneofKind: 'query', query: model.Query.create(present({ roots: props.working.roots, kinds: [...SCOPES.map(({ kind }) => kind), K.ADDRESS_GROUP], columns: ['name', 'sharing', 'vrid', 'link_scope'], search: lookup.value, limit: 25, cursor: more ? cursor.value : undefined })) });
     if (turn !== optionsTurn) return;
-    if (r.oneofKind !== 'page') throw Error('Unexpected response');
-    const retained = items.value.filter(i => [space.value, link.value, routing.value, selectedGroup.value].includes(i.target?.assetId ?? ''));
-    const found = r.page.items;
-    const choices = new Map([...(cursor ? items.value : retained), ...found].map(i => [i.target?.assetId, i]));
+    if (reply.oneofKind !== 'page') throw Error(t('networkEditor.errors.options'));
+    const found = new Map([...(more ? items.value : items.value.filter(isSelected)), ...reply.page.items].map(item => [item.target?.assetId, item]));
     // Accepted references can lie outside the bounded choices, but are not implicit clears.
-    const selected = [space.value, link.value, routing.value, selectedGroup.value];
-    const references: AssetRef[] = [];
-    for (const field of ['address_space', 'link_scope', 'routing_context']) {
-      const encoded = value(field);
-      if (!encoded) continue;
-      const [assetId, incarnation] = encoded.split('/');
-      if (!assetId || !incarnation) throw Error('The existing scope reference is incomplete. Reload the resource.');
-      references.push({ assetId, incarnation });
-    }
-    if (props.group?.target) references.push(props.group.target);
-    for (const target of references) {
-      if (!selected.includes(target.assetId) || choices.get(target.assetId)?.target?.incarnation === target.incarnation) continue;
-      const r = await call({ oneofKind: 'read', read: model.Read.create({ target }) }, model.WorkingContext.create({ focus: target }));
+    for (const target of acceptedReferences()) {
+      if (found.get(target.assetId)?.target?.incarnation === target.incarnation) continue;
+      const read = await call({ oneofKind: 'read', read: model.Read.create({ target }) }, model.WorkingContext.create({ focus: target }));
       if (turn !== optionsTurn) return;
-      if (r.oneofKind !== 'detail' || !r.detail.item) throw Error('The selected scope is unavailable. Reload or explicitly choose another scope.');
-      choices.set(target.assetId, r.detail.item);
+      if (read.oneofKind !== 'detail' || !read.detail.item) throw Error(t('networkEditor.errors.unavailable'));
+      found.set(target.assetId, read.detail.item);
     }
-    for (const item of items.value) if (!choices.has(item.target?.assetId) && [space.value, link.value, routing.value, selectedGroup.value].includes(item.target?.assetId ?? '')) choices.set(item.target?.assetId, item);
-    items.value = [...choices.values()]; optionsCursor.value = r.page.next; revision.value = r.page.revision;
-    if (cursor) coverage.value = 'Showing a bounded selection. Search for a scope or group name to narrow the options.';
-  } catch (e) { if (turn === optionsTurn) error.value = String(e); }
+    // The person can choose another scope while the references are read.
+    for (const item of items.value) if (isSelected(item) && !found.has(item.target?.assetId)) found.set(item.target?.assetId, item);
+    items.value = [...found.values()];
+    cursor.value = reply.page.next;
+    revision.value = reply.page.revision;
+    bounded.value = more;
+  } catch (e) {
+    if (turn === optionsTurn) error.value = requestMessage(e);
+  } finally {
+    if (turn === optionsTurn) loading.value = false;
+  }
 }
 onMounted(() => loadOptions());
-function targetRef(id: string): AssetRef | undefined {
+async function scopeSaved() {
+  creatingScope.value = false;
+  await loadOptions();
+  emit('refresh');
+}
+
+function targetOf(id: string): AssetRef | undefined {
   if (!id) return undefined;
-  const target = items.value.find(i => i.target?.assetId === id)?.target;
-  if (!target) throw Error('A selected scope has not loaded. Wait for the options or explicitly choose another scope.');
+  const target = items.value.find(item => item.target?.assetId === id)?.target;
+  if (!target) throw Error(t('networkEditor.errors.notLoaded'));
   return target;
 }
-async function save() {
-  try {
-    if (needsReview.value && !reviewed.value) throw Error('Review the broader network context before applying these settings.');
-    const vlan = kind.value === K.VLAN;
-    const groupEdit = kind.value === K.ADDRESS_GROUP;
-    const shared = kind.value === K.IP_ADDRESS && sharing.value !== model.SharedUse.EXCLUSIVE;
-    const chosen = shared && groupMode.value === 'existing' ? items.value.find(i => i.kind === K.ADDRESS_GROUP && i.target?.assetId === selectedGroup.value) : undefined;
-    if (shared && groupMode.value === 'existing' && (!chosen || input(chosen.fields.find(f => f.name === 'sharing')) !== `SHARED_USE_${model.SharedUse[sharing.value]}`)) throw Error('Select a group with the reviewed address mechanism.');
-    const selectedVrrp = !!chosen && sharing.value === model.SharedUse.VRRP;
-    const request = model.Network.create(present({
-      target: props.item?.target, expected: props.item?.revision, name: props.item?.kind === K.PREFIX && !nameTouched.value ? '' : name.value, kind: kind.value, parent: props.item ? undefined : container.value?.target,
-      clearName: props.item?.kind === K.PREFIX && nameTouched.value && !name.value.trim(),
-      cidr: vlan || groupEdit ? '' : cidr.value, addressSpace: vlan || groupEdit ? undefined : targetRef(space.value),
-      link: selectedVrrp ? undefined : targetRef(link.value), routing: vlan || groupEdit ? undefined : targetRef(routing.value),
-      sharing: chosen ? model.SharedUse.UNSPECIFIED : vlan || kind.value === K.PREFIX ? model.SharedUse.EXCLUSIVE : sharing.value,
-      vrid: !vlan && !selectedVrrp && sharing.value === model.SharedUse.VRRP ? vrid.value : undefined,
-      nextAvailable: !props.reviewOnly && kind.value === K.IP_ADDRESS && !props.item && next.value, vlanId: vlan ? vlanId.value : undefined,
-      group: chosen?.target, expectedGroup: chosen?.revision, groupName: shared && !chosen ? groupName.value : '',
-      previousGroupRevision: props.group && props.group.target?.assetId !== chosen?.target?.assetId ? props.group.revision : undefined,
-    }));
+function request(): model.Network {
+  const { kind } = draft;
+  const addressed = kind === K.IP_ADDRESS || kind === K.PREFIX;
+  const chosen = joinsGroup.value ? groups.value.find(group => group.target?.assetId === draft.group) : undefined;
+  const prefixEdit = props.item?.kind === K.PREFIX;
+  return model.Network.create(present({
+    target: props.item?.target, expected: props.item?.revision, kind, parent: props.item ? undefined : container.value?.target,
+    name: prefixEdit && !nameTouched.value ? '' : draft.name,
+    clearName: prefixEdit && nameTouched.value && !draft.name.trim(),
+    cidr: addressed ? draft.cidr : '',
+    addressSpace: addressed ? targetOf(draft.space) : undefined,
+    link: chosen && sharing.value === VRRP ? undefined : targetOf(draft.link),
+    routing: addressed ? targetOf(draft.routing) : undefined,
+    // The chosen group already fixes how its addresses are shared.
+    sharing: chosen ? model.SharedUse.UNSPECIFIED : sharing.value,
+    vrid: needsVrid.value ? wholeNumber(draft.vrid) : undefined,
+    vlanId: kind === K.VLAN ? wholeNumber(draft.vlanId) : undefined,
+    nextAvailable: !props.reviewOnly && !props.item && kind === K.IP_ADDRESS && draft.nextAvailable,
+    group: chosen?.target, expectedGroup: chosen?.revision, groupName: grouped.value && !chosen ? draft.groupName : '',
+    previousGroupRevision: leavesGroup.value ? props.group?.revision : undefined
+  }));
+}
+function save() {
+  return exclusively(async () => {
+    if (needsReview.value && !reviewed.value) throw Error(t('networkEditor.errors.reviewFirst'));
+    const network = request();
     const working = reviewed.value ?? model.WorkingContext.create(present({ ...props.working, expected: revision.value }));
-    if (props.reviewOnly) { emit('reviewed',request,working,sharing.value); return; }
-    await call({ oneofKind: 'network', network: request }, working); emit('saved');
-  } catch (e) { error.value = String(e); }
+    if (props.reviewOnly) {
+      emit('reviewed', network, working, sharing.value);
+      return;
+    }
+    await call({ oneofKind: 'network', network }, working);
+    emit('saved');
+  });
 }
 </script>
-<template><Dialog :title="item ? 'Review network settings' : 'Allocate network resource'" @close="emit('close')">
-  <form @submit.prevent="save">
-    <p class="hint">Address space controls uniqueness. L2 and routing scopes are independent; matching names, CIDRs or VLAN IDs never merge them.</p>
-    <label v-if="parents.length > 1">Allocation container<select v-model="parent" required><option value="">Select a container</option><option v-for="p in parents" :key="p.target?.assetId" :value="p.target?.assetId">{{ display(p.fields.find(f => f.name === 'name')) }}</option></select></label>
-    <p v-else-if="container" class="hint">Within {{ display(container.fields.find(f => f.name === 'name')) }}</p>
-    <label>{{ kind === K.PREFIX ? 'Name (optional)' : 'Name' }}<input v-model="name" :required="kind !== K.PREFIX" maxlength="160" @input="nameTouched = true"></label>
-    <label>Find scopes and groups<input v-model="lookup" maxlength="256" @keydown.enter.prevent="loadOptions()"></label><button type="button" @click="loadOptions()">Find matching options</button><button v-if="optionsCursor" type="button" @click="loadOptions(optionsCursor)">More scope options</button><p v-if="coverage" class="hint">{{ coverage }}</p>
-    <label for="network-kind">Kind</label>
-    <select id="network-kind" v-model="kind" :disabled="!!item"><option v-if="item || availableKinds.includes(K.IP_ADDRESS)" :value="K.IP_ADDRESS">IP address</option><option v-if="item || availableKinds.includes(K.PREFIX)" :value="K.PREFIX">Prefix</option><option v-if="item || availableKinds.includes(K.VLAN)" :value="K.VLAN">Scoped VLAN</option><option v-if="item?.kind === K.ADDRESS_GROUP" :value="K.ADDRESS_GROUP">Shared address group</option></select>
-    <label v-if="[K.IP_ADDRESS, K.PREFIX].includes(kind)">Address / prefix<input v-model="cidr" required placeholder="192.0.2.1/24 or 2001:db8::1/64" maxlength="64"></label>
-    <label v-if="kind === K.VLAN">VLAN ID<input v-model.number="vlanId" required type="number" min="1" max="4094"></label>
-    <template v-for="entry in [{ name: 'Address space', kind: K.ADDRESS_SPACE }, { name: 'L2 domain', kind: K.L2_DOMAIN }, { name: 'Routing context', kind: K.VRF }]" :key="entry.kind">
-      <template v-if="!(container && (entry.kind === K.ADDRESS_SPACE || (container.kind === K.L2_DOMAIN && entry.kind === K.L2_DOMAIN))) && (kind === K.ADDRESS_GROUP ? entry.kind === K.L2_DOMAIN && sharing === model.SharedUse.VRRP : kind !== K.VLAN || entry.kind === K.L2_DOMAIN) && !(kind === K.IP_ADDRESS && sharing === model.SharedUse.VRRP && groupMode === 'existing' && entry.kind === K.L2_DOMAIN)">
-        <label :for="`scope-${entry.kind}`">{{ entry.name }}</label>
-        <select :id="`scope-${entry.kind}`" :value="entry.kind === K.ADDRESS_SPACE ? space : entry.kind === K.L2_DOMAIN ? link : routing" :required="(entry.kind === K.ADDRESS_SPACE && kind === K.IP_ADDRESS) || (entry.kind === K.L2_DOMAIN && (kind === K.VLAN || sharing === model.SharedUse.VRRP))" @change="entry.kind === K.ADDRESS_SPACE ? space = ($event.target as HTMLSelectElement).value : entry.kind === K.L2_DOMAIN ? link = ($event.target as HTMLSelectElement).value : routing = ($event.target as HTMLSelectElement).value">
-          <option value="">Select {{ entry.name.toLowerCase() }}</option><option v-for="i in items.filter(i => i.kind === entry.kind)" :key="i.target?.assetId" :value="i.target?.assetId">{{ display(i.fields.find(f => f.name === 'name')) }} · {{ i.target?.assetId.slice(-6) }}</option>
-        </select>
-        <button v-if="entry.kind === K.ADDRESS_SPACE" type="button" @click="creatingScope = true">Create address space</button>
-      </template>
-    </template>
-    <template v-if="[K.IP_ADDRESS, K.ADDRESS_GROUP].includes(kind)">
-      <label for="address-use">Address use</label><select id="address-use" v-model="sharing"><option :value="model.SharedUse.EXCLUSIVE">Exclusive</option><option :value="model.SharedUse.VRRP">Explicit VRRP group</option><option :value="model.SharedUse.ANYCAST">Explicit anycast</option></select>
-      <template v-if="kind === K.IP_ADDRESS && sharing !== model.SharedUse.EXCLUSIVE">
-        <label for="group-mode">Group selection</label><select id="group-mode" v-model="groupMode"><option value="new">Create a named group</option><option value="existing">Use an existing group</option></select>
-        <label v-if="groupMode === 'new'">New group name<input v-model="groupName" required maxlength="160"></label>
-        <template v-else><label for="network-group">Shared address group</label><select id="network-group" v-model="selectedGroup" required><option value="">Select permitted group</option><option v-for="g in matchingGroups" :key="g.target?.assetId" :value="g.target?.assetId">{{ display(g.fields.find(f => f.name === 'name')) }} · {{ g.target?.assetId.slice(-8) }}</option></select><p class="hint">Membership is shared by all addresses of this group. Edits check its independent revision.</p></template>
-      </template>
-      <label v-if="sharing === model.SharedUse.VRRP && (kind === K.ADDRESS_GROUP || groupMode === 'new')">VRID<input v-model.number="vrid" type="number" min="1" max="255" required></label>
-      <p v-if="item && sharing === model.SharedUse.VRRP" class="hint">Review the conversion: an existing exclusive participant remains the address owner with intended priority 255. No active gateway is inferred.</p>
-      <p v-if="group && (sharing === model.SharedUse.EXCLUSIVE || selectedGroup !== group.target?.assetId || groupMode === 'new')" class="hint">Leaving the current group keeps its participants and other addresses intact. This address remains allocated.</p>
-      <label v-if="!reviewOnly && !item && kind === K.IP_ADDRESS" class="check"><input v-model="next" type="checkbox">Atomically allocate next available host in the supplied prefix</label>
-    </template>
-    <p v-if="reviewOnly" class="hint">This step only prepares the allocation. It is committed together with the address mapping after your final review.</p>
-    <section v-if="needsReview" aria-label="Reviewed network context">
-      <p>The edit uses this resource and its previous and proposed network references. Each keeps its own permissions. Your browsing scope stays unchanged.</p>
-      <ul><li>{{ name }}</li><li v-for="i in contextItems" :key="key(i.target)">{{ display(i.fields.find(f => f.name === 'name')) }} · {{ i.target?.assetId }}</li></ul>
-      <button type="button" @click="reviewContext">Review broader network context</button>
-      <p v-if="reviewed" role="status">Context reviewed. Changing the settings requires a new review.</p>
-    </section>
-    <p v-if="error" role="alert">{{ error }}</p><footer><button type="button" @click="emit('close')">Cancel</button><button class="primary">{{ reviewOnly ? 'Review allocation' : item ? 'Apply reviewed settings' : 'Allocate' }}</button></footer>
-  </form>
-</Dialog><AssetEditor v-if="creatingScope" :initial-kind="K.ADDRESS_SPACE" :definitions="definitions" :working="working" :view="view" @close="creatingScope = false" @saved="scopeSaved" /></template>
+
+<template>
+  <Dialog :title="$t(`networkEditor.title.${item ? 'edit' : 'allocate'}`)" @close="emit('close')">
+    <q-form @submit="save">
+      <q-card-section class="q-gutter-y-md">
+        <p class="text-grey-8">{{ $t('networkEditor.hint') }}</p>
+        <q-select
+          v-if="parents.length > 1" v-model="draft.parent" v-bind="control" emit-value map-options :options="parentOptions"
+          :label="$t('networkEditor.container')" :rules="choiceRequired" lazy-rules />
+        <p v-else-if="container" class="text-grey-8 text-break">{{ $t('networkEditor.within', { name: title(container) }) }}</p>
+        <q-select v-model="draft.kind" v-bind="control" emit-value map-options :options="kindOptions" :disable="!!item" :label="$t('networkEditor.kind')" />
+        <q-input
+          v-model="draft.name" v-bind="{ ...control, ...refusal('name') }" maxlength="160" :label="$t(draft.kind === K.PREFIX ? 'networkEditor.optionalName' : 'networkEditor.name')"
+          :rules="draft.kind === K.PREFIX ? optional : required" lazy-rules reactive-rules @update:model-value="nameTouched = true" />
+        <q-input
+          v-if="draft.kind === K.IP_ADDRESS || draft.kind === K.PREFIX" v-model="draft.cidr" v-bind="{ ...control, ...refusal('cidr') }" maxlength="64"
+          :label="$t('networkEditor.cidr')" :placeholder="$t('networkEditor.cidrExample')" :rules="required" lazy-rules />
+        <q-input
+          v-if="draft.kind === K.VLAN" v-model.number="draft.vlanId" v-bind="{ ...control, ...refusal('vlan_id') }" type="number"
+          :label="$t('networkEditor.vlanId')" :rules="within(1, 4094)" lazy-rules />
+        <q-checkbox v-if="!reviewOnly && !item && draft.kind === K.IP_ADDRESS" v-model="draft.nextAvailable" :label="$t('networkEditor.nextAvailable')" />
+
+        <q-separator />
+        <q-input v-model="lookup" v-bind="control" maxlength="256" :label="$t('networkEditor.lookup')" @keydown.enter.prevent="loadOptions()">
+          <template #after>
+            <q-btn v-bind="inline" :label="$t('networkEditor.find')" @click="loadOptions()" />
+          </template>
+        </q-input>
+        <q-btn v-if="cursor" v-bind="inline" :disable="loading" :label="$t('networkEditor.more')" @click="loadOptions(true)" />
+        <p v-if="bounded" class="text-grey-8">{{ $t('networkEditor.bounded') }}</p>
+        <template v-for="{ id, options, rules } in scopes" :key="id">
+          <q-select
+            :model-value="loaded(options, draft[id])" v-bind="{ ...control, ...refusal(PLACES[id]) }" clearable emit-value map-options :options="options"
+            :loading="loading" :label="$t(`networkEditor.scopes.${id}`)" :rules="rules" lazy-rules reactive-rules
+            @update:model-value="(chosen: string | null) => draft[id] = chosen ?? ''" />
+          <q-btn v-if="id === 'space'" v-bind="inline" icon="add" :label="$t('networkEditor.createSpace')" @click="creatingScope = true" />
+        </template>
+
+        <template v-if="shareable">
+          <q-select v-model="draft.sharing" v-bind="control" emit-value map-options :options="useOptions" :label="$t('networkEditor.use')" />
+          <template v-if="grouped">
+            <q-select v-model="draft.groupMode" v-bind="control" emit-value map-options :options="groupModes" :label="$t('networkEditor.groupMode')" />
+            <q-select
+              v-if="joinsGroup" :model-value="loaded(groupOptions, draft.group)" v-bind="control" emit-value map-options :options="groupOptions" :loading="loading"
+              :label="$t('networkEditor.group')" :hint="$t('networkEditor.membership')" :rules="choiceRequired" lazy-rules
+              @update:model-value="(chosen: string) => draft.group = chosen" />
+            <q-input
+              v-else v-model="draft.groupName" v-bind="{ ...control, ...refusal('group_name') }" maxlength="160" :label="$t('networkEditor.groupName')"
+              :rules="required" lazy-rules />
+          </template>
+          <q-input
+            v-if="needsVrid" v-model.number="draft.vrid" v-bind="{ ...control, ...refusal('vrid') }" type="number" :label="$t('networkEditor.vrid')"
+            :rules="within(1, 255)" lazy-rules />
+          <p v-if="item && sharing === VRRP" class="text-grey-8">{{ $t('networkEditor.conversion') }}</p>
+          <p v-if="leavesGroup && draft.kind === K.IP_ADDRESS" class="text-grey-8">{{ $t('networkEditor.leaving') }}</p>
+        </template>
+        <p v-if="reviewOnly" class="text-grey-8">{{ $t('networkEditor.preparation') }}</p>
+
+        <q-card v-if="needsReview" flat bordered tag="section" :aria-label="$t('networkEditor.context.region')">
+          <q-card-section class="q-gutter-y-md">
+            <p>{{ $t('networkEditor.context.hint') }}</p>
+            <q-list separator>
+              <q-item class="q-px-none"><q-item-section class="text-break">{{ draft.name || draft.cidr }}</q-item-section></q-item>
+              <q-item v-for="reference in contextItems" :key="key(reference.target)" class="q-px-none">
+                <q-item-section class="text-break">
+                  <q-item-label>{{ title(reference) }}</q-item-label>
+                  <q-item-label caption>{{ reference.target?.assetId }}</q-item-label>
+                </q-item-section>
+              </q-item>
+            </q-list>
+            <q-btn outline rounded no-caps color="primary" :loading="reviewing" :label="$t('networkEditor.context.review')" @click="reviewContext" />
+            <p v-if="reviewed" role="status">{{ $t('networkEditor.context.reviewed') }}</p>
+          </q-card-section>
+        </q-card>
+        <q-banner v-if="error" role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner>
+      </q-card-section>
+      <q-card-actions align="right">
+        <q-btn v-bind="inline" :label="$t('networkEditor.cancel')" @click="emit('close')" />
+        <q-btn
+          type="submit" unelevated rounded no-caps color="primary" :disable="busy"
+          :label="$t(`networkEditor.submit.${reviewOnly ? 'prepare' : item ? 'edit' : 'allocate'}`)" />
+      </q-card-actions>
+    </q-form>
+  </Dialog>
+  <AssetEditor
+    v-if="creatingScope" :initial-kind="K.ADDRESS_SPACE" :definitions="definitions" :working="working" :view="view"
+    @close="creatingScope = false" @saved="scopeSaved" />
+</template>

@@ -5,11 +5,13 @@ import Dialog from './FormDialog.vue';
 import TypedValue from './TypedValue.vue';
 import { softwareFields } from './software-fields';
 import { model, requestMessage, typedField } from './api';
+import { useRules } from '@/composables/use-rules';
 import { present } from '@/services/present';
 
 const props = defineProps<{ definitions: model.Definition[]; predicates: model.Predicate[]; responsibility?: model.ResponsibilityFilter | undefined }>();
 const emit = defineEmits<{ close: []; apply: [model.Predicate[], model.ResponsibilityFilter?] }>();
 const { t } = useI18n();
+const { required } = useRules();
 
 const BUILT_IN = ['name', 'dns_name', 'description', 'serial'] as const;
 const FACETS = [model.ResponsibilityFacet.CLAIMED_OWNER, model.ResponsibilityFacet.OPERATOR, model.ResponsibilityFacet.BENEFICIARY, model.ResponsibilityFacet.ACCOUNT_CONTROLLER];
@@ -34,7 +36,6 @@ function seek(text: string, update: (change: () => void) => void) {
   update(() => { sought.value = text; });
 }
 const field = computed(() => fields.value.find(({ id }) => id === selected.value));
-const required = [(entered: string) => !!entered || t('typedValue.required')];
 
 watch(selected, () => { value.value = ''; });
 

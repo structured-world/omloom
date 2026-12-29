@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
-import { choose, openOptions, search } from './choose.ts';
+import { choose, openOptions, optionTexts, search } from './choose.ts';
 import { workspaceClient } from './workspace-client.ts';
 
 for (const width of [1440, 390]) test(`segment rejection preserves the draft and uncertain retries at ${width}px`, async ({ page }) => {
@@ -240,17 +240,17 @@ test('network options retain earlier pages and reset unselected search results o
         await page.getByRole('button', { name: 'Review network settings', exact: true }).click();
         const dialog = page.getByRole('dialog', { name: 'Review network settings', exact: true });
         const options = dialog.getByRole('combobox', { name: 'Address space', exact: true });
-        await expect(options.locator('option')).toHaveCount(26);
+        const shown = index => `Paged scope ${String(index).padStart(2, '0')} · ${spaces[index].assetId.slice(-8)}`;
+        await expect(dialog.getByRole('button', { name: 'More scope options', exact: true })).toBeVisible();
+        await expect.poll(() => optionTexts(options)).toHaveLength(25);
         await dialog.getByRole('button', { name: 'More scope options', exact: true }).click();
-        await expect(options.locator('option')).toHaveCount(33);
-        await expect(options.locator(`option[value="${spaces[0].assetId}"]`)).toHaveCount(1);
-        await expect(options.locator(`option[value="${spaces[31].assetId}"]`)).toHaveCount(1);
-        await options.selectOption(spaces[0].assetId);
+        await expect(dialog.getByRole('button', { name: 'More scope options', exact: true })).toBeHidden();
+        expect((await optionTexts(options)).sort()).toEqual(spaces.map((_, index) => shown(index)));
+        await choose(options, shown(0));
         await dialog.getByLabel('Find scopes and groups', { exact: true }).fill('Paged scope 31');
         await dialog.getByRole('button', { name: 'Find matching options', exact: true }).click();
-        await expect(options.locator('option')).toHaveCount(3);
-        await expect(options).toHaveValue(spaces[0].assetId);
-        await expect(options.locator(`option[value="${spaces[1].assetId}"]`)).toHaveCount(0);
+        await expect.poll(async () => (await optionTexts(options)).sort()).toEqual([shown(0), shown(31)]);
+        await expect(options).toHaveValue(shown(0));
         const broader = dialog.getByRole('button', { name: 'Review broader network context', exact: true });
         if (await broader.isVisible()) { await broader.click(); await expect(dialog.getByRole('status')).toContainText('Context reviewed'); }
         await dialog.getByRole('button', { name: 'Apply reviewed settings', exact: true }).click();
@@ -274,10 +274,18 @@ test('allocation form creates a canonical prefix without an optional label on de
         await page.goto(`${server.url}/#/?view=1&scope=${space.assetId}&scopeInc=${space.incarnation}`);
         await page.getByRole('button', { name: 'Allocate IP / prefix', exact: true }).click();
         const dialog = page.getByRole('dialog');
-        await dialog.getByLabel('Kind', { exact: true }).selectOption({ label: 'Prefix' });
+        // An address needs a name; the same empty field is accepted once a prefix is chosen.
+        await dialog.getByRole('button', { name: 'Allocate', exact: true }).click();
+        await expect(dialog.getByRole('alert')).toHaveText('Enter a value.');
+        await choose(dialog.getByLabel('Kind', { exact: true }), 'Prefix');
         await expect(dialog.getByLabel('Name (optional)', { exact: true })).toHaveValue('');
-        await expect(dialog.getByLabel('Name (optional)', { exact: true })).toHaveJSProperty('required', false);
+        await expect(dialog.getByRole('alert')).toHaveCount(0);
+        await dialog.getByLabel('Address / prefix', { exact: true }).fill('192.0.2.1.5');
+        await dialog.getByRole('button', { name: 'Allocate', exact: true }).click();
+        // The server names the refused value, and the form shows it at that field.
+        await expect(dialog.locator('.q-field').filter({ has: page.getByLabel('Address / prefix', { exact: true }) }).getByRole('alert')).toHaveText('Enter a network in CIDR form, such as 192.0.2.0/24.');
         await dialog.getByLabel('Address / prefix', { exact: true }).fill('2001:db8:1::/64');
+        await expect(dialog.locator('.q-field').getByRole('alert')).toHaveCount(0);
         await dialog.getByRole('button', { name: 'Allocate', exact: true }).click();
         await expect(dialog).toBeHidden();
         await expect(page.getByRole('button', { name: '2001:db8:1::/64, prefix', exact: true })).toBeVisible();
@@ -483,13 +491,13 @@ test('network option searches cannot restore stale reference reads or cursors', 
     await expect(dialog.getByRole('button', { name: 'More scope options', exact: true })).toBeHidden();
     await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.VRF, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Beta latest scope' } }] }) });
     await dialog.getByRole('button', { name: 'Find matching options', exact: true }).click();
-    const options = dialog.getByLabel('Routing context', { exact: true }).locator('option');
-    await expect(options).toHaveCount(2); await expect(options.last()).toContainText('Beta latest scope');
+    const routing = dialog.getByLabel('Routing context', { exact: true });
+    await expect.poll(() => optionTexts(routing)).toEqual([expect.stringMatching(/^Beta latest scope · /)]);
     release(); await delivered.promise;
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    await expect(options).toHaveCount(2); await expect(options.last()).toContainText('Beta latest scope');
+    expect(await optionTexts(routing)).toEqual([expect.stringMatching(/^Beta latest scope · /)]);
     await expect(dialog.getByRole('button', { name: 'More scope options', exact: true })).toBeHidden();
-    await expect(dialog.getByLabel('Address space', { exact: true })).toHaveValue(space.assetId);
+    await expect(dialog.getByLabel('Address space', { exact: true })).toHaveValue(`Z retained namespace · ${space.assetId.slice(-8)}`);
     await dialog.getByLabel('Find scopes and groups', { exact: true }).fill('');
     await dialog.getByRole('button', { name: 'Find matching options', exact: true }).click();
     await expect(dialog.getByRole('button', { name: 'More scope options', exact: true })).toBeVisible();
@@ -761,7 +769,7 @@ for (const width of [1440, 390]) test(`known prefix refinement, contextual creat
     await page.goto(server.url + path);
     await page.getByRole('button', { name: 'Review network settings', exact: true }).click();
     dialog = page.getByRole('dialog');
-    await dialog.getByLabel('Address space', { exact: true }).selectOption(namespace.assetId);
+    await choose(dialog.getByLabel('Address space', { exact: true }), `Workshop namespace · ${namespace.assetId.slice(-8)}`);
     await dialog.getByRole('button', { name: 'Apply reviewed settings', exact: true }).click();
     await expect(dialog).toBeHidden();
     await expect(page.getByRole('region', { name: 'Resource details' })).toContainText(namespace.assetId);
@@ -3570,9 +3578,10 @@ test('relationship review excludes ineligible hypervisors but permits removing t
       await page.getByRole('button', { name: 'Connections in broader scope', exact: true }).click();
       const dialog = page.getByRole('dialog');
       await dialog.getByRole('button', { name: 'Choose connection endpoints', exact: true }).click();
-      await dialog.getByLabel('Other endpoint', { exact: true }).selectOption(`${host.assetId}/${host.incarnation}`);
+      await choose(dialog.getByLabel('Other endpoint', { exact: true }), `OS ${width} · software installation`);
       await dialog.getByRole('button', { name: 'Review connection', exact: true }).click();
-      await expect(dialog.getByLabel('Relationship', { exact: true }).locator('option')).toHaveText(['Choose the relationship meaning', 'contains']);
+      await expect(dialog.getByLabel('Relationship', { exact: true })).toHaveValue('');
+      expect(await optionTexts(dialog.getByLabel('Relationship', { exact: true }))).toEqual(['contains']);
       await dialog.getByRole('button', { name: 'Return to resource', exact: true }).click();
       await rpc({ oneofKind: 'write', write: m.Write.create({ target: host, kind: m.AssetKind.SOFTWARE_INSTALLATION, expected: 1n, changes: [{ name: 'virtualization_role', value: { oneofKind: 'text', text: 'VIRTUALIZATION_ROLE_HYPERVISOR' } }] }) });
       await rpc({ oneofKind: 'relation', relation: m.Relationship.create({ relation: { from: guest, to: host, kind: m.RelationKind.RUNS_ON } }) });
@@ -3604,12 +3613,15 @@ test('a VM cannot run on its own installation through the relationship editor', 
       await page.getByRole('button', { name: 'Connections in broader scope', exact: true }).click();
       const dialog = page.getByRole('dialog');
       await dialog.getByRole('button', { name: 'Choose connection endpoints', exact: true }).click();
-      await dialog.getByLabel('Other endpoint', { exact: true }).selectOption(`${host.assetId}/${host.incarnation}`);
+      await choose(dialog.getByLabel('Other endpoint', { exact: true }), `Nested hypervisor ${width} · software installation`);
       await dialog.getByRole('button', { name: 'Review connection', exact: true }).click();
-      await dialog.getByLabel('Relationship', { exact: true }).selectOption({ label: 'runs on' });
+      // Without a chosen meaning nothing is sent, and the field says what is missing.
+      await dialog.getByRole('button', { name: 'Add relationship', exact: true }).click();
+      await expect(dialog.getByRole('alert')).toHaveText('Choose a value.');
+      await choose(dialog.getByLabel('Relationship', { exact: true }), 'runs on');
       const before = (await rpc({ oneofKind: 'query', query: m.Query.create({ limit: 1 }) })).page.revision;
       await dialog.getByRole('button', { name: 'Add relationship', exact: true }).click();
-      await expect(dialog.getByRole('alert')).toContainText('INVALID_ARGUMENT');
+      await expect(dialog.getByRole('alert')).toHaveText('Check the selected types, fields and required values.');
       expect((await rpc({ oneofKind: 'query', query: m.Query.create({ limit: 1 }) })).page.revision).toBe(before);
       const detail = (await rpc({ oneofKind: 'read', read: m.Read.create({ target: guest }) })).detail;
       expect(detail.relations.map(r => r.kind)).toEqual([m.RelationKind.CONTAINS]);
@@ -4384,7 +4396,12 @@ test('reordering field applicability saves without a migration on desktop and ph
       const dialog = page.getByRole('dialog');
       const name = `Purpose ${width}`;
       await dialog.getByLabel('Name', { exact: true }).fill(name);
+      // The refusal stands at the list that needs a correction, and goes with it.
+      await dialog.getByRole('button', { name: 'Review / save definition', exact: true }).click();
+      const missingKinds = dialog.getByRole('group', { name: 'Applies to', exact: true }).getByRole('alert');
+      await expect(missingKinds).toHaveText('Choose at least one resource kind.');
       await dialog.getByRole('checkbox', { name: 'device', exact: true }).check();
+      await expect(missingKinds).toHaveCount(0);
       await dialog.getByRole('checkbox', { name: 'virtual machine', exact: true }).check();
       await dialog.getByRole('button', { name: 'Review / save definition', exact: true }).click();
       await expect(dialog).toBeHidden();
@@ -4471,8 +4488,8 @@ test('network rename preserves scopes beyond the bounded options window', async 
       await page.getByRole('button', { name:'Review network settings', exact:true }).click();
       const dialog = page.getByRole('dialog');
       await expect(dialog.getByRole('button', { name:'More scope options', exact:true })).toBeVisible();
-      await expect(dialog.getByLabel('L2 domain', { exact:true })).toHaveValue(link.assetId);
-      await expect(dialog.getByLabel('Routing context', { exact:true })).toHaveValue(routing.assetId);
+      await expect(dialog.getByLabel('L2 domain', { exact:true })).toHaveValue(`Z selected L2 · ${link.assetId.slice(-8)}`);
+      await expect(dialog.getByLabel('Routing context', { exact:true })).toHaveValue(`Z selected VRF · ${routing.assetId.slice(-8)}`);
       const name = `Renamed address ${width}`;
       await dialog.getByLabel('Name', { exact:true }).fill(name);
       await dialog.getByRole('button', { name:'Apply reviewed settings', exact:true }).click();
@@ -4745,11 +4762,11 @@ test('broader connections page beyond 25 peers and remove a later relationship',
       await page.getByRole('button',{name:'Connections in broader scope',exact:true}).click();
       const dialog=page.getByRole('dialog',{name:'Connections in broader scope',exact:true});
       await dialog.getByRole('button',{name:'Review existing connections',exact:true}).click();
-      await expect(dialog.locator('.connection-list li')).toHaveCount(25);
+      await expect(dialog.getByRole('listitem')).toHaveCount(25);
       await expect(dialog.getByRole('button',{name:'Next connections',exact:true})).toBeVisible();
       await dialog.getByRole('button',{name:'Next connections',exact:true}).click();
-      await expect(dialog.locator('.connection-list li')).toHaveCount(5-index);
-      await dialog.locator('.connection-list li').filter({has:page.getByText(name,{exact:true})}).getByRole('button',{name:'Review removal',exact:true}).click();
+      await expect(dialog.getByRole('listitem')).toHaveCount(5-index);
+      await dialog.getByRole('listitem').filter({has:page.getByText(name,{exact:true})}).getByRole('button',{name:'Review removal',exact:true}).click();
       await dialog.getByRole('button',{name:'Remove reviewed relationship',exact:true}).click();
       await expect(dialog).toBeHidden();
       const remaining=(await rpc({oneofKind:'read',read:m.Read.create({target:anchor,relationsCursor:undefined})})).detail;
@@ -4810,11 +4827,11 @@ test('peer connection review preserves the resource context through edit and rem
     await page.getByRole('button',{name:'Connections in broader scope',exact:true}).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('button',{name:'Choose connection endpoints',exact:true}).click();
-    await dialog.getByLabel('Other endpoint',{exact:true}).selectOption(`${backup.asset_id}/${backup.incarnation}`);
+    await choose(dialog.getByLabel('Other endpoint',{exact:true}),'Backup · service');
     await dialog.getByRole('button',{name:'Review connection',exact:true}).click();
-    await dialog.getByLabel('Relationship',{exact:true}).selectOption({label:'depends on'});
+    await choose(dialog.getByLabel('Relationship',{exact:true}),'depends on');
     await dialog.getByRole('button',{name:'Back',exact:true}).click();
-    await expect(dialog.getByLabel('Other endpoint',{exact:true})).toHaveValue(`${backup.asset_id}/${backup.incarnation}`);
+    await expect(dialog.getByLabel('Other endpoint',{exact:true})).toHaveValue('Backup · service');
     await dialog.getByRole('button',{name:'Review connection',exact:true}).click();
     await dialog.getByRole('button',{name:'Add relationship',exact:true}).click(); await expect(dialog).toBeHidden();
     await expect(page).toHaveURL(original);
@@ -4823,7 +4840,7 @@ test('peer connection review preserves the resource context through edit and rem
     await dialog.getByRole('button',{name:'Review existing connections',exact:true}).click();
     await expect(dialog).toContainText('Backup');
     await dialog.getByRole('button',{name:'Change connection',exact:true}).click();
-    await dialog.getByLabel('Other endpoint',{exact:true}).selectOption(`${archive.asset_id}/${archive.incarnation}`);
+    await choose(dialog.getByLabel('Other endpoint',{exact:true}),'Archive · service');
     await dialog.getByRole('button',{name:'Review connection',exact:true}).click();
     await dialog.getByRole('button',{name:'Save reviewed relationship',exact:true}).click(); await expect(dialog).toBeHidden();
     await page.getByRole('button',{name:'Connections in broader scope',exact:true}).click();
@@ -4904,7 +4921,7 @@ test('VRRP reconciliation submits intended priority for existing and prepared al
       const dialog=page.getByRole('dialog',{name:'Resolve address in broader scope',exact:true});
       await dialog.getByRole('button',{name:'Choose allocation context',exact:true}).click();
       if (mode==='existing') {
-        await dialog.getByLabel('Canonical allocation',{exact:true}).selectOption(`${existing.assetId}/${existing.incarnation}`);
+        await choose(dialog.getByLabel('Canonical allocation',{exact:true}),/^Existing VRRP · 192\.0\.2\.81\/32/);
         await dialog.getByRole('button',{name:'Review address mapping',exact:true}).click();
       } else {
         await dialog.getByRole('button',{name:'Prepare new allocation',exact:true}).click();
@@ -4913,20 +4930,20 @@ test('VRRP reconciliation submits intended priority for existing and prepared al
         await expect(allocation.getByRole('checkbox', { name: 'Atomically allocate next available host in the supplied prefix', exact: true })).toHaveCount(0);
         await allocation.getByLabel('Name',{exact:true}).fill(`Prepared ${mode}`);
         await allocation.getByLabel('Address / prefix',{exact:true}).fill(`${address}/32`);
-        await allocation.getByLabel('Address space',{exact:true}).selectOption(space.assetId);
-        await allocation.getByLabel('Address use',{exact:true}).selectOption(String(m.SharedUse.VRRP));
+        await choose(allocation.getByLabel('Address space',{exact:true}),`VRRP namespace · ${space.assetId.slice(-8)}`);
+        await choose(allocation.getByLabel('Address use',{exact:true}),'Explicit VRRP group');
         if (mode==='group') {
-          await allocation.getByLabel('Group selection',{exact:true}).selectOption('existing');
-          await allocation.getByLabel('Shared address group',{exact:true}).selectOption(group.target.assetId);
+          await choose(allocation.getByLabel('Group selection',{exact:true}),'Use an existing group');
+          await choose(allocation.getByLabel('Shared address group',{exact:true}),`Existing gateway group · ${group.target.assetId.slice(-8)}`);
         } else {
-          await allocation.getByLabel('L2 domain',{exact:true}).selectOption(link.assetId);
+          await choose(allocation.getByLabel('L2 domain',{exact:true}),`VRRP link · ${link.assetId.slice(-8)}`);
           await allocation.getByLabel('VRID',{exact:true}).fill('42');
           await allocation.getByLabel('New group name',{exact:true}).fill('New gateway group');
         }
         await allocation.getByRole('button',{name:'Review allocation',exact:true}).click();
         await expect(allocation).toBeHidden();
       }
-      await dialog.getByLabel('Intended assignment',{exact:true}).selectOption(`${iface.assetId}/${iface.incarnation}`);
+      await choose(dialog.getByLabel('Intended assignment',{exact:true}),'Gateway eth0');
       await expect(dialog.getByLabel('Intended priority',{exact:true})).toBeVisible();
       await dialog.getByLabel('Intended priority',{exact:true}).fill(String(150+index));
       await dialog.getByRole('button',{name:'Apply reviewed mapping',exact:true}).click();
@@ -4963,10 +4980,10 @@ test('address mapping reviews a new allocation and commits its explicit assignme
     const allocation = page.getByRole('dialog',{name:'Allocate network resource',exact:true});
     await allocation.getByLabel('Name',{exact:true}).fill('Guest allocation');
     await allocation.getByLabel('Address / prefix',{exact:true}).fill('192.0.2.80/32');
-    await allocation.getByLabel('Address space',{exact:true}).selectOption({label:await allocation.getByLabel('Address space',{exact:true}).locator('option').filter({hasText:'Real namespace'}).textContent()});
+    await choose(allocation.getByLabel('Address space',{exact:true}),/^Real namespace · /);
     await allocation.getByRole('button',{name:'Review allocation',exact:true}).click(); await expect(allocation).toBeHidden();
     await expect(dialog).toContainText('commit together');
-    await dialog.getByLabel('Intended assignment',{exact:true}).selectOption(`${iface.asset_id}/${iface.incarnation}`);
+    await choose(dialog.getByLabel('Intended assignment',{exact:true}),'Guest eth0');
     await dialog.getByRole('button',{name:'Apply reviewed mapping',exact:true}).click(); await expect(dialog).toBeHidden();
     await expect(page.getByRole('region',{name:'Resource details'}).locator('dt').filter({hasText:/^binding$/})).toHaveCount(1);
     const hash = new URL(page.url()).hash; await server.stop(); server = await host(dir); await page.goto(server.url+hash);
@@ -4986,7 +5003,7 @@ test('prefix context allocates and retrieves children without reselecting its na
     const dialog = page.getByRole('dialog');
     await expect(dialog).toContainText('Within Namespace under review');
     await expect(dialog.getByLabel('Address space',{exact:true})).toHaveCount(0);
-    await dialog.getByLabel('Kind',{exact:true}).selectOption({label:'Prefix'});
+    await choose(dialog.getByLabel('Kind',{exact:true}),'Prefix');
     await dialog.getByLabel('Name (optional)',{exact:true}).fill('Guest subnet');
     await dialog.getByLabel('Address / prefix',{exact:true}).fill('2001:db8:1::/64');
     await dialog.getByRole('button',{name:'Allocate',exact:true}).click(); await expect(dialog).toBeHidden();
@@ -5077,7 +5094,7 @@ test('network replacement cannot clear undisclosed references', async ({ page })
       const dialog = page.getByRole('dialog');
       await dialog.getByLabel('Name', { exact: true }).fill('Must not replace');
       await dialog.getByRole('button', { name: 'Apply reviewed settings', exact: true }).click();
-      await expect(dialog.getByRole('alert')).toContainText('PERMISSION_DENIED');
+      await expect(dialog.getByRole('alert')).toHaveText('This request is unavailable or outside your current permissions.');
       await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
       await expect(dialog).toBeHidden();
     }
@@ -5124,7 +5141,7 @@ test('workspace creation starts with the relevant resource type', async ({ page 
     await page.getByRole('dialog', { name: 'Create resource', exact: true }).getByLabel('Name', { exact: true }).fill('Local network scope');
     await page.getByRole('dialog', { name: 'Create resource', exact: true }).getByRole('button', { name: 'Save resource', exact: true }).click();
     await expect(page.getByRole('dialog').getByRole('heading', { name: 'Allocate network resource', exact: true })).toBeVisible();
-    await expect(page.getByRole('dialog').getByLabel('Address space', { exact: true }).locator('option').filter({ hasText: 'Local network scope' })).toHaveCount(1);
+    await expect.poll(() => optionTexts(page.getByRole('dialog').getByLabel('Address space', { exact: true }))).toEqual([expect.stringMatching(/^Local network scope · /)]);
     await expect(page.getByRole('dialog').getByLabel('Name', { exact: true })).toHaveValue('Pending address');
   } finally { await server.stop(); await rm(dir, { recursive: true, force: true }); }
 });
@@ -5400,15 +5417,15 @@ test('shared gateway addresses use one durable group and intended participant se
       const dialog = page.getByRole('dialog');
       await dialog.getByLabel('Name', { exact: true }).fill(name);
       await dialog.getByLabel('Address / prefix', { exact: true }).fill(`192.0.2.${index + 1}/24`);
-      await dialog.getByLabel('Address space', { exact: true }).selectOption({ label: await dialog.getByLabel('Address space', { exact: true }).locator('option').filter({ hasText: 'Tenant addresses' }).textContent() });
-      await dialog.getByLabel('Address use', { exact: true }).selectOption({ label: 'Explicit VRRP group' });
+      await choose(dialog.getByLabel('Address space', { exact: true }), /^Tenant addresses · /);
+      await choose(dialog.getByLabel('Address use', { exact: true }), 'Explicit VRRP group');
       if (index === 0) {
-        await dialog.getByLabel('L2 domain', { exact: true }).selectOption({ label: await dialog.getByLabel('L2 domain', { exact: true }).locator('option').filter({ hasText: 'Edge LAN' }).textContent() });
+        await choose(dialog.getByLabel('L2 domain', { exact: true }), /^Edge LAN · /);
         await dialog.getByLabel('New group name', { exact: true }).fill('Edge routers');
         await dialog.getByLabel('VRID', { exact: true }).fill('7');
       } else {
-        await dialog.getByLabel('Group selection', { exact: true }).selectOption('existing');
-        await dialog.getByLabel('Shared address group', { exact: true }).selectOption({ label: await dialog.getByLabel('Shared address group', { exact: true }).locator('option').filter({ hasText: 'Edge routers' }).textContent() });
+        await choose(dialog.getByLabel('Group selection', { exact: true }), 'Use an existing group');
+        await choose(dialog.getByLabel('Shared address group', { exact: true }), /^Edge routers · /);
       }
       await dialog.getByRole('button', { name: 'Allocate', exact: true }).click();
       await expect(dialog).toBeHidden();
@@ -5590,9 +5607,9 @@ test('departments share one backup host while namespace and host projections rem
       await page.getByRole('button', { name: 'Connections in broader scope', exact: true }).click();
       const dialog = page.getByRole('dialog');
       await dialog.getByRole('button', { name: 'Choose connection endpoints', exact: true }).click();
-      await dialog.getByRole('combobox', { name: 'Other endpoint', exact: true }).selectOption(`${backup.asset_id}/${backup.incarnation}`);
+      await choose(dialog.getByRole('combobox', { name: 'Other endpoint', exact: true }), 'Shared backup host · device');
       await dialog.getByRole('button', { name: 'Review connection', exact: true }).click();
-      await dialog.getByRole('combobox', { name: 'Relationship', exact: true }).selectOption({ label: 'on' }, { timeout: 5000 });
+      await choose(dialog.getByRole('combobox', { name: 'Relationship', exact: true }), 'on');
       await dialog.getByRole('button', { name: 'Add relationship', exact: true }).click();
       await expect(dialog).toBeHidden();
       await page.getByRole('button', { name: 'Connections in broader scope', exact: true }).click();

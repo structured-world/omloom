@@ -25,6 +25,24 @@ export async function openOptions(field: Locator): Promise<Locator> {
   return field.page().locator(`[id="${id}"]`);
 }
 
+/** Reads the whole list of a selection field, which renders only the options near its visible part. */
+export async function optionTexts(field: Locator): Promise<string[]> {
+  const options = (await openOptions(field)).getByRole('option');
+  const texts = new Map<number, string>();
+  let total: number;
+  do {
+    const read = await options.evaluateAll(elements => elements.map(element => ({
+      position: Number(element.getAttribute('aria-posinset')), total: Number(element.getAttribute('aria-setsize')), text: element.textContent ?? ''
+    })));
+    for (const { position, text } of read) texts.set(position, text);
+    total = read[0]?.total ?? 0;
+    if (texts.size < total) await options.last().scrollIntoViewIfNeeded();
+  } while (texts.size < total);
+  await field.locator('xpath=ancestor::label[1]').click();
+  await expect(field).toHaveAttribute('aria-expanded', 'false');
+  return [...texts].sort(([left], [right]) => left - right).map(([, text]) => text);
+}
+
 /** Types into a search field once it has stopped moving, so that its list opens beside it. */
 export async function search(field: Locator, text: string) {
   await settled(field);

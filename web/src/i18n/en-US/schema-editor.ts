@@ -16,6 +16,7 @@ export default {
   },
   choices: 'Choices, one per line',
   appliesTo: 'Applies to',
+  kindsRequired: 'Choose at least one resource kind.',
   searchable: 'Include values in descriptive search',
   retire: 'Retire, preserving current interpretation',
   convert: 'Review deterministic conversion of existing values',

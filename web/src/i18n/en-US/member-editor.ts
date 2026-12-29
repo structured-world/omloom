@@ -27,7 +27,6 @@ export default {
   },
   errors: {
     choose: 'Choose an interface before reviewing the assignment.',
-    priority: 'Enter a whole number from 1 to {most}.',
     interface: 'The participant interface is unavailable.',
     interfaces: 'Interfaces are unavailable.',
     review: 'Participant context review is unavailable.'

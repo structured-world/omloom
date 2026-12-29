@@ -1,0 +1,47 @@
+export default {
+  title: 'Connections in broader scope',
+  current: 'Current resource: {name}',
+  hint: 'Linking peers uses a context containing both resources. Each endpoint keeps its own permissions.',
+  withinSelection: 'Search within the enclosing selection.',
+  acrossInventory: 'Choose from permitted inventory, then review only the selected endpoints.',
+  existing: 'Review existing connections',
+  choose: 'Choose connection endpoints',
+  empty: 'No connections are visible in this enclosing context.',
+  change: 'Change connection',
+  remove: 'Review removal',
+  first: 'First connections',
+  next: 'Next connections',
+  add: 'Add connection',
+  selection: 'Enclosing selection: {count} root | Enclosing selection: {count} roots',
+  inventory: 'All permitted inventory',
+  widen: 'Choose across permitted inventory',
+  search: 'Find the other resource',
+  find: 'Find resources',
+  endpoint: 'Other endpoint',
+  nextResources: 'Next resources',
+  review: 'Review connection',
+  context: 'Connection context: {current} + {other}',
+  bothEndpoints: 'The review includes both the previous and proposed endpoints.',
+  from: 'From',
+  to: 'To',
+  reverse: 'Reverse direction',
+  relationship: 'Relationship',
+  unsupported:
+    'No supported relationship in this direction. Review the opposite direction or choose another endpoint.',
+  removalHint: 'Remove this relationship. Both resources remain in inventory.',
+  save: {
+    add: 'Add relationship',
+    change: 'Save reviewed relationship',
+    remove: 'Remove reviewed relationship'
+  },
+  back: 'Back',
+  close: 'Return to resource',
+  errors: {
+    context: 'Resource context is unavailable.',
+    resources: 'Resources are unavailable.',
+    connections: 'Connections are unavailable.',
+    endpoint: 'Choose the other endpoint.',
+    review: 'Connection review is unavailable.',
+    reviewFirst: 'Review a supported connection first.'
+  }
+};
