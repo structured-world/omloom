@@ -5,6 +5,7 @@ import { exportFile } from 'quasar';
 import ResponsibilityEditor from './ResponsibilityEditor.vue';
 import ResponsibilityImport from './ResponsibilityImport.vue';
 import { call, model, type AssetRef } from './api';
+import { useCurrentRead } from '@/composables/use-current-read';
 import { useExclusive } from '@/composables/use-exclusive';
 import { present } from '@/services/present';
 
@@ -33,7 +34,9 @@ async function load(includeSources = false) {
   if (result.oneofKind !== 'responsibility') throw Error(t('responsibility.unavailable'));
   state.value = result.responsibility;
 }
-onMounted(() => exclusively(() => load()));
+const refresh = () => exclusively(() => load());
+onMounted(refresh);
+useCurrentRead({ accepted: () => props.working.expected, shown: () => state.value?.revision, busy: () => busy.value, read: refresh });
 
 function edit(facet: model.ResponsibilityFacet) {
   return exclusively(async () => {
@@ -53,7 +56,7 @@ async function currentContext() {
 function imported() {
   importing.value = false;
   emit('changed');
-  void exclusively(() => load());
+  void refresh();
 }
 function download() {
   if (!state.value) return;

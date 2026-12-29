@@ -526,8 +526,12 @@ async function load({ background = false } = {}) {
   if (signature !== loadedQuery) { selected.value = []; invalidateExport(); search.value = query.value.search; loadedQuery = signature; }
   const target = route.query.asset && route.query.incarnation ? { assetId: String(route.query.asset), incarnation: String(route.query.incarnation) } : undefined;
   if (!background) detailLoading.value = !!target;
-  const detailLoad = target ? read(target).then(next => {
-    if (turn === generation) { detail.value = next; detailLoading.value = false; detailStale.value = false; networkCursor.value = undefined; }
+  /** Input that began during this read outweighs its answer. */
+  let yielded = false;
+  const showDetail = (next: model.Detail) => { detail.value = next; detailLoading.value = false; detailStale.value = false; networkCursor.value = undefined; };
+  const detailRead = target && read(target);
+  const detailLoad = detailRead ? detailRead.then(next => {
+    if (turn === generation && !background) showDetail(next);
   }).catch(e => {
     if (turn !== generation) return;
     detailLoading.value = false;
@@ -541,9 +545,18 @@ async function load({ background = false } = {}) {
   try {
     const requested = model.Query.create({ ...query.value, columns: topology.value ? ['name'] : query.value.columns });
     const result = await call({ oneofKind: 'query', query: requested }, undefined, signal);
+    // A background read replaces the resource and the list together, so they never disagree.
+    const nextDetail = background ? await detailRead?.catch(() => undefined) : undefined;
     if (turn !== generation) return;
+    if (background && (refreshHeld.value || inventory.openForms)) {
+      yielded = true;
+      // The same revision is read again once the input is saved or dropped.
+      requestedRevision = 0n;
+      return;
+    }
     if (result.oneofKind !== 'page') throw Error(t('workspace.errors.inventory'));
     page.value = result.page;
+    if (nextDetail) showDetail(nextDetail);
     inventory.read(result.page.revision);
     refreshFailed.value = false;
     if (failedRead.value) {
@@ -564,7 +577,7 @@ async function load({ background = false } = {}) {
     if (turn === generation) {
       loading.value = false;
       // A request made during this load belongs to the next one.
-      if (refreshSelectionOnLoad === refreshingMembers) refreshSelectionOnLoad = undefined;
+      if (!yielded && refreshSelectionOnLoad === refreshingMembers) refreshSelectionOnLoad = undefined;
       if (!background && !target && topology.value && signature === listQuery && listFocus) {
         await nextTick();
         if (turn === generation && listFocus?.isConnected) listFocus.focus({ preventScroll: true });

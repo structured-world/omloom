@@ -1,9 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
 import { choose } from './choose.ts';
 import { withFieldHost } from './field-host.ts';
-import type { AssetRef } from './messages.ts';
+import type { AssetRef, PhysicalComponentKind } from './messages.ts';
 import { reportedRevision } from './reported-revision.ts';
-import { textField, workspaceClient } from './workspace-client.ts';
+import { sentRequest, textField, workspaceClient } from './workspace-client.ts';
 
 const CHANGED = 'The inventory changed. Your input is kept; review it before saving.';
 
@@ -120,6 +120,169 @@ test('a choice made without typing outlives another change to the same resource'
     await describe(client, device, 'Third foreign note');
     await expect(kept).toBeVisible();
     await expect(dimensions).toBeChecked();
+  });
+});
+
+test('an open panel shows what another person recorded in it', async ({ page }) => {
+  // These records have their own revisions, so the resource itself stays unchanged.
+  await withFieldHost(async url => {
+    const { m, rpc, create } = workspaceClient(url);
+    const device = await create(m.AssetKind.DEVICE, 'Shared server');
+    const define = (basis: string, componentKind: PhysicalComponentKind) => rpc({ oneofKind: 'physical', physical: m.Physical.create({ action: { oneofKind: 'define', define: { definition: m.PhysicalDefinition.create({ target: device, basis, componentKind }) } } }) });
+    const position = (structuralKey: string, name: string) => rpc({ oneofKind: 'physical', physical: m.Physical.create({ action: { oneofKind: 'position', position: { owner: device, structuralKey, name, componentKind: m.PhysicalComponentKind.DISK } } }) });
+    await define('First survey', m.PhysicalComponentKind.CHASSIS);
+    await position('bay/1', 'First bay');
+    const details = page.getByRole('region', { name: 'Resource details', exact: true });
+    await page.goto(`${url}/#/?view=2&asset=${device.assetId}&incarnation=${device.incarnation}`);
+    await details.getByText('Usable enclosure space and physical constraints', { exact: true }).click();
+    const basis = details.getByLabel('Measurement or specification source', { exact: true });
+    await expect(basis).toHaveValue('First survey');
+    await details.getByText('Component positions and bays', { exact: true }).click();
+    await expect(details.getByRole('button', { name: 'First bay', exact: true })).toBeVisible();
+
+    await define('Second survey', m.PhysicalComponentKind.CHASSIS);
+    await expect(basis).toHaveValue('Second survey');
+    await position('bay/2', 'Second bay');
+    await expect(details.getByRole('button', { name: 'Second bay', exact: true })).toBeVisible();
+    await expect(basis).toBeVisible();
+  });
+});
+
+test('an opened cable shows the end another person recorded', async ({ page }) => {
+  // The list is read by a button, so nothing else would replace it.
+  await withFieldHost(async url => {
+    const { m, rpc, create } = workspaceClient(url);
+    const cable = await create(m.AssetKind.CABLE, 'Shared cable');
+    const end = (name: string) => rpc({ oneofKind: 'physical', physical: m.Physical.create({ action: { oneofKind: 'cableEnd', cableEnd: { cable, end: m.PhysicalCableEnd.create({ key: name, name, basis: 'Read from the label' }) } } }) });
+    await end('near');
+    const ends = page.getByRole('region', { name: 'Cable ends', exact: true });
+    await page.goto(`${url}/#/?view=2&asset=${cable.assetId}&incarnation=${cable.incarnation}`);
+    await ends.getByRole('button', { name: 'Inspect named cable ends', exact: true }).click();
+    await expect(ends.getByRole('button', { name: 'Edit end: near', exact: true })).toBeVisible();
+
+    await end('far');
+    await expect(ends.getByRole('button', { name: 'Edit end: far', exact: true })).toBeVisible();
+  });
+});
+
+test('shown memberships include the one another person recorded', async ({ page }) => {
+  await withFieldHost(async url => {
+    const { m, rpc, create } = workspaceClient(url);
+    const vm = await create(m.AssetKind.VIRTUAL_MACHINE, 'Shared VM');
+    const join = (name: string) => rpc({ oneofKind: 'segment', segment: m.Segment.create({ name, participants: [{ subject: vm }] }) });
+    await join('First segment');
+    const panel = page.getByRole('region', { name: 'L2 participation', exact: true });
+    await page.goto(`${url}/#/?asset=${vm.assetId}&incarnation=${vm.incarnation}`);
+    await panel.getByRole('button', { name: 'Show memberships', exact: true }).click();
+    await expect(panel.getByRole('button', { name: 'First segment', exact: true })).toBeVisible();
+
+    await join('Second segment');
+    await expect(panel.getByRole('button', { name: 'Second segment', exact: true })).toBeVisible();
+  });
+});
+
+test('an open scene gains the device another person installed', async ({ page }) => {
+  await withFieldHost(async url => {
+    const { m, rpc, create } = workspaceClient(url);
+    const rack = await create(m.AssetKind.RACK, 'Shared rack');
+    const install = async (name: string) => {
+      const device = await create(m.AssetKind.DEVICE, name);
+      await rpc({ oneofKind: 'relation', relation: m.Relationship.create({ relation: { from: device, to: rack, kind: m.RelationKind.INSTALLED_IN } }) });
+    };
+    await install('First server');
+    await page.goto(`${url}/#/?view=2&scope=${rack.assetId}&scopeInc=${rack.incarnation}`);
+    await page.getByRole('button', { name: '3D scene', exact: true }).click();
+    const scene = page.getByRole('region', { name: 'Physical 3D workspace', exact: true });
+    await scene.getByRole('button', { name: 'First server', exact: true }).click();
+
+    await install('Second server');
+    await expect(scene.getByRole('button', { name: 'Second server', exact: true })).toBeVisible();
+    await expect(scene.getByRole('button', { name: 'First server', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  });
+});
+
+test('a checked power path answers for the inventory on the page', async ({ page }) => {
+  await withFieldHost(async url => {
+    const { m, rpc, create, revision } = workspaceClient(url);
+    const device = await create(m.AssetKind.DEVICE, 'Server with two inputs');
+    const connect = async (name: string) => {
+      const input = await create(m.AssetKind.PORT, name);
+      await rpc({ oneofKind: 'relation', relation: m.Relationship.create({ relation: { from: device, to: input, kind: m.RelationKind.POWERED_BY } }) });
+    };
+    await connect('PSU connector one');
+    await connect('PSU connector two');
+    const panel = page.getByRole('group', { name: 'Recorded power paths', exact: true });
+    const result = panel.getByRole('region', { name: 'Power path result', exact: true });
+    await page.goto(`${url}/#/?view=2&asset=${device.assetId}&incarnation=${device.incarnation}`);
+    await panel.getByText('Compare recorded power paths', { exact: true }).click();
+    for (const [index, name] of ['PSU connector one', 'PSU connector two'].entries()) {
+      const change = panel.getByRole('button', { name: `Change input ${'AB'[index]}`, exact: true });
+      if (await change.isVisible()) continue;
+      await panel.getByRole('region', { name: `Input feed ${index + 1}`, exact: true }).getByRole('button', { name, exact: true }).click();
+    }
+    await panel.getByRole('button', { name: 'Check power path separation', exact: true }).click();
+    await expect(result).toContainText(`Inventory revision ${await revision()}`);
+
+    // An unrelated resource leaves the panel in place, and its answer may still have changed.
+    await create(m.AssetKind.DEVICE, 'Unrelated server');
+    await expect(result).toContainText(`Inventory revision ${await revision()}`);
+  });
+});
+
+test('a position keeps the class chosen before another change', async ({ page }) => {
+  // The list sends no input event, so the page learns of the choice only from the form.
+  await withFieldHost(async url => {
+    const client = workspaceClient(url);
+    const { m, create } = client;
+    const device = await create(m.AssetKind.DEVICE, 'Shared server');
+    const details = page.getByRole('region', { name: 'Resource details', exact: true });
+    const kept = page.getByRole('status').filter({ hasText: CHANGED });
+    await page.goto(`${url}/#/?view=2&asset=${device.assetId}&incarnation=${device.incarnation}`);
+    await details.getByText('Component positions and bays', { exact: true }).click();
+    const kind = details.getByRole('combobox', { name: 'Declared component class', exact: true });
+    await choose(kind, 'disk');
+    await describe(client, device, 'Foreign note');
+    await expect(kept).toBeVisible();
+    await expect(kind).toHaveValue('disk');
+  });
+});
+
+test('input that began during a background read is kept', async ({ page }) => {
+  // The read starts without unsaved input, and its answer would replace the panel being edited.
+  await withFieldHost(async url => {
+    const client = workspaceClient(url);
+    const { m, create } = client;
+    const device = await create(m.AssetKind.DEVICE, 'Shared server');
+    const details = page.getByRole('region', { name: 'Resource details', exact: true });
+    const kept = page.getByRole('status').filter({ hasText: CHANGED });
+    await page.goto(`${url}/#/?view=2&asset=${device.assetId}&incarnation=${device.incarnation}`);
+    await details.getByText('Usable enclosure space and physical constraints', { exact: true }).click();
+    const kind = details.getByRole('combobox', { name: 'Known physical class', exact: true });
+    await expect(kind).toHaveValue('unspecified');
+
+    let answer = () => {};
+    const released = new Promise<void>(resolve => { answer = resolve; });
+    let delayed = 0;
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+      if (sentRequest(route).command.oneofKind === 'read') {
+        delayed++;
+        await released;
+      }
+      await route.continue();
+    });
+    await describe(client, device, 'Foreign note');
+    await expect.poll(() => delayed).toBe(1);
+    await choose(kind, 'chassis');
+    const answered = page.waitForResponse(response => response.url().endsWith('/Call') && sentRequest(response.request()).command.oneofKind === 'read');
+    answer();
+    await (await answered).finished();
+    await expect(kept).toBeVisible();
+    await expect(kind).toHaveValue('chassis');
+    await expect(details.getByText('Foreign note', { exact: true })).toHaveCount(0);
+
+    await kept.getByRole('button', { name: 'Show current inventory', exact: true }).click();
+    await expect(details.getByText('Foreign note', { exact: true })).toBeVisible();
+    await expect(kept).toHaveCount(0);
   });
 });
 

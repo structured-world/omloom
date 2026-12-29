@@ -7,6 +7,7 @@ import { parseChannels } from './channel-list';
 import MatingEditor from './MatingEditor.vue';
 import { millimetres, micrometres, nonnegativeMicrometres, signedMicrometres } from './physical-units';
 import { railGrid } from './rack-grid';
+import { useCurrentRead } from '@/composables/use-current-read';
 import { useExclusive } from '@/composables/use-exclusive';
 import { usePhysicalRules } from '@/composables/use-physical-rules';
 import { useRules, type NumberInput } from '@/composables/use-rules';
@@ -148,6 +149,7 @@ async function revealPanel() {
   (panel.value?.$el as HTMLElement | undefined)?.querySelector<HTMLElement>('.q-item')?.focus();
 }
 watch(opened, shown => { if (shown && revision.value === undefined) void load(); });
+useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.value ? revision.value : undefined, busy: () => busy.value, read: load });
 watch(() => props.reveal, revealPanel);
 onMounted(revealPanel);
 </script>

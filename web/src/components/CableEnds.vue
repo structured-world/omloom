@@ -4,6 +4,8 @@ import { useI18n } from 'vue-i18n';
 import { call, model, key, input, requestMessage, type AssetRef } from './api';
 import { parseChannels } from './channel-list';
 import MatingEditor from './MatingEditor.vue';
+import { useCurrentRead } from '@/composables/use-current-read';
+import { useDraft } from '@/composables/use-draft';
 import { useExclusive } from '@/composables/use-exclusive';
 import { usePhysicalRules } from '@/composables/use-physical-rules';
 import { useRules } from '@/composables/use-rules';
@@ -23,10 +25,9 @@ const keyRules = [(value: string | null) => /^[A-Za-z0-9_.:-]+$/.test(value ?? '
 
 const view = ref(model.PhysicalView.create());
 const opened = ref(false);
-const editing = ref<model.PhysicalCableEnd>();
-const draft = ref(draftOf());
-/** A fresh form starts without the errors of the previous one. */
-const draftNumber = ref(0);
+/** The end after which the shown page starts, absent for the first page. */
+const shownAfter = ref<string>();
+const { editing, draft, draftNumber, edit, follow } = useDraft(draftOf);
 const blocked = computed(() => busy.value || props.inactive);
 
 function draftOf(end?: model.PhysicalCableEnd) {
@@ -34,11 +35,6 @@ function draftOf(end?: model.PhysicalCableEnd) {
     key: end?.key ?? '', name: end?.name ?? '', basis: end?.basis ?? '', connector: end?.connector ?? '', channels: end?.channels.join(', ') ?? '',
     mating: end?.mating && model.PhysicalMating.clone(end.mating)
   };
-}
-function edit(end?: model.PhysicalCableEnd) {
-  editing.value = end;
-  draft.value = draftOf(end);
-  draftNumber.value++;
 }
 function portName(port: AssetRef | undefined) {
   const item = view.value.items.find(candidate => key(candidate.target) === key(port));
@@ -57,6 +53,8 @@ async function invoke(action: model.Physical['action']) {
 }
 async function read(after?: string) {
   view.value = await invoke({ oneofKind: 'cableEnds', cableEnds: present({ cable: props.target, after }) });
+  shownAfter.value = after;
+  follow(view.value.cableEnds, (end, chosen) => end.key === chosen.key);
 }
 function load(after?: string) {
   return exclusively(async () => {
@@ -64,6 +62,7 @@ function load(after?: string) {
     opened.value = true;
   });
 }
+useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.value ? view.value.revision : undefined, busy: () => blocked.value, read: () => load(shownAfter.value) });
 function save() {
   return exclusively(async () => {
     const { connector, channels, ...entered } = draft.value;

@@ -3,6 +3,8 @@ import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { call, model, requestMessage, type AssetRef } from './api';
 import { micrometres, millimetres, signedMicrometres } from './physical-units';
+import { useCurrentRead } from '@/composables/use-current-read';
+import { useDraft } from '@/composables/use-draft';
 import { useExclusive } from '@/composables/use-exclusive';
 import { usePhysicalRules } from '@/composables/use-physical-rules';
 import { useRules } from '@/composables/use-rules';
@@ -24,15 +26,16 @@ const secondary = { outline: true, rounded: true, noCaps: true, color: 'primary'
 const recipientRules = [...required, (value: string | null) => new TextEncoder().encode(value ?? '').byteLength <= RECIPIENT_BYTES || t('physicalOffers.identityTooLong', { most: RECIPIENT_BYTES })];
 
 const opened = ref(false);
-const loaded = ref(false);
 const notice = ref('');
+/** The revision of the last answer, which may be newer than the shown list. */
 const revision = ref<bigint>();
+const listRevision = ref<bigint>();
+const loaded = computed(() => listRevision.value !== undefined);
+/** The offer after which the shown page starts, absent for the first page. */
+const shownAfter = ref<string>();
 const offers = ref<model.PhysicalOffer[]>([]);
 const next = ref<string>();
-const editing = ref<model.PhysicalOffer>();
-const draft = ref(draftOf());
-/** A fresh form starts without the errors of the previous one. */
-const draftNumber = ref(0);
+const { editing, draft, draftNumber, edit, follow } = useDraft(draftOf);
 const blocked = computed(() => busy.value || props.inactive);
 
 function regionOf(volume?: model.PhysicalVolume) {
@@ -48,11 +51,6 @@ function draftOf(offer?: model.PhysicalOffer) {
     region: regionOf(offer?.region)
   };
 }
-function edit(offer?: model.PhysicalOffer) {
-  editing.value = offer;
-  draft.value = draftOf(offer);
-  draftNumber.value++;
-}
 async function invoke(action: model.Physical['action']) {
   const reply = await call({ oneofKind: 'physical', physical: { action } }, present({ ...props.working, expected: revision.value }));
   if (reply.oneofKind !== 'physical') throw Error(t('physicalOffers.errors.unavailable'));
@@ -67,7 +65,9 @@ async function load(after?: string) {
   const view = await invoke({ oneofKind: 'offers', offers: present({ enclosure: props.target, after }) });
   offers.value = view.offers;
   next.value = view.next;
-  loaded.value = true;
+  shownAfter.value = after;
+  listRevision.value = view.revision;
+  follow(view.offers, (offer, chosen) => offer.id === chosen.id);
 }
 function useEnvelope() {
   return run(async () => {
@@ -101,6 +101,8 @@ function revoke(offer: model.PhysicalOffer) {
   return record(model.PhysicalOffer.create({ ...offer, revoked: true }), t('physicalOffers.stopped'));
 }
 watch(opened, shown => { if (shown && !loaded.value) void run(() => load()); });
+// The outcome of the person's own save stays on the screen.
+useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.value ? listRevision.value : undefined, busy: () => blocked.value, read: () => exclusively(() => load(shownAfter.value)) });
 </script>
 
 <template>

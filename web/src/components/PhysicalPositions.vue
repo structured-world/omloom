@@ -2,6 +2,8 @@
 import { ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { call, input, key, model, type AssetRef } from './api';
+import { useCurrentRead } from '@/composables/use-current-read';
+import { useDraft } from '@/composables/use-draft';
 import { useExclusive } from '@/composables/use-exclusive';
 import { useRules } from '@/composables/use-rules';
 import { present } from '@/services/present';
@@ -22,10 +24,7 @@ const kindOptions = Object.values(Kind).filter(kind => typeof kind === 'number')
 const opened = ref(false);
 const view = ref<model.PhysicalView>();
 const pages = ref<(string | undefined)[]>([undefined]);
-const editing = ref<model.PhysicalPosition>();
-const draft = ref(draftOf());
-/** A fresh form starts without the errors of the previous one. */
-const draftNumber = ref(0);
+const { editing, draft, draftNumber, edit, follow } = useDraft(draftOf);
 
 function title(target: AssetRef | undefined) {
   const item = view.value?.items.find(candidate => key(candidate.target) === key(target));
@@ -33,11 +32,6 @@ function title(target: AssetRef | undefined) {
 }
 function draftOf(position?: model.PhysicalPosition) {
   return { structuralKey: position?.structuralKey ?? '', name: position ? title(position.target) : '', componentKind: position?.componentKind ?? Kind.UNSPECIFIED };
-}
-function edit(position?: model.PhysicalPosition) {
-  editing.value = position;
-  draft.value = draftOf(position);
-  draftNumber.value++;
 }
 async function request(action: model.Physical['action']) {
   const reply = await call({ oneofKind: 'physical', physical: { action } }, present({ ...props.working, expected: view.value?.revision }));
@@ -49,6 +43,7 @@ function load(trail: (string | undefined)[]) {
   return exclusively(async () => {
     view.value = await request({ oneofKind: 'positions', positions: present({ owner: props.target, after: trail.at(-1), limit: PAGE_SIZE }) });
     pages.value = trail;
+    follow(view.value.positions, (position, chosen) => key(position.target) === key(chosen.target));
   });
 }
 function save() {
@@ -58,6 +53,7 @@ function save() {
   });
 }
 watch(opened, shown => { if (shown && !view.value) void load([undefined]); });
+useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.value ? view.value?.revision : undefined, busy: () => busy.value, read: () => load(pages.value) });
 </script>
 
 <template>

@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import { AssetKind as K, call, identityName, key, model, requestMessage, type AssetRef } from './api';
 import { sceneData } from './physical-scene-data';
 import type { PhysicalSceneRenderer } from './physical-scene-renderer';
+import { useCurrentRead } from '@/composables/use-current-read';
 import { present } from '@/services/present';
 
 const props = defineProps<{ items: model.Item[]; working: model.WorkingContext; focus?: model.Item | undefined; inactive: boolean }>();
@@ -75,7 +76,6 @@ async function refresh() {
   const token = ++generation;
   busy.value = true;
   error.value = '';
-  clearView();
   try {
     const working = model.WorkingContext.create({ roots: root.value ? [root.value] : props.working.roots });
     const reply = await call({ oneofKind: 'physical', physical: model.Physical.create({ action: { oneofKind: 'scene', scene: { subjects: subjects.value } } }) }, working);
@@ -84,7 +84,9 @@ async function refresh() {
     view.value = reply.physical;
     await paint();
   } catch (failure) {
-    if (token === generation) error.value = requestMessage(failure);
+    if (token !== generation) return;
+    clearView();
+    error.value = requestMessage(failure);
   } finally {
     if (token === generation) busy.value = false;
   }
@@ -138,12 +140,19 @@ function impliedRoot() {
   if (props.working.roots.length === 1) return props.working.roots[0];
   return candidates.value.length === 1 ? candidates.value[0]?.target : undefined;
 }
-watch(() => [props.working.roots.map(key).join('|'), key(props.focus?.target), props.inactive] as const, () => {
+watch([() => props.working.roots.map(key).join('|'), () => key(props.focus?.target), () => props.inactive], () => {
   if (props.inactive) {
     generation++;
     clearView();
   } else void setRoot(impliedRoot());
 }, { immediate: true });
+/** Finds components that the enclosure has gained, besides those already on the scene. */
+function reread() {
+  // A cursor belongs to one revision.
+  continuations.value = new Map();
+  return root.value && expand(root.value);
+}
+useCurrentRead({ accepted: () => props.working.expected, shown: () => view.value.revision || undefined, busy: () => busy.value || props.inactive, read: reread });
 onBeforeUnmount(() => {
   disposed = true;
   generation++;

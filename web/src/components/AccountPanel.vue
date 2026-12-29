@@ -7,6 +7,7 @@ import ManualOwnerRequest from './ManualOwnerRequest.vue';
 import OwnerRequestEditor from './OwnerRequestEditor.vue';
 import OwnerRequestReview from './OwnerRequestReview.vue';
 import { call, model, EffectOutcome, OperationState, display, key, type AssetRef } from './api';
+import { useCurrentRead } from '@/composables/use-current-read';
 import { useExclusive } from '@/composables/use-exclusive';
 import { present } from '@/services/present';
 
@@ -85,6 +86,8 @@ function refreshAccount(requestsCursor?: string) {
   return exclusively(() => load(requestsCursor));
 }
 onMounted(() => refreshAccount());
+// A cursor belongs to one revision, so newer requests start from their first page.
+useCurrentRead({ accepted: () => props.working.expected, shown: () => state.value?.revision, busy: () => busy.value, read: () => refreshAccount() });
 
 /** Its caller shows a failure next to the input that caused it. */
 async function change(request: Partial<model.ExternalAccount>, working?: model.WorkingContext) {

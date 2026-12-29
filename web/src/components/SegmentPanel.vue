@@ -2,6 +2,7 @@
 import { ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { call, model, key, identityName, requestMessage, AssetKind as K, type AssetRef } from './api';
+import { useCurrentRead } from '@/composables/use-current-read';
 import { present } from '@/services/present';
 
 const props = defineProps<{ item: model.Item; working: model.WorkingContext; recordable: boolean }>();
@@ -25,6 +26,8 @@ async function load(cursor?: string) {
     busy.value = false;
   }
 }
+// A cursor belongs to one revision, so a newer list starts from its first page.
+useCurrentRead({ accepted: () => props.working.expected, shown: () => page.value?.revision, busy: () => busy.value, read: () => load() });
 </script>
 
 <template>

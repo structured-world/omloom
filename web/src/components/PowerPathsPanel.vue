@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import type { QExpansionItem } from 'quasar';
 import { call, model, AssetKind as K, key, input, requestMessage, isAccessFailure, type AssetRef } from './api';
 import PlacementSearch from './PlacementSearch.vue';
+import { useCurrentRead } from '@/composables/use-current-read';
 import { useUnsavedInput } from '@/composables/use-unsaved-input';
 import { present } from '@/services/present';
 
@@ -34,6 +35,7 @@ const restoredPaths = restored?.oneofKind === 'powerPaths' ? restored.powerPaths
 const sources = ref<(Resource | undefined)[]>(restoredPaths?.sources.map(target => ({ target })) ?? [undefined, undefined]);
 const boundaries = ref<Resource[]>(restoredPaths?.boundaries.map(target => ({ target })) ?? []);
 const choices = ref<Resource[]>([]);
+const choicesRevision = ref<bigint>();
 const candidate = ref<Resource>();
 /** The page restores a checked choice in a new panel; an unchecked one exists only here. */
 const unchecked = ref(false);
@@ -92,6 +94,7 @@ function restoreLabels(paths: model.PowerPathWitness[]) {
 function forgetLabels() {
   for (const selected of [...sources.value, ...boundaries.value]) if (selected) delete selected.name;
   choices.value = [];
+  choicesRevision.value = undefined;
   choicesRequest?.abort();
   choicesRequest = undefined;
   choosing.value = false;
@@ -99,7 +102,6 @@ function forgetLabels() {
 }
 async function check(restoreFocus = false) {
   active?.abort();
-  result.value = undefined;
   error.value = '';
   if (!sources.value.every(item => item?.target)) return;
   const query = currentQuery();
@@ -123,6 +125,7 @@ async function check(restoreFocus = false) {
     }
   } catch (failure) {
     if (active !== request) return;
+    result.value = undefined;
     if (isAccessFailure(failure)) forgetLabels();
     error.value = requestMessage(failure);
   } finally {
@@ -140,11 +143,14 @@ async function initialize() {
   const request = new AbortController();
   choicesRequest = request;
   choosing.value = true;
+  // The answer names no revision, but it is at least as new as the page is now.
+  const known = props.working.expected;
   try {
     const reply = await call({ oneofKind: 'read', read: model.Read.create({ target: props.target, powerInputs: true }) }, model.WorkingContext.create(present({ ...props.working, expected: undefined })), request.signal);
     if (choicesRequest !== request || request.signal.aborted) return;
     if (reply.oneofKind !== 'detail' || !reply.detail.powerInputs) throw Error(t('powerPaths.errors.choices'));
     choices.value = reply.detail.powerInputs.inputs;
+    choicesRevision.value = known;
     initialized = true;
     if (reply.detail.powerInputs.complete && choices.value.length === 2 && !sources.value.some(Boolean)) sources.value = [...choices.value];
   } catch (failure) {
@@ -161,6 +167,7 @@ function reset() {
   sources.value = [undefined, undefined];
   boundaries.value = [];
   choices.value = [];
+  choicesRevision.value = undefined;
   candidate.value = undefined;
   initialized = false;
   choosing.value = false;
@@ -171,6 +178,8 @@ function reset() {
 }
 watch(() => key(props.target) + props.working.roots.map(key).join('|'), reset);
 watch(opened, shown => { if (shown) void initialize(); });
+useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.value ? choicesRevision.value : undefined, busy: () => choosing.value, read: () => { initialized = false; return initialize(); } });
+useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.value ? result.value?.revision : undefined, busy: () => busy.value, read: () => check() });
 // A closed search forgets its text, so what it had found must not stay ready to add.
 watch([opened, boundariesOpened], () => { candidate.value = undefined; });
 onBeforeUnmount(() => {

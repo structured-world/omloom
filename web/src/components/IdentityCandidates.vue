@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { call, display, key, label, model, type AssetRef } from './api';
+import { useCurrentRead } from '@/composables/use-current-read';
 import { useExclusive } from '@/composables/use-exclusive';
 
 /** Looks for other records of the opened resource when the person asks. */
@@ -10,27 +11,30 @@ const emit = defineEmits<{ compare: [target: AssetRef] }>();
 const { t } = useI18n();
 const { busy, error, exclusively } = useExclusive();
 
-const candidates = ref<model.Item[]>();
+const found = ref<model.IdentityCandidates>();
+const candidates = computed(() => found.value?.items);
 let reads = 0;
 
 // The answer belongs to the read that was on the screen.
 watch(() => props.reloading, reloading => {
   if (!reloading) return;
   reads++;
-  candidates.value = undefined;
+  found.value = undefined;
   error.value = '';
 });
 const find = () => exclusively(async () => {
   const read = reads;
-  candidates.value = undefined;
   try {
     const reply = await call({ oneofKind: 'findIdentityCandidates', findIdentityCandidates: model.FindIdentityCandidates.create({ target: props.target }) }, props.working);
     if (reply.oneofKind !== 'identityCandidates') throw Error(t('resourceDetails.candidates.unavailable'));
-    if (read === reads) candidates.value = reply.identityCandidates.items;
+    if (read === reads) found.value = reply.identityCandidates;
   } catch (failure) {
-    if (read === reads) throw failure;
+    if (read !== reads) return;
+    found.value = undefined;
+    throw failure;
   }
 });
+useCurrentRead({ accepted: () => props.working.expected, shown: () => found.value?.revision, busy: () => busy.value || props.reloading, read: find });
 </script>
 
 <template>
