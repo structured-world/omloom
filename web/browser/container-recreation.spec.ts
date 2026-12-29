@@ -401,7 +401,8 @@ test('retry a discovery read and return to the first proposal page',async({page}
       else await route.continue();
     });
     await page.goto(`${url}/#/?asset=${workload.assetId}&incarnation=${workload.incarnation}`);
-    await expect(page.getByRole('button',{name:'Refresh',exact:true})).toBeEnabled();
+    // The arriving list repeats the failed read by itself, so nothing may recover before that.
+    await expect(page.getByText(/^Current accepted state · revision [1-9]/)).toBeVisible();
     const retry=page.getByRole('button',{name:'Retry discovery review',exact:true});
     await expect(retry).toBeEnabled();
     unavailable=false;

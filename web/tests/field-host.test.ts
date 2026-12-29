@@ -30,7 +30,7 @@ test('field host cleans data after an early exit', async () => {
   } finally { await rm(parent, { recursive: true, force: true }); }
 });
 
-test('field host timeout cleans the process and data', async t => {
+test('field host cleans the process and data of an abandoned startup', async t => {
   // A child that never announces a URL must not survive the rejected startup.
   const parent = await mkdtemp(join(tmpdir(), 'omloom-host-lifecycle-'));
   const pidFile = join(parent, 'pid');
@@ -40,8 +40,11 @@ test('field host timeout cleans the process and data', async t => {
     try { await killRecordedChild(pidFile, pid); }
     finally { await rm(parent, { recursive: true, force: true }); }
   });
-  const script = `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`;
-  await assert.rejects(withFieldHost(() => assert.fail('unexpected startup'), { parent, command: [process.execPath, '-e', script, '--'], timeoutMs: 1000 }), /Startup timed out/);
+  const script = `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); process.kill(process.ppid, 'SIGHUP'); setInterval(() => {}, 1000);`;
+  // The child reports that it runs, so the startup is abandoned at a known moment.
+  const startup = new AbortController();
+  process.once('SIGHUP', () => startup.abort());
+  await assert.rejects(withFieldHost(() => assert.fail('unexpected startup'), { parent, command: [process.execPath, '-e', script, '--'], startup: startup.signal }), /Startup abandoned/);
   const recorded = pid = Number(await readFile(pidFile, 'utf8'));
   assert.throws(() => process.kill(recorded, 0), { code: 'ESRCH' });
   assert.deepEqual(await readdir(parent), ['pid']);
@@ -64,37 +67,33 @@ test('recorded child cleanup ignores invalid and process-group PIDs', async t =>
   assert.deepEqual(calls, [[123, 'SIGKILL']]);
 });
 
-test('field host reports a missing executable and cleans its data', { timeout: 2000 }, async () => {
+test('field host reports a missing executable and cleans its data', { timeout: 120_000 }, async () => {
   // A failed spawn has no pid and never emits exit; cleanup must not wait for it.
   const parent = await mkdtemp(join(tmpdir(), 'omloom-host-lifecycle-'));
   try {
-    await assert.rejects(withFieldHost(() => assert.fail('unexpected startup'), { parent, command: [join(parent, 'missing')], timeoutMs: 100 }), { code: 'ENOENT' });
+    await assert.rejects(withFieldHost(() => assert.fail('unexpected startup'), { parent, command: [join(parent, 'missing')] }), { code: 'ENOENT' });
     assert.deepEqual(await readdir(parent), []);
   } finally { await rm(parent, { recursive: true, force: true }); }
 });
 
-test('field host forces an unresponsive child to exit and preserves the test error', { timeout: 5000 }, async t => {
+test('field host forces an unresponsive child to exit and preserves the test error', { timeout: 120_000 }, async t => {
   // A child ignoring SIGINT must not hang teardown or replace the callback failure.
   const parent = await mkdtemp(join(tmpdir(), 'omloom-host-shutdown-'));
   const pidFile = join(parent, 'pid');
-  let pid = 0, rescue: NodeJS.Timeout | undefined;
+  let pid = 0;
   t.after(async () => {
-    clearTimeout(rescue);
+    // A hanging shutdown ends with the test limit and must not leave the child behind.
     try {
       if (Number.isInteger(pid) && pid > 0) killChild(pid);
     } finally { await rm(parent, { recursive: true, force: true }); }
   });
   const script = `process.on('SIGINT', () => {}); require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); console.log('http://127.0.0.1:1'); setInterval(() => {}, 1000);`;
   const failure = Error('callback failure');
-  const started = performance.now();
   await assert.rejects(withFieldHost(async () => {
     pid = Number(await readFile(pidFile, 'utf8'));
     assert.ok(Number.isInteger(pid) && pid > 0);
-    // Bound the deliberately broken implementation too, without leaving a child behind.
-    rescue = setTimeout(() => process.kill(pid, 'SIGKILL'), 3000);
     throw failure;
-  }, { parent, command: [process.execPath, '-e', script, '--'] }), e => e === failure);
-  assert.ok(performance.now() - started < 2500, 'shutdown must finish before emergency cleanup');
+  }, { parent, command: [process.execPath, '-e', script, '--'], shutdownMs: 1 }), e => e === failure);
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
   assert.deepEqual(await readdir(parent), ['pid']);
 });

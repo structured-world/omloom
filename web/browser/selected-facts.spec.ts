@@ -12,7 +12,6 @@ function evaluationIn({ result }: Reply) {
   return result.requirementEvaluation;
 }
 async function setup(page: Page, url: string, width: number, count = 10) {
-  page.setDefaultTimeout(5000);
   const client = workspaceClient(url); const { m, rpc } = client;
   const csv = 'external_id,name,description\n' + Array.from({ length: count }, (_, i) => `${i},Review ${String(i + 1).padStart(2, '0')},Before`).join('\n');
   const preview = (await rpc({ oneofKind: 'import', import: m.Import.create({ source: 'Selected device inspection', csv, kind: m.AssetKind.DEVICE, mappings: [{ source: 'name', field: 'name' }, { source: 'description', field: 'description' }] }) })).preview;

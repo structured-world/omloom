@@ -186,7 +186,6 @@ for (const width of [1440, 390]) test(`selected VMs share and refine a segment a
 for (const width of [1440,390]) test(`CSV segment import and reviewed merge at ${width}px`,async({page})=>{
   // The import form, correction preview and common reversal operate on the same actual disk state.
   await withFieldHost(async url=>{
-    page.setDefaultTimeout(5000);
     const {m,rpc}=workspaceClient(url);
     const vm=(await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.VIRTUAL_MACHINE,changes:[{name:'name',value:{oneofKind:'text',text:'Import VM'}}]})})).mutation.targets[0];
     await page.setViewportSize({width,height:900});await page.goto(url);

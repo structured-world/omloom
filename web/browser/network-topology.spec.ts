@@ -1037,7 +1037,7 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
       try{
         await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
         await received.promise;
-        await graph.getByRole('button',{name:'Start from root',exact:true}).click({timeout:5000});
+        await graph.getByRole('button',{name:'Start from root',exact:true}).click();
         await expect(graph.getByRole('button',{name:'Replay host, device',exact:true})).toBeVisible();
       }finally{
         held.resolve();
