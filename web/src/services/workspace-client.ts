@@ -2,6 +2,7 @@ import { GrpcWebFetchTransport } from '@protobuf-ts/grpcweb-transport';
 import { Request, WatchRequest } from '@/generated/omloom/v1/workspace';
 import type { InventoryRevision, Reply, WorkingContext } from '@/generated/omloom/v1/workspace';
 import { WorkspaceClient } from '@/generated/omloom/v1/workspace.client';
+import { refusedInput } from '@/services/refused-input';
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const client = new WorkspaceClient(
@@ -13,11 +14,15 @@ export async function send(
   working?: WorkingContext,
   abort?: AbortSignal
 ): Promise<Reply['result']> {
-  const { response } = await client.call(
-    Request.create({ command, ...(working && { working }) }),
-    { timeout: REQUEST_TIMEOUT_MS, ...(abort && { abort }) }
-  );
-  return response.result;
+  try {
+    const { response } = await client.call(
+      Request.create({ command, ...(working && { working }) }),
+      { timeout: REQUEST_TIMEOUT_MS, ...(abort && { abort }) }
+    );
+    return response.result;
+  } catch (error) {
+    throw refusedInput(command, error);
+  }
 }
 
 /** Has no deadline: the server repeats the last revision, so silence is judged

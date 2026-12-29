@@ -14,7 +14,7 @@
     "dev:host": "cargo run --locked -p omloom-app --bin omloom-dev -- --data var/development --fixture operator --port 9086",
     "start": "yarn generate && yarn build:app && cargo run --locked -p omloom-app --bin omloom-dev -- --data var/development --ui dist/app --fixture operator",
     "generate:watch": "chokidar \"proto/**/*.proto\" -c \"yarn generate\"",
-    "generate": "node_modules/.bin/protoc --proto_path=proto --ts_out=web/src/generated --ts_opt=ts_nocheck,long_type_bigint,force_optimize_code_size proto/omloom/v1/contracts.proto proto/omloom/v1/workspace.proto",
+    "generate": "node_modules/.bin/protoc --proto_path=proto --proto_path=node_modules/google-proto-files --ts_out=web/src/generated --ts_opt=ts_nocheck,long_type_bigint,force_optimize_code_size omloom/v1/contracts.proto omloom/v1/workspace.proto google/rpc/status.proto google/rpc/error_details.proto",
     "typecheck": "tsc --noEmit && yarn workspace omloom-web typecheck",
     "lint": "yarn workspace omloom-web lint",
     "format": "yarn workspace omloom-web format",
@@ -33,6 +33,7 @@
     "chokidar-cli": "^3",
     "concurrently": "^9",
     "esbuild": "^0.28.2",
+    "google-proto-files": "^6",
     "typescript": "^6.0.0"
   }
 }
