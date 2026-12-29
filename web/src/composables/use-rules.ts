@@ -15,6 +15,7 @@ export function useRules() {
     optional: [() => true],
     required: [(value: string | null) => !!value || t('rules.required')],
     chosen: [(value: string | number | null | undefined) => (value !== '' && value !== null && value !== undefined) || t('rules.choose')],
+    future: [(value: string | null) => Date.parse(value ?? '') > Date.now() || t('rules.future')],
     within: (least: number, most: number) => [
       (value: NumberInput) => {
         const entered = wholeNumber(value);

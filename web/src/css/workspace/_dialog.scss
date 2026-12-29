@@ -10,7 +10,7 @@
 
 /* Zero specificity: a component arranges its own form without overriding these defaults. */
 :where(.form-dialog) {
-  form { padding: 20px 25px; }
+  form:where(:not(.q-form)) { padding: 20px 25px; }
   label#{t.$native} {
     display: flex;
     flex-direction: column;
@@ -44,7 +44,7 @@
 @media (max-width: 700px) {
   .form-dialog > header { position: sticky; top: 0; z-index: 2; background: var(--surface); }
   :where(.form-dialog) {
-    form { padding: 16px; }
+    form:where(:not(.q-form)) { padding: 16px; }
     footer {
       position: sticky;
       bottom: -16px;

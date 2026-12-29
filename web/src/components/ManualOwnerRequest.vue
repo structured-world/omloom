@@ -12,13 +12,12 @@ import { present } from '@/services/present';
 const props = defineProps<{ account: model.Item; resources: { item: model.Item; name: string }[]; working: model.WorkingContext }>();
 const emit = defineEmits<{ close: []; saved: [request: model.OwnerRequestState] }>();
 const { t } = useI18n();
-const { required, chosen } = useRules();
+const { required, chosen, future } = useRules();
 
 const control = { outlined: true, dense: true };
 const input = reactive({ target: null as string | null, change: '', field: 'description', value: '', deadline: '' });
 const options = computed(() => props.resources.map(({ item, name }) => ({ value: key(item.target), label: name })));
 const changeRules = [...required, (value: string) => /^[A-Za-z0-9_.-]+$/.test(value) || t('account.manualRequest.changeFormat')];
-const deadlineRules = [...required, (value: string) => Date.parse(value) > Date.now() || t('account.manualRequest.future')];
 
 /** Set while its outcome is unknown: only the same request may then be sent again. */
 const pending = ref<model.OwnerRequest>();
@@ -62,7 +61,7 @@ function submit() {
         <q-input v-model="input.change" v-bind="{ ...control, ...refusal('change') }" maxlength="64" :disable="!!pending" :label="$t('account.manualRequest.change')" :rules="changeRules" lazy-rules @update:model-value="clear('change')" />
         <q-input v-model="input.field" v-bind="control" maxlength="64" :disable="!!pending" :label="$t('account.manualRequest.field')" :rules="required" lazy-rules />
         <q-input v-model="input.value" v-bind="{ ...control, ...refusal(input.field) }" maxlength="4096" :disable="!!pending" :label="$t('account.manualRequest.value')" :rules="required" lazy-rules @update:model-value="clear(input.field)" />
-        <q-input v-model="input.deadline" v-bind="control" type="datetime-local" :disable="!!pending" :label="$t('account.manualRequest.deadline')" :rules="deadlineRules" lazy-rules />
+        <q-input v-model="input.deadline" v-bind="control" type="datetime-local" :disable="!!pending" :label="$t('account.manualRequest.deadline')" :rules="future" lazy-rules />
         <p class="text-grey-8">{{ $t('account.manualRequest.hint') }}</p>
       </q-card-section>
       <q-card-actions align="right">

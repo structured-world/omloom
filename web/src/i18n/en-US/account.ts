@@ -110,7 +110,6 @@ export default {
     field: 'Proposed field',
     value: 'Proposed value',
     deadline: 'Request deadline',
-    future: 'Choose a time in the future.',
     hint: 'The exact target, change and revisions are retained as a durable request. No external action is dispatched.',
     save: 'Save owner request',
     retry: 'Retry same request'

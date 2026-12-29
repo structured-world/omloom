@@ -1,16 +1,35 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, reactive, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import Dialog from './FormDialog.vue';
+import TypedValue from './TypedValue.vue';
 import { Field as WireField } from '../generated/omloom/v1/contracts';
 import { call, display, input, key, model, requestMessage, typedField, type AssetRef, type Field } from './api';
+import { useFieldErrors } from '@/composables/use-field-errors';
+import { useRules } from '@/composables/use-rules';
+import { provenNotCommitted } from '@/services/mutation-outcome';
 import { present } from '@/services/present';
 
 const props = defineProps<{ account?: AssetRef | undefined; target?: AssetRef | undefined; working: model.WorkingContext; actor: string; definitions: model.Definition[] }>();
 const emit = defineEmits<{ close: []; saved: [result: model.OwnerRequestState]; recovered: [result: model.OwnerRequestState] }>();
+const { t } = useI18n();
+const { future } = useRules();
+
+/** The server accepts no more properties in one request. */
+const MAX_CHANGES = 32;
+/** At most 128 company definitions and the built-in DNS field, 32 per page. */
+const MAX_PAGES = 5;
+const MODES = ['preserve', 'set', 'clear'] as const;
+
+const control = { outlined: true, dense: true };
+const primary = { unelevated: true, rounded: true, noCaps: true, color: 'primary' };
+const secondary = { outline: true, rounded: true, noCaps: true, color: 'primary' };
+const modes = MODES.map(value => ({ value, label: t(`ownerRequest.modes.${value}`) }));
+
 const account = ref(props.account), target = ref(props.target);
 const preparation = ref<model.OwnerRequestPreparation>();
 const choiceCursor = ref<string>();
-const proposed = reactive<Record<string, { mode: 'preserve' | 'set' | 'clear'; value: string }>>({});
+const proposed = reactive<Record<string, { mode: (typeof MODES)[number]; value: string }>>({});
 const deadline = ref('');
 const error = ref(''), busy = ref(false), uncertain = ref(false);
 const reviewUnconfirmed = ref(false), attemptMissing = ref(false);
@@ -28,15 +47,24 @@ const pending = ref<Attempt[]>([]);
 const multiplePendingForSelection = computed(() => pending.value.filter(previous => key(previous.account) === key(account.value) && key(previous.target) === key(target.value)).length > 1);
 const matchingDrafts = computed(() => preparation.value?.fields.filter(field => proposed[field.key]?.mode !== 'preserve') ?? []);
 const unavailableDrafts = computed(() => Object.entries(proposed).filter(([name, edit]) => edit.mode !== 'preserve' && !preparation.value?.fields.some(field => field.key === name)).length);
+const { fieldErrors, refuse, clear } = useFieldErrors(() => matchingDrafts.value.filter(field => proposed[field.key]?.mode === 'set').map(field => field.key));
+
+/** The page that opened the form chose both sides; otherwise the missing one can be changed here. */
+const selectable = computed(() => !(props.account && props.target));
 const pair = () => model.WorkingContext.create(present({ roots: [account.value, target.value].filter((value): value is AssetRef => !!value), expected: preparation.value?.revision }));
 const itemName = (item: model.Item) => display(item.fields.find(field => field.name === 'name'));
 function caption(item: model.Item) {
   const name = itemName(item);
   const ambiguous = preparation.value?.choices.some(choice => key(choice.target) !== key(item.target) && itemName(choice) === name);
-  return name && !ambiguous && !choiceCursor.value && !preparation.value?.next ? name : `${name || 'Resource'} · ${item.target?.assetId}`;
+  return name && !ambiguous && !choiceCursor.value && !preparation.value?.next ? name : t('ownerRequest.choice', { name: name || t('ownerRequest.unnamed'), id: item.target?.assetId });
 }
-const title = (item?: model.Item) => item ? itemName(item) || item.target?.assetId : '';
-const propertyLabel = (name: string) => preparation.value?.fields.find(field => field.key === name)?.label ?? props.definitions.find(definition => definition.id === name)?.name ?? (name === 'dns_name' ? 'DNS name' : 'Requested property');
+const title = (item: model.Item) => itemName(item) || item.target?.assetId;
+const propertyLabel = (name: string) => preparation.value?.fields.find(field => field.key === name)?.label ?? props.definitions.find(definition => definition.id === name)?.name ?? t(name === 'dns_name' ? 'ownerRequest.dnsName' : 'ownerRequest.property');
+const outcome = computed(() => {
+  if (earlierResult.value) return t('ownerRequest.saved.earlier');
+  if (result.value?.ownerReported) return t('ownerRequest.saved.reported');
+  return t(result.value?.approved ? 'ownerRequest.saved.approved' : 'ownerRequest.saved.waiting');
+});
 const command = (request: Partial<model.OwnerRequest>, context = pair()) => call({ oneofKind: 'ownerRequest', ownerRequest: model.OwnerRequest.create(request) }, context);
 
 async function intentDigest(intent: Pick<model.OwnerRequest, 'accountRevision' | 'targetRevision' | 'change' | 'arguments' | 'expiresAtMs'>) {
@@ -78,7 +106,7 @@ function readAttempt(storage: Storage) {
   const raw = storage.getItem(storageKey.value);
   if (!raw) return undefined;
   const value = JSON.parse(raw) as Attempt;
-  if (typeof value.retryKey !== 'string' || typeof value.submissionId !== 'string' || typeof value.intentDigest !== 'string' || !Number.isSafeInteger(value.expiresAt)) throw Error('The previous request reference is unavailable.');
+  if (typeof value.retryKey !== 'string' || typeof value.submissionId !== 'string' || typeof value.intentDigest !== 'string' || !Number.isSafeInteger(value.expiresAt)) throw Error(t('ownerRequest.errors.reference'));
   return value;
 }
 function savedAttempt() { return readAttempt(sessionStorage) ?? readAttempt(localStorage); }
@@ -97,7 +125,7 @@ async function clearAttempt() {
   attemptMissing.value = false;
 }
 async function finish(saved: model.OwnerRequestState) {
-  if (!saved.operation || key(saved.operation.target) !== key(target.value)) throw Error('The saved request belongs to a different resource.');
+  if (!saved.operation || key(saved.operation.target) !== key(target.value)) throw Error(t('ownerRequest.errors.otherResource'));
   // A reused attempt can resolve to the original accepted payload after a newer
   // review. Compare the complete reviewed intent before claiming it was saved.
   earlierResult.value = draft ? !(saved.argumentsComplete && saved.change === draft.change
@@ -110,7 +138,7 @@ async function finish(saved: model.OwnerRequestState) {
     }));
   result.value = saved;
   try { await clearAttempt(); }
-  catch (failure) { error.value = `Could not clear the previous request reference. ${requestMessage(failure)}`; }
+  catch (failure) { error.value = t('ownerRequest.errors.notCleared', { reason: requestMessage(failure) }); }
   draft = undefined;
   originalBasis = undefined;
   if (!active) return;
@@ -123,13 +151,13 @@ async function lookup() {
   try {
     const reply = await command({ action: model.OwnerRequestAction.LOOKUP, account: account.value, retryKey: attempt.value.retryKey });
     if (!active) return;
-    if (reply.oneofKind !== 'ownerRequest' || !reply.ownerRequest.operation) throw Error('Request outcome unavailable.');
+    if (reply.oneofKind !== 'ownerRequest' || !reply.ownerRequest.operation) throw Error(t('ownerRequest.errors.outcome'));
     await finish(reply.ownerRequest);
   } catch (failure) {
     if (!active) return;
     attemptMissing.value = failure instanceof Error && 'code' in failure && failure.code === 'NOT_FOUND';
     uncertain.value = true;
-    error.value = `${requestMessage(failure)} The previous save is unconfirmed. Check its result again before creating another request for this resource.`;
+    error.value = t('ownerRequest.errors.unconfirmed', { reason: requestMessage(failure) });
   }
 }
 async function prepare(cursor?: string) {
@@ -141,14 +169,13 @@ async function prepare(cursor?: string) {
     const selection = present({ action: model.OwnerRequestAction.PREPARE, account: account.value, target: target.value });
     const reply = await command(present({ ...selection, preparationCursor: cursor }), context);
     if (!active || turn !== generation) return;
-    if (reply.oneofKind !== 'ownerRequestPreparation') throw Error('Request preparation unavailable.');
+    if (reply.oneofKind !== 'ownerRequestPreparation') throw Error(t('ownerRequest.errors.preparation'));
     const next = reply.ownerRequestPreparation;
-    // At most 128 company definitions and the built-in DNS field, 32 per page.
     for (let pages = 1; account.value && target.value && next.next; pages++) {
-      if (pages >= 5) throw Error('The property continuation exceeds the supported definition count.');
+      if (pages >= MAX_PAGES) throw Error(t('ownerRequest.errors.tooManyProperties'));
       const continuation = await command({ ...selection, preparationCursor: next.next }, context);
       if (!active || turn !== generation) return;
-      if (continuation.oneofKind !== 'ownerRequestPreparation' || continuation.ownerRequestPreparation.revision !== next.revision) throw Error('The property comparison changed. Prepare it again.');
+      if (continuation.oneofKind !== 'ownerRequestPreparation' || continuation.ownerRequestPreparation.revision !== next.revision) throw Error(t('ownerRequest.errors.comparisonChanged'));
       next.fields.push(...continuation.ownerRequestPreparation.fields);
       const following = continuation.ownerRequestPreparation.next;
       if (following === undefined) delete next.next;
@@ -197,6 +224,7 @@ function resetSelection() {
   deadline.value = '';
   result.value = undefined;
   earlierResult.value = false;
+  fieldErrors.value = {};
   for (const name of Object.keys(proposed)) delete proposed[name];
   preparation.value = undefined;
   choiceCursor.value = undefined;
@@ -212,19 +240,18 @@ async function send() {
   try {
     const reply = await command(draft, originalBasis);
     if (!active) return;
-    if (reply.oneofKind !== 'ownerRequest' || !reply.ownerRequest.operation) throw Error('Request outcome unavailable.');
+    if (reply.oneofKind !== 'ownerRequest' || !reply.ownerRequest.operation) throw Error(t('ownerRequest.errors.outcome'));
     await finish(reply.ownerRequest);
   } catch (failure) {
     if (!active) return;
-    const meta = failure instanceof Error && 'meta' in failure ? failure.meta : undefined;
-    if (!uncertain.value && !reviewUnconfirmed.value && meta && typeof meta === 'object' && 'omloom-mutation-outcome' in meta && meta['omloom-mutation-outcome'] === 'not-committed') {
+    if (!uncertain.value && !reviewUnconfirmed.value && provenNotCommitted(failure)) {
       // The rejected payload still describes the user's intent if another tab
       // accepted a different request under the same key. It is no longer retryable.
       originalBasis = undefined;
       await clearAttempt();
       await prepare();
       if (!attempt.value && !result.value) draft = undefined;
-      error.value = `${requestMessage(failure)} Review the current fields before saving again.`;
+      error.value = t('ownerRequest.errors.review', { reason: refuse(failure) });
     } else {
       uncertain.value = true;
       await lookup();
@@ -235,11 +262,10 @@ async function save() {
   if (busy.value || !preparation.value || !account.value || !target.value || (attempt.value && !reviewUnconfirmed.value) || (!attempt.value && multiplePendingForSelection.value)) return;
   busy.value = true;
   error.value = '';
+  fieldErrors.value = {};
   try {
     const expiresAt = Date.parse(deadline.value);
-    if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) throw Error('Select when this request should expire.');
     const arguments_: Field[] = matchingDrafts.value.map(field => typedField(field.key, field.type, proposed[field.key]!.value, proposed[field.key]!.mode === 'clear'));
-    if (!arguments_.length || arguments_.length > 32) throw Error('Select one to 32 properties.');
     const selectedAccount = account.value, selectedTarget = target.value;
     const reviewed = model.OwnerRequest.create(present({ action: model.OwnerRequestAction.CREATE, account: selectedAccount, target: selectedTarget,
       targetRevision: preparation.value.target?.revision, accountRevision: preparation.value.account?.revision,
@@ -292,64 +318,96 @@ async function continueEditing() {
 </script>
 
 <template>
-<Dialog class="owner-request-editor" title="Request account owner action" :dismissible="!busy" @close="emit('close')">
-  <p v-if="error" role="alert">{{ error }}</p>
-  <template v-if="result">
-    <p v-if="earlierResult" role="status">Earlier request recovered. Your reviewed changes have not been confirmed.</p>
-    <p v-else role="status">Request saved. {{ result.ownerReported ? 'Needs independent verification.' : result.approved ? 'Waiting for the account owner.' : 'Waiting for independent approval.' }}</p>
-    <dl><template v-for="argument in result.arguments" :key="argument.name"><dt>{{ propertyLabel(argument.name) }}</dt><dd>{{ display(argument) }}</dd></template></dl>
-    <p v-if="!result.argumentsComplete" class="hint">Some requested properties are outside your current read permissions.</p>
-    <p>Valid until {{ new Date(Number(result.expiresAtMs)).toLocaleString() }}</p>
-    <button v-if="earlierResult" class="primary" :disabled="busy" @click="continueEditing">Continue editing</button>
-    <button class="primary" :disabled="busy" @click="emit('close')">Return to resource</button>
-  </template>
-  <template v-else-if="uncertain">
-    <p role="status">Checking the previous owner request.</p>
-    <button :disabled="busy" @click="recover()">Check saved request</button>
-    <button v-if="draft && originalBasis && attempt && Date.now() < attempt.expiresAt" :disabled="busy" @click="recover(true)">Retry same request</button>
-    <button v-if="attemptMissing" type="button" :disabled="busy" @click="reviewPrevious">Review current values for this request</button>
-    <button v-if="!(props.account && props.target)" type="button" :disabled="busy" @click="editChoice">Choose another {{ props.account ? 'resource' : 'account' }}</button>
-    <button type="button" :disabled="busy" @click="emit('close')">Return to resource</button>
-  </template>
-  <template v-else-if="preparation">
-    <dl><template v-if="preparation.account"><dt>Account</dt><dd>{{ title(preparation.account) }}</dd></template><template v-if="preparation.target"><dt>Managed resource</dt><dd>{{ title(preparation.target) }}</dd></template></dl>
-    <template v-if="!account || !target">
-      <h3>{{ account ? 'Choose managed resource' : 'Choose account' }}</h3>
-      <p v-if="!preparation.choices.length">No eligible binding is available.</p>
-      <ul><li v-for="item in preparation.choices" :key="key(item.target)"><button :disabled="busy" @click="choose(item)">{{ caption(item) }}</button></li></ul>
-      <button v-if="choiceCursor" :disabled="busy" @click="prepare()">First choices</button>
-      <button v-if="preparation.next" :disabled="busy" @click="prepare(preparation.next)">Next choices</button>
+  <Dialog :title="$t('ownerRequest.title')" :dismissible="!busy" @close="emit('close')">
+    <q-card-section v-if="error">
+      <q-banner role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner>
+    </q-card-section>
+    <template v-if="result">
+      <q-card-section class="q-gutter-y-md text-break">
+        <p role="status">{{ outcome }}</p>
+        <q-list separator>
+          <q-item v-for="argument in result.arguments" :key="argument.name" class="q-px-none">
+            <q-item-section>
+              <q-item-label caption>{{ propertyLabel(argument.name) }}</q-item-label>
+              <q-item-label>{{ display(argument) }}</q-item-label>
+            </q-item-section>
+          </q-item>
+        </q-list>
+        <p v-if="!result.argumentsComplete" class="text-grey-8">{{ $t('ownerRequest.saved.incomplete') }}</p>
+        <p>{{ $t('ownerRequest.saved.validUntil', { time: new Date(Number(result.expiresAtMs)).toLocaleString() }) }}</p>
+      </q-card-section>
+      <q-card-actions align="right">
+        <q-btn v-bind="earlierResult ? secondary : primary" :disable="busy" :label="$t('ownerRequest.return')" @click="emit('close')" />
+        <q-btn v-if="earlierResult" v-bind="primary" :disable="busy" :label="$t('ownerRequest.saved.continue')" @click="continueEditing" />
+      </q-card-actions>
     </template>
-    <form v-else @submit.prevent="save">
-      <p class="hint">Recorded values are inventory facts. The owner must make and independently verify the external change.</p>
-      <p v-if="unavailableDrafts" class="hint">{{ unavailableDrafts }} requested {{ unavailableDrafts === 1 ? 'change is' : 'changes are' }} currently unavailable.</p>
-      <p v-if="reviewUnconfirmed" role="status">The earlier request was not found. Review the current values to retry the same request reference.</p>
-      <button v-if="!(props.account && props.target)" type="button" :disabled="busy" @click="editChoice">Change {{ props.account ? 'resource' : 'account' }}</button>
-      <p v-if="!preparation.fields.length">No permitted requestable properties are available.</p>
-      <fieldset :disabled="busy">
-        <legend>Requested properties</legend>
-        <div v-for="field in preparation.fields" :key="field.key" class="owner-request-field">
-          <h4>{{ field.label }}</h4>
-          <p>Recorded in Omloom: {{ field.current ? display(field.current) : 'Unknown' }}</p>
-          <label>{{ field.label }} change<select v-model="proposed[field.key]!.mode"><option value="preserve">Do not request</option><option value="set">Set requested value</option><option value="clear">Clear explicitly</option></select></label>
-          <template v-if="proposed[field.key]!.mode === 'set'">
-            <label>{{ field.label }} requested value
-              <select v-if="field.type === model.FieldType.BOOLEAN" v-model="proposed[field.key]!.value" required><option disabled value="">Choose true or false</option><option value="true">True</option><option value="false">False</option></select>
-              <select v-else-if="field.type === model.FieldType.CHOICE" v-model="proposed[field.key]!.value" required><option disabled value="">Choose value</option><option v-for="choice in field.choices" :key="choice" :value="choice">{{ choice }}</option></select>
-              <input v-else v-model="proposed[field.key]!.value" :type="field.type === model.FieldType.DATE ? 'date' : 'text'" :inputmode="field.type === model.FieldType.INTEGER ? 'numeric' : undefined" maxlength="2048" />
-            </label>
-          </template>
+    <template v-else-if="uncertain">
+      <q-card-section>
+        <p role="status" class="q-mb-none">{{ $t('ownerRequest.uncertain.checking') }}</p>
+      </q-card-section>
+      <q-card-actions align="right">
+        <q-btn v-bind="secondary" :disable="busy" :label="$t('ownerRequest.return')" @click="emit('close')" />
+        <q-btn v-if="selectable" v-bind="secondary" :disable="busy" :label="$t(props.account ? 'ownerRequest.chooseAnotherResource' : 'ownerRequest.chooseAnotherAccount')" @click="editChoice" />
+        <q-btn v-if="attemptMissing" v-bind="secondary" :disable="busy" :label="$t('ownerRequest.uncertain.review')" @click="reviewPrevious" />
+        <q-btn v-if="draft && originalBasis && attempt && Date.now() < attempt.expiresAt" v-bind="secondary" :disable="busy" :label="$t('ownerRequest.uncertain.retry')" @click="recover(true)" />
+        <q-btn v-bind="primary" :disable="busy" :label="$t('ownerRequest.uncertain.check')" @click="recover()" />
+      </q-card-actions>
+    </template>
+    <template v-else-if="preparation">
+      <q-card-section v-if="preparation.account || preparation.target" class="text-break">
+        <div v-if="preparation.account">{{ $t('ownerRequest.account', { name: title(preparation.account) }) }}</div>
+        <div v-if="preparation.target">{{ $t('ownerRequest.target', { name: title(preparation.target) }) }}</div>
+      </q-card-section>
+      <q-card-section v-if="!account || !target" class="q-gutter-y-md">
+        <h3 class="q-mb-none">{{ $t(account ? 'ownerRequest.chooseResource' : 'ownerRequest.chooseAccount') }}</h3>
+        <p v-if="!preparation.choices.length" class="text-grey-8">{{ $t('ownerRequest.noChoices') }}</p>
+        <q-list v-else separator>
+          <q-item v-for="(item, i) in preparation.choices" :key="key(item.target) || i" class="q-px-none">
+            <q-item-section>
+              <q-btn flat rounded no-caps align="left" color="primary" class="text-break" :disable="busy" :label="caption(item)" @click="choose(item)" />
+            </q-item-section>
+          </q-item>
+        </q-list>
+        <div v-if="choiceCursor || preparation.next" class="row q-gutter-sm">
+          <q-btn v-if="choiceCursor" v-bind="secondary" :disable="busy" :label="$t('ownerRequest.firstChoices')" @click="prepare()" />
+          <q-btn v-if="preparation.next" v-bind="secondary" :disable="busy" :label="$t('ownerRequest.nextChoices')" @click="prepare(preparation.next)" />
         </div>
-        <label>Valid until<input v-model="deadline" required type="datetime-local" /></label>
-      </fieldset>
-      <button type="submit" class="primary" :disabled="busy || (!attempt && multiplePendingForSelection) || !matchingDrafts.length || matchingDrafts.length > 32">Save request</button>
-    </form>
-  </template>
-  <p v-else-if="busy" role="status">Loading permitted request inputs…</p>
-  <template v-else><button @click="prepare()">Retry preparation</button><button v-if="account&&target&&!(props.account&&props.target)" @click="editChoice">Change {{ props.account ? 'resource' : 'account' }}</button></template>
-  <template v-if="!result && !uncertain && pending.length">
-    <h3>Unconfirmed requests</h3>
-    <button v-for="previous in pending" :key="previous.retryKey" :disabled="busy" @click="selectPending(previous)">Check unconfirmed request</button>
-  </template>
-</Dialog>
+      </q-card-section>
+      <q-form v-else @submit="save">
+        <q-card-section class="q-gutter-y-md">
+          <p class="text-grey-8">{{ $t('ownerRequest.hint') }}</p>
+          <p v-if="unavailableDrafts" class="text-grey-8">{{ $t('ownerRequest.unavailableDrafts', { count: unavailableDrafts }, unavailableDrafts) }}</p>
+          <p v-if="reviewUnconfirmed" role="status">{{ $t('ownerRequest.notFound') }}</p>
+          <q-btn v-if="selectable" v-bind="secondary" :disable="busy" :label="$t(props.account ? 'ownerRequest.changeResource' : 'ownerRequest.changeAccount')" @click="editChoice" />
+          <h3 class="q-mb-none">{{ $t('ownerRequest.properties') }}</h3>
+          <p v-if="!preparation.fields.length" class="text-grey-8">{{ $t('ownerRequest.noProperties') }}</p>
+          <div v-for="field in preparation.fields" :key="field.key" class="q-gutter-y-sm">
+            <h4 class="q-mb-none text-break">{{ field.label }}</h4>
+            <p class="text-grey-8 text-break">{{ $t('ownerRequest.recorded', { value: field.current ? display(field.current) : $t('ownerRequest.unknown') }) }}</p>
+            <q-select v-model="proposed[field.key]!.mode" v-bind="control" emit-value map-options :disable="busy" :options="modes" :label="$t('ownerRequest.change', { property: field.label })" />
+            <TypedValue
+              v-if="proposed[field.key]!.mode === 'set'" v-model="proposed[field.key]!.value" :disable="busy" :field="{ id: field.key, type: field.type, choices: field.choices }"
+              :label="$t('ownerRequest.value', { property: field.label })" :refused="fieldErrors[field.key]" @update:model-value="clear(field.key)" />
+          </div>
+          <q-input v-model="deadline" v-bind="control" type="datetime-local" stack-label :disable="busy" :label="$t('ownerRequest.deadline')" :rules="future" lazy-rules />
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn type="submit" v-bind="primary" :disable="busy || (!attempt && multiplePendingForSelection) || !matchingDrafts.length || matchingDrafts.length > MAX_CHANGES" :label="$t('ownerRequest.save')" />
+        </q-card-actions>
+      </q-form>
+    </template>
+    <q-card-section v-else-if="busy" class="q-gutter-y-md">
+      <q-skeleton v-for="row in 4" :key="row" type="QInput" />
+    </q-card-section>
+    <q-card-actions v-else align="right">
+      <q-btn v-if="account && target && selectable" v-bind="secondary" :label="$t(props.account ? 'ownerRequest.changeResource' : 'ownerRequest.changeAccount')" @click="editChoice" />
+      <q-btn v-bind="primary" :label="$t('ownerRequest.retryPreparation')" @click="prepare()" />
+    </q-card-actions>
+    <q-card-section v-if="!result && !uncertain && pending.length">
+      <h3>{{ $t('ownerRequest.pending.title') }}</h3>
+      <div class="row q-gutter-sm">
+        <q-btn v-for="previous in pending" :key="previous.retryKey" v-bind="secondary" :disable="busy" :label="$t('ownerRequest.pending.check')" @click="selectPending(previous)" />
+      </div>
+    </q-card-section>
+  </Dialog>
 </template>

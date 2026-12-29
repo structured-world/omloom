@@ -17,6 +17,7 @@ import locatorInput from './locator-input';
 import memberEditor from './member-editor';
 import networkEditor from './network-editor';
 import observeHypervisor from './observe-hypervisor';
+import ownerRequest from './owner-request';
 import physicalMaterials from './physical-materials';
 import placement from './placement';
 import powerPaths from './power-paths';
@@ -52,6 +53,7 @@ export default {
   memberEditor,
   networkEditor,
   observeHypervisor,
+  ownerRequest,
   physicalMaterials,
   placement,
   powerPaths,

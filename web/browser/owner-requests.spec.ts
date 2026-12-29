@@ -32,11 +32,11 @@ for (const width of [1440, 390]) test(`typed owner request recovers a lost creat
     await requestAction.press('Enter');
     const dialog = page.getByRole('dialog', { name: 'Request account owner action' });
     await expect(dialog.getByText('Recorded in Omloom: Unknown').first()).toBeVisible();
-    await dialog.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
+    await choose(dialog.getByRole('combobox', { name: 'TTL change', exact: true }), 'Set requested value');
     await dialog.getByLabel('TTL requested value', { exact: true }).fill('0');
-    await dialog.getByRole('combobox', { name: 'Enabled change', exact: true }).selectOption('set');
-    await dialog.getByRole('combobox', { name: 'Enabled requested value', exact: true }).selectOption('false');
-    await dialog.getByRole('combobox', { name: 'Alias change', exact: true }).selectOption('clear');
+    await choose(dialog.getByRole('combobox', { name: 'Enabled change', exact: true }), 'Set requested value');
+    await choose(dialog.getByRole('combobox', { name: 'Enabled requested value', exact: true }), 'False');
+    await choose(dialog.getByRole('combobox', { name: 'Alias change', exact: true }), 'Clear explicitly');
     await dialog.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
     let creates = 0;
     const lose = async route => {
@@ -84,7 +84,7 @@ for (const approvedElsewhere of [false, true]) test(`owner approval waits for a 
     await page.goto(`${url}/#/?asset=${account.assetId}&incarnation=${account.incarnation}`);
     await page.getByRole('button', { name: 'Request owner action', exact: true }).click();
     const editor = page.getByRole('dialog', { name: 'Request account owner action' });
-    await editor.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
+    await choose(editor.getByRole('combobox', { name: 'TTL change', exact: true }), 'Set requested value');
     await editor.getByLabel('TTL requested value', { exact: true }).fill('0');
     await editor.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
     let created = false, interrupted = false, release;
@@ -127,7 +127,7 @@ test('a late original create preserves the differently reviewed draft', async ({
     await page.goto(`${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
     await page.getByRole('button', { name: 'Request account owner action', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Request account owner action' });
-    await dialog.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
+    await choose(dialog.getByRole('combobox', { name: 'TTL change', exact: true }), 'Set requested value');
     await dialog.getByLabel('TTL requested value', { exact: true }).fill('0');
     await dialog.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
     let original;
@@ -169,7 +169,7 @@ test('recovering another approved request resets the report outcome', async ({ p
       await second.goto(`${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
       await second.getByRole('button', { name: 'Request account owner action', exact: true }).click();
       const editor = second.getByRole('dialog', { name: 'Request account owner action' });
-      await editor.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
+      await choose(editor.getByRole('combobox', { name: 'TTL change', exact: true }), 'Set requested value');
       await editor.getByLabel('TTL requested value', { exact: true }).fill('0');
       await editor.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
       await second.route('**/omloom.workspace.v1.Workspace/Call', async route => {
@@ -208,7 +208,7 @@ for (const commitBeforeRejection of [false, true]) test(`a late rejected submiss
       return tab.getByRole('dialog', { name: 'Request account owner action' });
     };
     const fill = async (dialog, dns) => {
-      await dialog.getByRole('combobox', { name: 'DNS name change', exact: true }).selectOption('set');
+      await choose(dialog.getByRole('combobox', { name: 'DNS name change', exact: true }), 'Set requested value');
       await dialog.getByLabel('DNS name requested value', { exact: true }).fill(dns);
       await dialog.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
     };
@@ -264,7 +264,7 @@ for (const commitBeforeRejection of [false, true]) test(`a late rejected submiss
         return;
       }
       release();
-      await expect(first.getByRole('alert')).toContainText('Review the current fields');
+      await expect(first.getByRole('alert').filter({ hasText: 'Review the current fields' })).toBeVisible();
       releaseSecond();
       await expect(editor.getByRole('button', { name: 'Check saved request' })).toBeVisible();
       await second.unrouteAll({ behavior: 'wait' });
@@ -288,7 +288,7 @@ for (const scenario of ['same draft', 'different draft', 'distinct pending keys'
     };
     const validity = new Date(Date.now() + 86400000).toISOString().slice(0, 16);
     const fill = async editor => {
-      await editor.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
+      await choose(editor.getByRole('combobox', { name: 'TTL change', exact: true }), 'Set requested value');
       await editor.getByLabel('TTL requested value', { exact: true }).fill('0');
       await editor.getByLabel('Valid until', { exact: true }).fill(validity);
     };
@@ -364,7 +364,7 @@ test('out-of-range integer leaves the request ready for correction', async ({ pa
     await page.goto(`${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
     await page.getByRole('button', { name: 'Request account owner action', exact: true }).click();
     const editor = page.getByRole('dialog', { name: 'Request account owner action' });
-    await editor.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
+    await choose(editor.getByRole('combobox', { name: 'TTL change', exact: true }), 'Set requested value');
     await editor.getByLabel('TTL requested value', { exact: true }).fill('9223372036854775808');
     await editor.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
     await editor.getByRole('button', { name: 'Save request', exact: true }).click();
@@ -390,7 +390,7 @@ test('switching pending resources cannot retry a previous resource draft', async
       else await route.continue();
     };
     const fill = async dialog => {
-      await dialog.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
+      await choose(dialog.getByRole('combobox', { name: 'TTL change', exact: true }), 'Set requested value');
       await dialog.getByLabel('TTL requested value', { exact: true }).fill('123');
       await dialog.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
     };
@@ -422,7 +422,7 @@ test('switching pending resources cannot retry a previous resource draft', async
     await expect(editor.getByRole('button', { name: 'Check saved request' })).toBeVisible();
     await expect(editor.getByRole('button', { name: 'Retry same request' })).toHaveCount(0);
     await editor.getByRole('button', { name: 'Review current values for this request' }).click();
-    await expect(editor.getByRole('combobox', { name: 'TTL change', exact: true })).toHaveValue('preserve');
+    await expect(editor.getByRole('combobox', { name: 'TTL change', exact: true })).toHaveValue('Do not request');
     await expect(editor.getByLabel('Valid until', { exact: true })).toHaveValue('');
     await page.unrouteAll({ behavior: 'wait' });
     expect((await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount.requests).toHaveLength(0);
@@ -443,15 +443,19 @@ test('invalid property preserves the draft and a missing attempt resumes with th
     const dialog = page.getByRole('dialog', { name: 'Request account owner action' });
     await expect(dialog.getByText('Recorded in Omloom: example.test', { exact: true })).toBeVisible();
     async function fill(dns) {
-      await dialog.getByRole('combobox', { name: 'DNS name change', exact: true }).selectOption('set');
+      await choose(dialog.getByRole('combobox', { name: 'DNS name change', exact: true }), 'Set requested value');
       await dialog.getByLabel('DNS name requested value', { exact: true }).fill(dns);
-      await dialog.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
+      await choose(dialog.getByRole('combobox', { name: 'TTL change', exact: true }), 'Set requested value');
       await dialog.getByLabel('TTL requested value', { exact: true }).fill('0');
       await dialog.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
     }
     await fill('invalid name');
     await dialog.getByRole('button', { name: 'Save request', exact: true }).click();
-    await expect(dialog.getByRole('alert')).toContainText('Review the current fields');
+    await expect(dialog.getByRole('alert').filter({ hasText: 'Review the current fields' })).toBeVisible();
+    // The server names the refused property; only that one is marked.
+    const refusedAt = name => dialog.locator('.q-field', { has: page.getByLabel(name, { exact: true }) }).getByRole('alert');
+    await expect(refusedAt('DNS name requested value')).toContainText('DNS name');
+    await expect(refusedAt('TTL requested value')).toHaveCount(0);
     await expect(dialog.getByLabel('DNS name requested value', { exact: true })).toHaveValue('invalid name');
     await expect(dialog.getByLabel('TTL requested value', { exact: true })).toHaveValue('0');
     expect((await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount.requests).toHaveLength(0);
@@ -532,9 +536,9 @@ test('temporarily unavailable properties retain user-entered drafts', async ({ p
     await page.goto(`${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
     await page.getByRole('button', { name: 'Request account owner action', exact: true }).click();
     const editor = page.getByRole('dialog', { name: 'Request account owner action' });
-    await editor.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
+    await choose(editor.getByRole('combobox', { name: 'TTL change', exact: true }), 'Set requested value');
     await editor.getByLabel('TTL requested value', { exact: true }).fill('123');
-    await editor.getByRole('combobox', { name: 'DNS name change', exact: true }).selectOption('set');
+    await choose(editor.getByRole('combobox', { name: 'DNS name change', exact: true }), 'Set requested value');
     await editor.getByLabel('DNS name requested value', { exact: true }).fill('example.test');
     await editor.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
     const retired = (await rpc({ oneofKind: 'definition', definition: m.Definition.create({ ...ttl, retired: true }) })).definitions.items[0];
@@ -584,7 +588,7 @@ test('saving an owner request does not override subsequent navigation', async ({
     await page.goto(`${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
     await page.getByRole('button', { name: 'Request account owner action', exact: true }).click();
     const editor = page.getByRole('dialog', { name: 'Request account owner action' });
-    await editor.getByRole('combobox', { name: 'TTL change', exact: true }).selectOption('set');
+    await choose(editor.getByRole('combobox', { name: 'TTL change', exact: true }), 'Set requested value');
     await editor.getByLabel('TTL requested value', { exact: true }).fill('0');
     await editor.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
     let release, started, created = false;
