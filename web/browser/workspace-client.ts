@@ -1,26 +1,37 @@
-import { buildSync } from 'esbuild';
 import { GrpcWebFetchTransport } from '@protobuf-ts/grpcweb-transport';
+import * as m from './messages';
 
-let module;
-function contracts() {
-  if (!module) {
-    const built = buildSync({ stdin: { contents: 'export * from "./web/src/generated/omloom/v1/workspace"; export {AssetKind, RelationKind, EffectOutcome, OperationState, NullValue} from "./web/src/generated/omloom/v1/contracts";', resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'node' });
-    module = import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64'));
-  }
-  return module;
-}
-export async function workspaceClient(url) {
-  const m = await contracts();
+type Leaf = bigint | number | string | boolean | null | undefined | Uint8Array;
+type Members<Union> = Union extends { oneofKind: infer Kind extends string } ? { [Name in Kind]: Union[Name & keyof Union] } : never;
+type Merged<Union> = (Union extends unknown ? (member: Union) => void : never) extends (member: infer All) => void ? All : never;
+/**
+ * A received message as a test reads it: the test knows which member and which
+ * optional field the server must answer with, and fails on reading another one.
+ */
+export type Received<T> = [T] extends [Leaf] ? T
+  : [T] extends [readonly (infer Item)[]] ? Received<Item>[]
+  : [T] extends [{ oneofKind: string | undefined }]
+    ? { oneofKind: T['oneofKind'] } & { [Name in keyof Merged<Members<T>>]: Received<Merged<Members<T>>[Name]> }
+    : { [Name in keyof T]-?: Received<Exclude<T[Name], undefined>> };
+
+export type Command = m.Request['command'];
+export type Result = Received<m.Reply['result']>;
+
+export async function workspaceClient(url: string) {
   const transport = new GrpcWebFetchTransport({ baseUrl: url, format: 'binary' });
+  const [method] = m.Workspace.methods;
+  async function call(command: Command, working: Partial<m.WorkingContext>) {
+    const { response } = await transport.unary(method!, m.Request.create({ command, working }), transport.mergeOptions());
+    return (response as m.Reply).result as unknown as Result;
+  }
   async function revision() {
-    const q = await transport.unary(m.Workspace.methods[0], m.Request.create({ command: { oneofKind: 'query', query: m.Query.create({ limit: 1 }) } }), transport.mergeOptions());
-    return q.response.result.page.revision;
+    return (await call({ oneofKind: 'query', query: m.Query.create({ limit: 1 }) }, {})).page.revision;
   }
-  async function rpc(command, focus) {
-    return (await transport.unary(m.Workspace.methods[0], m.Request.create({ command, working: { expected: await revision(), focus } }), transport.mergeOptions())).response.result;
+  async function rpc(command: Command, focus?: m.AssetRef) {
+    return call(command, { expected: await revision(), ...focus && { focus } });
   }
-  async function read(command, focus) {
-    return (await transport.unary(m.Workspace.methods[0], m.Request.create({ command, working: { focus } }), transport.mergeOptions())).response.result;
+  async function read(command: Command, focus?: m.AssetRef) {
+    return call(command, focus ? { focus } : {});
   }
   return { m, rpc, read, revision };
 }

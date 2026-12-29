@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { choose, openOptions, optionTexts, search } from './choose.ts';
+import type { AssetKind, AssetRef } from './messages.ts';
 import { workspaceClient } from './workspace-client.ts';
 
 for (const width of [1440, 390]) test(`segment rejection preserves the draft and uncertain retries at ${width}px`, async ({ page }) => {
@@ -927,11 +928,11 @@ test('known IP/CIDR review preserves drafts and atomically creates an unresolved
   } finally { await server.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
-async function host(directory, fixture = 'operator', grants, port = 0) {
+async function host(directory: string, fixture = 'operator', grants?: string, port = 0) {
   const args = ['--data', directory, '--ui', 'dist/app', '--fixture', fixture, '--port', String(port)];
   if (grants) args.push('--grants', grants);
   const child = spawn('target/debug/omloom-dev', args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  const url = await new Promise((resolve, reject) => {
+  const url = await new Promise<string>((resolve, reject) => {
     let output = '';
     const timer = setTimeout(() => { child.kill('SIGINT'); reject(Error(`Host startup timed out: ${output}`)); }, 20_000);
     child.stdout.on('data', chunk => { output += chunk; const match = output.match(/http:\/\/127\.0\.0\.1:\d+/); if (match) { clearTimeout(timer); resolve(match[0]); } });
@@ -940,7 +941,7 @@ async function host(directory, fixture = 'operator', grants, port = 0) {
   });
   return { url, async crash() { const exit=new Promise(resolve=>child.once('exit',resolve));child.kill('SIGKILL');await exit; }, async stop() { if (child.exitCode !== null || child.signalCode !== null) return; const exit = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGINT'); await exit; } };
 }
-async function create(page, name, kind = 'DEVICE') {
+async function create(page: Page, name: string, kind = 'DEVICE') {
   // These fixtures create independent roots. Child creation has its own scoped journey.
   const close = page.getByRole('button', { name: 'Close resource details', exact: true });
   if (await close.isVisible()) { await close.click(); await expect(page.getByRole('region', { name: 'Resource details' })).toBeHidden(); }
@@ -957,13 +958,13 @@ async function create(page, name, kind = 'DEVICE') {
   return { asset_id: params.get('asset'), incarnation: params.get('incarnation') };
 }
 
-async function openedTarget(page) {
+async function openedTarget(page: Page) {
   // Saving closes the dialog before the asynchronous route and detail read complete.
   await expect(page.getByRole('region', { name: 'Resource details', exact: true })).toBeVisible();
   const params = new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
-  const target = { assetId: params.get('asset'), incarnation: params.get('incarnation') };
-  expect(target.assetId).not.toBeNull(); expect(target.incarnation).not.toBeNull();
-  return target;
+  const assetId = params.get('asset'), incarnation = params.get('incarnation');
+  if (!assetId || !incarnation) throw Error(`No resource in the address: ${page.url()}`);
+  return { assetId, incarnation };
 }
 
 test('saved physical plans return to their first page on desktop and phone',async({browser})=>{
@@ -4503,19 +4504,11 @@ test('loopback host rejects foreign authorities before API and static routes', a
 test('network rename preserves scopes beyond the bounded options window', async ({ page }) => {
   // Real disk/API fixtures place accepted references after 1,000 choices; rename must never clear them.
   test.setTimeout(120_000);
-  const { buildSync } = await import('esbuild');
-  const { GrpcWebFetchTransport } = await import('@protobuf-ts/grpcweb-transport');
-  const built = buildSync({ stdin: { contents: 'export * from "./web/src/generated/omloom/v1/workspace"; export {AssetKind} from "./web/src/generated/omloom/v1/contracts";', resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'node' });
-  const m = await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64'));
   const dir = await mkdtemp(join(tmpdir(), 'omloom-network-options-'));
   const server = await host(dir);
   try {
-    const transport = new GrpcWebFetchTransport({ baseUrl: server.url, format: 'binary' });
-    async function rpc(command) {
-      const q = await transport.unary(m.Workspace.methods[0], m.Request.create({ command: { oneofKind: 'query', query: m.Query.create({ limit: 1 }) } }), transport.mergeOptions());
-      return (await transport.unary(m.Workspace.methods[0], m.Request.create({ command, working: { expected: q.response.result.page.revision } }), transport.mergeOptions())).response.result;
-    }
-    async function object(kind, name) {
+    const { m, rpc } = await workspaceClient(server.url);
+    async function object(kind: AssetKind, name: string) {
       return (await rpc({ oneofKind: 'write', write: m.Write.create({ kind, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }] }) })).mutation.targets[0];
     }
     const space = await object(m.AssetKind.ADDRESS_SPACE, 'A namespace');
@@ -4553,21 +4546,12 @@ test('network rename preserves scopes beyond the bounded options window', async 
 
 test('local network evidence keeps service ownership, coverage and phone navigation', async ({ page }) => {
   // Actual API/storage setup exercises the same inspector on desktop and phone, without personal fixtures.
-  const { buildSync } = await import('esbuild');
-  const { GrpcWebFetchTransport } = await import('@protobuf-ts/grpcweb-transport');
-  const built = buildSync({ stdin: { contents: 'export * from "./web/src/generated/omloom/v1/workspace"; export {AssetKind} from "./web/src/generated/omloom/v1/contracts";', resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'node' });
-  const m = await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64'));
   const dir = await mkdtemp(join(tmpdir(), 'omloom-network-evidence-'));
   const server = await host(dir);
   try {
-    const transport = new GrpcWebFetchTransport({ baseUrl: server.url, format: 'binary' });
-    async function rpc(command, focus) {
-      const q = await transport.unary(m.Workspace.methods[0], m.Request.create({ command: { oneofKind: 'query', query: m.Query.create({ limit: 1 }) } }), transport.mergeOptions());
-      const { response } = await transport.unary(m.Workspace.methods[0], m.Request.create({ command, working: { roots: [], focus, expected: q.response.result.page.revision } }), transport.mergeOptions());
-      return response.result;
-    }
-    async function object(kind, name, parent) {
-      const result = await rpc({ oneofKind: 'write', write: m.Write.create({ kind, parent, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }] }) }, parent);
+    const { m, rpc } = await workspaceClient(server.url);
+    async function object(kind: AssetKind, name: string, parent?: AssetRef) {
+      const result = await rpc({ oneofKind: 'write', write: m.Write.create({ kind, ...parent && { parent }, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }] }) }, parent);
       return result.mutation.targets[0];
     }
     const device = await object(m.AssetKind.DEVICE, 'Observed host');
@@ -4781,18 +4765,10 @@ test('inventory choices apply together, cancel cleanly and keep the list compact
 
 test('broader connections page beyond 25 peers and remove a later relationship', async ({ page }) => {
   // A focused inspector hides peer links; the broader dialog must expose every authorized page.
-  const { buildSync } = await import('esbuild');
-  const { GrpcWebFetchTransport } = await import('@protobuf-ts/grpcweb-transport');
-  const built=buildSync({stdin:{contents:'export * from "./web/src/generated/omloom/v1/workspace"; export {AssetKind,RelationKind} from "./web/src/generated/omloom/v1/contracts";',resolveDir:process.cwd()},bundle:true,write:false,format:'esm',platform:'node'});
-  const m=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
   const dir=await mkdtemp(join(tmpdir(),'omloom-peer-pages-')); const server=await host(dir);
   try {
-    const transport=new GrpcWebFetchTransport({baseUrl:server.url,format:'binary'});
-    async function rpc(command) {
-      const q=(await transport.unary(m.Workspace.methods[0],m.Request.create({command:{oneofKind:'query',query:m.Query.create({limit:1})}}),transport.mergeOptions())).response.result;
-      return (await transport.unary(m.Workspace.methods[0],m.Request.create({command,working:{expected:q.page.revision}}),transport.mergeOptions())).response.result;
-    }
-    async function object(name) { return (await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.SERVICE,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0]; }
+    const { m, rpc } = await workspaceClient(server.url);
+    async function object(name: string) { return (await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.SERVICE,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0]; }
     const anchor=await object('Application');
     for(let i=0;i<30;i++) {
       const peer=await object(`Peer ${i}`);
@@ -4906,18 +4882,10 @@ test('peer connection review preserves the resource context through edit and rem
 
 test('assigned allocations identify interfaces and services on desktop and phone', async ({ page }) => {
   // A real participant assignment must supply row hints without an address reference or observation.
-  const { buildSync } = await import('esbuild');
-  const { GrpcWebFetchTransport } = await import('@protobuf-ts/grpcweb-transport');
-  const built = buildSync({ stdin:{ contents:'export * from "./web/src/generated/omloom/v1/workspace"; export {AssetKind} from "./web/src/generated/omloom/v1/contracts";', resolveDir:process.cwd() }, bundle:true, write:false, format:'esm', platform:'node' });
-  const m = await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64'));
   const dir = await mkdtemp(join(tmpdir(), 'omloom-assignment-hints-')); const server = await host(dir);
   try {
-    const transport = new GrpcWebFetchTransport({ baseUrl:server.url, format:'binary' });
-    async function rpc(command, focus) {
-      const q = (await transport.unary(m.Workspace.methods[0], m.Request.create({command:{oneofKind:'query',query:m.Query.create({limit:1})}}),transport.mergeOptions())).response.result;
-      return (await transport.unary(m.Workspace.methods[0],m.Request.create({command,working:{focus,expected:q.page.revision}}),transport.mergeOptions())).response.result;
-    }
-    async function object(kind,name,parent) { return (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0]; }
+    const { m, rpc } = await workspaceClient(server.url);
+    async function object(kind: AssetKind,name: string,parent?: AssetRef) { return (await rpc({oneofKind:'write',write:m.Write.create({kind,...parent&&{parent},changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0]; }
     const space=await object(m.AssetKind.ADDRESS_SPACE,'Assignment namespace');
     const service=await object(m.AssetKind.SERVICE,'Assigned service');
     const iface=await object(m.AssetKind.INTERFACE,'Assigned interface',service);
@@ -4943,18 +4911,10 @@ test('assigned allocations identify interfaces and services on desktop and phone
 
 test('VRRP reconciliation submits intended priority for existing and prepared allocations', async ({ page }) => {
   // All three reconciliation paths commit real membership, including a prepared address in an existing group.
-  const { buildSync } = await import('esbuild');
-  const { GrpcWebFetchTransport } = await import('@protobuf-ts/grpcweb-transport');
-  const built = buildSync({ stdin:{ contents:'export * from "./web/src/generated/omloom/v1/workspace"; export {AssetKind} from "./web/src/generated/omloom/v1/contracts";', resolveDir:process.cwd() }, bundle:true, write:false, format:'esm', platform:'node' });
-  const m = await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64'));
   const dir = await mkdtemp(join(tmpdir(), 'omloom-vrrp-binding-')); const server = await host(dir);
   try {
-    const transport = new GrpcWebFetchTransport({ baseUrl:server.url, format:'binary' });
-    async function rpc(command) {
-      const q = (await transport.unary(m.Workspace.methods[0], m.Request.create({command:{oneofKind:'query',query:m.Query.create({limit:1})}}),transport.mergeOptions())).response.result;
-      return (await transport.unary(m.Workspace.methods[0],m.Request.create({command,working:{expected:q.page.revision}}),transport.mergeOptions())).response.result;
-    }
-    async function object(kind,name) { return (await rpc({oneofKind:'write',write:m.Write.create({kind,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0]; }
+    const { m, rpc } = await workspaceClient(server.url);
+    async function object(kind: AssetKind,name: string) { return (await rpc({oneofKind:'write',write:m.Write.create({kind,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})})).mutation.targets[0]; }
     const space=await object(m.AssetKind.ADDRESS_SPACE,'VRRP namespace');
     const link=await object(m.AssetKind.L2_DOMAIN,'VRRP link');
     const iface=await object(m.AssetKind.INTERFACE,'Gateway eth0');
@@ -5197,19 +5157,11 @@ test('workspace creation starts with the relevant resource type', async ({ page 
 test('scope transitions discard enclosing pagination and preserve back navigation', async ({ page }) => {
   // A cursor belongs to its original selector, including when a detail switches to a new root.
   test.setTimeout(60_000);
-  const { buildSync } = await import('esbuild');
-  const { GrpcWebFetchTransport } = await import('@protobuf-ts/grpcweb-transport');
-  const built = buildSync({ stdin: { contents: 'export * from "./web/src/generated/omloom/v1/workspace"; export {AssetKind} from "./web/src/generated/omloom/v1/contracts";', resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'node' });
-  const m = await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64'));
   const dir = await mkdtemp(join(tmpdir(), 'omloom-scope-page-'));
   const server = await host(dir);
   try {
-    const transport = new GrpcWebFetchTransport({ baseUrl: server.url, format: 'binary' });
-    async function rpc(command, focus) {
-      const q = await transport.unary(m.Workspace.methods[0], m.Request.create({ command: { oneofKind: 'query', query: m.Query.create({ limit: 1 }) } }), transport.mergeOptions());
-      return (await transport.unary(m.Workspace.methods[0], m.Request.create({ command, working: { focus, expected: q.response.result.page.revision } }), transport.mergeOptions())).response.result;
-    }
-    let chassis;
+    const { m, rpc } = await workspaceClient(server.url);
+    let chassis!: AssetRef;
     for (let i = 0; i < 26; i++) chassis = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: `Chassis ${String(i).padStart(2, '0')}` } }] }) })).mutation.targets[0];
     const port = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.PORT, parent: chassis, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Scoped port' } }] }) }, chassis)).mutation.targets[0];
     const params = () => new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
@@ -5246,18 +5198,10 @@ test('scope transitions discard enclosing pagination and preserve back navigatio
 test('dense containers paginate and restore the enclosing view on desktop and phone', async ({page}) => {
   // Fixture creation is separate from the bounded user actions; each UI action retains its normal timeout.
   test.setTimeout(60_000);
-  const {buildSync}=await import('esbuild');
-  const {GrpcWebFetchTransport}=await import('@protobuf-ts/grpcweb-transport');
-  const built=buildSync({stdin:{contents:'export * from "./web/src/generated/omloom/v1/workspace"; export {AssetKind} from "./web/src/generated/omloom/v1/contracts";',resolveDir:process.cwd()},bundle:true,write:false,format:'esm',platform:'node'});
-  const m=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
   const dir=await mkdtemp(join(tmpdir(),'omloom-dense-ui-'));const server=await host(dir);
   try {
-    const transport=new GrpcWebFetchTransport({baseUrl:server.url,format:'binary'});
-    async function rpc(command,focus){
-      const q=await transport.unary(m.Workspace.methods[0],m.Request.create({command:{oneofKind:'query',query:m.Query.create({limit:1})}}),transport.mergeOptions());
-      return (await transport.unary(m.Workspace.methods[0],m.Request.create({command,working:{roots:[],focus,expected:q.response.result.page.revision}}),transport.mergeOptions())).response.result;
-    }
-    async function object(kind,name,parent){return (await rpc({oneofKind:'write',write:m.Write.create({kind,parent,changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];}
+    const { m, rpc } = await workspaceClient(server.url);
+    async function object(kind: AssetKind,name: string,parent?: AssetRef){return (await rpc({oneofKind:'write',write:m.Write.create({kind,...parent&&{parent},changes:[{name:'name',value:{oneofKind:'text',text:name}}]})},parent)).mutation.targets[0];}
     const device=await object(m.AssetKind.DEVICE,'Dense chassis');
     for(let i=0;i<129;i++) await object(m.AssetKind.PORT,`Port ${String(i).padStart(3,'0')}`,device);
     const root=`${server.url}/#/?view=2&search=Dense&sort=name&desc=1&columns=name,serial`;
@@ -5514,17 +5458,10 @@ test('shared gateway addresses use one durable group and intended participant se
 
 test('removing a saved audience also removes its editor grant on desktop and phone', async ({ page }) => {
   // Hidden editor grants must not prevent narrowing publication or returning a definition to personal use.
-  const { buildSync } = await import('esbuild');
-  const { GrpcWebFetchTransport } = await import('@protobuf-ts/grpcweb-transport');
-  const built = buildSync({ stdin: { contents: 'export * from "./web/src/generated/omloom/v1/workspace";', resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'node' });
-  const m = await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64'));
   const dir = await mkdtemp(join(tmpdir(), 'omloom-view-audience-'));
   const server = await host(dir);
   try {
-    const transport = new GrpcWebFetchTransport({ baseUrl: server.url, format: 'binary' });
-    async function rpc(command) {
-      return (await transport.unary(m.Workspace.methods[0], m.Request.create({ command, working: {} }), transport.mergeOptions())).response.result;
-    }
+    const { m, read: rpc } = await workspaceClient(server.url);
     for (const width of [1440, 390]) {
       const view = (await rpc({ oneofKind: 'saveView', saveView: m.SaveView.create({ publish: true, view: m.SavedView.create({ name: `Shared selection ${width}`, query: m.Query.create({ columns: ['name'], limit: 25 }), audiences: ['operations', 'engineering'], editors: ['operations', 'engineering'] }) }) })).views.items[0];
       await page.setViewportSize({ width, height: 900 });

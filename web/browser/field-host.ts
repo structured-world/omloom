@@ -1,14 +1,15 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-export async function withFieldHost(run, { command = ['target/debug/omloom-dev'], parent = tmpdir(), timeoutMs = 20_000 } = {}) {
+export async function withFieldHost<Result>(run: (url: string) => Promise<Result>, { command = ['target/debug/omloom-dev'], parent = tmpdir(), timeoutMs = 20_000 } = {}): Promise<Result> {
   const data = await mkdtemp(join(parent, 'omloom-field-ui-'));
-  let child;
+  const [program, ...args] = command as [string, ...string[]];
+  let host: ChildProcess | undefined;
   try {
-    child = spawn(command[0], [...command.slice(1), '--data', data, '--ui', 'dist/app', '--fixture', 'operator'], { stdio: ['ignore', 'pipe', 'pipe'] });
-    const url = await new Promise((resolve, reject) => {
+    const child = host = spawn(program, [...args, '--data', data, '--ui', 'dist/app', '--fixture', 'operator'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const url = await new Promise<string>((resolve, reject) => {
       let log = ''; const timer = setTimeout(() => reject(Error(`Startup timed out: ${log}`)), timeoutMs);
       child.stdout.on('data', chunk => { log += chunk; const match = log.match(/http:\/\/127\.0\.0\.1:\d+/); if (match) { clearTimeout(timer); resolve(match[0]); } });
       child.stderr.on('data', chunk => { log += chunk; });
@@ -19,6 +20,7 @@ export async function withFieldHost(run, { command = ['target/debug/omloom-dev']
   }
   finally {
     try {
+      const child = host;
       if (child?.pid !== undefined && child.exitCode === null && child.signalCode === null) {
         const exit = new Promise(resolve => child.once('exit', resolve));
         child.kill('SIGINT');
