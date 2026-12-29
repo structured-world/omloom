@@ -1,6 +1,6 @@
 export default {
   title: 'Local network observations',
-  unresolved: 'The source attribution is unresolved.Original observation dates are preserved.',
+  unresolved: 'The source attribution is unresolved. Original observation dates are preserved.',
   coverage:
     '{source} · Latest collection {time}. Each fact keeps its own observation date. Dated source evidence, not live reachability.',
   sections: {

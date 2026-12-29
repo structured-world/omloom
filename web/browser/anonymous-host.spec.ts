@@ -21,10 +21,11 @@ test('anonymous refresh offers only targets with existing source custody',async(
     await page.getByRole('button',{name:'Load observation package',exact:true}).click();
     await page.getByLabel('Host report file').setInputFiles({name:'anonymous.omloom',mimeType:'application/octet-stream',buffer:Buffer.from(m.Request.toBinary(m.Request.create({command:{oneofKind:'hostImport',hostImport:m.HostImport.create({report})}})))});
     const dialog=page.getByRole('dialog',{name:'Refresh host observations',exact:true});
-    const installation=dialog.locator('.preview').filter({has:page.getByText('software installation: Known installation',{exact:true})});
+    const installation=dialog.getByRole('group',{name:'software installation: Known installation',exact:true});
     await installation.getByRole('button',{name:'Match existing resource',exact:true}).click();
-    await expect(installation.locator('.identity-candidate')).toHaveCount(1);
-    await expect(installation.locator('.identity-candidate')).toContainText('Known installation');
+    const candidates=installation.getByRole('list',{name:'Possible matches',exact:true}).getByRole('listitem');
+    await expect(candidates).toHaveCount(1);
+    await expect(candidates).toContainText('Known installation');
     await expect(installation).not.toContainText('Unmapped installation');
   });
 });
@@ -53,10 +54,11 @@ for (const width of [1440, 390]) test(`anonymous host comparison and explicit as
     await dialog.getByRole('checkbox', { name: 'device: Anonymous execution host', exact: true }).check();
     await expect(dialog.getByRole('button', { name: 'Prepare host preview', exact: true })).toBeDisabled();
     await dialog.getByRole('button', { name: 'Compare possible matches', exact: true }).click();
-    await expect(dialog.locator('.identity-candidate')).toHaveCount(25);
+    const candidates = dialog.getByRole('list', { name: 'Possible matches', exact: true }).getByRole('listitem');
+    await expect(candidates).toHaveCount(25);
     await expect(dialog.getByText('Difference: serial: different declared value; replacement, upgrade or reinstall may explain it', { exact: true })).toHaveCount(25);
-    await dialog.locator('.identity-candidate').nth(0).getByRole('button', { name: 'Compare candidate', exact: true }).click();
-    await dialog.locator('.identity-candidate').nth(1).getByRole('button', { name: 'Compare candidate', exact: true }).click();
+    await candidates.nth(0).getByRole('button', { name: 'Compare candidate', exact: true }).click();
+    await candidates.nth(1).getByRole('button', { name: 'Compare candidate', exact: true }).click();
     const comparison = dialog.getByRole('region', { name: 'Compare observation candidates' });
     await expect(comparison.locator('article')).toHaveCount(2);
     const name = (await comparison.locator('article h5').first().innerText()).replace(/^device: /, '');
@@ -68,7 +70,7 @@ for (const width of [1440, 390]) test(`anonymous host comparison and explicit as
     await expect(dialog.getByRole('alert')).toContainText('Review the package and selected matches again');
     await expect(dialog.getByRole('checkbox', { name: 'device: Anonymous execution host', exact: true })).toBeChecked();
     await dialog.getByRole('button', { name: 'Compare possible matches', exact: true }).click();
-    await dialog.locator('.identity-candidate').first().getByRole('button', { name: 'Compare candidate', exact: true }).click();
+    await candidates.first().getByRole('button', { name: 'Compare candidate', exact: true }).click();
     await comparison.getByRole('button', { name: 'Confirm this existing resource', exact: true }).click();
     await dialog.getByRole('button', { name: 'Prepare host preview', exact: true }).click();
     await expect(dialog.getByRole('heading', { name: 'Review 1 selected resources', exact: true })).toBeVisible();

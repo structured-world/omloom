@@ -213,7 +213,7 @@ for (const width of [1440,390]) test(`CSV segment import and reviewed merge at $
     await dialog.getByRole('button',{name:'Plan identity correction',exact:true}).click();
     await dialog.getByRole('radio',{name:'Duplicate records of the same L2 segment',exact:true}).check();
     await dialog.getByRole('button',{name:'Continue',exact:true}).click();
-    await dialog.getByRole('combobox',{name:'Retained identity',exact:true}).selectOption({label:'Retained segment'});
+    await choose(dialog.getByRole('combobox',{name:'Retained identity',exact:true}),'Retained segment');
     for(const checkbox of await dialog.getByRole('checkbox').all()) await checkbox.check();
     await dialog.getByRole('button',{name:'Prepare correction preview',exact:true}).click();
     await expect(dialog.getByRole('heading',{name:'Review identity correction',exact:true})).toBeVisible();

@@ -322,15 +322,16 @@ test('prefix correction reviews domain changes and allocation ownership before a
         await dialog.getByRole('button', { name: 'Plan identity correction', exact: true }).click();
         await dialog.getByRole('radio', { name: /^Duplicate records of the same prefix/ }).check();
         await dialog.getByRole('button', { name: 'Continue', exact: true }).click();
-        await dialog.getByRole('combobox', { name: 'Retained identity', exact: true }).selectOption({ label: `Unresolved subnet ${width}` });
+        await choose(dialog.getByRole('combobox', { name: 'Retained identity', exact: true }), `Unresolved subnet ${width}`);
         await dialog.getByRole('button', { name: 'Keep all retained field values', exact: true }).click();
         await dialog.getByRole('button', { name: 'Prepare correction preview', exact: true }).click();
         const review = dialog.getByRole('region', { name: 'Prefix domain changes', exact: true });
         for (const [index, label] of ['Address space', 'L2 domain', 'Routing context'].entries()) {
-          const row = review.locator('dl > div').filter({ has: page.locator('dt').filter({ hasText: new RegExp(`^${label}$`) }) });
+          const row = review.getByRole('listitem').filter({ has: page.getByText(label, { exact: true }) });
           await expect(row).toContainText('Before: Unknown');
           await expect(row).toContainText(`After: ${label} ${width}`);
-          await expect(row.locator('details')).toContainText(`${scopes[index].assetId}/${scopes[index].incarnation}`);
+          await row.getByRole('button', { name: /Exact reference/ }).click();
+          await expect(row.getByText(`After: ${scopes[index].assetId}/${scopes[index].incarnation}`, { exact: true })).toBeVisible();
         }
         await expect(review).toContainText('Canonical allocation ownership moves');
         await expect(dialog).not.toContainText('allocation/');
@@ -377,7 +378,7 @@ for (const width of [1440, 390]) test(`prefix correction opens and accepts with 
         await dialog.getByRole('button', { name: 'Plan identity correction', exact: true }).click();
         await dialog.getByRole('radio', { name: /^Duplicate records of the same prefix/ }).check();
         await dialog.getByRole('button', { name: 'Continue', exact: true }).click();
-        await dialog.getByRole('combobox', { name: 'Retained identity', exact: true }).selectOption({ label: `Retained ${width}` });
+        await choose(dialog.getByRole('combobox', { name: 'Retained identity', exact: true }), `Retained ${width}`);
         await dialog.getByRole('button', { name: 'Keep all retained field values', exact: true }).click();
         await dialog.getByRole('button', { name: 'Prepare correction preview', exact: true }).click();
         await dialog.getByRole('button', { name: 'Accept identity correction', exact: true }).click();
@@ -786,9 +787,10 @@ for (const width of [1440, 390]) test(`known prefix refinement, contextual creat
     await dialog.getByRole('button', { name: 'Plan identity correction', exact: true }).click();
     await dialog.getByRole('radio', { name: 'Duplicate records of the same prefix', exact: true }).check();
     await dialog.getByRole('button', { name: 'Continue', exact: true }).click();
-    await expect(dialog.getByRole('combobox', { name: 'Retained identity', exact: true }).getByRole('option', { name: /^192\.0\.2\.0\/24 \([0-9a-f]{8}\)$/ })).toHaveCount(1);
-    await dialog.getByRole('combobox', { name: 'Retained identity', exact: true }).selectOption({ label: 'Workshop subnet' });
-    await dialog.getByRole('button', { name: 'Keep all retained field values', exact: true }).click();
+    const identity = dialog.getByRole('combobox', { name: 'Retained identity', exact: true });
+    expect((await optionTexts(identity)).filter(text => /^192\.0\.2\.0\/24 \([0-9a-f]{8}\)$/.test(text))).toHaveLength(1);
+    // The retiring prefix has no recorded fields, so no value is left to choose.
+    await choose(identity, 'Workshop subnet');
     await dialog.getByRole('button', { name: 'Prepare correction preview', exact: true }).click();
     await expect(dialog.getByRole('heading', { name: 'Review identity correction', exact: true })).toBeVisible();
     await dialog.getByRole('button', { name: 'Accept identity correction', exact: true }).click();
@@ -2906,12 +2908,12 @@ test('reviewed identity correction keeps both boots and reverses on desktop and 
       await dialog.getByRole('button',{name:'Plan identity correction',exact:true}).click();
       await dialog.getByRole('radio',{name:'Same hardware, different OS installations',exact:true}).check();
       await dialog.getByRole('button',{name:'Continue',exact:true}).click();
-      await dialog.getByRole('combobox',{name:'Retained identity',exact:true}).selectOption('left',{timeout:5000});
+      await choose(dialog.getByRole('combobox',{name:'Retained identity',exact:true}),`${prefix} left`);
       await dialog.getByRole('button',{name:'Keep all retained field values',exact:true}).click();
       await dialog.getByRole('button',{name:'Prepare correction preview',exact:true}).click();
       await expect(dialog.getByRole('heading',{name:'Review identity correction',exact:true})).toBeVisible();
       await dialog.getByRole('button',{name:'Back',exact:true}).click();
-      await expect(dialog.getByRole('combobox',{name:'Retained identity',exact:true})).toHaveValue('left');
+      await expect(dialog.getByRole('combobox',{name:'Retained identity',exact:true})).toHaveValue(`${prefix} left`);
       await dialog.getByRole('button',{name:'Prepare correction preview',exact:true}).click();
       await dialog.getByRole('button',{name:'Accept identity correction',exact:true}).click();
       await expect(dialog.getByRole('heading',{name:'Correction applied',exact:true})).toBeVisible();
@@ -2954,10 +2956,10 @@ test('duplicate installation review maps only selected layers on desktop and pho
       for(const side of ['left','right'])await page.getByRole('checkbox',{name:`Select ${prefix} ${side}`,exact:true}).check();
       await page.getByRole('button',{name:'Compare identity',exact:true}).click();const dialog=page.getByRole('dialog');
       await dialog.getByRole('button',{name:'Plan identity correction',exact:true}).click();await dialog.getByRole('radio',{name:'Duplicate records of the same hardware and installation',exact:true}).check();await dialog.getByRole('button',{name:'Continue',exact:true}).click();
-      await dialog.getByRole('combobox',{name:'Retained identity',exact:true}).selectOption('left');await dialog.getByRole('button',{name:'Keep all retained field values',exact:true}).click();
+      await choose(dialog.getByRole('combobox',{name:'Retained identity',exact:true}),`${prefix} left`);await dialog.getByRole('button',{name:'Keep all retained field values',exact:true}).click();
       await dialog.getByText('Add an installation or interface mapping',{exact:true}).click();
-      for(const [index,kind,name] of [[2,m.AssetKind.SOFTWARE_INSTALLATION,'OS'],[3,m.AssetKind.INTERFACE,'NIC']]) {
-        await dialog.getByRole('combobox',{name:'Layer',exact:true}).selectOption(String(kind));await dialog.getByRole('button',{name:'Find layer resources',exact:true}).click();
+      for(const [index,layer,name] of [[2,'OS installation','OS'],[3,'Interface','NIC']]) {
+        await choose(dialog.getByRole('combobox',{name:'Layer',exact:true}),layer);await dialog.getByRole('button',{name:'Find layer resources',exact:true}).click();
         for(const [side,action] of [['right','Use as duplicate'],['left','Use as retained']])await dialog.locator('li').filter({hasText:`${prefix} ${name} ${side}`}).getByRole('button',{name:action,exact:true}).click();
         await dialog.getByRole('button',{name:'Add layer mapping',exact:true}).click();
         await dialog.getByRole('region',{name:`Layer mapping ${index}`,exact:true}).getByRole('button',{name:'Keep all retained field values',exact:true}).click();
@@ -3152,7 +3154,7 @@ test('native collector file imports into the actual disk-backed UI', async ({ pa
     await dialog.getByLabel('Host report file').setInputFiles(filename);
     await dialog.getByLabel('Source name', { exact: true }).fill('Native acceptance source');
     await expect(dialog.getByText('interfaces: verified', { exact: true })).toBeVisible();
-    await dialog.getByLabel('New execution host type',{exact:true}).selectOption({label:'Physical device'});
+    await choose(dialog.getByRole('combobox',{name:'New execution host type',exact:true}),'Physical device');
     await dialog.getByRole('checkbox').nth(0).check();
     await dialog.getByRole('checkbox').nth(1).check();
     await dialog.getByRole('button', { name: 'Prepare host preview', exact: true }).click();
@@ -3189,13 +3191,14 @@ test('native collector file imports into the actual disk-backed UI', async ({ pa
     const osURL=page.url();
     const network=page.getByRole('region',{name:'Local network observations'});
     const sockets=network.filter({hasText:'Native acceptance source / sockets'});
-    if(report.binds.some(v=>v.owner))await expect(sockets.getByRole('row').nth(1)).toBeVisible();
+    // On a phone every observation is a list of its values.
+    if(report.binds.some(v=>v.owner))await expect(sockets.getByRole('list').first()).toBeVisible();
     const routes=network.filter({hasText:'Native acceptance source / routes'});
     await routes.getByRole('button',{name:/^Routes \(/}).click();
-    if(report.network.routes.length)await expect(routes.getByRole('row').nth(1)).toBeVisible();
+    if(report.network.routes.length)await expect(routes.getByRole('list').first()).toBeVisible();
     const firewall=network.filter({hasText:'Native acceptance source / application-fw'});
     await firewall.getByRole('button',{name:/^Firewall \(/}).click();
-    await expect(firewall.getByRole('status')).toContainText('Effective per-port decision: unknown');
+    await expect(firewall).toContainText('Effective per-port decision: unknown');
     for(const provider of report.findings.filter(v=>v.key==='netbird'||(v.key.startsWith('docker/')&&v.parent==='installation'))) {
       await page.goto(osURL);
       await expect(page.getByRole('region',{name:'Resource details'}).getByRole('heading',{name:name('installation'),exact:true})).toBeVisible();

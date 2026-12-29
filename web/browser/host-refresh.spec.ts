@@ -28,7 +28,7 @@ for (const width of [1440, 390]) test(`existing host package refresh and uncerta
     await page.getByRole('button', { name: 'Load observation package', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Refresh host observations', exact: true });
     await dialog.getByLabel('Host report file').setInputFiles({ name: 'refresh.omloom', mimeType: 'application/octet-stream', buffer });
-    await expect(dialog.getByRole('combobox', { name: 'Existing source', exact: true })).toHaveValue(/host-mapping\//);
+    await expect(dialog.getByRole('combobox', { name: 'Existing source', exact: true })).toHaveValue('Known source');
     await expect(dialog.getByRole('checkbox', { name: 'interface: New finding', exact: true })).toBeDisabled();
     await dialog.getByRole('checkbox', { name: 'device: Refresh host', exact: true }).uncheck();
     await dialog.getByRole('checkbox', { name: 'software installation: Refresh OS', exact: true }).uncheck();
@@ -108,10 +108,10 @@ test('late source lookup cannot replace the newly selected package', async ({ pa
     await oldStarted;
     await dialog.getByLabel('Host report file').setInputFiles(file('current.omloom', 'a'.repeat(64)));
     const select = dialog.getByRole('combobox', { name: 'Existing source', exact: true });
-    await expect(select).toHaveValue(/host-mapping\//);
+    await expect(select).toHaveValue('Retained source');
     release(); await oldDelivered;
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
-    await expect(select).toHaveValue(/host-mapping\//);
+    await expect(select).toHaveValue('Retained source');
     await expect(dialog.getByRole('checkbox', { name: 'device: Late source host', exact: true })).toBeEnabled();
     await page.unrouteAll();
   });

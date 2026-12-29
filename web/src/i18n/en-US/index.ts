@@ -1,5 +1,6 @@
 import account from './account';
 import addressBinding from './address-binding';
+import addressDelta from './address-delta';
 import addressPrefix from './address-prefix';
 import assetEditor from './asset-editor';
 import availability from './availability';
@@ -14,8 +15,11 @@ import equipmentField from './equipment-field';
 import exportDialog from './export-dialog';
 import fields from './fields';
 import filterEditor from './filter-editor';
+import hostImport from './host-import';
 import hostNetwork from './host-network';
 import identityCandidate from './identity-candidate';
+import identityCorrection from './identity-correction';
+import identityEvidence from './identity-evidence';
 import importEditor from './import-editor';
 import locatorInput from './locator-input';
 import memberEditor from './member-editor';
@@ -51,6 +55,7 @@ import workspace from './workspace';
 export default {
   account,
   addressBinding,
+  addressDelta,
   addressPrefix,
   assetEditor,
   availability,
@@ -65,8 +70,11 @@ export default {
   exportDialog,
   fields,
   filterEditor,
+  hostImport,
   hostNetwork,
   identityCandidate,
+  identityCorrection,
+  identityEvidence,
   importEditor,
   locatorInput,
   memberEditor,

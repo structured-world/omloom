@@ -36,7 +36,7 @@ textarea#{t.$native} {
   resize: vertical;
 }
 
-h1, h2, h3, h4, p {
+h1, h2, h3, h4, h5, p {
   margin-top: 0;
 }
 
@@ -63,12 +63,17 @@ h3 {
   font-weight: 650;
 }
 
-h4 {
+h4, h5 {
   font-size: 14px;
   line-height: 1.5;
   letter-spacing: normal;
   margin-bottom: 8px;
   font-weight: 650;
+}
+
+/* Links inside text; Quasar colours the ones it draws as buttons and list items. */
+:where(a:not(.q-btn, .q-item)) {
+  color: var(--accent-ink);
 }
 
 .text-break {
