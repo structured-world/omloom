@@ -59,6 +59,73 @@ test('an unknown address names itself and leads back to the workspace', async ({
   });
 });
 
+test('a refresh reads the panels of the opened resource again after they failed', async ({
+  page,
+}) => {
+  // The panels stay in place during a refresh, so a failed first read used to stay on the screen.
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    const account = await create(m.AssetKind.PROVIDER_ACCOUNT, 'Steady account');
+    let failing = true;
+    await page.route('**/omloom.workspace.v1.Workspace/Call', (route) => {
+      const { oneofKind } = sentRequest(route).command;
+      const ofPanel = oneofKind === 'responsibility' || oneofKind === 'externalAccount';
+      return failing && ofPanel ? route.abort('failed') : route.continue();
+    });
+    await page.goto(
+      `${url}/#/?view=${m.View.SERVICES}&asset=${account.assetId}&incarnation=${account.incarnation}`,
+    );
+    const responsibility = page.getByRole('region', { name: 'Ownership and responsibility' });
+    const external = page.getByRole('region', { name: 'External account', exact: true });
+    await expect(responsibility.getByRole('alert')).toBeVisible();
+    await expect(external.getByRole('alert')).toBeVisible();
+
+    failing = false;
+    await page.getByRole('banner').getByRole('button', { name: 'Refresh' }).click();
+    await expect(
+      responsibility.getByRole('button', { name: 'Export responsibility' }),
+    ).toBeVisible();
+    await expect(responsibility.getByRole('alert')).toHaveCount(0);
+    await expect(external.getByRole('heading', { name: 'Selected bindings' })).toBeVisible();
+    await expect(external.getByRole('alert')).toHaveCount(0);
+  });
+});
+
+test('a read of the page that was left does not end the wait of the next one', async ({ page }) => {
+  // The pages share one loading mark, and an abandoned read used to clear it.
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    await create(m.AssetKind.DEVICE, 'Steady server');
+    const refresh = page.getByRole('banner').getByRole('button', { name: 'Refresh' });
+    const row = page.getByRole('button', { name: 'Steady server', exact: true });
+    await page.goto(url);
+    await expect(row).toBeVisible();
+    await expect(refresh).toBeEnabled();
+
+    const abandoned = await holdLists(page);
+    const cancelled = page.waitForEvent('requestfailed', {
+      predicate: (request) => sentRequest(request).command.oneofKind === 'query',
+    });
+    await refresh.click();
+    await abandoned.arrived;
+    await page.evaluate(() => {
+      location.hash = '#/no/such/page';
+    });
+    await page.getByRole('link', { name: 'Open the workspace', exact: true }).waitFor();
+    // The handler that was added last answers first, so only the next page waits for this one.
+    const next = await holdLists(page);
+    await page.getByRole('link', { name: 'Open the workspace', exact: true }).click();
+    await next.arrived;
+    abandoned.release();
+    await cancelled;
+    await expect(refresh).toBeDisabled();
+
+    next.release();
+    await expect(row).toBeVisible();
+    await expect(refresh).toBeEnabled();
+  });
+});
+
 test('a refresh leaves the map and the panels of the opened resource in place', async ({
   page,
 }) => {

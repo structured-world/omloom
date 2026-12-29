@@ -100,6 +100,8 @@ const ownerRequestContext = ref<{ account?: AssetRef; target?: AssetRef }>();
 const recordingContainer = ref<model.Item>();
 const recordedContainer = ref<{ workload: AssetRef; instance: AssetRef }>();
 const recreationPanel = ref<InstanceType<typeof ContainerRecreationPanel>>();
+const responsibilityPanel = ref<InstanceType<typeof ResponsibilityPanel>>();
+const accountPanel = ref<InstanceType<typeof AccountPanel>>();
 const recreationIndicators = ref(new Set<string>());
 const recreationIndicatorsIncomplete = ref(false);
 const page = ref(model.Page.create());
@@ -1460,8 +1462,14 @@ async function saved(target?: AssetRef) {
     }
   }
 }
+/** These panels read on their own and stay in place, so a failed read is repeated from here. */
+function refreshPanels() {
+  void responsibilityPanel.value?.refresh();
+  void accountPanel.value?.refresh();
+}
 async function reloadSelection() {
   refreshNetworkNavigation();
+  refreshPanels();
   if (savedLayoutBlocked.value) layoutHistory.value++;
   const source = route.fullPath;
   const turn = generation;
@@ -1488,6 +1496,7 @@ async function refreshSelection() {
 }
 function refreshInventory() {
   refreshNetworkNavigation();
+  refreshPanels();
   return load();
 }
 function refreshNetworkNavigation() {
@@ -1833,9 +1842,19 @@ watch(
   },
   { immediate: true },
 );
+// The loading mark is shared with the next page, so nothing that this one started may change it.
+onUnmounted(() => {
+  generation++;
+  inventoryRequest?.abort();
+  siteRequest?.abort();
+  loading.value = false;
+});
 onMounted(async () => {
+  const turn = generation;
   try {
     await workspace.readSession();
+    // The page was left, or its address changed and is being read already.
+    if (turn !== generation) return;
     await load();
   } catch (e) {
     error.value = requestMessage(e);
@@ -2604,6 +2623,7 @@ defineExpose({
           @changed="savedInPanel('positionSaved')"
         />
         <ResponsibilityPanel
+          ref="responsibilityPanel"
           :key="'responsibility/' + key(detail.item.target)"
           :inert="detailLeaving"
           :item="detail.item"
@@ -2631,6 +2651,7 @@ defineExpose({
         />
         <AccountPanel
           v-if="detail.item.kind === K.PROVIDER_ACCOUNT && !detailStale && identity"
+          ref="accountPanel"
           :key="'account/' + key(detail.item.target)"
           :inert="detailLeaving"
           :item="detail.item"

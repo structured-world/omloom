@@ -146,6 +146,7 @@ function refreshAccount(requestsCursor?: string) {
   return exclusively(() => load(requestsCursor));
 }
 onMounted(() => refreshAccount());
+defineExpose({ refresh: () => refreshAccount() });
 // A cursor belongs to one revision, so newer requests start from their first page.
 useCurrentRead({
   accepted: () => props.working.expected,

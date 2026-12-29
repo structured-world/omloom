@@ -62,6 +62,7 @@ function show(next: model.ResponsibilityState) {
 const load = async (includeSources = false) => show(await read(includeSources));
 const refresh = () => exclusively(() => load());
 onMounted(refresh);
+defineExpose({ refresh });
 useCurrentRead({
   accepted: () => props.working.expected,
   shown: () => state.value?.revision,
