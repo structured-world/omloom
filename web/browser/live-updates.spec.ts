@@ -15,6 +15,70 @@ async function record(page: Page, name: string) {
   await expect(page.getByRole('button', { name, exact: true })).toBeVisible();
 }
 
+test('a restored connection brings the current list and submits nothing again', async ({ page }) => {
+  // Sending an interrupted change again without the person could record it twice.
+  await withFieldHost(async url => {
+    const { m, rpc } = await workspaceClient(url);
+    await page.route('**/omloom.workspace.v1.Workspace/Watch', route => route.abort('connectionrefused'));
+    await page.goto(url);
+    const lost = page.getByRole('status').filter({ hasText: 'Connection lost.' });
+    await expect(lost).toBeVisible();
+
+    let submitted = 0;
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+      const bytes = route.request().postDataBuffer()!;
+      const { command } = m.Request.fromBinary(bytes.subarray(5, 5 + bytes.readUInt32BE(1)));
+      if (command.oneofKind !== 'write') return route.continue();
+      submitted++;
+      await route.abort('connectionreset');
+    });
+    await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Name', { exact: true }).fill('Interrupted host');
+    await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
+    await expect(dialog.getByRole('alert')).toBeVisible();
+    await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Foreign host' } }] }) });
+
+    await page.unroute('**/omloom.workspace.v1.Workspace/Watch');
+    await expect(lost).toHaveCount(0, { timeout: 15_000 });
+    await expect(dialog.getByLabel('Name', { exact: true })).toHaveValue('Interrupted host');
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Foreign host', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Interrupted host', exact: true })).toHaveCount(0);
+    expect(submitted).toBe(1);
+  });
+});
+
+test('a hidden page closes its connection and catches up when shown', async ({ page }) => {
+  // Forgotten tabs would otherwise use up the streams the host can hold.
+  await withFieldHost(async url => {
+    const { m, rpc } = await workspaceClient(url);
+    const show = (visible: boolean) => page.evaluate(hidden => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, !visible);
+    const add = (name: string) => rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }] }) });
+    await add('Known host');
+    let opened = 0;
+    page.on('request', request => { if (request.url().endsWith('/Watch')) opened++; });
+    const connected = page.waitForResponse(response => response.url().endsWith('/Watch'));
+    await page.goto(url);
+    await connected;
+    await expect(page.getByRole('button', { name: 'Known host', exact: true })).toBeVisible();
+    const closed = page.waitForEvent('requestfailed', request => request.url().endsWith('/Watch'));
+    await show(false);
+    await closed;
+    await add('Host added meanwhile');
+    // Longer than the first reconnection delay.
+    await page.waitForTimeout(2500);
+    expect(opened).toBe(1);
+    await expect(page.getByRole('button', { name: 'Host added meanwhile', exact: true })).toHaveCount(0);
+    await show(true);
+    await expect(page.getByRole('button', { name: 'Host added meanwhile', exact: true })).toBeVisible();
+    expect(opened).toBe(2);
+  });
+});
+
 for (const width of [1440, 390]) {
   test(`a form reports only changes made after its page was read at ${width}px`, async ({ page }) => {
     // The report of a person's own save can arrive after they opened the next form.
