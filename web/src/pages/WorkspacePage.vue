@@ -988,7 +988,7 @@ onMounted(async () => {
       <q-btn type="submit" flat rounded no-caps color="primary" class="q-ml-sm" :label="$t('workspace.inventory.submitSearch')" />
     </q-form>
   </div>
-  <div class="row items-center">
+  <div class="row items-center q-gutter-x-sm">
     <q-btn flat rounded no-caps color="primary" padding="sm" :aria-label="$t('workspace.inventory.kinds')"
       :label="query.kinds.length ? $t('workspace.inventory.counted', { label: $t('workspace.inventory.kinds'), count: query.kinds.length }) : $t('workspace.inventory.kinds')" @click="editor = 'kinds'" />
     <q-btn flat rounded no-caps color="primary" padding="sm"

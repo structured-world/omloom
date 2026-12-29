@@ -24,6 +24,8 @@ button#{t.$native} {
 
 /* Every standalone action keeps a target that a finger can hit. */
 .q-btn:not(.q-btn--dense, .q-btn--round) { min-height: t.$control-height; }
+/* Quasar narrows buttons in card actions until a rounded outline touches its label. */
+.q-card__actions .q-btn--rectangle:not(.q-btn--dense) { padding-inline: t.$control-inline; }
 
 button:focus-visible,
 a:focus-visible,

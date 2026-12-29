@@ -1,65 +1,191 @@
 <script setup lang="ts">
-import { computed,ref,watch } from 'vue';
-import {call,model,AssetKind,key,input,type AssetRef} from './api';
+import { computed, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
+import { call, model, AssetKind, enumLabel, key, input, requestMessage, type AssetRef } from './api';
 import PlacementSearch from './PlacementSearch.vue';
-import {present} from '@/services/present';
-const props=defineProps<{replacement:model.PhysicalReplacement;editable:boolean;items:model.Item[];remaining:number}>();
-const emit=defineEmits<{change:[pairs:model.PhysicalEndpointMapping[]];selected:[item:model.Item]}>();
-const old=ref<model.Item>(),incoming=ref<model.Item>();
-const oldChannel=ref(''),incomingChannel=ref(''),selectionEpoch=ref(0);
-const inventory=ref<model.Page>(),inventoryBusy=ref(false),inventoryError=ref('');
-const panel=ref<HTMLDetailsElement>();
-let generation=0;
-watch(()=>key(props.replacement.previous),()=>{generation++;inventory.value=undefined;inventoryBusy.value=false;if(panel.value?.open)void loadPorts();});
-async function loadPorts(cursor?:string){
-  if(!props.replacement.previous||inventoryBusy.value)return;
-  const turn=++generation;inventoryBusy.value=true;inventoryError.value='';
-  try{const reply=await call({oneofKind:'query',query:model.Query.create(present({roots:[props.replacement.previous],kinds:[AssetKind.PORT],view:model.View.HARDWARE,columns:['name'],levelOnly:true,limit:25,cursor}))});
-    if(reply.oneofKind!=='page')throw Error('Previous ports are unavailable.');
-    if(turn===generation)inventory.value=reply.page;
-  }catch(e){if(turn===generation)inventoryError.value=String(e);}finally{if(turn===generation)inventoryBusy.value=false;}
+import { present } from '@/services/present';
+
+const props = defineProps<{ replacement: model.PhysicalReplacement; editable: boolean; items: model.Item[]; remaining: number }>();
+const emit = defineEmits<{ change: [pairs: model.PhysicalEndpointMapping[]]; selected: [item: model.Item] }>();
+const { t } = useI18n();
+
+const Decision = model.PhysicalMappingDecision;
+const PAGE_SIZE = 25;
+const MAX_CHANNEL = 4096;
+const control = { outlined: true, dense: true };
+const button = { rounded: true, noCaps: true, color: 'primary' };
+
+const opened = ref(false);
+const inventory = ref<model.Page>(); const inventoryBusy = ref(false); const inventoryError = ref('');
+let generation = 0;
+async function loadPorts(cursor?: string) {
+  if (!props.replacement.previous || inventoryBusy.value) return;
+  const turn = ++generation;
+  inventoryBusy.value = true;
+  inventoryError.value = '';
+  try {
+    const reply = await call({ oneofKind: 'query', query: model.Query.create(present({ roots: [props.replacement.previous], kinds: [AssetKind.PORT], view: model.View.HARDWARE, columns: ['name'], levelOnly: true, limit: PAGE_SIZE, cursor })) });
+    if (reply.oneofKind !== 'page') throw Error(t('endpointMappings.coverage.unavailable'));
+    if (turn === generation) inventory.value = reply.page;
+  } catch (e) {
+    if (turn === generation) inventoryError.value = requestMessage(e);
+  } finally {
+    if (turn === generation) inventoryBusy.value = false;
+  }
 }
-const byPort=computed(()=>{const result=new Map<string,model.PhysicalEndpointMapping[]>();for(const pair of props.replacement.endpoints){const id=key(pair.previous);let rows=result.get(id);if(rows===undefined){rows=[];result.set(id,rows);}rows.push(pair);}return result;});
-function coverage(item:model.Item){const pairs=byPort.value.get(key(item.target));if(pairs===undefined)return 'Unmapped / not reviewed';if(pairs.some(p=>p.previousChannel!==undefined))return `${pairs.length} channel decisions; other channels remain unqualified`;return model.PhysicalMappingDecision[pairs[0]!.decision]?.toLowerCase();}
-const decision=ref(model.PhysicalMappingDecision.UNRESOLVED),error=ref(''),page=ref(0);
-watch([()=>key(props.replacement.previous),()=>key(props.replacement.replacement)],()=>{old.value=undefined;incoming.value=undefined;page.value=0;oldChannel.value='';incomingChannel.value='';selectionEpoch.value++;});
-const rows=computed(()=>props.replacement.endpoints.slice(page.value*25,(page.value+1)*25));
-function name(target:AssetRef|undefined){const item=props.items.find(i=>key(i.target)===key(target));return item===undefined?'Port name unavailable':input(item.fields.find(f=>f.name==='name'));}
-function select(side:'previous'|'replacement',item?:model.Item){if(side==='previous')old.value=item;else incoming.value=item;if(item)emit('selected',item);}
-function apply(){
-  error.value='';
-  if(!old.value?.target){error.value='Choose a port belonging to the previous component.';return;}
-  if(decision.value!==model.PhysicalMappingDecision.UNRESOLVED&&!incoming.value?.target){error.value='Choose the proposed incoming port before accepting or rejecting the pair.';return;}
-  const pairs=[...props.replacement.endpoints];
-  function channel(text:string){if(text==='')return undefined;if(!/^[1-9][0-9]{0,3}$/.test(text)||Number(text)>4096)throw Error('Use an explicit channel from 1 to 4096 or leave the entire port selected.');return Number(text);}
-  let previousChannel:number|undefined,replacementChannel:number|undefined;
-  try{previousChannel=channel(oldChannel.value);replacementChannel=decision.value===model.PhysicalMappingDecision.UNRESOLVED?undefined:channel(incomingChannel.value);}catch(e){error.value=String(e);return;}
-  const index=pairs.findIndex(p=>key(p.previous)===key(old.value?.target)&&p.previousChannel===previousChannel);
-  if(index===-1&&props.remaining===0){error.value='One plan supports at most 64 endpoint decisions.';return;}
-  const destination=decision.value===model.PhysicalMappingDecision.UNRESOLVED?undefined:incoming.value?.target;
-  if(pairs.some((p,i)=>i!==index&&key(p.previous)===key(old.value?.target)&&(p.previousChannel===undefined||previousChannel===undefined))){error.value='Choose either the entire previous port or its individual channels.';return;}
-  if(decision.value===model.PhysicalMappingDecision.ACCEPTED&&pairs.some((p,i)=>i!==index&&p.decision===model.PhysicalMappingDecision.ACCEPTED&&key(p.replacement)===key(destination)&&(p.replacementChannel===undefined||replacementChannel===undefined||p.replacementChannel===replacementChannel))){error.value='This destination is already allocated. Breakout requires separately identified channels.';return;}
-  const pair=model.PhysicalEndpointMapping.create(present({previous:old.value.target,replacement:destination,decision:decision.value,previousChannel,replacementChannel}));
-  if(index===-1)pairs.push(pair);else pairs[index]=pair;
-  emit('change',pairs);old.value=undefined;incoming.value=undefined;selectionEpoch.value++;
+watch(opened, shown => { if (shown && !inventory.value) void loadPorts(); });
+watch(() => key(props.replacement.previous), () => {
+  generation++;
+  inventory.value = undefined;
+  inventoryBusy.value = false;
+  if (opened.value) void loadPorts();
+});
+
+const byPort = computed(() => {
+  const result = new Map<string, model.PhysicalEndpointMapping[]>();
+  for (const pair of props.replacement.endpoints) {
+    const id = key(pair.previous);
+    const known = result.get(id);
+    if (known) known.push(pair);
+    else result.set(id, [pair]);
+  }
+  return result;
+});
+function coverage(item: model.Item) {
+  const pairs = byPort.value.get(key(item.target));
+  if (!pairs) return t('endpointMappings.coverage.unmapped');
+  if (pairs.some(p => p.previousChannel !== undefined)) return t('endpointMappings.coverage.channels', { count: pairs.length });
+  return enumLabel(Decision, pairs[0]!.decision);
+}
+
+const old = ref<model.Item>(); const incoming = ref<model.Item>();
+const oldChannel = ref(''); const incomingChannel = ref('');
+const decision = ref(Decision.UNRESOLVED);
+const decisions = computed(() => [
+  { value: Decision.UNRESOLVED, label: t('endpointMappings.decision.unresolved') },
+  { value: Decision.ACCEPTED, label: t('endpointMappings.decision.accepted') },
+  { value: Decision.REJECTED, label: t('endpointMappings.decision.rejected') }
+]);
+const error = ref('');
+/** A new value empties both port searches. */
+const selectionEpoch = ref(0);
+const channelRules = [(value: string) => value === '' || (/^[1-9][0-9]{0,3}$/.test(value) && Number(value) <= MAX_CHANNEL) || t('endpointMappings.errors.channel', { max: MAX_CHANNEL })];
+function channel(value: string) { return value === '' ? undefined : Number(value); }
+
+const page = ref(0);
+const rows = computed(() => props.replacement.endpoints.slice(page.value * PAGE_SIZE, (page.value + 1) * PAGE_SIZE));
+watch([() => key(props.replacement.previous), () => key(props.replacement.replacement)], () => {
+  old.value = undefined;
+  incoming.value = undefined;
+  page.value = 0;
+  oldChannel.value = '';
+  incomingChannel.value = '';
+  selectionEpoch.value++;
+});
+
+function name(target: AssetRef | undefined, onChannel: number | undefined) {
+  const item = props.items.find(i => key(i.target) === key(target));
+  const port = item ? input(item.fields.find(f => f.name === 'name')) : t('endpointMappings.nameUnavailable');
+  return onChannel === undefined ? port : t('endpointMappings.onChannel', { name: port, channel: onChannel });
+}
+function select(side: 'previous' | 'replacement', item?: model.Item) {
+  if (side === 'previous') old.value = item;
+  else incoming.value = item;
+  if (item) emit('selected', item);
+}
+function apply() {
+  error.value = '';
+  const previous = old.value?.target;
+  const unresolved = decision.value === Decision.UNRESOLVED;
+  if (!previous) { error.value = t('endpointMappings.errors.previous'); return; }
+  if (!unresolved && !incoming.value?.target) { error.value = t('endpointMappings.errors.incoming'); return; }
+  const pairs = [...props.replacement.endpoints];
+  const previousChannel = channel(oldChannel.value);
+  const replacementChannel = unresolved ? undefined : channel(incomingChannel.value);
+  const replacement = unresolved ? undefined : incoming.value?.target;
+  const index = pairs.findIndex(p => key(p.previous) === key(previous) && p.previousChannel === previousChannel);
+  if (index === -1 && props.remaining === 0) { error.value = t('endpointMappings.errors.limit'); return; }
+  const others = pairs.filter((_, i) => i !== index);
+  if (others.some(p => key(p.previous) === key(previous) && (p.previousChannel === undefined || previousChannel === undefined))) { error.value = t('endpointMappings.errors.mixed'); return; }
+  if (decision.value === Decision.ACCEPTED && others.some(p => p.decision === Decision.ACCEPTED && key(p.replacement) === key(replacement) && (p.replacementChannel === undefined || replacementChannel === undefined || p.replacementChannel === replacementChannel))) { error.value = t('endpointMappings.errors.allocated'); return; }
+  const pair = model.PhysicalEndpointMapping.create(present({ previous, replacement, decision: decision.value, previousChannel, replacementChannel }));
+  if (index === -1) pairs.push(pair);
+  else pairs[index] = pair;
+  emit('change', pairs);
+  old.value = undefined;
+  incoming.value = undefined;
+  selectionEpoch.value++;
+}
+function remove(index: number) {
+  emit('change', props.replacement.endpoints.filter((_, i) => i !== index));
+  page.value = 0;
 }
 </script>
+
 <template>
-<details ref="panel" class="endpoint-mappings" @toggle="($event.target as HTMLDetailsElement).open&&!inventory&&loadPorts()"><summary>Review endpoint correspondence ({{replacement.endpoints.length}})</summary>
-<p>Accepting the component replacement does not accept a port pair. A correspondence retains intent only. Cable attachment, compatibility, configuration and service verification require their own steps and evidence. Ports not reviewed here remain unmapped.</p>
-<section aria-label="Previous endpoint coverage"><p v-if="inventoryBusy" role="status">Loading this page of previous ports…</p><p v-if="inventoryError" role="alert">{{inventoryError}}</p><template v-if="inventory"><p>{{inventory.total.toString()}} authorized direct ports. This is not coverage of hidden hardware.</p><ul><li v-for="item in inventory.items" :key="key(item.target)"><strong>{{input(item.fields.find(f=>f.name==='name'))}}</strong> · {{coverage(item)}}</li></ul></template><button type="button" :disabled="inventoryBusy" @click="loadPorts()">First previous-port page</button><button v-if="inventory?.next" type="button" :disabled="inventoryBusy" @click="loadPorts(inventory.next)">Next previous-port page</button></section>
-<fieldset v-if="editable&&replacement.previous&&replacement.replacement"><legend>One endpoint decision</legend>
-<section aria-label="Previous component port"><PlacementSearch :key="selectionEpoch" kind="port" :roots="[replacement.previous]" direct @select="select('previous',$event)"/></section>
-<label>Previous channel, if selected<input v-model="oldChannel" inputmode="numeric" maxlength="4" placeholder="Entire port"/></label>
-<section aria-label="Incoming component port"><PlacementSearch :key="selectionEpoch" kind="port" :roots="[replacement.replacement]" direct @select="select('replacement',$event)"/></section>
-<label>Incoming channel, if selected<input v-model="incomingChannel" inputmode="numeric" maxlength="4" placeholder="Entire port"/></label>
-<label>Endpoint decision<select v-model="decision"><option :value="model.PhysicalMappingDecision.UNRESOLVED">Leave unresolved</option><option :value="model.PhysicalMappingDecision.ACCEPTED">Accept this correspondence</option><option :value="model.PhysicalMappingDecision.REJECTED">Reject this pair</option></select></label>
-<button type="button" @click="apply">Apply endpoint decision to draft</button><p v-if="error" role="alert">{{error}}</p></fieldset>
-<ul><li v-for="(pair,index) in rows" :key="key(pair.previous)+'/'+pair.previousChannel"><strong>{{name(pair.previous)}}</strong><span v-if="pair.previousChannel!==undefined"> channel {{pair.previousChannel}}</span> → {{pair.replacement?name(pair.replacement):'Unmapped'}}<span v-if="pair.replacementChannel!==undefined"> channel {{pair.replacementChannel}}</span> · {{model.PhysicalMappingDecision[pair.decision]?.toLowerCase()}}
-<button v-if="editable" type="button" :aria-label="'Remove endpoint decision '+(page*25+index+1)" @click="emit('change',replacement.endpoints.filter((_,i)=>i!==page*25+index));page=0">Remove decision</button></li></ul>
-<button v-if="page>0" type="button" @click="page--">Previous endpoint decisions</button><button v-if="(page+1)*25<replacement.endpoints.length" type="button" @click="page++">Next endpoint decisions</button>
-</details>
+  <q-card flat bordered class="endpoint-mappings q-my-md">
+    <q-expansion-item v-model="opened" :label="$t('endpointMappings.title', { count: replacement.endpoints.length })">
+      <div v-if="opened" class="q-pa-md q-gutter-y-md">
+        <p>{{ $t('endpointMappings.hint') }}</p>
+        <section class="q-gutter-y-sm" :aria-label="$t('endpointMappings.coverage.region')">
+          <q-banner v-if="inventoryError" role="alert" rounded class="bg-negative text-white">{{ inventoryError }}</q-banner>
+          <template v-if="inventory">
+            <p>{{ $t('endpointMappings.coverage.total', { count: inventory.total.toString() }) }}</p>
+            <q-list separator>
+              <q-item v-for="item in inventory.items" :key="key(item.target)" class="q-px-none">
+                <q-item-section class="text-break">
+                  <q-item-label class="text-weight-medium">{{ input(item.fields.find(f => f.name === 'name')) }}</q-item-label>
+                  <q-item-label caption>{{ coverage(item) }}</q-item-label>
+                </q-item-section>
+              </q-item>
+            </q-list>
+          </template>
+          <div v-else-if="inventoryBusy" role="status" :aria-label="$t('endpointMappings.coverage.loading')">
+            <q-skeleton type="text" />
+            <q-skeleton v-for="row in 2" :key="row" type="QToolbar" class="q-mb-sm" />
+          </div>
+          <div class="row q-gutter-sm">
+            <q-btn v-bind="button" outline :disable="inventoryBusy" :label="$t('endpointMappings.coverage.first')" @click="loadPorts()" />
+            <q-btn v-if="inventory?.next" v-bind="button" outline :disable="inventoryBusy" :label="$t('endpointMappings.coverage.next')" @click="loadPorts(inventory.next)" />
+          </div>
+        </section>
+
+        <!-- The ports above must be in place first: they would push a field already in use out of sight. -->
+        <q-form v-if="editable && replacement.previous && replacement.replacement && (inventory || inventoryError)" class="q-gutter-y-md" :aria-label="$t('endpointMappings.decision.title')" @submit="apply">
+          <section :aria-label="$t('endpointMappings.decision.previousPort')">
+            <div class="text-weight-medium">{{ $t('endpointMappings.decision.previousPort') }}</div>
+            <PlacementSearch :key="selectionEpoch" kind="port" :roots="[replacement.previous]" direct @select="select('previous', $event)" />
+          </section>
+          <q-input v-model="oldChannel" v-bind="control" stack-label inputmode="numeric" maxlength="4" :label="$t('endpointMappings.decision.previousChannel')" :placeholder="$t('endpointMappings.decision.entirePort')" :rules="channelRules" lazy-rules />
+          <section :aria-label="$t('endpointMappings.decision.incomingPort')">
+            <div class="text-weight-medium">{{ $t('endpointMappings.decision.incomingPort') }}</div>
+            <PlacementSearch :key="selectionEpoch" kind="port" :roots="[replacement.replacement]" direct @select="select('replacement', $event)" />
+          </section>
+          <q-input v-model="incomingChannel" v-bind="control" stack-label inputmode="numeric" maxlength="4" :label="$t('endpointMappings.decision.incomingChannel')" :placeholder="$t('endpointMappings.decision.entirePort')" :rules="channelRules" lazy-rules />
+          <q-select v-model="decision" v-bind="control" emit-value map-options :label="$t('endpointMappings.decision.field')" :options="decisions" />
+          <q-banner v-if="error" role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner>
+          <q-btn v-bind="button" type="submit" unelevated :label="$t('endpointMappings.decision.apply')" />
+        </q-form>
+
+        <q-list v-if="rows.length" bordered separator class="rounded-borders">
+          <q-item v-for="(pair, index) in rows" :key="`${key(pair.previous)}/${pair.previousChannel}`">
+            <q-item-section class="text-break">
+              <q-item-label>{{ $t('endpointMappings.pair', {
+                previous: name(pair.previous, pair.previousChannel),
+                incoming: pair.replacement ? name(pair.replacement, pair.replacementChannel) : $t('endpointMappings.unmapped'),
+                decision: enumLabel(Decision, pair.decision)
+              }) }}</q-item-label>
+            </q-item-section>
+            <q-item-section v-if="editable" side>
+              <q-btn flat dense no-caps color="negative" :aria-label="$t('endpointMappings.removeNumbered', { number: page * PAGE_SIZE + index + 1 })" :label="$t('endpointMappings.remove')" @click="remove(page * PAGE_SIZE + index)" />
+            </q-item-section>
+          </q-item>
+        </q-list>
+        <div v-if="replacement.endpoints.length > PAGE_SIZE" class="row q-gutter-sm">
+          <q-btn v-bind="button" flat :disable="page === 0" :label="$t('endpointMappings.previousPage')" @click="page--" />
+          <q-btn v-bind="button" flat :disable="(page + 1) * PAGE_SIZE >= replacement.endpoints.length" :label="$t('endpointMappings.nextPage')" @click="page++" />
+        </div>
+      </div>
+    </q-expansion-item>
+  </q-card>
 </template>
-<style scoped>
-.endpoint-mappings{min-width:0;margin-block:1rem}.endpoint-mappings fieldset{min-width:0;margin-block:1rem}.endpoint-mappings label{display:grid;gap:.4rem}.endpoint-mappings li{overflow-wrap:anywhere}.endpoint-mappings button,.endpoint-mappings select{min-height:44px;max-width:100%}@media(max-width:700px){.endpoint-mappings button{width:100%}}
-</style>

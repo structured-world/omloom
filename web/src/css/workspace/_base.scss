@@ -36,7 +36,7 @@ textarea#{t.$native} {
   resize: vertical;
 }
 
-h1, h2, h3, p {
+h1, h2, h3, h4, p {
   margin-top: 0;
 }
 
@@ -63,6 +63,14 @@ h3 {
   font-weight: 650;
 }
 
+h4 {
+  font-size: 14px;
+  line-height: 1.5;
+  letter-spacing: normal;
+  margin-bottom: 8px;
+  font-weight: 650;
+}
+
 .text-break {
   overflow-wrap: anywhere;
 }
@@ -78,7 +86,7 @@ h3 {
   color: #5d716b;
 }
 
-.actions, .row:not([class*='q-'], .no-wrap) {
+.actions {
   display: flex;
   align-items: center;
   gap: 8px;

@@ -3,13 +3,19 @@ import assetEditor from './asset-editor';
 import availability from './availability';
 import bindingCheck from './binding-check';
 import commonFact from './common-fact';
+import endpointMappings from './endpoint-mappings';
 import equipmentField from './equipment-field';
+import exportDialog from './export-dialog';
 import identityCandidate from './identity-candidate';
+import importEditor from './import-editor';
 import observeHypervisor from './observe-hypervisor';
 import physicalMaterials from './physical-materials';
 import placement from './placement';
 import requirements from './requirements';
+import segmentPanel from './segment-panel';
+import selectedRequirements from './selected-requirements';
 import selectionEditor from './selection-editor';
+import viewEditor from './view-editor';
 import workspace from './workspace';
 
 export default {
@@ -18,13 +24,19 @@ export default {
   availability,
   bindingCheck,
   commonFact,
+  endpointMappings,
   equipmentField,
+  exportDialog,
   identityCandidate,
+  importEditor,
   observeHypervisor,
   physicalMaterials,
   placement,
   requirements,
+  segmentPanel,
+  selectedRequirements,
   selectionEditor,
+  viewEditor,
   workspace,
   dialog: {
     close: 'Close dialog'

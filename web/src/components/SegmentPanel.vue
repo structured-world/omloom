@@ -1,19 +1,61 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import { call, model, key, identityName, AssetKind as K, type AssetRef } from './api';
+import { useI18n } from 'vue-i18n';
+import { call, model, key, identityName, requestMessage, AssetKind as K, type AssetRef } from './api';
 import { present } from '@/services/present';
+
 const props = defineProps<{ item: model.Item; working: model.WorkingContext; recordable: boolean }>();
 const emit = defineEmits<{ open: [target: AssetRef]; edit: [subjects: model.Item[], membership?: model.SegmentMembership] }>();
+const { t } = useI18n();
+
 const page = ref<model.SegmentMembershipPage>(); const busy = ref(false); const error = ref('');
+
 async function load(cursor?: string) {
   if (!props.item.target) return;
-  busy.value = true; error.value = '';
+  busy.value = true;
+  error.value = '';
   try {
     const reply = await call({ oneofKind: 'segmentMemberships', segmentMemberships: model.SegmentMemberships.create(present({ targets: [props.item.target], cursor })) }, model.WorkingContext.create(present({ ...props.working, expected: undefined })));
-    if (reply.oneofKind !== 'segmentMembershipPage') throw Error('Membership projection is unavailable.');
+    if (reply.oneofKind !== 'segmentMembershipPage') throw Error(t('segmentPanel.unavailable'));
     page.value = reply.segmentMembershipPage;
-  } catch(e) { page.value = undefined; error.value = String(e); } finally { busy.value = false; }
+  } catch (e) {
+    page.value = undefined;
+    error.value = requestMessage(e);
+  } finally {
+    busy.value = false;
+  }
 }
 </script>
-<template><section aria-label="L2 participation"><h3>L2 participation</h3><p>Explicit membership is independent of addressing and does not prove connectivity.</p><button :disabled="busy" @click="load()">{{ page || error ? 'Refresh memberships' : 'Show memberships' }}</button><button v-if="recordable && item.kind === K.VIRTUAL_MACHINE" @click="emit('edit', [item])">Record shared segment</button>
-<p v-if="error" role="alert">{{error}}</p><template v-if="page"><p v-if="!page.entries.length">No permitted assertions in this selection.</p><ol aria-label="Selected network projection"><li v-for="entry in page.entries" :key="entry.relation?.relationId"><span v-if="entry.subject && key(entry.subject.target) !== key(entry.source?.target)">{{identityName(entry.subject)}} / </span><button v-if="entry.source?.target" @click="emit('open', entry.source.target)">{{identityName(entry.source)}}</button><span v-if="entry.source?.kind === K.VIRTUAL_MACHINE"> · interface unknown</span><span aria-label="member of"> → </span><button v-if="entry.segment?.target" @click="emit('open', entry.segment.target)">{{identityName(entry.segment)}}</button><small> · assertion {{entry.relation?.relationId.slice(-8)}}</small><button v-if="entry.refinable && entry.subject" @click="emit('edit', [entry.subject], entry)">Refine participation</button></li></ol><button v-if="page.next" :disabled="busy" @click="load(page.next)">Next membership page</button></template></section></template>
+
+<template>
+  <section class="q-gutter-y-sm" :aria-label="$t('segmentPanel.title')">
+    <h3>{{ $t('segmentPanel.title') }}</h3>
+    <p>{{ $t('segmentPanel.hint') }}</p>
+    <div class="row q-gutter-sm">
+      <q-btn outline rounded no-caps color="primary" :disable="busy" :label="$t(page || error ? 'segmentPanel.refresh' : 'segmentPanel.show')" @click="load()" />
+      <q-btn v-if="recordable && item.kind === K.VIRTUAL_MACHINE" outline rounded no-caps color="primary" :label="$t('segmentPanel.record')" @click="emit('edit', [item])" />
+    </div>
+    <q-banner v-if="error" role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner>
+    <template v-if="page">
+      <p v-if="!page.entries.length">{{ $t('segmentPanel.empty') }}</p>
+      <q-list separator :aria-label="$t('segmentPanel.projection')">
+        <q-item v-for="(entry, i) in page.entries" :key="entry.relation?.relationId ?? i" class="q-px-none">
+          <q-item-section>
+            <div class="row items-center q-gutter-x-xs text-break">
+              <span v-if="entry.subject && key(entry.subject.target) !== key(entry.source?.target)">{{ identityName(entry.subject) }} /</span>
+              <q-btn v-if="entry.source?.target" flat dense no-caps color="primary" :label="identityName(entry.source)" @click="emit('open', entry.source.target)" />
+              <span v-if="entry.source?.kind === K.VIRTUAL_MACHINE">{{ $t('segmentPanel.interfaceUnknown') }}</span>
+              <q-icon name="o_arrow_forward" role="img" :aria-label="$t('segmentPanel.memberOf')" />
+              <q-btn v-if="entry.segment?.target" flat dense no-caps color="primary" :label="identityName(entry.segment)" @click="emit('open', entry.segment.target)" />
+              <small class="text-grey-8">{{ $t('segmentPanel.assertion', { id: entry.relation?.relationId.slice(-8) }) }}</small>
+            </div>
+            <div v-if="entry.refinable && entry.subject">
+              <q-btn flat dense no-caps color="primary" :label="$t('segmentPanel.refine')" @click="emit('edit', [entry.subject], entry)" />
+            </div>
+          </q-item-section>
+        </q-item>
+      </q-list>
+      <q-btn v-if="page.next" flat rounded no-caps color="primary" :disable="busy" :label="$t('segmentPanel.next')" @click="load(page.next)" />
+    </template>
+  </section>
+</template>

@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
-import { choose, openOptions } from './choose.ts';
+import { choose, openOptions, search } from './choose.ts';
 import { workspaceClient } from './workspace-client.ts';
 
 for (const width of [1440, 390]) test(`segment rejection preserves the draft and uncertain retries at ${width}px`, async ({ page }) => {
@@ -113,13 +113,17 @@ test('CSV keeps the selected prefix among multiple import contexts on desktop an
         await page.getByRole('button', { name: 'Import CSV', exact: true }).click();
         const dialog = page.getByRole('dialog', { name: 'Import inventory', exact: true });
         await expect(dialog).toBeVisible();
-        await dialog.getByRole('combobox', { name: /Import context/ }).selectOption({ label: `Import choice ${width}-1` });
-        await dialog.getByRole('combobox', { name: 'New resource kind', exact: true }).selectOption(String(m.AssetKind.ADDRESS_REFERENCE));
+        await choose(dialog.getByRole('combobox', { name: 'Import context', exact: true }), `Import choice ${width}-1`);
+        await choose(dialog.getByRole('combobox', { name: 'New resource kind', exact: true }), 'address reference');
         await dialog.getByLabel('Source name', { exact: true }).fill(`Multiple prefix source ${width}`);
         const address = width === 1440 ? '198.51.100.9' : '198.51.100.10';
         await dialog.getByLabel('CSV', { exact: true }).fill(`external_id,address\nendpoint,${address}`);
         await dialog.getByLabel('CSV column', { exact: true }).fill('address');
-        await dialog.getByRole('combobox', { name: 'Inventory field', exact: true }).selectOption('address');
+        // The field mapped before the kind was chosen does not exist for an address.
+        await dialog.getByRole('button', { name: 'Prepare preview', exact: true }).click();
+        await expect(dialog.getByText('This field does not apply in this context.', { exact: true })).toBeVisible();
+        await expect(dialog.getByRole('heading', { name: 'Review 1 rows', exact: true })).toHaveCount(0);
+        await choose(dialog.getByRole('combobox', { name: 'Inventory field', exact: true }), 'IP address');
         await dialog.getByRole('button', { name: 'Prepare preview', exact: true }).click();
         await expect(dialog.getByRole('heading', { name: 'Review 1 rows', exact: true })).toBeVisible();
         await dialog.getByRole('button', { name: 'Accept reviewed rows', exact: true }).click();
@@ -662,12 +666,12 @@ test('CSV imports expose prefix allocations inside namespaces and canonical pref
           if (width < 600 && await page.getByRole('button', { name: 'More', exact: true }).getAttribute('aria-expanded') !== 'true') await page.getByRole('button', { name: 'More', exact: true }).click();
           await page.getByRole('button', { name: 'Import CSV', exact: true }).click();
           const dialog = page.getByRole('dialog');
-          await dialog.getByRole('combobox', { name: 'New resource kind', exact: true }).selectOption(String(m.AssetKind.PREFIX));
+          await choose(dialog.getByRole('combobox', { name: 'New resource kind', exact: true }), 'prefix');
           await dialog.getByLabel('Source name').fill(`Scoped import ${width}-${index}`);
           const cidr = index ? '192.0.2.0/25' : '198.51.100.0/24';
           await dialog.getByLabel('CSV', { exact: true }).fill(`external_id,cidr\nsubnet,${cidr}`);
           await dialog.getByLabel('CSV column').fill('cidr');
-          await dialog.getByRole('combobox', { name: 'Inventory field', exact: true }).selectOption('cidr');
+          await choose(dialog.getByRole('combobox', { name: 'Inventory field', exact: true }), 'Prefix CIDR');
           await dialog.getByRole('button', { name: 'Prepare preview', exact: true }).click();
           await expect(dialog.getByRole('heading', { name: 'Review 1 rows', exact: true })).toBeVisible();
           await dialog.getByRole('button', { name: 'Accept reviewed rows', exact: true }).click();
@@ -681,12 +685,12 @@ test('CSV imports expose prefix allocations inside namespaces and canonical pref
             if (width < 600 && await page.getByRole('button', { name: 'More', exact: true }).getAttribute('aria-expanded') !== 'true') await page.getByRole('button', { name: 'More', exact: true }).click();
             await page.getByRole('button', { name: 'Import CSV', exact: true }).click();
             const known = page.getByRole('dialog');
-            await known.getByRole('combobox', { name: 'New resource kind', exact: true }).selectOption(String(m.AssetKind.ADDRESS_REFERENCE));
+            await choose(known.getByRole('combobox', { name: 'New resource kind', exact: true }), 'address reference');
             await known.getByLabel('Source name').fill(`Known address in prefix ${width}`);
             const address = width === 1440 ? '192.0.2.9' : '192.0.2.10';
             await known.getByLabel('CSV', { exact: true }).fill(`external_id,address\nendpoint,${address}/24`);
             await known.getByLabel('CSV column').fill('address');
-            await known.getByRole('combobox', { name: 'Inventory field', exact: true }).selectOption('address');
+            await choose(known.getByRole('combobox', { name: 'Inventory field', exact: true }), 'IP address');
             await known.getByRole('button', { name: 'Prepare preview', exact: true }).click();
             await known.getByRole('button', { name: 'Accept reviewed rows', exact: true }).click();
             await expect(known).toBeHidden();
@@ -786,10 +790,10 @@ for (const width of [1440, 390]) test(`known prefix refinement, contextual creat
     await page.getByRole('button', { name: 'Import CSV', exact: true }).click();
     dialog = page.getByRole('dialog');
     await dialog.getByLabel('Source name').fill(`Known prefix source ${width}`);
-    await dialog.getByRole('combobox', { name: 'New resource kind', exact: true }).selectOption(String(m.AssetKind.PREFIX));
+    await choose(dialog.getByRole('combobox', { name: 'New resource kind', exact: true }), 'prefix');
     await dialog.getByLabel('CSV', { exact: true }).fill('external_id,cidr\nprefix-1,198.51.100.0/24');
     await dialog.getByLabel('CSV column').fill('cidr');
-    await dialog.getByRole('combobox', { name: 'Inventory field', exact: true }).selectOption('cidr');
+    await choose(dialog.getByRole('combobox', { name: 'Inventory field', exact: true }), 'Prefix CIDR');
     await dialog.getByRole('button', { name: 'Prepare preview', exact: true }).click();
     await expect(dialog.getByRole('heading', { name: 'Review 1 rows', exact: true })).toBeVisible();
     await dialog.getByRole('button', { name: 'Accept reviewed rows', exact: true }).click();
@@ -802,12 +806,12 @@ for (const width of [1440, 390]) test(`known prefix refinement, contextual creat
     await page.getByRole('button', { name: 'Import CSV', exact: true }).click();
     dialog = page.getByRole('dialog');
     await dialog.getByLabel('Source name').fill(`Known address source ${width}`);
-    await dialog.getByRole('combobox', { name: 'New resource kind', exact: true }).selectOption(String(m.AssetKind.ADDRESS_REFERENCE));
+    await choose(dialog.getByRole('combobox', { name: 'New resource kind', exact: true }), 'address reference');
     await dialog.getByLabel('CSV', { exact: true }).fill('external_id,address,create_prefix,prefix_name\nendpoint-1,203.0.113.9/24,true,Remote subnet');
-    for (const [index, field] of ['address', 'create_prefix', 'prefix_name'].entries()) {
+    for (const [index, [field, destination]] of [['address', 'IP address'], ['create_prefix', 'Ensure prefix membership'], ['prefix_name', 'Optional prefix name']].entries()) {
       if (index) await dialog.getByRole('button', { name: 'Add mapping', exact: true }).click();
       await dialog.getByLabel('CSV column', { exact: true }).nth(index).fill(field);
-      await dialog.getByRole('combobox', { name: 'Inventory field', exact: true }).nth(index).selectOption(field);
+      await choose(dialog.getByRole('combobox', { name: 'Inventory field', exact: true }).nth(index), destination);
     }
     await dialog.getByRole('button', { name: 'Prepare preview', exact: true }).click();
     await expect(dialog.getByRole('heading', { name: 'Review 1 rows', exact: true })).toBeVisible();
@@ -1851,11 +1855,16 @@ test('space reuse follows reviewed removal prerequisites on desktop and phone',a
         await planner.getByText('Review endpoint correspondence (0)',{exact:true}).click();
         const previousPort=planner.getByRole('region',{name:'Previous component port',exact:true});
         const incomingPort=planner.getByRole('region',{name:'Incoming component port',exact:true});
-        await previousPort.getByRole('combobox',{name:'Find port',exact:true}).fill(`Previous socket ${width}`);
+        await search(previousPort.getByRole('combobox',{name:'Find port',exact:true}),`Previous socket ${width}`);
         await page.getByRole('option',{name:`Use port: Previous socket ${width}`,exact:true}).click();
-        await incomingPort.getByRole('combobox',{name:'Find port',exact:true}).fill(`Incoming socket ${width}`);
+        await search(incomingPort.getByRole('combobox',{name:'Find port',exact:true}),`Incoming socket ${width}`);
         await page.getByRole('option',{name:`Use port: Incoming socket ${width}`,exact:true}).click();
-        await planner.getByRole('combobox',{name:'Endpoint decision',exact:true}).selectOption(String(m.PhysicalMappingDecision.ACCEPTED));
+        await planner.getByLabel('Previous channel, if selected',{exact:true}).fill('0');
+        await choose(planner.getByRole('combobox',{name:'Endpoint decision',exact:true}),'Accept this correspondence');
+        await planner.getByRole('button',{name:'Apply endpoint decision to draft',exact:true}).click();
+        await expect(planner.getByText('Use an explicit channel from 1 to 4096 or leave the entire port selected.',{exact:true})).toBeVisible();
+        await expect(planner.locator('.endpoint-mappings')).toContainText('Review endpoint correspondence (0)');
+        await planner.getByLabel('Previous channel, if selected',{exact:true}).fill('');
         await planner.getByRole('button',{name:'Apply endpoint decision to draft',exact:true}).click();
         await expect(planner.locator('.endpoint-mappings')).toContainText(`Incoming socket ${width} · accepted`);
         const checkpoint=planner.getByRole('region',{name:'Step 1 controls',exact:true});
@@ -2548,7 +2557,9 @@ test('partial equipment is created and refined on desktop and phone without chan
       await dialog.getByLabel('Source name',{exact:true}).fill(`equipment-${width}`);
       await dialog.getByLabel('CSV',{exact:true}).fill(`external_id,name,model\ncopy-${width},Imported equipment ${width},${cell}`);
       await dialog.getByRole('button',{name:'Add mapping',exact:true}).click();await dialog.getByLabel('CSV column',{exact:true}).nth(1).fill('model');
-      const destination=dialog.getByLabel('Inventory field').nth(1);await expect(destination.locator('option[value="model"]')).toHaveCount(1);await destination.selectOption('model');
+      // An equipment field is offered once, although two lists of fields know it.
+      const destination=dialog.getByRole('combobox',{name:'Inventory field',exact:true}).nth(1);const offered=await openOptions(destination);
+      await expect(offered.getByRole('option',{name:/^model/i})).toHaveCount(1);await offered.getByRole('option',{name:'model',exact:true}).click();
       await dialog.getByRole('button',{name:'Prepare preview',exact:true}).click();await expect(dialog).toContainText('Known reference: issuer: "private/owner"; key: "confirmed-dl160"; basis: "label/v1"');
       await dialog.getByRole('button',{name:'Accept reviewed rows',exact:true}).click();await expect(dialog).toBeHidden();
       await page.getByRole('button',{name:`Imported equipment ${width}`,exact:true}).click();await expect(detail).toContainText('Known reference: issuer: "private/owner"; key: "confirmed-dl160"; basis: "label/v1"');expect(page.url()).not.toBe(originalUrl);
@@ -5669,7 +5680,7 @@ test('CSV draft revisions survive repeated previews on desktop and phone', async
       try { await other.goto(server.url); await create(other,'Unrelated edit'); } finally { await other.close(); }
       await dialog.getByLabel('CSV',{exact:true}).fill('external_id,name\nedge-2,Conflicting draft');
       await dialog.getByRole('button',{name:'Prepare preview',exact:true}).click();
-      await expect(dialog.getByRole('alert')).toContainText('Code: ABORTED');
+      await expect(dialog.getByRole('alert')).toHaveText('State changed or the allocation is already held. Reload and review your changes.');
       await expect(dialog.getByRole('button',{name:'Accept reviewed rows',exact:true})).toHaveCount(0);
     } finally { await server.stop(); await rm(dir,{recursive:true,force:true}); }
   }

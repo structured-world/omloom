@@ -46,7 +46,7 @@ for (const width of [1440, 390]) test(`selected devices retain distinct question
     await dialog.getByRole('button', { name: 'Add another condition' }).click();
     await question(dialog, m, 'drive_bays', '6');
     await expect(dialog.locator('.fact-review-row')).toHaveCount(10);
-    await expect(row(dialog, 1).locator('.fact-conditions li')).toHaveCount(2);
+    await expect(row(dialog, 1).locator('.fact-conditions').getByRole('listitem')).toHaveCount(2);
     await page.screenshot({ path: test.info().outputPath(`selected-device-list-${width}.png`) });
     await row(dialog, 1).getByRole('button', { name: 'Clarify this fact', exact: true }).click();
     const editor = dialog.getByRole('region', { name: 'Selected fact editor' });
@@ -56,8 +56,8 @@ for (const width of [1440, 390]) test(`selected devices retain distinct question
     await expect(editor.getByLabel('Evidence basis for drive bays', { exact: true })).toBeFocused();
     await page.keyboard.type('Counted bays on the selected chassis');
     await editor.getByRole('button', { name: 'Save and next', exact: true }).click();
-    await expect(row(dialog, 1).locator('.fact-conditions li').nth(0)).toContainText('failed');
-    await expect(row(dialog, 1).locator('.fact-conditions li').nth(1)).toContainText('satisfied');
+    await expect(row(dialog, 1).locator('.fact-conditions').getByRole('listitem').nth(0)).toContainText('failed');
+    await expect(row(dialog, 1).locator('.fact-conditions').getByRole('listitem').nth(1)).toContainText('satisfied');
     await expect(row(dialog, 1).locator('.fact-current')).toContainText('8');
     await expect(row(dialog, 1).locator('.fact-conditions small').first()).toContainText(`revision ${await readRevision()}`);
     await expect(row(dialog, 2).locator('.fact-conditions small').first()).toContainText(`revision ${originalRevision}`);
@@ -571,15 +571,16 @@ test('a supported CSV update returns to the same selected questions', async ({ p
     await importer.getByLabel('Source name', { exact: true }).fill('Selected device inspection');
     await importer.getByLabel('CSV', { exact: true }).fill('external_id,description\n0,Ready\n1,Ready');
     await importer.getByLabel('CSV column', { exact: true }).fill('description');
-    await importer.getByRole('combobox', { name: 'Inventory field', exact: true }).selectOption('description');
+    await choose(importer.getByRole('combobox', { name: 'Inventory field', exact: true }), 'Description');
     await importer.getByRole('button', { name: 'Prepare preview', exact: true }).click();
     await expect(importer.getByRole('heading', { name: 'Review 2 rows' })).toBeVisible();
     await importer.getByRole('button', { name: 'Accept reviewed rows', exact: true }).click();
     await expect(importer).toBeHidden();
     await expect(dialog.locator('.fact-review-row')).toHaveCount(3);
-    await expect(dialog.locator('.fact-conditions li').nth(0)).toContainText('satisfied');
-    await expect(dialog.locator('.fact-conditions li').nth(1)).toContainText('satisfied');
-    await expect(dialog.locator('.fact-conditions li').nth(2)).toContainText('failed');
+    const answered = dialog.locator('.fact-conditions').getByRole('listitem');
+    await expect(answered.nth(0)).toContainText('satisfied');
+    await expect(answered.nth(1)).toContainText('satisfied');
+    await expect(answered.nth(2)).toContainText('failed');
     await expect(dialog.getByRole('heading', { name: '3 selected devices', exact: true })).toBeFocused();
     expect(targets).toHaveLength(3);
   });
@@ -672,7 +673,7 @@ test('list changes and newly discovered devices cannot expand the reviewed selec
     expect(queries).toHaveLength(1);
     expect(queries[0].nodes.slice(0, 3).map(node => node.expression.field.target)).toEqual(targets);
     await expect(dialog).not.toContainText('New discovery');
-    await expect(dialog.locator('.fact-conditions li').first()).toContainText('10');
+    await expect(dialog.locator('.fact-conditions').getByRole('listitem').first()).toContainText('10');
   });
 });
 

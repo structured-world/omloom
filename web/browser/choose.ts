@@ -25,6 +25,12 @@ export async function openOptions(field: Locator): Promise<Locator> {
   return field.page().locator(`[id="${id}"]`);
 }
 
+/** Types into a search field once it has stopped moving, so that its list opens beside it. */
+export async function search(field: Locator, text: string) {
+  await settled(field);
+  await field.fill(text);
+}
+
 /** Chooses an option by the text a person reads. */
 export async function choose(field: Locator, option: string | RegExp) {
   await expect(field).toBeEnabled();

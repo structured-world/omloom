@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { choose } from './choose.ts';
 import { withFieldHost } from './field-host.ts';
 import { workspaceClient } from './workspace-client.ts';
 
@@ -191,12 +192,11 @@ for (const width of [1440,390]) test(`CSV segment import and reviewed merge at $
     await page.getByRole('button',{name:'Import CSV',exact:true}).click();
     let dialog=page.getByRole('dialog',{name:'Import inventory',exact:true});
     await dialog.getByLabel('Source name',{exact:true}).fill('Selected segments');
-    await dialog.getByRole('combobox',{name:'New resource kind',exact:true}).selectOption(String(m.AssetKind.L2_DOMAIN));
+    await choose(dialog.getByRole('combobox',{name:'New resource kind',exact:true}),'l2 domain');
     await dialog.getByLabel('CSV',{exact:true}).fill(`external_id,name,participants\nsegment-1,,${vm.assetId}/${vm.incarnation}\n`);
     await dialog.getByRole('button',{name:'Add mapping',exact:true}).click();
     await dialog.getByLabel('CSV column',{exact:true}).nth(1).fill('participants');
-    expect(await dialog.getByRole('combobox',{name:'Inventory field',exact:true}).nth(1).locator('option').evaluateAll(options=>options.map(option=>option.value))).toContain('participants');
-    await dialog.getByRole('combobox',{name:'Inventory field',exact:true}).nth(1).selectOption('participants');
+    await choose(dialog.getByRole('combobox',{name:'Inventory field',exact:true}).nth(1),'Explicit VM participants');
     await dialog.getByRole('button',{name:'Prepare preview',exact:true}).click();
     await expect(dialog.getByRole('button',{name:'Accept reviewed rows',exact:true})).toBeVisible();
     await dialog.getByRole('button',{name:'Accept reviewed rows',exact:true}).click();await expect(dialog).toBeHidden();
