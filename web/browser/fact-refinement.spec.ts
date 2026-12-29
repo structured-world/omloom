@@ -41,7 +41,7 @@ for (const [width,moveFocus] of [[1440,false],[390,false],[1440,true]]) test(`cl
     const graph = page.getByRole('region',{name:'Current network topology'});
     const root = graph.getByRole('button',{name:'Measured device, device',exact:true});
     const peer = graph.getByRole('button',{name:'Expanded interface, interface',exact:true});
-    await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Measured port'});
+    await choose(graph.getByRole('combobox',{name:'Expansion subject'}),'Measured port');
     await graph.getByRole('button',{name:'Expand',exact:true}).click();
     await expect(peer).toBeVisible();
     const position = await peer.evaluate(node=>[node.style.left,node.style.top]);

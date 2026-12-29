@@ -26,12 +26,10 @@
   gap: t.$space * 3;
 }
 /* The caption wraps beside its tools, so the drawing starts higher. */
-.network-topology-tools > :first-child:not(.actions) { flex: 1 1 280px; }
+.network-topology-caption { flex: 1 1 280px; min-width: 0; }
+.network-topology-choice { flex: 1 1 180px; min-width: 0; }
 .network-topology-tools h2 { margin: 0; }
-.network-topology-tools p { color: var(--ink-soft); margin-block: t.$space 0; }
-.network-topology > .hint { margin-inline: t.$space * 4; }
-.network-topology-links { padding: t.$space * 3 t.$space * 4; }
-.network-topology-links ul { max-height: 240px; overflow: auto; }
+.network-topology-list { max-height: 240px; overflow: auto; }
 .network-topology-scroll {
   overflow: auto;
   height: clamp(260px, 48vh, 560px);
@@ -53,8 +51,6 @@
   pointer-events: none;
 }
 .network-link-highlight { border-block: 1px solid var(--line); }
-.network-topology-tools label { display: grid; gap: t.$space; min-width: 0; }
-.network-topology-tools select { max-width: 100%; }
 .network-topology-node {
   position: absolute;
   display: grid;

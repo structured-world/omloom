@@ -43,6 +43,22 @@ export async function optionTexts(field: Locator): Promise<string[]> {
   return [...texts].sort(([left], [right]) => left - right).map(([, text]) => text);
 }
 
+/** Scrolls an open list, which starts at the current choice, until it renders the option. */
+async function reveal(options: Locator, option: Locator) {
+  await expect(options).not.toHaveCount(0);
+  for (const edge of [options.last(), options.first()]) {
+    let previous: string | null = null;
+    while (await option.count() === 0) {
+      const position = await edge.getAttribute('aria-posinset');
+      if (position === previous) break;
+      previous = position;
+      await edge.scrollIntoViewIfNeeded();
+      // The list renders the next options on the frame after the scroll.
+      await edge.page().evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    }
+  }
+}
+
 /** Types into a search field once it has stopped moving, so that its list opens beside it. */
 export async function search(field: Locator, text: string) {
   await settled(field);
@@ -57,7 +73,9 @@ export async function choose(field: Locator, option: string | RegExp) {
     await field.selectOption({ label: typeof option === 'string' ? option : text ?? '' });
     return;
   }
-  const options = await openOptions(field);
-  await options.getByRole('option', typeof option === 'string' ? { name: option, exact: true } : { name: option }).click();
+  const list = await openOptions(field);
+  const choice = list.getByRole('option', typeof option === 'string' ? { name: option, exact: true } : { name: option });
+  await reveal(list.getByRole('option'), choice);
+  await choice.click();
   await expect(field).toHaveAttribute('aria-expanded', 'false');
 }

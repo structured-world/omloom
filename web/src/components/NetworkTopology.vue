@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, toRef, watch } from 'vue';
-import { key, label, model, RelationKind, type AssetRef } from './api';
+import { useI18n } from 'vue-i18n';
+import { enumLabel, key, label, model, RelationKind, type AssetRef } from './api';
 import { CARD_HEIGHT, CARD_WIDTH, networkOrder, networkPath, networkPosition, type Point } from './network-layout';
 import { MAX_NODES, useNetworkNeighborhood } from './network-neighborhood';
 
@@ -18,6 +19,10 @@ const props = defineProps<{
   name: (item: model.Item) => string;
 }>();
 const emit = defineEmits<{ open: [target: AssetRef]; boundary: [target: AssetRef]; closeNeighborhood: []; showMap: []; pin: [pin: model.NetworkPin]; clear: [] }>();
+const { t } = useI18n();
+const selection = { outlined: true, dense: true, emitValue: true, mapOptions: true };
+const secondary = { outline: true, rounded: true, noCaps: true, color: 'primary' };
+const inline = { flat: true, rounded: true, noCaps: true, color: 'primary' };
 const arrange = ref(false);
 const linksOpen = ref(false);
 const zoom = ref(1);
@@ -68,7 +73,24 @@ watch([expandedItems, neighborhood.recovering], ([items, recovering]) => {
   if (props.root && !recovering && !neighborhood.revalidating.value && !items.some(item => key(item.target) === active.value)) active.value = key(props.root);
 });
 const relationKinds = [RelationKind.MEMBER_OF, RelationKind.ON, RelationKind.ASSIGNED_TO, RelationKind.CONTAINS, RelationKind.HAS_PORT, RelationKind.CARRIES, RelationKind.CONNECTED_TO, RelationKind.USES];
-function relationLabel(kind: number) { return RelationKind[kind]?.replaceAll('_', ' ').toLowerCase(); }
+function relationLabel(kind: number) { return enumLabel(RelationKind, kind).replaceAll('_', ' '); }
+const relationOptions = computed(() => [
+  { value: 0, label: t('networkTopology.expansion.allRelations') },
+  ...relationKinds.map(kind => ({ value: kind, label: relationLabel(kind) })),
+]);
+const directionOptions = computed(() => [model.NetworkDirection.BOTH, model.NetworkDirection.OUTGOING, model.NetworkDirection.INCOMING]
+  .map(value => ({ value, label: t(`networkTopology.expansion.directions.${model.NetworkDirection[value]}`) })));
+function filterLabel({ root, query }: { root: model.Item; query: model.NetworkNeighborhoodQuery }) {
+  return t('networkTopology.filters.clear', {
+    name: labels.value.get(key(root.target)),
+    kinds: query.kinds.map(relationLabel).join(', ') || t('networkTopology.filters.all'),
+    direction: t(`networkTopology.filters.directions.${model.NetworkDirection[query.direction]}`),
+  });
+}
+function endLabel(end: model.PhysicalCableEnd) {
+  const { oneofKind } = end.attachment;
+  return t(`networkTopology.cable.${oneofKind === 'loose' || oneofKind === 'connected' ? oneofKind : 'unknown'}`);
+}
 function expandActive(more = false) {
   const target = activeItem.value?.target ?? props.root;
   if (target) void neighborhood.expand(target, relationKind.value ? [relationKind.value] : [], direction.value, more);
@@ -108,7 +130,7 @@ watch([order, neighborhood.recovering], ([items, recovering]) => {
 const pins = computed(() => new Map(props.pins.map(pin => [key(pin.target), pin])));
 const prefixTitles = computed(() => new Map(props.page.contexts.map(context => [key(context.target), context.prefixCidr])));
 const labels = computed(() => {
-  const names = expandedItems.value.map(item => props.name(item) || 'Unnamed resource');
+  const names = expandedItems.value.map(item => props.name(item) || t('workspace.table.unnamed'));
   const counts = new Map<string, number>();
   for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
   return new Map(expandedItems.value.map((item, index) => {
@@ -117,6 +139,7 @@ const labels = computed(() => {
     return [key(item.target), caption];
   }));
 });
+const subjectOptions = computed(() => [...labels.value].map(([value, label]) => ({ value, label })));
 const nodes = computed(() => expandedItems.value.map(item => {
   const id = key(item.target);
   const base = networkPosition(position.value.get(id) ?? 0, 4);
@@ -160,13 +183,13 @@ const linkCaptions = computed(() => {
   const names = new Map<string, string>();
   const groups = new Map<string, string[]>();
   for (const {edge, from, to} of links.value) {
-    const text = `${labels.value.get(from)} · ${relationLabel(edge.kind)} · ${labels.value.get(to)}`;
+    const text = t('networkTopology.links.caption', { from: labels.value.get(from), relation: relationLabel(edge.kind), to: labels.value.get(to) });
     names.set(edge.relationId, text);
     const group = groups.get(text) ?? [];
     group.push(edge.relationId); groups.set(text, group);
   }
   for (const [text, ids] of groups) if (ids.length > 1) {
-    ids.sort().forEach((id, index) => names.set(id, `${text} (record ${index+1} of ${ids.length})`));
+    ids.sort().forEach((id, index) => names.set(id, t('networkTopology.links.duplicate', { caption: text, position: index + 1, count: ids.length })));
   }
   return names;
 });
@@ -198,14 +221,14 @@ async function clearHighlight() {
   highlighted.value = '';
   await nextTick();
   const row = linkList.value?.querySelector<HTMLElement>(`[data-relation-id="${CSS.escape(id)}"]`);
-  (row ?? linkList.value?.querySelector<HTMLElement>('summary'))?.focus();
+  (row ?? linkList.value?.querySelector<HTMLElement>('[aria-expanded]'))?.focus();
 }
 watch([links, neighborhood.busy], ([, busy]) => {
   // A pending read may still return the link. Decide on the completed scene.
   if (!busy && highlighted.value && !activeLink.value) {
     pendingEndpoint.value = '';
     highlighted.value = '';
-    announcement.value = 'This link is no longer shown in this view.';
+    announcement.value = t('networkTopology.links.gone');
   }
 });
 function fit() {
@@ -254,60 +277,80 @@ function openDetails(target: AssetRef) {
 </script>
 
 <template>
-  <section ref="scene" tabindex="-1" class="network-topology" aria-label="Current network topology">
+  <section ref="scene" tabindex="-1" class="network-topology" :aria-label="$t('networkTopology.region')">
     <div class="network-topology-tools">
-      <div><h2>{{ root ? 'Recorded neighborhood' : 'Known network' }}</h2><p>{{ root ? 'Recorded relationships around the selected object. Expand to load more permitted context.' : 'Recorded relationships on this page. Missing links do not establish isolation or reachability.' }}</p></div>
-      <div v-if="nodes.length && !table" class="actions">
-        <button @click="fit">Fit</button>
-        <button aria-label="Zoom out" :disabled="zoom <= minimumZoom" @click="zoom = Math.max(minimumZoom, zoom / 1.2)">−</button>
-        <button aria-label="Zoom in" :disabled="zoom >= 1.8" @click="zoom = Math.min(1.8, zoom * 1.2)">+</button>
-        <button :aria-pressed="arrange" @click="arrange = !arrange">{{ arrange ? 'Done arranging' : 'Arrange' }}</button>
-        <button v-if="arrange" @click="place(true); emit('clear')">Reset positions</button>
+      <div class="network-topology-caption">
+        <h2>{{ $t(`networkTopology.${root ? 'neighborhood' : 'map'}.title`) }}</h2>
+        <p class="text-grey-8 q-mb-none">{{ $t(`networkTopology.${root ? 'neighborhood' : 'map'}.hint`) }}</p>
+      </div>
+      <div v-if="nodes.length && !table" class="row items-center q-gutter-sm">
+        <q-btn v-bind="secondary" :label="$t('networkTopology.tools.fit')" @click="fit" />
+        <q-btn outline round color="primary" icon="remove" :aria-label="$t('networkTopology.tools.zoomOut')" :disable="zoom <= minimumZoom" @click="zoom = Math.max(minimumZoom, zoom / 1.2)" />
+        <q-btn outline round color="primary" icon="add" :aria-label="$t('networkTopology.tools.zoomIn')" :disable="zoom >= 1.8" @click="zoom = Math.min(1.8, zoom * 1.2)" />
+        <q-btn v-bind="secondary" :outline="!arrange" :unelevated="arrange" :aria-pressed="arrange" :label="$t(arrange ? 'networkTopology.tools.arranged' : 'networkTopology.tools.arrange')" @click="arrange = !arrange" />
+        <q-btn v-if="arrange" v-bind="inline" :label="$t('networkTopology.tools.reset')" @click="place(true); emit('clear')" />
       </div>
     </div>
-    <div v-if="root" class="network-topology-tools">
-      <div v-show="!neighborhood.revalidating.value" class="actions">
-        <label>From <select v-model="active" aria-label="Expansion subject"><option v-for="node in nodes" :key="node.id" :value="node.id">{{ labels.get(node.id) }}</option></select></label>
-        <label>Relation <select v-model.number="relationKind" aria-label="Relationship type"><option :value="0">All recorded types</option><option v-for="kind in relationKinds" :key="kind" :value="kind">{{ relationLabel(kind) }}</option></select></label>
-        <label>Direction <select v-model.number="direction" aria-label="Relationship direction"><option :value="model.NetworkDirection.BOTH">Both</option><option :value="model.NetworkDirection.OUTGOING">Outgoing</option><option :value="model.NetworkDirection.INCOMING">Incoming</option></select></label>
-        <button :disabled="neighborhood.busy.value || !activeItem" @click="expandActive()">Expand</button>
-        <button :disabled="!activeEntry" @click="collapseActive">Collapse</button>
-        <button v-if="activeEntry?.next" :disabled="neighborhood.busy.value" @click="expandActive(true)">Load more connections</button>
+    <template v-if="root">
+      <div v-show="!neighborhood.revalidating.value" class="network-topology-tools q-pt-none">
+        <q-select v-model="active" v-bind="selection" class="network-topology-choice" :options="subjectOptions" :display-value="labels.get(active) ?? ''" :label="$t('networkTopology.expansion.subject')" />
+        <q-select v-model="relationKind" v-bind="selection" class="network-topology-choice" :options="relationOptions" :label="$t('networkTopology.expansion.relation')" />
+        <q-select v-model="direction" v-bind="selection" class="network-topology-choice" :options="directionOptions" :label="$t('networkTopology.expansion.direction')" />
+        <div class="row q-gutter-sm">
+          <q-btn v-bind="secondary" :disable="neighborhood.busy.value || !activeItem" :label="$t('networkTopology.expansion.expand')" @click="expandActive()" />
+          <q-btn v-bind="inline" :disable="!activeEntry" :label="$t('networkTopology.expansion.collapse')" @click="collapseActive" />
+          <q-btn v-if="activeEntry?.next" v-bind="inline" :disable="neighborhood.busy.value" :label="$t('networkTopology.expansion.more')" @click="expandActive(true)" />
+        </div>
       </div>
-      <div class="actions">
-        <button v-if="!neighborhood.revalidating.value" @click="neighborhood.refresh()">Refresh neighborhood</button>
-        <button v-if="neighborhood.revalidating.value || !neighborhood.busy.value" @click="neighborhood.startFromRoot()">Start from root</button>
-        <button @click="emit('closeNeighborhood')">Return to network</button>
+      <div class="row q-gutter-sm q-px-sm q-pb-md">
+        <q-btn v-if="!neighborhood.revalidating.value" v-bind="inline" icon="refresh" :label="$t('networkTopology.neighborhood.refresh')" @click="neighborhood.refresh()" />
+        <q-btn v-if="neighborhood.revalidating.value || !neighborhood.busy.value" v-bind="inline" :label="$t('networkTopology.neighborhood.start')" @click="neighborhood.startFromRoot()" />
+        <q-btn v-bind="inline" :label="$t('networkTopology.neighborhood.close')" @click="emit('closeNeighborhood')" />
       </div>
-    </div>
-    <p v-if="root && neighborhood.busy.value" class="hint" role="status">Loading recorded connections…</p>
-    <p v-if="root && neighborhood.error.value" class="hint" role="status">{{ neighborhood.error.value }}</p>
+      <p v-if="neighborhood.busy.value" class="text-grey-8 q-px-md" role="status">{{ $t('networkTopology.neighborhood.loading') }}</p>
+      <p v-if="neighborhood.error.value" class="q-px-md" role="status">{{ neighborhood.error.value }}</p>
+    </template>
     <div v-show="!neighborhood.revalidating.value || neighborhood.firstPage.value">
-    <div v-if="root && !neighborhood.revalidating.value && filteredExpansions.length" class="actions" aria-label="Active relationship filters">
-      <button v-for="entry in filteredExpansions" :key="key(entry.root.target)" :disabled="neighborhood.busy.value" @click="neighborhood.expand(entry.root.target!, [], model.NetworkDirection.BOTH)">
-        {{ labels.get(key(entry.root.target)) }} · {{ entry.query.kinds.map(relationLabel).join(', ') || 'All types' }} · {{ model.NetworkDirection[entry.query.direction].toLowerCase() }} · Clear filter
-      </button>
+    <div v-if="root && !neighborhood.revalidating.value && filteredExpansions.length" role="group" class="row q-gutter-sm q-px-sm q-pb-md" :aria-label="$t('networkTopology.filters.title')">
+      <q-btn v-for="entry in filteredExpansions" :key="key(entry.root.target)" v-bind="secondary" icon-right="close" :disable="neighborhood.busy.value" :label="filterLabel(entry)" @click="neighborhood.expand(entry.root.target!, [], model.NetworkDirection.BOTH)" />
     </div>
-    <div v-if="activeEntry?.cableEnds" class="network-topology-links">
-      <h3>Cable ends</h3>
-      <p v-if="!activeEntry.cableEnds.ends.length">Far ends are not recorded.</p>
-      <ul><li v-for="end in activeEntry.cableEnds.ends" :key="end.key">{{ end.name }} · {{ end.attachment.oneofKind === 'loose' ? 'Loose end' : end.attachment.oneofKind === 'connected' ? 'Recorded attachment' : 'Unknown or unavailable endpoint' }}</li></ul>
-      <button v-if="activeEntry.cableEnds.more && activeItem?.target" @click="openDetails(activeItem.target)">More named ends in resource details</button>
+    <div v-if="activeEntry?.cableEnds" class="q-px-md q-pb-md">
+      <h3>{{ $t('networkTopology.cable.title') }}</h3>
+      <p v-if="!activeEntry.cableEnds.ends.length">{{ $t('networkTopology.cable.none') }}</p>
+      <q-list v-else bordered separator dense class="network-topology-list rounded-borders">
+        <q-item v-for="end in activeEntry.cableEnds.ends" :key="end.key">
+          <q-item-section class="text-break">{{ end.name }}</q-item-section>
+          <q-item-section side>{{ endLabel(end) }}</q-item-section>
+        </q-item>
+      </q-list>
+      <q-btn v-if="activeEntry.cableEnds.more && activeItem?.target" v-bind="inline" :label="$t('networkTopology.cable.more')" @click="openDetails(activeItem.target)" />
     </div>
-    <div v-if="root && neighborhood.projection.value.boundaries.length" class="network-topology-links">
-      <h3>Outside selected scope</h3><ul><li v-for="peer in neighborhood.projection.value.boundaries" :key="key(peer.item?.target)"><button v-if="peer.item?.target" @click="emit('boundary', peer.item.target)">Open {{ name(peer.item) || label(peer.item.kind) }} in its context</button></li></ul>
+    <div v-if="root && neighborhood.projection.value.boundaries.length" class="q-px-md q-pb-md">
+      <h3>{{ $t('networkTopology.boundary.title') }}</h3>
+      <q-list bordered separator class="network-topology-list rounded-borders">
+        <q-item v-for="peer in neighborhood.projection.value.boundaries" :key="key(peer.item?.target)" class="q-pa-none">
+          <q-btn v-if="peer.item?.target" v-bind="inline" align="left" class="full-width" :label="$t('networkTopology.boundary.open', { name: name(peer.item) || label(peer.item.kind) })" @click="emit('boundary', peer.item.target)" />
+        </q-item>
+      </q-list>
     </div>
-    <p v-if="arrange && !table" class="hint">Drag a card or use its arrow keys. Save view to keep these positions.</p>
-    <p v-if="!root && page.topology?.moreEdges" class="hint">More recorded links are available in resource details.</p>
-    <p v-if="announcement" class="hint" role="status">{{ announcement }}</p>
+    <p v-if="arrange && !table" class="text-grey-8 q-px-md">{{ $t('networkTopology.tools.hint') }}</p>
+    <p v-if="!root && page.topology?.moreEdges" class="text-grey-8 q-px-md">{{ $t('networkTopology.links.more') }}</p>
+    <p v-if="announcement" class="q-px-md" role="status">{{ announcement }}</p>
     <div v-if="activeLink" ref="caption" class="network-topology-tools network-link-highlight" role="status">
-      <strong>Selected link: {{ linkCaptions.get(activeLink.edge.relationId) }}</strong>
-      <div class="actions"><button @click="jump(activeLink.from)">Show {{ labels.get(activeLink.from) }}</button><button @click="jump(activeLink.to)">Show {{ labels.get(activeLink.to) }}</button><button @click="clearHighlight">Clear highlight</button></div>
+      <strong class="network-topology-caption text-break">{{ $t('networkTopology.links.selected', { caption: linkCaptions.get(activeLink.edge.relationId) }) }}</strong>
+      <div class="row q-gutter-sm">
+        <q-btn v-bind="secondary" :label="$t('networkTopology.links.showEnd', { name: labels.get(activeLink.from) })" @click="jump(activeLink.from)" />
+        <q-btn v-bind="secondary" :label="$t('networkTopology.links.showEnd', { name: labels.get(activeLink.to) })" @click="jump(activeLink.to)" />
+        <q-btn v-bind="inline" :label="$t('networkTopology.links.clear')" @click="clearHighlight" />
+      </div>
     </div>
-    <ul v-if="table && root" aria-label="Neighborhood resources" class="network-topology-links">
-      <li v-for="node in nodes" :key="node.id"><button :data-network-node="node.id" @click="inspect(node.item.target!)">{{ labels.get(node.id) }}</button> · {{ label(node.item.kind) }}</li>
-    </ul>
-    <div v-if="nodes.length && !table" ref="scroll" class="network-topology-scroll" tabindex="0" aria-label="Scrollable network diagram">
+    <q-list v-if="table && root" bordered separator class="network-topology-list rounded-borders q-mx-md q-mb-md" :aria-label="$t('networkTopology.neighborhood.resources')">
+      <q-item v-for="node in nodes" :key="node.id" class="q-pl-none">
+        <q-item-section><q-btn v-bind="inline" align="left" :data-network-node="node.id" :label="labels.get(node.id)" @click="inspect(node.item.target!)" /></q-item-section>
+        <q-item-section side>{{ label(node.item.kind) }}</q-item-section>
+      </q-item>
+    </q-list>
+    <div v-if="nodes.length && !table" ref="scroll" class="network-topology-scroll" tabindex="0" :aria-label="$t('networkTopology.diagram')">
       <div class="network-topology-frame" :style="{ width: width * zoom + 'px', height: height * zoom + 'px' }">
         <div ref="stage" class="network-topology-stage" :class="{ arranging: arrange }"
           :style="{ width: width + 'px', height: height + 'px', transform: `scale(${zoom})` }">
@@ -317,7 +360,7 @@ function openDetails(target: AssetRef) {
           </svg>
           <button v-for="node in nodes" :key="node.id" class="network-topology-node"
             :data-network-node="node.id"
-            :aria-label="`${labels.get(node.id)}, ${label(node.item.kind)}`"
+            :aria-label="$t('networkTopology.card', { name: labels.get(node.id), kind: label(node.item.kind) })"
             :title="prefixTitles.get(node.id)"
             :style="{ left: node.point.x + 'px', top: node.point.y + 'px', translate: `${offset.x}px ${offset.y}px`, width: CARD_WIDTH + 'px', height: CARD_HEIGHT + 'px' }"
             :class="{ 'link-end': activeLink && [activeLink.from, activeLink.to].includes(node.id) }"
@@ -330,14 +373,15 @@ function openDetails(target: AssetRef) {
         </div>
       </div>
     </div>
-    <details v-if="links.length" ref="linkList" class="network-topology-links" :open="linksOpen" @toggle="linksOpen = ($event.target as HTMLDetailsElement).open">
-      <summary>{{ root ? 'Recorded neighborhood links' : 'Recorded links on this page' }}</summary>
-      <ul v-if="linksOpen">
-        <li v-for="{ edge } in links" :key="edge.relationId">
-          <button :data-relation-id="edge.relationId" :aria-pressed="edge.relationId === highlighted" @click="showLink(edge.relationId)">{{ edge.relationId === highlighted ? 'Selected' : 'Show on map' }} · {{ linkCaptions.get(edge.relationId) }}</button>
-        </li>
-      </ul>
-    </details>
+    <div v-if="links.length" ref="linkList">
+      <q-expansion-item v-model="linksOpen" :label="$t(root ? 'networkTopology.links.neighborhood' : 'networkTopology.links.page')">
+        <q-list v-if="linksOpen" separator class="network-topology-list">
+          <q-item v-for="{ edge } in links" :key="edge.relationId" class="q-pa-none">
+            <q-btn v-bind="inline" align="left" class="full-width" :data-relation-id="edge.relationId" :aria-pressed="edge.relationId === highlighted" :label="$t(edge.relationId === highlighted ? 'networkTopology.links.chosen' : 'networkTopology.links.show', { caption: linkCaptions.get(edge.relationId) })" @click="showLink(edge.relationId)" />
+          </q-item>
+        </q-list>
+      </q-expansion-item>
+    </div>
     </div>
   </section>
 </template>

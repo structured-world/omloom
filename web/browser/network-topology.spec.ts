@@ -78,7 +78,7 @@ for (const width of [1440,390]) test(`expand and locate a recorded neighborhood 
     await graph.getByRole('button',{name:'Clear highlight',exact:true}).press('Enter');
     await expect(carries).toBeFocused();
     await expect(graph.locator('svg path.highlighted')).toHaveCount(0);
-    await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Differently named peer'});
+    await choose(graph.getByRole('combobox',{name:'Expansion subject'}),'Differently named peer');
     await graph.getByRole('button',{name:'Expand',exact:true}).click();
     const remote=graph.getByRole('button',{name:'Remote segment, l2 domain',exact:true});
     await expect(remote).toBeVisible();
@@ -102,13 +102,13 @@ for (const width of [1440,390]) test(`expand and locate a recorded neighborhood 
     await graph.getByRole('button',{name:'Clear highlight',exact:true}).click();
     await expect(peer).toBeVisible();
     expect(await root.evaluate(node=>[node.style.left,node.style.top])).toEqual(position);
-    await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Root port'});
-    await graph.getByRole('combobox',{name:'Relationship type'}).selectOption(String(m.RelationKind.CARRIES));
+    await choose(graph.getByRole('combobox',{name:'Expansion subject'}),'Root port');
+    await choose(graph.getByRole('combobox',{name:'Relationship type'}),'carries');
     await graph.getByRole('button',{name:'Expand',exact:true}).click();
     await expect(graph.locator('svg path')).toHaveCount(1);
     await expect(peer).toBeVisible();
     await carries.click();
-    await graph.getByRole('combobox',{name:'Relationship direction'}).selectOption(String(m.NetworkDirection.INCOMING));
+    await choose(graph.getByRole('combobox',{name:'Relationship direction'}),'Incoming');
     await graph.getByRole('button',{name:'Expand',exact:true}).click();
     await expect(graph.locator('svg path')).toHaveCount(0);
     await expect(graph.getByText('This link is no longer shown in this view.')).toBeVisible();
@@ -901,11 +901,11 @@ for (const failure of ['denied','unavailable']) test(`a ${failure} retained card
     const root=graph.getByRole('button',{name:'Retained host, device',exact:true});
     const peer=graph.getByRole('button',{name:'Retained interface, interface',exact:true});
     const subject=graph.getByRole('combobox',{name:'Expansion subject'});
-    await subject.selectOption({label:'Retained port'});
+    await choose(subject,'Retained port');
     await graph.getByRole('button',{name:'Expand',exact:true}).click();
     await peer.click();
     await page.getByRole('button',{name:'Close resource details'}).click();
-    await subject.selectOption({label:'Retained port'});
+    await choose(subject,'Retained port');
     await graph.getByRole('button',{name:'Collapse',exact:true}).click();
     await expect(peer).toBeVisible();
     const other=await create(m.AssetKind.DEVICE,'Unrelated scope');
@@ -923,7 +923,7 @@ for (const failure of ['denied','unavailable']) test(`a ${failure} retained card
     await page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true}).click();
     await expect(peer).toHaveCount(0);
     await expect(root).toBeVisible();
-    await expect(graph.locator('p.hint').filter({hasText:failure==='denied'?'This request is unavailable or outside your current permissions.':/503|unavailable|Temporary service failure/i})).toBeVisible();
+    await expect(graph.getByRole('status').filter({hasText:failure==='denied'?'This request is unavailable or outside your current permissions.':/503|unavailable|Temporary service failure/i})).toBeVisible();
     if(failure==='unavailable'){
       // Selecting another card must not cancel the retry of the missing one.
       await root.click();
@@ -945,14 +945,17 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
     await create(m.AssetKind.INTERFACE,'Replay interface',port);
     const second=await create(m.AssetKind.PORT,'Second replay port',host);
     await create(m.AssetKind.INTERFACE,'Second replay interface',second);
+    // A live update would finish the interrupted recovery on its own. These cases
+    // cover a person who recovers it while no update arrives.
+    await page.context().route('**/omloom.workspace.v1.Workspace/Watch',route=>route.abort());
     await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
     const graph=page.getByRole('region',{name:'Current network topology'});
     const peer=graph.getByRole('button',{name:'Replay interface, interface',exact:true});
     const secondPeer=graph.getByRole('button',{name:'Second replay interface, interface',exact:true});
-    await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Second replay port'});
+    await choose(graph.getByRole('combobox',{name:'Expansion subject'}),'Second replay port');
     await graph.getByRole('button',{name:'Expand',exact:true}).click();
     await expect(secondPeer).toBeVisible();
-    await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Replay port'});
+    await choose(graph.getByRole('combobox',{name:'Expansion subject'}),'Replay port');
     await graph.getByRole('button',{name:'Expand',exact:true}).click();
     await expect(peer).toBeVisible();
     const positions=await Promise.all([peer,secondPeer].map(card=>card.evaluate(node=>[node.style.left,node.style.top])));
@@ -995,7 +998,7 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
       return;
     }
     if(retry==='second conflict'){
-      await expect(graph.locator('p.hint')).toContainText(/changed|revision|expired/i);
+      await expect(graph.getByRole('status').filter({hasText:/changed|revision|expired/i})).toBeVisible();
       await expect(graph.locator('.network-topology-node')).toHaveCount(0);
       await page.unrouteAll({behavior:'wait'});
       await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
@@ -1026,11 +1029,11 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
     await expect(graph.locator('.network-topology-node')).toHaveCount(4);
     await expect(peer).toHaveCount(0);
     await expect(secondPeer).toHaveCount(0);
-    await expect(graph.locator('p.hint')).toContainText(/changed|revision|expired/i);
+    await expect(graph.getByRole('status').filter({hasText:/changed|revision|expired/i})).toBeVisible();
     await page.unrouteAll({behavior:'wait'});
     if(retry==='edited'){
       // A new expansion supersedes the earlier interrupted choices.
-      await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Replay port'});
+      await choose(graph.getByRole('combobox',{name:'Expansion subject'}),'Replay port');
       await graph.getByRole('button',{name:'Expand',exact:true}).click();
       await expect(peer).toBeVisible();
       await create(m.AssetKind.PORT,'Later port',host);
@@ -1084,7 +1087,7 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
         await route.continue();
       });
       await graph.getByRole('button',{name:'Refresh neighborhood'}).click();
-      await expect(graph.locator('p.hint')).toContainText(/unavailable/i);
+      await expect(graph.getByRole('status').filter({hasText:/unavailable/i})).toBeVisible();
       await expect(graph.locator('.network-topology-node')).toHaveCount(0);
       await page.unrouteAll({behavior:'wait'});
     }
@@ -1102,7 +1105,7 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
       await refresh.click();
       await expect(secondPeer).toBeVisible();
       await expect(peer).toHaveCount(0);
-      await expect(graph.locator('p.hint')).toContainText(/unavailable/i);
+      await expect(graph.getByRole('status').filter({hasText:/unavailable/i})).toBeVisible();
       if(retry==='partial selection'){
         // Returning from the inspector resumes the replay. A card selected after
         // the interruption stays visible even if its own branch now fails.
@@ -1164,7 +1167,7 @@ test('a refresh keeps a highlighted link until the completed scene omits it', as
     const highlighted=graph.locator('svg path.highlighted');
     const removed=graph.getByText('This link is no longer shown in this view.');
     const inventory=page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true});
-    await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Linked port'});
+    await choose(graph.getByRole('combobox',{name:'Expansion subject'}),'Linked port');
     await graph.getByRole('button',{name:'Expand',exact:true}).click();
     await expect(peer).toBeVisible();
     await graph.getByText('Recorded neighborhood links',{exact:true}).click();
@@ -1207,17 +1210,17 @@ test('a pinned expansion root survives a failed refresh of its connections', asy
     const expand=graph.getByRole('button',{name:'Expand',exact:true});
     const collapse=graph.getByRole('button',{name:'Collapse',exact:true});
     const pinned=graph.getByRole('button',{name:'Pinned interface, interface',exact:true});
-    await subject.selectOption({label:'Pinned port'});
+    await choose(subject,'Pinned port');
     await expand.click();
     await expect(pinned).toBeVisible();
-    await subject.selectOption({label:'Pinned interface'});
+    await choose(subject,'Pinned interface');
     await expand.click();
     await expect(collapse).toBeEnabled();
     await graph.getByRole('button',{name:'Arrange',exact:true}).click();
     await pinned.press('ArrowRight');
     await graph.getByRole('button',{name:'Done arranging'}).click();
     const position=await pinned.evaluate(node=>[node.style.left,node.style.top]);
-    await subject.selectOption({label:'Pinned port'});
+    await choose(subject,'Pinned port');
     await collapse.click();
     await expect(pinned).toBeVisible();
     await create(m.AssetKind.DEVICE,'Inventory change');
@@ -1229,7 +1232,7 @@ test('a pinned expansion root survives a failed refresh of its connections', asy
       await route.fulfill({status:503,body:'Temporary service failure'});
     });
     await page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true}).click();
-    await expect(graph.locator('p.hint').filter({hasText:/unavailable/i})).toBeVisible();
+    await expect(graph.getByRole('status').filter({hasText:/unavailable/i})).toBeVisible();
     await expect(pinned).toBeVisible();
     expect(await pinned.evaluate(node=>[node.style.left,node.style.top])).toEqual(position);
   });
@@ -1310,14 +1313,14 @@ test('refreshing a settled neighborhood rechecks it without losing choices', asy
     const peer=graph.getByRole('button',{name:'Open interface, interface',exact:true});
     const kept=graph.getByRole('button',{name:'Kept interface, interface',exact:true});
     for(const [label,card] of [['Closed port',kept],['Open port',peer]]){
-      await subject.selectOption({label});
+      await choose(subject,label);
       await graph.getByRole('button',{name:'Expand',exact:true}).click();
       await expect(card).toBeVisible();
     }
     await kept.click();
     await page.getByRole('button',{name:'Close resource details'}).click();
     await expect(kept).toBeFocused();
-    await subject.selectOption({label:'Closed port'});
+    await choose(subject,'Closed port');
     await graph.getByRole('button',{name:'Collapse',exact:true}).click();
     await expect(nodes).toHaveCount(5);
     const place=()=>Promise.all([peer,kept].map(card=>card.evaluate(node=>[node.style.left,node.style.top])));
@@ -1366,7 +1369,7 @@ test('a refresh interrupted by opening a card resumes on return', async ({page})
     const graph=page.getByRole('region',{name:'Current network topology'});
     const root=graph.getByRole('button',{name:'Interrupted host, device',exact:true});
     const peer=graph.getByRole('button',{name:'Interrupted interface, interface',exact:true});
-    await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Interrupted port'});
+    await choose(graph.getByRole('combobox',{name:'Expansion subject'}),'Interrupted port');
     await graph.getByRole('button',{name:'Expand',exact:true}).click();
     await expect(peer).toBeVisible();
     let reads=0,release;
@@ -1415,7 +1418,7 @@ test('a refused expansion does not repeat the read for its own card', async ({pa
     const expand=graph.getByRole('button',{name:'Expand',exact:true});
     const collapse=graph.getByRole('button',{name:'Collapse',exact:true});
     const card=graph.getByRole('button',{name:'Refused interface, interface',exact:true});
-    await subject.selectOption({label:'Refusing port'});
+    await choose(subject,'Refusing port');
     await expand.click();
     await expect(card).toBeVisible();
     // The selected card is expanded, but no other page contains it.
@@ -1424,7 +1427,7 @@ test('a refused expansion does not repeat the read for its own card', async ({pa
     await expect(card).toBeFocused();
     await expand.click();
     await expect(collapse).toBeEnabled();
-    await subject.selectOption({label:'Refusing port'});
+    await choose(subject,'Refusing port');
     await collapse.click();
     await expect(card).toBeVisible();
     let reads=0;
@@ -1468,21 +1471,21 @@ for(const another of [false,true])test(`a refusal settles a branch that was unav
     const root=graph.getByRole('button',{name:'Settling host, device',exact:true});
     const card=graph.getByRole('button',{name:'Settling interface, interface',exact:true});
     if(another){
-      await subject.selectOption({label:'Failing port'});
+      await choose(subject,'Failing port');
       await expand.click();
       await expect(collapse).toBeEnabled();
     }
-    await subject.selectOption({label:'Settling port'});
+    await choose(subject,'Settling port');
     await expand.click();
     await expect(card).toBeVisible();
-    await subject.selectOption({label:'Settling interface'});
+    await choose(subject,'Settling interface');
     await expand.click();
     await expect(collapse).toBeEnabled();
     // The pinned card is expanded, but no other page contains it.
     await graph.getByRole('button',{name:'Arrange',exact:true}).click();
     await card.press('ArrowRight');
     await graph.getByRole('button',{name:'Done arranging'}).click();
-    await subject.selectOption({label:'Settling port'});
+    await choose(subject,'Settling port');
     await collapse.click();
     await expect(card).toBeVisible();
     let rootReads=0,cardReads=0,failedReads=0;
@@ -1565,7 +1568,7 @@ test('a pinned card keeps its place when the root fills the scene', async ({page
     await create(m.AssetKind.DEVICE,'Inventory change');
     current=await revision();
     await page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true}).click();
-    await expect(graph.locator('p.hint').filter({hasText:/Neighborhood limit reached/})).toBeVisible();
+    await expect(graph.getByRole('status').filter({hasText:/Neighborhood limit reached/})).toBeVisible();
     await expect(pinned).toBeVisible();
     await expect(nodes).toHaveCount(128);
   });
@@ -1589,7 +1592,7 @@ test('loading more connections keeps an unavailable branch for the next refresh'
     const nodes=graph.locator('.network-topology-node');
     const subject=graph.getByRole('combobox',{name:'Expansion subject'});
     const peer=graph.getByRole('button',{name:'Continued interface, interface',exact:true});
-    await subject.selectOption({label:portName});
+    await choose(subject,portName);
     await graph.getByRole('button',{name:'Expand',exact:true}).click();
     await expect(peer).toBeVisible();
     await create(m.AssetKind.DEVICE,'Inventory change');
@@ -1599,9 +1602,9 @@ test('loading more connections keeps an unavailable branch for the next refresh'
       await route.continue();
     });
     await page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true}).click();
-    await expect(graph.locator('p.hint').filter({hasText:/unavailable/i})).toBeVisible();
+    await expect(graph.getByRole('status').filter({hasText:/unavailable/i})).toBeVisible();
     await expect(nodes).toHaveCount(26);
-    await subject.selectOption({label:'Continued host'});
+    await choose(subject,'Continued host');
     await graph.getByRole('button',{name:'Load more connections',exact:true}).click();
     await expect(nodes).toHaveCount(28);
     await page.unrouteAll({behavior:'wait'});
@@ -1609,7 +1612,7 @@ test('loading more connections keeps an unavailable branch for the next refresh'
     // The missing branch returns together with the page loaded in between.
     await expect(peer).toBeVisible();
     await expect(nodes).toHaveCount(29);
-    await expect(graph.locator('p.hint').filter({hasText:/unavailable|restore/i})).toHaveCount(0);
+    await expect(graph.getByRole('status').filter({hasText:/unavailable|restore/i})).toHaveCount(0);
   });
 });
 
@@ -1628,7 +1631,7 @@ for(const busy of ['branch','root'])test(`a busy host keeps the neighborhood cho
     const peer=graph.getByRole('button',{name:'Busy interface, interface',exact:true});
     const refresh=graph.getByRole('button',{name:'Refresh neighborhood'});
     const message='The local host is busy. Retry this request.';
-    await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Busy port'});
+    await choose(graph.getByRole('combobox',{name:'Expansion subject'}),'Busy port');
     await graph.getByRole('button',{name:'Expand',exact:true}).click();
     await expect(peer).toBeVisible();
     const target=busy==='root'?host:port;
@@ -1671,12 +1674,12 @@ test('a refused card is not read again while another branch is unavailable', asy
       await expect(card).toBeFocused();
     };
     for(const [label,card] of [['Refused port',refusedCard],['Failing port',selectedCard]]){
-      await subject.selectOption({label});
+      await choose(subject,label);
       await graph.getByRole('button',{name:'Expand',exact:true}).click();
       await expect(card).toBeVisible();
     }
     await inspect(refusedCard);
-    await subject.selectOption({label:'Refused port'});
+    await choose(subject,'Refused port');
     await graph.getByRole('button',{name:'Collapse',exact:true}).click();
     await expect(refusedCard).toBeVisible();
     await inspect(selectedCard);
@@ -1767,22 +1770,22 @@ for(const mode of ['retained','selected','expanded','pinned'])test(`scene growth
     await page.goto(`${url}/#/?view=1&networkRoot=${host.assetId}&networkRootInc=${host.incarnation}`);
     const graph=page.getByRole('region',{name:'Current network topology'});
     const subject=graph.getByRole('combobox',{name:'Expansion subject'});
-    await subject.selectOption({label:'Retained branch'});
+    await choose(subject,'Retained branch');
     await graph.getByRole('button',{name:'Expand',exact:true}).click();
     const retained=graph.getByRole('button',{name:'Retained card, interface',exact:true});
     await retained.click();
     await page.getByRole('button',{name:'Close resource details'}).click();
-    await subject.selectOption({label:'Retained branch'});
+    await choose(subject,'Retained branch');
     await graph.getByRole('button',{name:'Collapse',exact:true}).click();
     await expect(retained).toBeVisible();
     for(let i=0;i<7;i++){
-      await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:`Growing port ${i}`});
+      await choose(subject,`Growing port ${i}`);
       await graph.getByRole('button',{name:'Expand',exact:true}).click();
       await expect(graph.locator('.network-topology-node')).toHaveCount(10+17*(i+1)-(i===6?1:0));
     }
     // With the root collapsed, the last expansion alone supplies its own card.
     if(mode==='expanded'){
-      await subject.selectOption({label:'Growing host'});
+      await choose(subject,'Growing host');
       await graph.getByRole('button',{name:'Collapse',exact:true}).click();
       await expect(graph.locator('.network-topology-node')).toHaveCount(127);
     }
@@ -1797,7 +1800,7 @@ for(const mode of ['retained','selected','expanded','pinned'])test(`scene growth
     if(mode==='expanded')await create(m.AssetKind.INTERFACE,'Growth third',ports[6]);
     if(mode==='selected'||mode==='expanded')await page.getByRole('button',{name:'Close resource details'}).click();
     else await page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true}).click();
-    await expect(graph.locator('p.hint').filter({hasText:/Neighborhood limit reached/})).toBeVisible();
+    await expect(graph.getByRole('status').filter({hasText:/Neighborhood limit reached/})).toBeVisible();
     await expect(graph.getByRole('button',{name:'Growing host, device',exact:true})).toBeVisible();
     await expect(graph.getByRole('button',{name:'Growth first, interface',exact:true})).toBeVisible();
     await expect(retained).toBeVisible();
@@ -1826,7 +1829,7 @@ test('a failed root continuation keeps its freshly authorized first page', async
       await route.continue();
     });
     await page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true}).click();
-    await expect(graph.locator('p.hint').filter({hasText:/unavailable/i})).toBeVisible();
+    await expect(graph.getByRole('status').filter({hasText:/unavailable/i})).toBeVisible();
     await expect(root).toBeVisible();
     await expect(graph.locator('.network-topology-node')).toHaveCount(26);
     await page.unrouteAll({behavior:'wait'});
@@ -1886,16 +1889,16 @@ test('dense topology bounds browser work and keeps the neighborhood inspectable'
     const shared = graph.getByRole('button', { name: 'Fabric segment 1, l2 domain', exact: true });
     await expect(graph.getByRole('button', { name: 'Fabric port 0, interface', exact: true })).toBeVisible();
     const started = Date.now();
-    await subject.selectOption({ label: 'Fabric port 0' });
+    await choose(subject, 'Fabric port 0');
     await expand.click();
     await expect(shared).toBeVisible();
     const firstExpansion = Date.now() - started;
     const sharedPosition = await shared.evaluate(node => [node.style.left, node.style.top]);
-    await subject.selectOption({ label: 'Fabric port 1' });
+    await choose(subject, 'Fabric port 1');
     await expand.click();
     await expect(graph.getByRole('button', { name: 'Load more connections' })).toHaveCount(0);
     await expect(graph.locator('svg path')).toHaveCount(34);
-    await subject.selectOption({ label: 'Fabric port 0' });
+    await choose(subject, 'Fabric port 0');
     await graph.getByRole('button', { name: 'Collapse', exact: true }).click();
     await expect(shared).toHaveCount(1);
     expect(await shared.evaluate(node => [node.style.left, node.style.top])).toEqual(sharedPosition);

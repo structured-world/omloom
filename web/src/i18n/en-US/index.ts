@@ -20,6 +20,7 @@ import importEditor from './import-editor';
 import locatorInput from './locator-input';
 import memberEditor from './member-editor';
 import networkEditor from './network-editor';
+import networkTopology from './network-topology';
 import observeHypervisor from './observe-hypervisor';
 import ownerRequest from './owner-request';
 import physical from './physical';
@@ -70,6 +71,7 @@ export default {
   locatorInput,
   memberEditor,
   networkEditor,
+  networkTopology,
   observeHypervisor,
   ownerRequest,
   physical,

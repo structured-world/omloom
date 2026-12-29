@@ -1,4 +1,5 @@
 import { computed, onDeactivated, onUnmounted, ref, shallowRef, watch, type Ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { call, isAccessFailure, key, model, requestMessage, type AssetRef } from './api';
 import { present } from '@/services/present';
 
@@ -50,6 +51,7 @@ function fits(entries: Map<string, Expansion>, items: number, links: number, kee
 }
 
 export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: Ref<model.WorkingContext>, sites: Ref<AssetRef[]>, unplaced: Ref<boolean>, visible: Ref<boolean>, revision: Ref<bigint>, pins: Ref<model.NetworkPin[]>, selected: Ref<AssetRef | undefined>) {
+  const { t } = useI18n();
   const expansions = shallowRef(new Map<string, Expansion>());
   const retained = shallowRef(new Map<string, model.Item>());
   const rootItem = shallowRef<model.Item>();
@@ -137,7 +139,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
     const prior = expansions.value.get(id);
     if (more && !prior?.next) return;
     if (!more && !prior && expansions.value.size >= MAX_EXPANSIONS) {
-      error.value = 'Collapse an expansion before opening another.';
+      error.value = t('networkTopology.errors.expansions');
       return;
     }
     request?.abort();
@@ -149,12 +151,12 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
     try {
       const result = await call({ oneofKind: 'networkNeighborhood', networkNeighborhood: query }, model.WorkingContext.create(present({ ...scope.value, expected: basis.value })), operation.signal);
       if (request !== operation) return;
-      if (result.oneofKind !== 'networkNeighborhood' || !result.networkNeighborhood.root) throw Error('Neighborhood unavailable.');
+      if (result.oneofKind !== 'networkNeighborhood' || !result.networkNeighborhood.root) throw Error(t('networkTopology.errors.unavailable'));
       const page = result.networkNeighborhood;
       // The independent list may finish while the first expansion is in flight.
       if (page.revision < revision.value || (basis.value !== undefined && basis.value !== page.revision)) {
         reset(recoveringRoot || more ? pendingReplay.value : undefined);
-        error.value = 'Inventory changed. Refresh the neighborhood.';
+        error.value = t('networkTopology.errors.changed');
         return;
       }
       const entry = appendPage(query, page, more ? prior : undefined);
@@ -162,7 +164,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       const keep = preservedItems();
       const collected = collect(next, keep);
       if (!fits(next, collected.items.size + collected.boundaries.size, collected.links.size, keep, rootItem.value)) {
-        error.value = 'Neighborhood limit reached. Collapse an expansion or choose a narrower relationship type.';
+        error.value = t('networkTopology.errors.limit');
         return;
       }
       if (id === key(root.value)) rootItem.value = page.root;
@@ -170,7 +172,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
       retained.value = keep;
       expansions.value = next;
       // Only the request that published this page may change recovery state.
-      if (recoveringRoot) error.value = 'Inventory changed. Refresh neighborhood to restore the previous expansions.';
+      if (recoveringRoot) error.value = t('networkTopology.errors.restore');
       else pendingReplay.value = more ? continuedReplay(id, entry, next, collected.items) : undefined;
     } catch (failure) {
       if (request !== operation) return;
@@ -280,11 +282,11 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
             break;
           }
           if (request !== operation) return;
-          if (reply.oneofKind !== 'networkNeighborhood' || !reply.networkNeighborhood.root) throw Error('Neighborhood unavailable.');
+          if (reply.oneofKind !== 'networkNeighborhood' || !reply.networkNeighborhood.root) throw Error(t('networkTopology.errors.unavailable'));
           const page = reply.networkNeighborhood;
           if (page.revision < revision.value || (expected !== undefined && expected !== page.revision)) {
             revisionChanged = true;
-            throw Error('Inventory changed. Refresh the neighborhood.');
+            throw Error(t('networkTopology.errors.changed'));
           }
           expected = page.revision;
           const candidate = appendPage(query, page, entry);
@@ -302,7 +304,7 @@ export function useNetworkNeighborhood(root: Ref<AssetRef | undefined>, scope: R
             reservedBytes += bytes;
           }
           if (!fits(next, collected.items.size + collected.boundaries.size + reserved, collected.links.size, keep, candidateRoot, reservedBytes)) {
-            const message = 'Neighborhood limit reached. Collapse an expansion or choose a narrower relationship type.';
+            const message = t('networkTopology.errors.limit');
             // Roll back only the oversized candidate. Previously accepted pages
             // retain the same revision and stay inside all scene limits.
             if (!freshRoot) throw Error(message);

@@ -4,6 +4,7 @@
  */
 export function focusedControl(): HTMLElement | undefined {
   const focused = document.activeElement;
-  const control = focused?.closest('[tabindex]:not([tabindex^="-"])') ?? focused;
+  // A native control has no tabindex; the scroll area around it can have one.
+  const control = focused?.closest('button, a[href], input, select, textarea, [tabindex]:not([tabindex^="-"])') ?? focused;
   return control instanceof HTMLElement ? control : undefined;
 }
