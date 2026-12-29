@@ -279,10 +279,11 @@ impl Store {
         }
         let command = request.command.ok_or(Error::Invalid)?;
         let paths = field_paths::FieldPaths::of(&command);
+        let working = request.working.as_ref();
         let outcome = if starts_read(&command) {
-            self.first_read(context, &command, request.working.as_ref(), now)
+            self.first_read(context, command, working, now)
         } else {
-            self.workspace_command(context, command, request.working, now)
+            self.workspace_command(context, command, working, now)
         };
         outcome.map_err(|error| error.relocate(|name| paths.as_ref()?.locate(name)))
     }
@@ -292,29 +293,30 @@ impl Store {
     fn first_read(
         &self,
         context: &Context,
-        command: &api::request::Command,
+        command: api::request::Command,
         working: Option<&api::WorkingContext>,
         now: u64,
     ) -> Result<api::Reply> {
         for _ in 1..FIRST_READ_ATTEMPTS {
-            match self.workspace_command(context, command.clone(), working.cloned(), now) {
+            // The handler normalizes its own copy; the next attempt needs the original.
+            match self.workspace_command(context, command.clone(), working, now) {
                 Err(Error::Expired) => {}
                 outcome => return outcome,
             }
         }
-        self.workspace_command(context, command.clone(), working.cloned(), now)
+        self.workspace_command(context, command, working, now)
     }
 
     fn workspace_command(
         &self,
         context: &Context,
         command: api::request::Command,
-        working: Option<api::WorkingContext>,
+        working: Option<&api::WorkingContext>,
         now: u64,
     ) -> Result<api::Reply> {
         use api::request::Command as C;
         match command {
-            C::Physical(value) => self.workspace_physical(context, value, working.as_ref(), now),
+            C::Physical(value) => self.workspace_physical(context, value, working, now),
             C::ObserveProxmox(_) => Err(Error::Invalid),
             C::Identity(_) => Ok(reply(api::reply::Result::Identity(api::Identity {
                 name: context.actor.clone(),
@@ -330,33 +332,23 @@ impl Store {
                 .workspace_query_presence(context, query)
                 .map(|p| reply(api::reply::Result::QueryPresence(p))),
             C::NetworkNeighborhood(query) => self
-                .workspace_network_neighborhood(
-                    context,
-                    query,
-                    working.as_ref().ok_or(Error::Invalid)?,
-                )
+                .workspace_network_neighborhood(context, query, working.ok_or(Error::Invalid)?)
                 .map(|page| reply(api::reply::Result::NetworkNeighborhood(page))),
             C::Read(read) => self
-                .workspace_read(context, read, working.as_ref().ok_or(Error::Invalid)?)
+                .workspace_read(context, read, working.ok_or(Error::Invalid)?)
                 .map(|d| reply(api::reply::Result::Detail(Box::new(d)))),
             C::Write(write) => {
-                self.workspace_write(context, write, working.as_ref().ok_or(Error::Invalid)?, now)
+                self.workspace_write(context, write, working.ok_or(Error::Invalid)?, now)
             }
-            C::Create(create) => self.workspace_create(
-                context,
-                create,
-                working.as_ref().ok_or(Error::Invalid)?,
-                now,
-            ),
+            C::Create(create) => {
+                self.workspace_create(context, create, working.ok_or(Error::Invalid)?, now)
+            }
             C::Bulk(bulk) => {
-                self.workspace_bulk(context, bulk, working.as_ref().ok_or(Error::Invalid)?, now)
+                self.workspace_bulk(context, bulk, working.ok_or(Error::Invalid)?, now)
             }
-            C::Relation(relation) => self.workspace_relation(
-                context,
-                relation,
-                working.as_ref().ok_or(Error::Invalid)?,
-                now,
-            ),
+            C::Relation(relation) => {
+                self.workspace_relation(context, relation, working.ok_or(Error::Invalid)?, now)
+            }
             C::Definitions(_) => self
                 .workspace_definitions(context)
                 .map(|items| reply(api::reply::Result::Definitions(api::Definitions { items }))),
@@ -366,161 +358,99 @@ impl Store {
                 .workspace_views(context)
                 .map(|items| reply(api::reply::Result::Views(api::Views { items }))),
             C::SaveView(view) => self.workspace_save_view(context, view, now),
-            C::Import(import) => self.workspace_import(
-                context,
-                import,
-                working.as_ref().ok_or(Error::Invalid)?,
-                now,
-            ),
-            C::HostImport(import) => self.workspace_host_import(
-                context,
-                import,
-                working.as_ref().ok_or(Error::Invalid)?,
-                now,
-            ),
-            C::HostSources(query) => {
-                self.workspace_host_sources(context, query, working.as_ref().ok_or(Error::Invalid)?)
+            C::Import(import) => {
+                self.workspace_import(context, import, working.ok_or(Error::Invalid)?, now)
             }
-            C::PrepareContainerRecording(value) => self.workspace_prepare_container(
-                context,
-                value,
-                working.as_ref().ok_or(Error::Invalid)?,
-            ),
-            C::RecordContainer(value) => self.workspace_record_container(
-                context,
-                value,
-                working.as_ref().ok_or(Error::Invalid)?,
-                now,
-            ),
+            C::HostImport(import) => {
+                self.workspace_host_import(context, import, working.ok_or(Error::Invalid)?, now)
+            }
+            C::HostSources(query) => {
+                self.workspace_host_sources(context, query, working.ok_or(Error::Invalid)?)
+            }
+            C::PrepareContainerRecording(value) => {
+                self.workspace_prepare_container(context, value, working.ok_or(Error::Invalid)?)
+            }
+            C::RecordContainer(value) => {
+                self.workspace_record_container(context, value, working.ok_or(Error::Invalid)?, now)
+            }
             C::ContainerRecreations(value) => self.workspace_container_recreations(
                 context,
                 value,
-                working.as_ref().ok_or(Error::Invalid)?,
+                working.ok_or(Error::Invalid)?,
                 now,
             ),
             C::DismissContainerRecreation(value) => self.workspace_dismiss_container_recreation(
                 context,
                 value,
-                working.as_ref().ok_or(Error::Invalid)?,
+                working.ok_or(Error::Invalid)?,
                 now,
             ),
-            C::CompareHostIdentity(value) => self.workspace_compare_host_identity(
-                context,
-                value,
-                working.as_ref().ok_or(Error::Invalid)?,
-            ),
-            C::CorrectIdentity(value) => self.workspace_correct_identity(
-                context,
-                value,
-                working.as_ref().ok_or(Error::Invalid)?,
-                now,
-            ),
-            C::FindIdentityCandidates(value) => self.workspace_identity_candidates(
-                context,
-                value,
-                working.as_ref().ok_or(Error::Invalid)?,
-            ),
-            C::ResolveIdentity(value) => self.workspace_resolve_identity(
-                context,
-                value,
-                working.as_ref().ok_or(Error::Invalid)?,
-            ),
-            C::PrepareVmPlacement(value) => self.workspace_prepare_vm_placement(
-                context,
-                value,
-                working.as_ref().ok_or(Error::Invalid)?,
-            ),
-            C::EvaluateRequirements(value) => self.workspace_requirements(
-                context,
-                value,
-                working.as_ref().ok_or(Error::Invalid)?,
-                now,
-            ),
-            C::Export(export) => self.workspace_export(context, export),
-            C::Network(network) => self.workspace_network(
-                context,
-                network,
-                working.as_ref().ok_or(Error::Invalid)?,
-                now,
-            ),
-            C::Segment(value) => self.workspace_segment(
-                context,
-                value,
-                working.as_ref().ok_or(Error::Invalid)?,
-                now,
-                false,
-            ),
-            C::PreviewSegment(value) => self.workspace_segment(
-                context,
-                value,
-                working.as_ref().ok_or(Error::Invalid)?,
-                now,
-                true,
-            ),
-            C::SegmentMemberships(value) => self.workspace_segment_memberships(
-                context,
-                value,
-                working.as_ref().ok_or(Error::Invalid)?,
-            ),
-            C::SegmentInterfaces(value) => self.workspace_segment_interfaces(
-                context,
-                value,
-                working.as_ref().ok_or(Error::Invalid)?,
-            ),
-            C::Member(member) => self.workspace_member(
-                context,
-                member,
-                working.as_ref().ok_or(Error::Invalid)?,
-                now,
-            ),
-            C::Prepare(prepare) => {
-                self.workspace_prepare(context, working.as_ref().ok_or(Error::Invalid)?, prepare)
+            C::CompareHostIdentity(value) => {
+                self.workspace_compare_host_identity(context, value, working.ok_or(Error::Invalid)?)
             }
-            C::Address(address) => self.workspace_address(
-                context,
-                address,
-                working.as_ref().ok_or(Error::Invalid)?,
-                now,
-            ),
+            C::CorrectIdentity(value) => {
+                self.workspace_correct_identity(context, value, working.ok_or(Error::Invalid)?, now)
+            }
+            C::FindIdentityCandidates(value) => {
+                self.workspace_identity_candidates(context, value, working.ok_or(Error::Invalid)?)
+            }
+            C::ResolveIdentity(value) => {
+                self.workspace_resolve_identity(context, value, working.ok_or(Error::Invalid)?)
+            }
+            C::PrepareVmPlacement(value) => {
+                self.workspace_prepare_vm_placement(context, value, working.ok_or(Error::Invalid)?)
+            }
+            C::EvaluateRequirements(value) => {
+                self.workspace_requirements(context, value, working.ok_or(Error::Invalid)?, now)
+            }
+            C::Export(export) => self.workspace_export(context, export),
+            C::Network(network) => {
+                self.workspace_network(context, network, working.ok_or(Error::Invalid)?, now)
+            }
+            C::Segment(value) => {
+                self.workspace_segment(context, value, working.ok_or(Error::Invalid)?, now, false)
+            }
+            C::PreviewSegment(value) => {
+                self.workspace_segment(context, value, working.ok_or(Error::Invalid)?, now, true)
+            }
+            C::SegmentMemberships(value) => {
+                self.workspace_segment_memberships(context, value, working.ok_or(Error::Invalid)?)
+            }
+            C::SegmentInterfaces(value) => {
+                self.workspace_segment_interfaces(context, value, working.ok_or(Error::Invalid)?)
+            }
+            C::Member(member) => {
+                self.workspace_member(context, member, working.ok_or(Error::Invalid)?, now)
+            }
+            C::Prepare(prepare) => {
+                self.workspace_prepare(context, working.ok_or(Error::Invalid)?, prepare)
+            }
+            C::Address(address) => {
+                self.workspace_address(context, address, working.ok_or(Error::Invalid)?, now)
+            }
             C::PreviewAddress(address) => self.workspace_preview_address(
                 context,
                 address,
-                working.as_ref().ok_or(Error::Invalid)?,
+                working.ok_or(Error::Invalid)?,
                 now,
             ),
-            C::HostNetwork(evidence) => self.workspace_host_network(
-                context,
-                evidence,
-                working.as_ref().ok_or(Error::Invalid)?,
-                now,
-            ),
-            C::InterfaceAddresses(value) => self.workspace_interface_addresses(
-                context,
-                value,
-                working.as_ref().ok_or(Error::Invalid)?,
-            ),
-            C::Responsibility(value) => self.workspace_responsibility(
-                context,
-                value,
-                working.as_ref().ok_or(Error::Invalid)?,
-                now,
-            ),
-            C::ExternalAccount(value) => {
-                self.workspace_account(context, value, working.as_ref().ok_or(Error::Invalid)?, now)
+            C::HostNetwork(evidence) => {
+                self.workspace_host_network(context, evidence, working.ok_or(Error::Invalid)?, now)
             }
-            C::OwnerRequest(value) => self.workspace_owner_request(
-                context,
-                value,
-                working.as_ref().ok_or(Error::Invalid)?,
-                now,
-            ),
+            C::InterfaceAddresses(value) => {
+                self.workspace_interface_addresses(context, value, working.ok_or(Error::Invalid)?)
+            }
+            C::Responsibility(value) => {
+                self.workspace_responsibility(context, value, working.ok_or(Error::Invalid)?, now)
+            }
+            C::ExternalAccount(value) => {
+                self.workspace_account(context, value, working.ok_or(Error::Invalid)?, now)
+            }
+            C::OwnerRequest(value) => {
+                self.workspace_owner_request(context, value, working.ok_or(Error::Invalid)?, now)
+            }
             C::ResponsibilityTransfer(value) => self
-                .responsibility_transfer(
-                    context,
-                    value,
-                    working.as_ref().ok_or(Error::Invalid)?,
-                    now,
-                )
+                .responsibility_transfer(context, value, working.ok_or(Error::Invalid)?, now)
                 .map(|state| reply(api::reply::Result::ResponsibilityTransfer(state))),
         }
     }
