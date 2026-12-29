@@ -1,3 +1,4 @@
+import account from './account';
 import addressBinding from './address-binding';
 import addressPrefix from './address-prefix';
 import assetEditor from './asset-editor';
@@ -12,6 +13,7 @@ import fields from './fields';
 import filterEditor from './filter-editor';
 import identityCandidate from './identity-candidate';
 import importEditor from './import-editor';
+import locatorInput from './locator-input';
 import memberEditor from './member-editor';
 import networkEditor from './network-editor';
 import observeHypervisor from './observe-hypervisor';
@@ -31,6 +33,7 @@ import viewEditor from './view-editor';
 import workspace from './workspace';
 
 export default {
+  account,
   addressBinding,
   addressPrefix,
   assetEditor,
@@ -45,6 +48,7 @@ export default {
   filterEditor,
   identityCandidate,
   importEditor,
+  locatorInput,
   memberEditor,
   networkEditor,
   observeHypervisor,

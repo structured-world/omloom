@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { choose } from './choose.ts';
 import { withFieldHost } from './field-host.ts';
 import { workspaceClient } from './workspace-client.ts';
 
@@ -186,11 +187,11 @@ test('recovering another approved request resets the report outcome', async ({ p
       await page.goto(`${url}/#/?asset=${account.assetId}&incarnation=${account.incarnation}`);
       await page.getByRole('button', { name: 'Other domain · Waiting for owner action', exact: true }).click();
       const report = page.getByRole('dialog', { name: 'Owner action request' });
-      await report.getByLabel('Owner-reported outcome').selectOption(String(m.EffectOutcome.CONFIRMED));
+      await choose(report.getByLabel('Owner-reported outcome'), 'Confirmed');
       await report.getByRole('button', { name: 'Close dialog' }).click();
       await page.getByRole('button', { name: 'Request owner action', exact: true }).click();
       await expect(report.getByText('Requested property change · Managed domain', { exact: true })).toBeVisible();
-      await expect(report.getByLabel('Owner-reported outcome')).toHaveValue(String(m.EffectOutcome.UNSPECIFIED));
+      await expect(report.getByLabel('Owner-reported outcome')).toHaveValue('');
       await expect(report.getByRole('button', { name: 'Record owner report' })).toBeDisabled();
     } finally { await second.close(); }
   });
