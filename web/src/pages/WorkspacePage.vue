@@ -540,6 +540,7 @@ async function load({ background = false } = {}) {
     if (turn !== generation) return;
     if (result.oneofKind !== 'page') throw Error('Unexpected inventory response');
     page.value = result.page;
+    inventory.read(result.page.revision);
     if (failedRead.value) {
       if (error.value === failedRead.value) error.value = '';
       failedRead.value = '';

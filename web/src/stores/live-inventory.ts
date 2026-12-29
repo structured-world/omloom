@@ -1,18 +1,27 @@
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 
 /** What the server last reported about the inventory, shared by all screens. */
 export const useLiveInventoryStore = defineStore('live-inventory', () => {
   const revision = ref(0n);
+  const readRevision = ref(0n);
   const connectionLost = ref(false);
   const openForms = ref(0);
+  /** There are changes that the person has not been shown. */
+  const changedSinceRead = computed(
+    () => readRevision.value > 0n && revision.value > readRevision.value
+  );
 
   function received(reported: bigint) {
     connectionLost.value = false;
     revision.value = reported;
   }
+  /** The person now sees the inventory as of this revision, their own changes included. */
+  function read(shown: bigint) {
+    if (shown > readRevision.value) readRevision.value = shown;
+  }
   function lost() {
     connectionLost.value = true;
   }
-  return { revision, connectionLost, openForms, received, lost };
+  return { revision, changedSinceRead, connectionLost, openForms, received, read, lost };
 });

@@ -7,11 +7,13 @@ import { readHostReport } from './host-report';
 import { call, model, AssetKind, label, display, key, type AssetRef } from './api';
 import { softwareFields } from './software-fields';
 import { present } from '@/services/present';
+import { useLiveInventoryStore } from '@/stores/live-inventory';
 const props=defineProps<{working:model.WorkingContext;host?:model.Item}>();
 const working=model.WorkingContext.create(props.working);
 const manual=ref(false);
 const refreshing=computed(()=>!!props.host&&!manual.value);
 const emit=defineEmits<{close:[];saved:[]}>();
+const inventory=useLiveInventoryStore();
 const report=ref<model.HostReport>();const source=ref('');const error=ref('');
 const selected=ref<string[]>([]);const matches=ref(new Map<string,{target:AssetRef;name:string;basis?:bigint|undefined}>());
 const candidateRevision=ref<bigint>();
@@ -86,7 +88,7 @@ async function prepare(apply:boolean){
     }
     const response=await call({oneofKind:'hostImport',hostImport:model.HostImport.create(apply?present({preview:preview.value?.id}):present({report:report.value,source:refreshing.value?'':source.value,refresh:refreshing.value?present({host:props.host?.target,sourceRef:sourceRef.value}):undefined,selection:selected.value.map(key=>present({key,target:matches.value.get(key)?.target,kind:key==='hardware'&&!matches.value.has(key)&&report.value?.findings.some(v=>v.key===key&&unclassified(v))?hostKind.value:undefined})),networkParts:networkParts.value}))},apply?applyWorking.value:model.WorkingContext.create(present({...working,expected:revision.value})));
     if(apply){if(response.oneofKind!=='mutation')throw Error('Import did not commit.');emit('saved');}
-    else {if(response.oneofKind==='mutation'){emit('saved');return;}if(response.oneofKind!=='preview')throw Error('Import preview unavailable.');preview.value=response.preview;for(const value of matches.value.values())if(value.basis===revision.value)value.basis=response.preview.revision;applyWorking.value=undefined;}
+    else {if(response.oneofKind==='mutation'){emit('saved');return;}if(response.oneofKind!=='preview')throw Error('Import preview unavailable.');preview.value=response.preview;inventory.read(response.preview.revision);for(const value of matches.value.values())if(value.basis===revision.value)value.basis=response.preview.revision;applyWorking.value=undefined;}
   }catch(e){
     const meta=e instanceof Error&&'meta' in e?e.meta:undefined;
     if(apply&&!retrying&&meta&&typeof meta==='object'&&'omloom-mutation-outcome' in meta&&meta['omloom-mutation-outcome']==='not-committed'){

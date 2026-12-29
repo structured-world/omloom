@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, onUnmounted, useId, watch } from 'vue';
+import { onMounted, onBeforeUnmount, onUnmounted, useId } from 'vue';
 import { useQuasar } from 'quasar';
 import { focusedControl } from '@/services/focused-control';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
@@ -10,17 +10,6 @@ const $q = useQuasar();
 const titleId = useId();
 
 const inventory = useLiveInventoryStore();
-const inventoryChanged = ref(false);
-let openedAt = inventory.revision;
-watch(
-  () => inventory.revision,
-  (revision) => {
-    // The first report only tells what the form was opened on.
-    if (openedAt === 0n) openedAt = revision;
-    else inventoryChanged.value = true;
-  }
-);
-
 const opener = focusedControl();
 onMounted(() => {
   inventory.openForms++;
@@ -58,7 +47,7 @@ onUnmounted(() => {
         />
       </q-card-section>
       <q-separator />
-      <q-banner v-if="inventoryChanged" class="bg-info text-dark" role="status">
+      <q-banner v-if="inventory.changedSinceRead" class="bg-info text-dark" role="status">
         {{ $t('live.changedDuringInput') }}
       </q-banner>
       <slot />

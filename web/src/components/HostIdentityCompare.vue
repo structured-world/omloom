@@ -4,8 +4,10 @@ import Dialog from './FormDialog.vue';
 import HostIdentityEvidence from './HostIdentityEvidence.vue';
 import { call, model, display, identityName as name, label, key, AssetKind as K, RelationKind as R, type AssetRef, type Field } from './api';
 import { present } from '@/services/present';
+import { useLiveInventoryStore } from '@/stores/live-inventory';
 const props = defineProps<{ left: AssetRef; right: AssetRef; working: model.WorkingContext }>();
 const emit = defineEmits<{ close: []; changed: [] }>();
+const inventory = useLiveInventoryStore();
 const comparison = ref<model.HostIdentityComparison>();
 const error = ref('');
 const busy = ref(false);
@@ -88,7 +90,7 @@ async function prepare() {
       return model.IdentityMapping.create({duplicate:source.item.target,retained:destination.item.target,fields,sources:Object.entries(draft.sources).map(([before,after])=>({before,after})),attachments:draft.attachments});
     });
     const value=await call({oneofKind:'correctIdentity',correctIdentity:model.IdentityCorrection.create({decision:decision.value,mappings})},model.WorkingContext.create(present({...props.working,expected:drafts.value[0]?.pair.revision})));
-    if(value.oneofKind!=='identityCorrection')throw Error('Correction preview is unavailable.');plan.value=value.identityCorrection;for(const draft of drafts.value)draft.pair.revision=value.identityCorrection.revision;step.value='preview';
+    if(value.oneofKind!=='identityCorrection')throw Error('Correction preview is unavailable.');plan.value=value.identityCorrection;inventory.read(value.identityCorrection.revision);for(const draft of drafts.value)draft.pair.revision=value.identityCorrection.revision;step.value='preview';
   }catch(e){error.value=`${String(e)} Resolve source, parent, responsibility or external-binding conflicts before retrying. No correction was committed.`;}finally{busy.value=false;}
 }
 async function commit(undo=false) {

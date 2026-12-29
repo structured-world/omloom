@@ -6,10 +6,12 @@ import { softwareFields } from './software-fields';
 import { call, model, key, label, display, requestMessage, AssetKind } from './api';
 import { equipmentFields } from './equipment-fields';
 import { present } from '@/services/present';
+import { useLiveInventoryStore } from '@/stores/live-inventory';
 
 const props = defineProps<{ definitions: model.Definition[]; working: model.WorkingContext }>();
 const emit = defineEmits<{ close: []; saved: [] }>();
 const { t } = useI18n();
+const inventory = useLiveInventoryStore();
 
 /** The server refuses an import with more mappings. */
 const MAX_MAPPINGS = 32;
@@ -83,6 +85,7 @@ async function prepare() {
     if (result.oneofKind !== 'preview') return;
     // Editing the draft clears its preview, but must retain the revision acknowledged by the store.
     revision.value = result.preview.revision;
+    inventory.read(result.preview.revision);
     if (prepared === draft) preview.value = result.preview;
   } catch (e) {
     error.value = requestMessage(e);
