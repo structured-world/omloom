@@ -16,7 +16,7 @@ import { useI18n } from 'vue-i18n';
 import { QForm } from 'quasar';
 
 const props = defineProps<{ item?: model.Item | undefined; definitions: model.Definition[]; initialKind?: AssetKind | undefined; initialHypervisor?: boolean; working: model.WorkingContext; view: model.View; fieldMask?: readonly string[]; question?: string | undefined; saveNext?:boolean; receipt?: {name:string;submit:(changes:Field[],working:model.WorkingContext,next:boolean)=>Promise<void>} | undefined; inline?:boolean; inactive?:boolean | undefined }>();
-const emit = defineEmits<{ close: []; saved: [target?: AssetRef]; recheck: [unresolved:boolean]; pending: [value:boolean] }>();
+const emit = defineEmits<{ close: []; edited: []; saved: [target?: AssetRef]; recheck: [unresolved:boolean]; pending: [value:boolean] }>();
 const focused = computed(() => props.fieldMask !== undefined);
 const { t } = useI18n();
 const form = ref<QForm>();
@@ -125,6 +125,7 @@ const roleInput = computed({
     if (value === 'preserve') modes.virtualization_role = 'preserve';
     else if (value === 'unknown') { modes.virtualization_role = props.item ? 'clear' : 'preserve'; values.virtualization_role = ''; }
     else { values.virtualization_role = value; modes.virtualization_role = 'set'; }
+    emit('edited');
   },
 });
 const fields = computed<EditorField[]>(() => {
@@ -201,11 +202,13 @@ function clearRow(row: model.InitialAddress) {
   const place = `addresses[${submittedRows.value.indexOf(row)}]`;
   for (const name of ['address', 'prefix_length', 'vlan_tag']) clear(`${place}.${name}`);
 }
-function setMode(field: EditorField, mode: string) { modes[field.id] = mode; clear(field.id); }
+// A choice from a list raises no native input event that an enclosing form could observe.
+function setMode(field: EditorField, mode: string) { modes[field.id] = mode; clear(field.id); emit('edited'); }
 function setValue(field: EditorField, value: string | number | null) {
   values[field.id] = String(value ?? '');
   modes[field.id] = multiline(field) && !props.item && !values[field.id] ? 'preserve' : 'set';
   clear(field.id);
+  emit('edited');
 }
 watch(fields, available => {
   for (const f of available) {
@@ -393,7 +396,7 @@ async function save(next = false) {
 <InitialAddresses v-if="!receipt && !item && kind !== undefined && [AssetKind.DEVICE,AssetKind.VIRTUAL_MACHINE,AssetKind.SOFTWARE_INSTALLATION].includes(kind)" v-model="initialAddresses" :errors="rowErrors" @edited="clearRow" />
 <q-btn v-if="!item && kind === AssetKind.SOFTWARE_INSTALLATION && fields.some(f => f.id === 'virtualization_role')" outline rounded no-caps color="primary" :label="$t('assetEditor.proxmoxDefaults')" @click="useProxmox" />
 <q-expansion-item v-if="equipmentFields.length" :default-opened="focused" :label="$t('assetEditor.equipment')" header-class="q-px-none"><p v-if="!focused">{{ $t('assetEditor.equipmentHint') }}</p>
-<EquipmentField v-for="name in selectedEquipment.filter(f=>equipmentFields.includes(f))" :key="name" :name="name" :focused="focused" :disabled="busy" :value="equipmentChanges[name] ?? item?.fields.find(f=>f.name===name)" @change="equipmentChanges[name]=$event" @valid="equipmentValidity[name]=$event" />
+<EquipmentField v-for="name in selectedEquipment.filter(f=>equipmentFields.includes(f))" :key="name" :name="name" :focused="focused" :disabled="busy" :value="equipmentChanges[name] ?? item?.fields.find(f=>f.name===name)" @change="equipmentChanges[name]=$event;emit('edited')" @valid="equipmentValidity[name]=$event" />
 <div v-if="!focused" class="row items-center q-gutter-sm q-mb-md"><q-select v-model="equipmentToAdd" class="col" outlined dense emit-value map-options :label="$t('assetEditor.addFact')" :options="equipmentFields.filter(f=>!selectedEquipment.includes(f)).map(name=>({value:name,label:name.replaceAll('_',' ')}))" /><q-btn outline rounded no-caps color="primary" :label="$t('assetEditor.addSelectedFact')" :disable="!equipmentToAdd" @click="addEquipment" /></div>
 </q-expansion-item>
 <q-btn v-if="known" class="q-mb-md" flat rounded no-caps color="primary" :icon="more ? 'expand_less' : 'expand_more'" :label="$t(more ? 'assetEditor.hideDetails' : 'assetEditor.moreDetails')" :aria-expanded="more" @click="more = !more" />

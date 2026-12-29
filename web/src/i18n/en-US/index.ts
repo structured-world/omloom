@@ -29,6 +29,7 @@ import physicalPositions from './physical-positions';
 import physicalScene from './physical-scene';
 import placement from './placement';
 import powerPaths from './power-paths';
+import receivedDevice from './received-device';
 import relationEditor from './relation-editor';
 import replacementReview from './replacement-review';
 import requirements from './requirements';
@@ -76,6 +77,7 @@ export default {
   physicalScene,
   placement,
   powerPaths,
+  receivedDevice,
   relationEditor,
   replacementReview,
   requirements,

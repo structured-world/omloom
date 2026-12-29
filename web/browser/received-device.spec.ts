@@ -593,7 +593,7 @@ test('another tab cannot erase an unresolved accepted receipt',async({page,conte
     try{
       await accepted.getByRole('button',{name:'Record received device',exact:true}).click();await lost;
       await loser.getByRole('button',{name:'Record received device',exact:true}).click();
-      await expect(loser.getByRole('alert').filter({hasText:/Error/})).toBeVisible();
+      await expect(loser.getByRole('alert').filter({hasText:'The original outcome remains unresolved; no new device was submitted.'})).toBeVisible();
       expect(submissions).toBe(1);
       allowRecovery=true;
       await loser.getByRole('button',{name:'Recover receipt result',exact:true}).click();
