@@ -36,7 +36,8 @@ const confidence = ref<'none' | 'score' | 'probability'>(alternatives.value.cand
 const error = ref('');
 
 const control = computed(() => ({ outlined: true, dense: true, disable: props.disabled }));
-const required = [(value: string) => !!value || t('equipmentField.required')];
+// Zero is an entered value: a complete set of alternatives leaves no unknown probability.
+const required = [(value: string | number | null | undefined) => (value !== '' && value !== null && value !== undefined) || t('equipmentField.required')];
 const modes = computed(() => [
   { value: 'unknown', label: t(props.claimsOnly ? 'equipmentField.modes.unspecified' : 'equipmentField.modes.unknown') },
   ...(!props.claimsOnly && (!unit || props.name === 'drive_bays') ? [{ value: 'known', label: t('equipmentField.modes.known') }] : []),
@@ -94,6 +95,10 @@ function setScore(value: string | number | null, candidate: EquipmentAlternative
 function setResidual(value: string | number | null) {
   numeric(value, 4, ppm => { if (ppm === undefined) delete alternatives.value.residualPpm; else alternatives.value.residualPpm = ppm; });
 }
+/**
+ * A number, never its text: an input stays silent about typed text that equals its value,
+ * and typing the accepted value again must clear the refusal of what stood there in between.
+ */
 const shown = (ppm: number | undefined, places: number) => ppm === undefined ? '' : ppm / 10 ** places;
 function validateValueBytes(value: EquipmentAlternatives) {
   const encoder = new TextEncoder();

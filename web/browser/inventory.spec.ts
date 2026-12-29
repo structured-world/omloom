@@ -2585,6 +2585,43 @@ test('partial equipment is created and refined on desktop and phone without chan
   }finally{await server.stop();await rm(dir,{recursive:true,force:true});}
 });
 
+test('a zero probability, remainder and score are saved and edited again',async({page})=>{
+  // Zero is a recorded answer, not a missing one: a complete domain requires a zero remainder.
+  const dir=await mkdtemp(join(tmpdir(),'omloom-equipment-zero-'));const server=await host(dir);
+  try{
+    const {rpc}=workspaceClient(server.url);
+    await page.goto(server.url);await page.getByRole('button',{name:'+ Create resource',exact:true}).click();const dialog=page.getByRole('dialog');
+    await choose(dialog.getByLabel('Resource kind',{exact:true}),'device');await dialog.getByLabel('Name',{exact:true}).fill('Fully reviewed device');
+    await dialog.getByText('Equipment knowledge',{exact:true}).click();await choose(dialog.getByLabel('Add equipment fact',{exact:true}),'model');await dialog.getByRole('button',{name:'Add selected fact',exact:true}).click();
+    await choose(dialog.getByLabel('Knowledge for model',{exact:true}),'Possible / excluded values');await dialog.getByLabel('Evidence basis for model',{exact:true}).fill('Front label');
+    await choose(dialog.getByLabel('Confidence for model',{exact:true}),'Attributed probability');await dialog.getByLabel('Hypothesis domain for model',{exact:true}).fill('HPE rack models');
+    await dialog.getByRole('checkbox',{name:'Complete alternative domain for model',exact:true}).click();
+    for(const [index,name,percent] of [[1,'DL120','0'],[2,'DL160','100']] as const){
+      await dialog.getByRole('button',{name:'Add possible model',exact:true}).click();
+      await dialog.getByLabel(`Possible model ${index}`,{exact:true}).fill(name);await dialog.getByLabel(`Probability percent ${index}`,{exact:true}).fill(percent);
+    }
+    await dialog.getByLabel('Calibration basis for model',{exact:true}).fill('Operator supplied corpus/v1');await dialog.getByLabel('Unknown probability percent for model',{exact:true}).fill('0');
+    await dialog.getByRole('button',{name:'Save resource',exact:true}).click();await expect(dialog).toBeHidden();
+    const target=await openedTarget(page);
+    const recorded=async()=>(await rpc({oneofKind:'read',read:m.Read.create({target})})).detail.item.fields.find(f=>f.name==='model')?.value;
+    const claim=(basis:string,alternatives:object)=>({oneofKind:'equipment',equipment:{basis,assertion:{oneofKind:'alternatives',alternatives}}});
+    const probabilities={exhaustive:true,residualPpm:0,candidates:[{value:'DL120',probabilityPpm:0},{value:'DL160',probabilityPpm:1_000_000}]};
+    expect(await recorded()).toMatchObject(claim('Front label',probabilities));
+
+    // The recorded zeros must not block a change elsewhere in the form.
+    const edit=async()=>{await page.getByRole('button',{name:'Edit resource',exact:true}).click();await dialog.getByText('Equipment knowledge',{exact:true}).click();};
+    await edit();await expect(dialog.getByLabel('Unknown probability percent for model',{exact:true})).toHaveValue('0');
+    await dialog.getByLabel('Evidence basis for model',{exact:true}).fill('Front and rear labels');
+    await dialog.getByRole('button',{name:'Save resource',exact:true}).click();await expect(dialog).toBeHidden();
+    expect(await recorded()).toMatchObject(claim('Front and rear labels',probabilities));
+
+    await edit();await choose(dialog.getByLabel('Confidence for model',{exact:true}),'Uncalibrated score');
+    await dialog.getByLabel('Uncalibrated score 1',{exact:true}).fill('0');await dialog.getByLabel('Uncalibrated score 2',{exact:true}).fill('0.5');
+    await dialog.getByRole('button',{name:'Save resource',exact:true}).click();await expect(dialog).toBeHidden();
+    expect(await recorded()).toMatchObject(claim('Front and rear labels',{candidates:[{value:'DL120',scorePpm:0},{value:'DL160',scorePpm:500_000}]}));
+  }finally{await server.stop();await rm(dir,{recursive:true,force:true});}
+});
+
 test('equipment editor checks UTF-8 candidate and exclusion bytes before submitting',async({page})=>{
   // HTML maxlength counts code units; the wire contract limits UTF-8 bytes.
   const dir=await mkdtemp(join(tmpdir(),'omloom-equipment-utf8-'));const server=await host(dir);

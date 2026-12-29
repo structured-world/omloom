@@ -47,8 +47,8 @@ impl InventoryRevisions {
                 result = shutdown.changed() => if result.is_err() { break },
                 () = self.stream_opened.notified(), if !watched => {}
                 () = tokio::time::sleep(READ_INTERVAL), if watched => {
-                    let next = match read_revision(Arc::clone(store)).await {
-                        Ok(revision) => Latest::Revision(revision),
+                    let next = match read_revision(Arc::clone(store), ()).await {
+                        Ok((revision, ())) => Latest::Revision(revision),
                         Err(_) => Latest::ReadFailed,
                     };
                     self.latest.send_if_modified(|latest| {
@@ -82,7 +82,7 @@ impl InventoryRevisions {
             ));
         }
         self.stream_opened.notify_one();
-        let revision = read_revision(store).await?;
+        let (revision, slot) = read_revision(store, slot).await?;
         Ok(stream::unfold(
             Subscription {
                 latest,
@@ -145,16 +145,23 @@ impl Subscription {
     }
 }
 
-async fn read_revision(store: Arc<Store>) -> Result<u64, Status> {
-    tokio::task::spawn_blocking(move || store.usage())
-        .await
-        .map_err(|_| {
-            super::status(
-                Code::Internal,
-                "WORKER_FAILURE",
-                "The local operation failed.",
-            )
-        })?
-        .map(|usage| usage.revision)
-        .map_err(super::failure)
+/// The read runs to its end even when its caller is cancelled, so it keeps
+/// `held`, the caller's admission, until then and hands it back with the result.
+async fn read_revision<Held: Send + 'static>(
+    store: Arc<Store>,
+    held: Held,
+) -> Result<(u64, Held), Status> {
+    tokio::task::spawn_blocking(move || {
+        let usage = store.usage();
+        (usage, held)
+    })
+    .await
+    .map_err(|_| {
+        super::status(
+            Code::Internal,
+            "WORKER_FAILURE",
+            "The local operation failed.",
+        )
+    })
+    .and_then(|(usage, held)| Ok((usage.map_err(super::failure)?.revision, held)))
 }

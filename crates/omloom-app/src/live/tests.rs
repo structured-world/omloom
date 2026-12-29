@@ -1,6 +1,6 @@
 use super::*;
 use crate::{codec::AdmittedFrame, fixture, policy};
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use omloom_contracts::workspace::{
     Query, Request, SaveView, SavedView, WatchRequest, request::Command,
 };
@@ -154,6 +154,52 @@ async fn refuses_streams_over_the_limit_until_one_closes() {
     assert_eq!(reason(&refused), "WATCH_LIMIT");
     open.pop();
     assert!(host.revisions.open(Arc::clone(&host.store)).await.is_ok());
+}
+
+// Cancelling a request does not cancel its store read. A place freed at once
+// would let repeated opening and cancelling queue reads without a bound.
+#[test]
+fn a_cancelled_request_keeps_its_place_until_its_read_ends() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let host = host();
+        // Every read waits behind this job on the only blocking thread.
+        let (finish, wait) = std::sync::mpsc::channel::<()>();
+        let busy = tokio::task::spawn_blocking(move || wait.recv());
+        for _ in 0..STREAM_LIMIT {
+            let cancelled = host
+                .revisions
+                .open(Arc::clone(&host.store))
+                .now_or_never()
+                .is_none();
+            assert!(cancelled, "the read must still be waiting");
+        }
+        let refused = host
+            .revisions
+            .open(Arc::clone(&host.store))
+            .now_or_never()
+            .expect("refused without another read")
+            .err()
+            .expect("limit");
+        assert_eq!(refused.code(), Code::ResourceExhausted);
+        assert_eq!(reason(&refused), "WATCH_LIMIT");
+
+        finish.send(()).expect("busy job");
+        busy.await.expect("busy job").expect("signal");
+        let all = u32::try_from(STREAM_LIMIT).expect("limit");
+        drop(
+            host.revisions
+                .streams
+                .acquire_many(all)
+                .await
+                .expect("every place returns"),
+        );
+        assert!(host.revisions.open(Arc::clone(&host.store)).await.is_ok());
+    });
 }
 
 // Graceful shutdown waits for connections; an idle page must not hold it, and
