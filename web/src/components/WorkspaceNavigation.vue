@@ -37,8 +37,8 @@ const matching = computed(() => {
       v-for="item in matching" :key="item.id" flat rounded no-caps align="left" class="col-auto text-break"
       :label="`${item.audiences.length ? '♧' : '◦'} ${item.name}`" @click="emit('open', item)" />
     <template v-if="!phone">
-      <p v-if="!savedViews.length" class="sidebar-hint">{{ $t('workspace.saved.empty') }}</p>
-      <p v-else-if="!matching.length" class="sidebar-hint">{{ $t('workspace.saved.noMatch') }}</p>
+      <p v-if="!savedViews.length" class="text-caption q-py-sm">{{ $t('workspace.saved.empty') }}</p>
+      <p v-else-if="!matching.length" class="text-caption q-py-sm">{{ $t('workspace.saved.noMatch') }}</p>
       <q-space />
       <div class="fixture">
         <q-badge rounded color="primary" class="q-mr-xs" role="presentation" />{{ $t('workspace.session.local') }}

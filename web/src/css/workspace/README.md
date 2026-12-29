@@ -4,8 +4,10 @@ Quasar supplies the components, the page layout and the spacing classes.
 `../quasar.variables.scss` sets its colours and button font; change the theme
 there first. `theme.scss` is the entry point for what Quasar does not cover:
 `tokens` defines the 4 px spacing scale and control dimensions, `base` and
-`workspace` own the page frame, and `controls` aligns Quasar buttons with the
-native controls that remain. Components retain domain-specific geometry.
+`workspace` own the page frame, and `controls` adjusts Quasar buttons and fields
+for touch and keyboard. Every control is a Quasar component; only the cards of
+the topology drawing are native buttons, styled in `topology`. Components retain
+domain-specific geometry.
 
 Buttons have one 44 px minimum height, pill radius and typography. Use
 `unelevated color="primary"` for the committing or main action, `outline` for

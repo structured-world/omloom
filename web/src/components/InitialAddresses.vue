@@ -54,7 +54,7 @@ function editAddress(row: model.InitialAddress, value: string | number | null) {
         @update:model-value="editAddress(row, $event)"
       />
       <q-input
-        class="col-3"
+        class="col-4 col-sm-3"
         outlined
         dense
         stack-label

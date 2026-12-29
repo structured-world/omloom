@@ -1,78 +1,33 @@
 @use 'tokens' as t;
 
-button#{t.$native} {
-  box-sizing: border-box;
-  min-height: t.$control-height;
-  padding: t.$space * 2 t.$control-inline;
-  border: 1px solid var(--line);
-  border-radius: t.$control-radius;
-  background: var(--surface);
-  color: var(--ink);
-  font-size: t.$control-font;
-  font-weight: t.$control-weight;
-  line-height: 20px;
-  text-align: center;
-  text-decoration: none;
-  vertical-align: middle;
-  cursor: pointer;
-  transition: background-color 120ms, border-color 120ms, box-shadow 120ms;
-
-  &:hover:not(:disabled) { background: var(--surface-tint); border-color: #9bb6ad; }
-  &:active:not(:disabled) { background: #deebe6; }
-  &:disabled { cursor: default; opacity: 1; color: #66746f; background: #edf1ef; border-color: #d5dfda; box-shadow: none; }
-}
-
 /* Every standalone action keeps a target that a finger can hit. */
 .q-btn:not(.q-btn--dense, .q-btn--round) { min-height: t.$control-height; }
 /* Quasar narrows buttons in card actions until a rounded outline touches its label. */
 .q-card__actions .q-btn--rectangle:not(.q-btn--dense) { padding-inline: t.$control-inline; }
 .q-card__actions { row-gap: t.$space * 2; }
 
-button:focus-visible,
-a:focus-visible,
-input#{t.$native}:focus-visible,
-select:focus-visible,
-textarea#{t.$native}:focus-visible {
+a:focus-visible {
   outline: 3px solid var(--accent-ink);
   outline-offset: 3px;
 }
 /* Quasar removes the outline and only tints the button, which is too faint to follow. */
-.q-btn.no-outline:focus-visible { outline: 3px solid var(--accent-ink) !important; }
+.q-btn.no-outline:focus-visible {
+  outline: 3px solid var(--accent-ink) !important;
+  outline-offset: 3px;
+}
 /* A clipped panel edge must not hide the outline. */
-.inventory-toolbar button:focus-visible { outline-offset: -3px; }
+.inventory-toolbar .q-btn.no-outline:focus-visible { outline-offset: -3px; }
 
-input#{t.$native}:not([type='checkbox']):not([type='radio']), select {
-  min-height: t.$control-height;
-  padding: t.$space * 2 t.$space * 3;
-  border: 1px solid #b5c7c1;
-  border-radius: t.$space * 3;
-  font-size: t.$control-font;
-  line-height: 20px;
-}
-input#{t.$native}:disabled, select:disabled, textarea#{t.$native}:disabled { background: #edf1ef; color: #66746f; }
-
-button.primary {
-  background: var(--accent-ink);
-  border-color: var(--accent-ink);
-  color: #fff;
-  &:hover:not(:disabled) { background: #194f58; border-color: #194f58; }
-  &:active:not(:disabled) { background: #123f47; }
-  &:disabled { background: #e1e9e6; border-color: #d5dfda; color: #66746f; }
-}
-
-button[aria-pressed='true'] {
+.q-btn[aria-pressed='true'] {
   background: var(--accent-wash);
   border-color: var(--accent);
   color: var(--accent-ink);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 
-button.danger { color: #9b3442; }
-
 @media (max-width: 700px) {
   /* A smaller font makes a phone zoom into the field. */
-  input:not([type='checkbox']):not([type='radio']), select, textarea { font-size: 16px; }
+  .q-field :is(input, textarea) { font-size: 16px; }
   .category-nav { flex-wrap: nowrap; overflow-x: auto; padding-bottom: t.$space; }
   .resource-action { min-height: t.$control-height; }
 }
-@media (prefers-reduced-motion: reduce) { button { transition: none; } }

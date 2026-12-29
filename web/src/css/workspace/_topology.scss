@@ -58,11 +58,21 @@
   align-content: center;
   gap: t.$space;
   padding: t.$space * 2 t.$space * 3;
-  text-align: start;
+  border: 1px solid var(--line);
   border-radius: t.$space * 4;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: t.$control-font;
+  font-weight: t.$control-weight;
+  line-height: 20px;
+  text-align: start;
+  cursor: pointer;
   $shadow: 0 4px 12px #17333814;
   box-shadow: $shadow;
   &[aria-current=true] { box-shadow: 0 0 0 2px currentColor, $shadow; }
+  &:hover { background: var(--surface-tint); border-color: #9bb6ad; }
+  &:focus-visible { outline: 3px solid var(--accent-ink); outline-offset: 3px; }
 }
 .network-topology-node strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .network-topology-node small { color: var(--ink-soft); }
