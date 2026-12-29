@@ -6,36 +6,33 @@
   "engines": {
     "node": ">=24"
   },
+  "workspaces": [
+    "web"
+  ],
   "scripts": {
-    "dev": "yarn generate && yarn build:app --outDir ../../var/development-ui && cargo run --locked -p omloom-app --bin omloom-dev -- --data var/development --ui var/development-ui --fixture operator",
-    "start": "yarn dev",
-    "generate": "protoc --proto_path=proto --plugin=protoc-gen-ts=node_modules/.bin/protoc-gen-ts --ts_out=web/src/generated --ts_opt=long_type_bigint,force_optimize_code_size,force_client_none proto/omloom/v1/contracts.proto proto/omloom/v1/workspace.proto",
-    "typecheck": "tsc --noEmit",
+    "dev": "yarn generate && concurrently --kill-others --passthrough-arguments --names host,web,proto \"yarn dev:host {@}\" \"yarn workspace omloom-web dev\" \"yarn generate:watch\" --",
+    "dev:host": "cargo run --locked -p omloom-app --bin omloom-dev -- --data var/development --fixture operator --port 9086",
+    "start": "yarn generate && yarn build:app && cargo run --locked -p omloom-app --bin omloom-dev -- --data var/development --ui dist/app --fixture operator",
+    "generate:watch": "chokidar \"proto/**/*.proto\" -c \"yarn generate\"",
+    "generate": "node_modules/.bin/protoc --proto_path=proto --ts_out=web/src/generated --ts_opt=ts_nocheck,long_type_bigint,force_optimize_code_size proto/omloom/v1/contracts.proto proto/omloom/v1/workspace.proto",
+    "typecheck": "tsc --noEmit && yarn workspace omloom-web typecheck",
+    "lint": "yarn workspace omloom-web lint",
+    "format": "yarn workspace omloom-web format",
     "build": "tsc && esbuild web/src/browser-corpus.ts --bundle --format=iife --outfile=dist/browser-corpus.js",
-    "test:contracts": "node --test web/tests/contracts.test.mjs web/tests/presentation.test.mjs web/tests/field-host.test.mjs web/tests/host-report.test.mjs web/tests/docker-template.test.mjs web/tests/physical-units.test.mjs web/tests/physical-elevation.test.mjs web/tests/rack-grid.test.mjs web/tests/physical-scene.test.mjs",
+    "build:app": "yarn workspace omloom-web build",
+    "test:contracts": "node --test \"web/tests/*.test.ts\"",
     "test:browser": "playwright test",
-    "clean": "node scripts/clean.mjs",
-    "build:app": "node scripts/check-vue.cjs --noEmit -p web/app/tsconfig.json && vite build --config web/app/vite.config.ts"
-  },
-  "dependencies": {
-    "@protobuf-ts/grpcweb-transport": "2.11.1",
-    "@protobuf-ts/runtime": "2.11.1",
-    "libphonenumber-js": "1.13.19",
-    "three": "0.188.0",
-    "vue": "3.5.48",
-    "vue-router": "5.7.7"
+    "clean": "node scripts/clean.ts"
   },
   "devDependencies": {
-    "@playwright/test": "1.66.1",
-    "@protobuf-ts/plugin": "2.11.1",
-    "@types/node": "26.6.12",
-    "@types/three": "0.188.0",
-    "@vitejs/plugin-vue": "6.1.2",
-    "esbuild": "0.28.2",
-    "sass": "2.3.0",
-    "typescript": "7.1.2",
-    "typescript-vue": "npm:typescript@6.0.3",
-    "vite": "8.4.6",
-    "vue-tsc": "3.4.5"
+    "@playwright/test": "^1.66.1",
+    "@protobuf-ts/grpcweb-transport": "^2.11.1",
+    "@protobuf-ts/plugin": "^2.11.1",
+    "@protobuf-ts/runtime": "^2.11.1",
+    "@types/node": "^26.6.12",
+    "chokidar-cli": "^3",
+    "concurrently": "^9",
+    "esbuild": "^0.28.2",
+    "typescript": "^6.0.0"
   }
 }
