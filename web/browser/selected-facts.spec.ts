@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { choose } from './choose.ts';
 import { withFieldHost } from './field-host.ts';
 import { workspaceClient } from './workspace-client.ts';
 
@@ -340,11 +341,11 @@ test('a shared empty description is an accepted value distinct from explicit cle
     const { m, rpc, targets, dialog } = await setup(page, url, 1440, 2);
     await question(dialog, m, 'description', '');
     const shared = dialog.getByRole('region', { name: 'Shared fact' });
-    for (const [mode, label, kind] of [['set', '(empty)', 'text'], ['clear', '(cleared)', 'clear']]) {
+    for (const [mode, label, kind] of [['Set description', '(empty)', 'text'], ['Clear explicitly', '(cleared)', 'clear']]) {
       await dialog.getByRole('button', { name: 'Apply shared description', exact: true }).click();
       const review = shared.getByRole('button', { name: 'Review shared change' });
       await expect(review).toBeDisabled();
-      await shared.getByRole('combobox', { name: 'Change' }).selectOption(mode);
+      await choose(shared.getByLabel('Change', { exact: true }), mode);
       await review.click();
       await expect(shared.getByText(`After: ${label}`, { exact: true })).toHaveCount(2);
       await shared.getByRole('button', { name: 'Apply to reviewed devices' }).click();

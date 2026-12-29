@@ -18,7 +18,7 @@
   transition: background-color 120ms, border-color 120ms, box-shadow 120ms;
 }
 
-button,
+button#{t.$native},
 .workspace-head .actions button,
 .detail .actions button,
 .table-meta button,
@@ -36,14 +36,14 @@ button,
 
 button:focus-visible,
 a:focus-visible,
-input:focus-visible,
+input#{t.$native}:focus-visible,
 select:focus-visible,
-textarea:focus-visible {
+textarea#{t.$native}:focus-visible {
   outline: 3px solid var(--accent-ink);
   outline-offset: 3px;
 }
 
-input:not([type='checkbox']):not([type='radio']), select {
+input#{t.$native}:not([type='checkbox']):not([type='radio']), select {
   min-height: t.$control-height;
   padding: t.$space * 2 t.$space * 3;
   border: 1px solid #b5c7c1;
@@ -51,7 +51,7 @@ input:not([type='checkbox']):not([type='radio']), select {
   font-size: t.$control-font;
   line-height: 20px;
 }
-input:disabled, select:disabled, textarea:disabled { background: #edf1ef; color: #66746f; }
+input#{t.$native}:disabled, select:disabled, textarea#{t.$native}:disabled { background: #edf1ef; color: #66746f; }
 @media (max-width: 700px) {
   input:not([type='checkbox']):not([type='radio']), select, textarea { font-size: 16px; }
 }
@@ -91,7 +91,6 @@ button.danger { color: #9b3442; }
 .search button:hover:not(:disabled) { background: var(--surface-tint); }
 .search :is(input, button):focus-visible { outline-offset: -3px; }
 
-dialog header button,
 .saved-heading button,
 .notice > button,
 .error > button {

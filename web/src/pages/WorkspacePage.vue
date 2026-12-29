@@ -550,8 +550,8 @@ const topologyVisible = computed(() => !route.query.asset &&
   (!!neighborhoodRoot.value || (topologyMode.value && !loading.value && !topologyFailed.value)));
 /** In the background the shown data and actions stay until the new ones arrive. */
 async function load({ background = false } = {}) {
+  // Kept until a load finishes: a live refresh may supersede the one that was asked for.
   const refreshingMembers = refreshSelectionOnLoad;
-  refreshSelectionOnLoad = undefined;
   inventoryRequest?.abort();
   inventoryRequest = new AbortController();
   const signal = inventoryRequest.signal;
@@ -602,6 +602,8 @@ async function load({ background = false } = {}) {
     await detailLoad;
     if (turn === generation) {
       loading.value = false;
+      // A request made during this load belongs to the next one.
+      if (refreshSelectionOnLoad === refreshingMembers) refreshSelectionOnLoad = undefined;
       if (!background && !target && topology.value && signature === listQuery && listFocus) {
         await nextTick();
         if (turn === generation && listFocus?.isConnected) listFocus.focus({ preventScroll: true });

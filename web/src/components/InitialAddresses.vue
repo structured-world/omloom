@@ -1,39 +1,82 @@
 <script setup lang="ts">
-import { useId } from 'vue';
 import { model } from './api';
+
+export type AddressErrors = { address?: string | undefined; vlanTag?: string | undefined };
+
+defineProps<{ errors: (row: model.InitialAddress) => AddressErrors }>();
+const emit = defineEmits<{ edited: [row: model.InitialAddress] }>();
 const addresses = defineModel<model.InitialAddress[]>({ required: true });
-const id = useId();
-function vlan(index: number, event: Event) {
-  const value = (event.target as HTMLInputElement).value;
-  if (value === '') delete addresses.value[index]!.vlanTag;
-  else addresses.value[index]!.vlanTag = Number(value);
+
+function editVlan(row: model.InitialAddress, value: string | number | null) {
+  if (value === '' || value === null) delete row.vlanTag;
+  else row.vlanTag = Number(value);
+  emit('edited', row);
 }
-function addressValue(address: model.InitialAddress) {
-  return address.prefixLength === undefined ? address.address : `${address.address}/${address.prefixLength}`;
+function addressValue(row: model.InitialAddress) {
+  return row.prefixLength === undefined ? row.address : `${row.address}/${row.prefixLength}`;
 }
-function editAddress(index: number, event: Event) {
-  addresses.value[index]!.address = (event.target as HTMLInputElement).value;
-  delete addresses.value[index]!.prefixLength;
+function editAddress(row: model.InitialAddress, value: string | number | null) {
+  row.address = String(value ?? '');
+  delete row.prefixLength;
+  emit('edited', row);
 }
 </script>
-<template><section class="initial-addresses" aria-label="Initial IP addresses">
-<div class="address-heading"><h3>IP addresses</h3><button type="button" :disabled="addresses.length >= 16" @click="addresses.push(model.InitialAddress.create())">Add IP address</button></div>
-<div v-for="(address, index) in addresses" :key="index" class="address-row">
-<label :for="id+'-ip-'+index">IP address {{ index+1 }}<input :id="id+'-ip-'+index" :value="addressValue(address)" placeholder="IPv4 or IPv6, optional /prefix" maxlength="128" autocomplete="off" @input="editAddress(index,$event)"></label>
-<label :for="id+'-vlan-'+index">VLAN tag<input :id="id+'-vlan-'+index" :value="address.vlanTag" type="number" min="1" max="4094" step="1" placeholder="Unknown" :aria-label="'VLAN tag '+(index+1)" @input="vlan(index,$event)"></label>
-<button type="button" :aria-label="'Remove IP address '+(index+1)" @click="addresses.splice(index,1)">×</button>
-<small v-if="address.interfaceName" class="interface-name">Interface: {{ address.interfaceName }}</small>
-</div><p class="hint">Optional IP addresses with local VLAN tags. A VLAN tag requires an IP address; these facts do not assign an interface, network or VRF.</p>
-</section></template>
-<style scoped>
-.initial-addresses { margin:16px 0; }
-.address-heading { display:flex;align-items:center;justify-content:space-between;gap:8px; }
-.address-heading h3 { margin:0; }
-.address-row { display:grid;grid-template-columns:minmax(0,1fr) 100px 44px;gap:8px;align-items:end;margin-top:10px; }
-.address-row label { min-width:0;margin:0; }
-.address-row input { width:100%;min-width:0; }
-.address-row > button { min-height:44px; }
-.interface-name { grid-column:1/-1;color:#6e818b; }
-.initial-addresses .hint { margin:8px 0 0; }
-@media(max-width:700px) { .address-row { grid-template-columns:minmax(0,1fr) 90px 36px;gap:6px; } }
-</style>
+
+<template>
+  <section class="q-my-md" :aria-label="$t('assetEditor.addresses.region')">
+    <div class="row items-center justify-between q-mb-sm">
+      <h3 class="q-ma-none">{{ $t('assetEditor.addresses.title') }}</h3>
+      <q-btn
+        outline
+        rounded
+        no-caps
+        color="primary"
+        icon="add"
+        :label="$t('assetEditor.addresses.add')"
+        :disable="addresses.length >= 16"
+        @click="addresses.push(model.InitialAddress.create())"
+      />
+    </div>
+    <div v-for="(row, index) in addresses" :key="index" class="row no-wrap items-start q-gutter-x-sm">
+      <q-input
+        class="col"
+        outlined
+        dense
+        stack-label
+        :model-value="addressValue(row)"
+        :label="$t('assetEditor.addresses.address', { number: index + 1 })"
+        :placeholder="$t('assetEditor.addresses.addressPlaceholder')"
+        :hint="row.interfaceName ? $t('assetEditor.addresses.interface', { name: row.interfaceName }) : undefined"
+        maxlength="128"
+        autocomplete="off"
+        :error="!!errors(row).address"
+        :error-message="errors(row).address"
+        @update:model-value="editAddress(row, $event)"
+      />
+      <q-input
+        class="col-3"
+        outlined
+        dense
+        stack-label
+        type="number"
+        min="1"
+        max="4094"
+        step="1"
+        :model-value="row.vlanTag"
+        :label="$t('assetEditor.addresses.vlan', { number: index + 1 })"
+        :placeholder="$t('assetEditor.addresses.unknown')"
+        :error="!!errors(row).vlanTag"
+        :error-message="errors(row).vlanTag"
+        @update:model-value="editVlan(row, $event)"
+      />
+      <q-btn
+        flat
+        round
+        icon="close"
+        :aria-label="$t('assetEditor.addresses.remove', { number: index + 1 })"
+        @click="addresses.splice(index, 1)"
+      />
+    </div>
+    <p class="hint">{{ $t('assetEditor.addresses.hint') }}</p>
+  </section>
+</template>

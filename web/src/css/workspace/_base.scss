@@ -1,3 +1,5 @@
+@use 'tokens' as t;
+
 :root {
   font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #23313c;
@@ -15,11 +17,11 @@ body {
   margin: 0;
 }
 
-button, input, select, textarea {
+button#{t.$native}, input#{t.$native}, select, textarea#{t.$native} {
   font: inherit;
 }
 
-input, select, textarea {
+input#{t.$native}, select, textarea#{t.$native} {
   border: 1px solid #cbd6d9;
   border-radius: 4px;
   padding: 8px 10px;
@@ -41,6 +43,10 @@ textarea {
 
 h1, h2, h3, p {
   margin-top: 0;
+}
+
+.text-break {
+  overflow-wrap: anywhere;
 }
 
 h1 {
@@ -488,80 +494,6 @@ tbody tr:hover, tbody tr.focused {
   margin: 5px 0;
 }
 
-dialog {
-  border: 1px solid #d6e0e3;
-  border-radius: 9px;
-  box-shadow: 0 24px 100px rgba(16, 46, 58, 0.2509803922);
-  padding: 0;
-  width: min(650px, 100vw - 32px);
-  max-height: 88vh;
-  color: #2b414b;
-}
-
-dialog::backdrop {
-  background: rgba(16, 46, 58, 0.4);
-}
-
-dialog header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 20px 25px;
-  border-bottom: 1px solid #e5ecee;
-}
-
-dialog header h2 {
-  margin: 0;
-}
-
-dialog form {
-  padding: 20px 25px;
-}
-
-dialog label {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  margin-bottom: 15px;
-  color: #54717d;
-  font-size: 12px;
-}
-
-dialog label.check {
-  flex-direction: row;
-  justify-content: start;
-  flex-wrap: wrap;
-}
-
-dialog fieldset {
-  border: 1px solid #dae4e7;
-  padding: 12px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin: 15px 0;
-}
-
-dialog fieldset label {
-  margin: 0;
-  font-size: 11px;
-}
-
-dialog legend {
-  font-size: 12px;
-  color: #6d8490;
-}
-
-dialog footer {
-  border-top: 1px solid #e3eaed;
-  padding-top: 18px;
-  margin-top: 22px;
-  display: flex;
-  justify-content: end;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 .field-edit {
   display: grid;
   grid-template-columns: 1fr 130px;
@@ -679,8 +611,5 @@ dialog footer {
   }
   .scopebar {
     flex-wrap: wrap;
-  }
-  dialog form, dialog header {
-    padding: 16px;
   }
 }

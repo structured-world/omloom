@@ -9,13 +9,17 @@ import ObserveHypervisor from './ObserveHypervisor.vue';
 import EquipmentField from './EquipmentField.vue';
 import { equipmentFields as equipmentNames } from './equipment-fields';
 import { softwareFields, softwareChoiceLabel } from './software-fields';
-import { call, typedField, input, display, label, key, model, AssetKind, type AssetRef, type Field } from './api';
+import { call, typedField, input, display, label, key, model, requestMessage, AssetKind, type AssetRef, type Field } from './api';
 import { present } from '@/services/present';
+import { useFieldErrors } from '@/composables/use-field-errors';
+import { useI18n } from 'vue-i18n';
+import { QForm } from 'quasar';
 
 const props = defineProps<{ item?: model.Item | undefined; definitions: model.Definition[]; initialKind?: AssetKind | undefined; initialHypervisor?: boolean; working: model.WorkingContext; view: model.View; fieldMask?: readonly string[]; question?: string | undefined; saveNext?:boolean; receipt?: {name:string;submit:(changes:Field[],working:model.WorkingContext,next:boolean)=>Promise<void>} | undefined; inline?:boolean; inactive?:boolean | undefined }>();
 const emit = defineEmits<{ close: []; saved: [target?: AssetRef]; recheck: [unresolved:boolean]; pending: [value:boolean] }>();
 const focused = computed(() => props.fieldMask !== undefined);
-const form = ref<HTMLFormElement>();
+const { t } = useI18n();
+const form = ref<QForm>();
 let entryFocus:Element|null=null;
 let focusPending=true;
 const reviewedItem = ref(props.item);
@@ -68,7 +72,13 @@ watch([preparing,()=>props.inactive],async()=>{
   if(!mounted||preparing.value||props.inactive)return;
   focusPending=false;
   // Never steal input begun while preparation or the enclosing refresh was pending.
-  if(document.activeElement===entryFocus||document.activeElement===document.body)(form.value?.querySelector<HTMLElement>('[data-fact-value]')??form.value?.querySelector<HTMLElement>('#value-name,textarea,input'))?.focus();
+  // The page or the dialog around the form may hold the focus until then.
+  const element:HTMLElement|undefined=form.value?.$el;
+  if(!element||(document.activeElement!==entryFocus&&!document.activeElement?.contains(element)))return;
+  for(const target of ['[data-fact-value]','[id^="value-"]:not([disabled])','input:not([disabled])']){
+    const control=element.querySelector<HTMLElement>(target);
+    if(control){control.focus();return;}
+  }
 });
 async function reprepareCreation(){
   preparing.value=true;error.value='';
@@ -79,7 +89,7 @@ async function reprepareCreation(){
     if(props.receipt&&!response.actions.creations.some(choice=>choice.kind===AssetKind.DEVICE&&!choice.parent))throw Error('Device creation is not permitted in this inventory context.');
     actions.value=response.actions;
     return true;
-  }catch(e){error.value=String(e);return false;}finally{preparing.value=false;}
+  }catch(e){error.value=requestMessage(e);return false;}finally{preparing.value=false;}
 }
 defineExpose({reprepareCreation});
 watch(()=>props.receipt,async(value,previous)=>{
@@ -94,7 +104,7 @@ const initialPrefix = computed(() => choice.value?.prefixContext);
 const placementKind = computed(() => !props.item && (kind.value === AssetKind.VIRTUAL_MACHINE && baseChoice.value?.parent?.kind !== AssetKind.SOFTWARE_INSTALLATION ? 'hypervisor' : !baseChoice.value?.parent && kind.value === AssetKind.SOFTWARE_INSTALLATION && (hypervisor.value || (modes.virtualization_role === 'set' && values.virtualization_role === virtualizationChoices[0]!.value)) ? 'server' : undefined));
 const placementRoots = computed(() => baseChoice.value?.parent?.target ? [baseChoice.value.parent.target] : props.working.roots);
 const resourceType = computed({
-  get: () => kind.value === AssetKind.SOFTWARE_INSTALLATION && hypervisor.value ? 'hypervisor' : String(kind.value),
+  get: () => kind.value === undefined ? '' : kind.value === AssetKind.SOFTWARE_INSTALLATION && hypervisor.value ? 'hypervisor' : String(kind.value),
   set: (value: string) => {
     const previous = hypervisor.value;
     const chosen: AssetKind = value === 'hypervisor' ? AssetKind.SOFTWARE_INSTALLATION : Number(value);
@@ -139,6 +149,64 @@ const fields = computed<EditorField[]>(() => {
     .map(d => ({ id: d.id, name: d.name, type: d.type, choices: d.choices, advanced: false }));
   return [...builtins, ...softwareFields(allowed), ...custom].filter(f => allowed.includes(f.id) && included(f.id) && !equipmentFields.value.includes(f.id));
 });
+const resourceOptions = computed(() => {
+  if (props.item) return [{ label: label(props.item.kind), value: String(props.item.kind) }];
+  return choices.value.flatMap(c => {
+    const installation = c.kind === AssetKind.SOFTWARE_INSTALLATION;
+    return [
+      ...(installation && props.view === model.View.VIRTUALIZATION ? [] : [{ label: label(c.kind), value: String(c.kind) }]),
+      ...(installation && c.fields.includes('virtualization_role') ? [{ label: t('assetEditor.hypervisorKind'), value: 'hypervisor' }] : []),
+    ];
+  });
+});
+const roleOptions = computed(() => [
+  ...(props.item ? [{ label: t('assetEditor.role.keep'), value: 'preserve' }] : []),
+  { label: t(kind.value === AssetKind.DEVICE ? 'assetEditor.role.retired' : 'assetEditor.role.unknown'), value: 'unknown' },
+  ...(kind.value === AssetKind.SOFTWARE_INSTALLATION ? virtualizationChoices : []),
+]);
+function modeOptions(field: EditorField) {
+  const clearable = !['name','address','meaning'].includes(field.id) || (field.id === 'name' && kind.value === AssetKind.PREFIX);
+  return [
+    ...(focused.value ? [] : [{ label: t(props.item ? 'assetEditor.modes.preserve' : 'assetEditor.modes.unknown'), value: 'preserve' }]),
+    { label: t('assetEditor.modes.set'), value: 'set' },
+    ...(clearable ? [{ label: t('assetEditor.modes.clear'), value: 'clear' }] : []),
+  ];
+}
+function valueOptions(field: EditorField) {
+  if (field.type === model.FieldType.BOOLEAN) return [{ label: t('assetEditor.yes'), value: 'true' }, { label: t('assetEditor.no'), value: 'false' }];
+  return field.choices.map(value => ({ value, label: field.id === 'meaning' ? value.replace('ADDRESS_MEANING_', '').toLowerCase() : softwareChoiceLabel(field.id, value) }));
+}
+const multiline = (field: EditorField) => field.id === 'description' || field.id === 'compose_files';
+const { fieldErrors, refuse, clear } = useFieldErrors(() => [
+  ...fields.value.map(field => field.id),
+  ...submittedRows.value.flatMap((_, index) => [`addresses[${index}].address`, `addresses[${index}].prefix_length`, `addresses[${index}].vlan_tag`]),
+]);
+const submitLabel = computed(() => {
+  if (busy.value) return known.value && !addressReview.value ? 'preparing' : 'saving';
+  if (props.receipt) return 'receipt';
+  if (focused.value) return props.saveNext ? 'next' : 'recheck';
+  if (known.value) return addressReview.value ? 'saveAddress' : 'reviewAddress';
+  return 'resource';
+});
+/** The rows of the last request in its order; blank rows are not sent. */
+const submittedRows = ref<model.InitialAddress[]>([]);
+function rowErrors(row: model.InitialAddress) {
+  const place = `addresses[${submittedRows.value.indexOf(row)}]`;
+  return {
+    address: [fieldErrors.value[`${place}.address`], fieldErrors.value[`${place}.prefix_length`]].filter(Boolean).join(' '),
+    vlanTag: fieldErrors.value[`${place}.vlan_tag`],
+  };
+}
+function clearRow(row: model.InitialAddress) {
+  const place = `addresses[${submittedRows.value.indexOf(row)}]`;
+  for (const name of ['address', 'prefix_length', 'vlan_tag']) clear(`${place}.${name}`);
+}
+function setMode(field: EditorField, mode: string) { modes[field.id] = mode; clear(field.id); }
+function setValue(field: EditorField, value: string | number | null) {
+  values[field.id] = String(value ?? '');
+  modes[field.id] = multiline(field) && !props.item && !values[field.id] ? 'preserve' : 'set';
+  clear(field.id);
+}
 watch(fields, available => {
   for (const f of available) {
     const first = !(f.id in values);
@@ -159,7 +227,7 @@ async function selectPlacement(item?: model.Item) {
     if (reply.oneofKind !== 'actions') throw Error('Placement cannot be prepared');
     if (!reply.actions.creations.some(c => c.kind === kind.value && key(c.parent?.target) === key(item.target))) throw Error('You cannot create this resource at the selected placement. Choose another placement.');
     if (turn === placementGeneration) placementActions.value = reply.actions;
-  } catch (e) { if (turn === placementGeneration) error.value = String(e); }
+  } catch (e) { if (turn === placementGeneration) error.value = requestMessage(e); }
   finally { if (turn === placementGeneration) placementBusy.value = false; }
 }
 watch(choices, available => {
@@ -196,7 +264,7 @@ onMounted(async () => {
       throw Error('This fact is no longer available for editing.');
     }
     if (!props.item && parents.value.length === 1) selectedParent.value = key(parents.value[0]!.target);
-  } catch (e) { error.value = String(e); } finally {
+  } catch (e) { error.value = requestMessage(e); } finally {
     preparing.value = false;
   }
 });
@@ -221,14 +289,14 @@ async function reviewCurrent() {
     const code = e instanceof Error && 'code' in e ? e.code : undefined;
     reviewedItem.value = undefined;
     if (outcome.value === 'denied' || code === 'PERMISSION_DENIED' || code === 'NOT_FOUND' || code === 'ABORTED') { outcome.value = 'denied'; actions.value = undefined; }
-    error.value = String(e);
+    error.value = requestMessage(e);
   }
   finally { preparing.value = false; }
 }
 async function save(next = false) {
-  if(next&&!form.value?.reportValidity())return;
+  if(next&&!await form.value?.validate())return;
   let dispatched = false;
-  busy.value = true; error.value = '';
+  busy.value = true; error.value = ''; fieldErrors.value = {};
   try {
     if (known.value && reviewedAddress.value && reviewedWorking.value) {
       const reply = await call({ oneofKind: 'address', address: reviewedAddress.value }, reviewedWorking.value);
@@ -249,12 +317,14 @@ async function save(next = false) {
     }
     const parent: AssetRef | undefined = props.item ? undefined : choice.value?.parent?.target;
     const addresses: model.InitialAddress[] = [];
+    submittedRows.value = [];
     if (!props.item && [AssetKind.DEVICE, AssetKind.VIRTUAL_MACHINE, AssetKind.SOFTWARE_INSTALLATION].includes(kind.value)) {
       for (const value of initialAddresses.value) {
         if (!value.address.trim() && value.vlanTag === undefined) continue;
         if (!value.address.trim()) throw Error('Enter an IP address when specifying a VLAN tag');
         const parts = value.address.trim().split('/');
         if (parts.length > 2 || (parts.length === 2 && !/^\d{1,3}$/.test(parts[1]!))) throw Error('Enter a valid IP address and optional prefix length');
+        submittedRows.value.push(value);
         addresses.push(model.InitialAddress.create(present({ address: parts[0], prefixLength: parts.length === 2 ? Number(parts[1]) : value.prefixLength, vlanTag: value.vlanTag, interfaceName: value.interfaceName })));
       }
     }
@@ -290,7 +360,8 @@ async function save(next = false) {
     if (reply.oneofKind !== 'mutation') throw Error('Unexpected resource response');
     emit('saved', props.item ? undefined : reply.mutation.targets[0]);
   } catch (e) {
-    error.value = String(e);
+    error.value = refuse(e);
+    if (fields.value.some(field => field.advanced && fieldErrors.value[field.id])) more.value = true;
     if (focused.value && dispatched) {
       const code = e instanceof Error && 'code' in e ? e.code : undefined;
       if (code === 'ABORTED' || code === 'FAILED_PRECONDITION') { outcome.value = 'conflict'; if (!uncertain.value) unresolvedWrite.value = 'conflict'; }
@@ -300,51 +371,40 @@ async function save(next = false) {
   } finally { busy.value = false; }
 }
 </script>
-<template><component :is="inline ? 'section' : Dialog" :title="receipt ? 'Create received device' : focused ? 'Clarify recorded fact' : item ? 'Edit resource' : known ? 'Record known address' : 'Create resource'" :dismissible="!busy" @close="emit('close')"><form ref="form" aria-label="Resource editor" @submit.prevent="save()">
+<template><component :is="inline ? 'section' : Dialog" :title="$t(`assetEditor.titles.${receipt ? 'receipt' : focused ? 'focused' : item ? 'edit' : known ? 'address' : 'create'}`)" :dismissible="!busy" @close="emit('close')"><q-form ref="form" :aria-label="$t('assetEditor.form')" @submit="save()">
 <p v-if="question">{{ question }}. This is the question, not the value to record.</p>
 <section v-if="focused && reviewedItem" aria-label="Review fact change"><p>{{ input(reviewedItem.fields.find(f=>f.name==='name')) || 'Device' }}</p><p v-for="name in fieldMask" :key="name">Currently recorded {{ name.replaceAll('_',' ') }}: {{ display(reviewedItem.fields.find(f=>f.name===name)) || 'Unknown' }}<template v-if="delta.find(f=>f.name===name)"> → {{ display(delta.find(f=>f.name===name)) }}</template></p></section>
 <p v-if="uncertain" role="status">The write outcome is unknown. Reading the current fact does not establish whether this attempt saved it. No write is retried automatically.</p>
-<button v-if="focused && ['conflict','uncertain'].includes(outcome)" type="button" :disabled="preparing" @click="reviewCurrent">Read and review current fact</button>
-<p v-if="preparing" role="status">Checking available actions…</p>
+<q-btn v-if="focused && ['conflict','uncertain'].includes(outcome)" outline rounded no-caps color="primary" :label="$t('assetEditor.readCurrent')" :disable="preparing" @click="reviewCurrent" />
+<div v-if="preparing" role="status" :aria-label="$t('assetEditor.checkingActions')" class="q-gutter-y-md q-my-md"><q-skeleton v-for="row in 4" :key="row" type="QInput" height="40px" /></div>
 <template v-if="(!preparing || focused) && !addressReview">
-<p v-if="known" class="hint">Record what you know. Network, VRF and mask may remain unknown. This does not reserve an address.</p>
-<p v-else-if="!focused" class="hint">This action changes accepted inventory in the selected context.</p>
+<p v-if="known" class="hint">{{ $t('assetEditor.addressHint') }}</p>
+<p v-else-if="!focused" class="hint">{{ $t('assetEditor.accepted') }}</p>
 <p v-if="kind === AssetKind.CONTAINER" class="hint">Container IDs belong to an actual runtime. Link that runtime in a broader scope; a replacement gets a new container identity.</p>
 <p v-if="kind === AssetKind.WORKLOAD" class="hint">Keep selected launch references if known. Compose labels identify grouping, not a verified owner or the original launch command.</p>
 <p v-if="item && !focused" class="context-chip">Editing {{ input(item.fields.find(f => f.name === 'name')) || item.target?.assetId.slice(-8) }}</p>
 <p v-else-if="!item && parents.length === 1" class="context-chip">{{ kind === AssetKind.VIRTUAL_MACHINE && parents[0]!.kind === AssetKind.SOFTWARE_INSTALLATION ? 'Hypervisor: ' : hypervisor && parents[0]!.kind === AssetKind.DEVICE ? 'Server: ' : 'Inside ' }}{{ parentLabel(parents[0]!) }}</p>
-<label v-else-if="!item && parents.length" for="creation-parent">Create inside</label>
-<select v-if="!item && parents.length > 1" id="creation-parent" v-model="selectedParent" required><option value="" disabled>Choose the actual parent</option><option v-for="p in parents" :key="key(p.target)" :value="key(p.target)">{{ parentLabel(p) }} · {{ label(p.kind) }}</option></select>
+<q-select v-if="!item && parents.length > 1" v-model="selectedParent" outlined dense emit-value map-options :label="$t('assetEditor.parent')" :options="parents.map(p => ({ value: key(p.target), label: `${parentLabel(p)} · ${label(p.kind)}` }))" :rules="[(value: string) => !!value || $t('assetEditor.parentRequired')]" lazy-rules />
 <p v-if="!item && choice?.parent" class="hint">Review ownership in the new resource's responsibility card. Owned-component links can supply inheritance; catalog and runtime placement do not assign a workload's owner.</p>
-<label v-if="!focused" for="resource-kind">Resource kind</label>
-<select v-show="!focused" id="resource-kind" v-model="resourceType" :disabled="!!item || busy || !!receipt" required>
-<option v-if="item" :value="item.kind">{{ label(item.kind) }}</option>
-<option v-else-if="!choices.length" disabled value="">No available action in this context</option>
-<template v-for="c in item ? [] : choices" :key="c.kind">
-<option v-if="c.kind !== AssetKind.SOFTWARE_INSTALLATION || view !== model.View.VIRTUALIZATION" :value="String(c.kind)">{{ label(c.kind) }}</option>
-<option v-if="c.kind === AssetKind.SOFTWARE_INSTALLATION && c.fields.includes('virtualization_role')" value="hypervisor">Hypervisor (OS installation)</option>
-</template>
-</select>
+<q-select v-if="!focused" v-model="resourceType" outlined dense emit-value map-options :label="$t('assetEditor.kind')" :options="resourceOptions" :no-option-label="$t('assetEditor.noAction')" :disable="!!item || busy || !!receipt" :rules="[(value: string) => !!value || $t('assetEditor.choiceRequired')]" lazy-rules />
 <PlacementPicker v-if="placementKind" :kind="placementKind" :roots="placementRoots" @select="selectPlacement" @ready="placementReady = $event" />
-<p v-if="placementBusy" role="status">Checking placement permissions…</p>
+<p v-if="placementBusy" role="status">{{ $t('assetEditor.placementChecking') }}</p>
 <ObserveHypervisor v-if="!item && kind === AssetKind.SOFTWARE_INSTALLATION" :current-name="values.name" @use="useObservation" />
-<InitialAddresses v-if="!receipt && !item && kind !== undefined && [AssetKind.DEVICE,AssetKind.VIRTUAL_MACHINE,AssetKind.SOFTWARE_INSTALLATION].includes(kind)" v-model="initialAddresses" />
-<button v-if="!item && kind === AssetKind.SOFTWARE_INSTALLATION && fields.some(f => f.id === 'virtualization_role')" type="button" @click="useProxmox">Use Proxmox VE defaults</button>
-<details v-if="equipmentFields.length" :open="focused"><summary>Equipment knowledge</summary><p v-if="!focused">Record only what is known. Manufacturer, generation and model are separate facts. Refinement keeps this device's identity.</p>
+<InitialAddresses v-if="!receipt && !item && kind !== undefined && [AssetKind.DEVICE,AssetKind.VIRTUAL_MACHINE,AssetKind.SOFTWARE_INSTALLATION].includes(kind)" v-model="initialAddresses" :errors="rowErrors" @edited="clearRow" />
+<q-btn v-if="!item && kind === AssetKind.SOFTWARE_INSTALLATION && fields.some(f => f.id === 'virtualization_role')" outline rounded no-caps color="primary" :label="$t('assetEditor.proxmoxDefaults')" @click="useProxmox" />
+<q-expansion-item v-if="equipmentFields.length" :default-opened="focused" :label="$t('assetEditor.equipment')" header-class="q-px-none"><p v-if="!focused">{{ $t('assetEditor.equipmentHint') }}</p>
 <EquipmentField v-for="name in selectedEquipment.filter(f=>equipmentFields.includes(f))" :key="name" :name="name" :focused="focused" :disabled="busy" :value="equipmentChanges[name] ?? item?.fields.find(f=>f.name===name)" @change="equipmentChanges[name]=$event" @valid="equipmentValidity[name]=$event" />
-<template v-if="!focused"><label>Add equipment fact<select v-model="equipmentToAdd" aria-label="Add equipment fact"><option value="">Choose a fact to record</option><option v-for="name in equipmentFields.filter(f=>!selectedEquipment.includes(f))" :key="name" :value="name">{{ name.replaceAll('_',' ') }}</option></select></label><button type="button" :disabled="!equipmentToAdd" @click="addEquipment">Add selected fact</button></template>
-</details>
-<button v-if="known" type="button" :aria-expanded="more" @click="more = !more">{{ more ? 'Hide additional facts' : 'More known details' }}</button>
-<template v-for="f in fields" :key="f.id"><div v-if="!f.advanced || more" class="field-edit">
-<label :for="'value-'+f.id">{{ f.name }}</label>
-<select v-if="f.id !== 'virtualization_role' && (item || !['name','address','description'].includes(f.id))" :value="focused && modes[f.id] === 'preserve' ? 'set' : modes[f.id]" :disabled="busy" :aria-label="f.name+' change'" @change="modes[f.id]=($event.target as HTMLSelectElement).value"><option v-if="!focused" value="preserve">{{ item ? 'Preserve' : 'Leave unknown' }}</option><option value="set">Set</option><option v-if="!['name','address','meaning'].includes(f.id) || (f.id === 'name' && kind === AssetKind.PREFIX)" value="clear">Clear explicitly</option></select>
-<select v-if="f.id === 'virtualization_role'" :id="'value-'+f.id" v-model="roleInput" class="role-selector"><option v-if="item" value="preserve">Keep current value</option><option value="unknown">{{ kind === AssetKind.DEVICE ? 'Clear retired device role' : 'Unknown' }}</option><template v-if="kind === AssetKind.SOFTWARE_INSTALLATION"><option v-for="c in virtualizationChoices" :key="c.value" :value="c.value">{{ c.label }}</option></template></select>
-<select v-else-if="f.type === model.FieldType.BOOLEAN" :id="'value-'+f.id" v-model="values[f.id]" :disabled="modes[f.id] !== 'set'" :required="modes[f.id] === 'set'"><option disabled value="">Choose true or false</option><option value="true">True</option><option value="false">False</option></select>
-<select v-else-if="f.choices.length" :id="'value-'+f.id" v-model="values[f.id]" :disabled="modes[f.id] !== 'set'" :required="modes[f.id] === 'set'"><option disabled value="">Choose a value</option><option v-for="value in f.choices" :key="value" :value="value">{{ f.id === 'meaning' ? value.replace('ADDRESS_MEANING_', '').toLowerCase() : f.id === 'virtualization_role' ? virtualizationChoices.find(c => c.value === value)?.label : softwareChoiceLabel(f.id, value) }}</option></select>
-<textarea v-else-if="f.id === 'description' || f.id === 'compose_files'" :id="'value-'+f.id" v-model="values[f.id]" rows="2" maxlength="2048" :disabled="busy || modes[f.id] === 'clear'" @input="modes[f.id] = !item && values[f.id] === '' ? 'preserve' : 'set'"></textarea>
+<div v-if="!focused" class="row items-center q-gutter-sm q-mb-md"><q-select v-model="equipmentToAdd" class="col" outlined dense emit-value map-options :label="$t('assetEditor.addFact')" :options="equipmentFields.filter(f=>!selectedEquipment.includes(f)).map(name=>({value:name,label:name.replaceAll('_',' ')}))" /><q-btn outline rounded no-caps color="primary" :label="$t('assetEditor.addSelectedFact')" :disable="!equipmentToAdd" @click="addEquipment" /></div>
+</q-expansion-item>
+<q-btn v-if="known" class="q-mb-md" flat rounded no-caps color="primary" :icon="more ? 'expand_less' : 'expand_more'" :label="$t(more ? 'assetEditor.hideDetails' : 'assetEditor.moreDetails')" :aria-expanded="more" @click="more = !more" />
+<template v-for="f in fields" :key="f.id"><div v-if="!f.advanced || more" class="row items-start q-col-gutter-sm">
+<q-select v-if="f.id === 'virtualization_role'" v-model="roleInput" class="col-12" :for="'value-'+f.id" outlined dense emit-value map-options :label="f.name" :options="roleOptions" :hint="$t(kind === AssetKind.DEVICE ? 'assetEditor.role.retiredHint' : 'assetEditor.role.hint')" :error="!!fieldErrors[f.id]" :error-message="fieldErrors[f.id]" @update:model-value="clear(f.id)" />
+<template v-else>
+<q-select v-if="f.choices.length || f.type === model.FieldType.BOOLEAN" class="col" :for="'value-'+f.id" outlined dense emit-value map-options reactive-rules lazy-rules :label="f.name" :options="valueOptions(f)" :model-value="values[f.id]" :disable="modes[f.id] !== 'set'" :rules="[(value: string) => modes[f.id] !== 'set' || !!value || $t('assetEditor.choiceRequired')]" :error="fieldErrors[f.id] ? true : null" :error-message="fieldErrors[f.id]" @update:model-value="setValue(f, $event)" />
 <!-- Integer text goes directly to BigInt; number inputs round valid int64 values. -->
-<input v-else :id="'value-'+f.id" v-model="values[f.id]" :type="f.type === model.FieldType.DATE ? 'date' : 'text'" :inputmode="f.type === model.FieldType.INTEGER ? 'numeric' : undefined" :disabled="modes[f.id] !== 'set'" :required="modes[f.id] === 'set' && ['name','address'].includes(f.id)" :maxlength="f.id === 'name' ? 160 : f.id === 'address' ? 192 : 2048" @input="modes[f.id] = 'set'">
-<p v-if="f.id === 'virtualization_role'" class="hint">{{ kind === AssetKind.DEVICE ? 'This retired field can only be cleared. Set virtualization roles on OS installations.' : 'Requires installed and enabled Hyper-V (Windows) or virtualization components (Linux). Leave unknown when unverified.' }}</p>
+<q-input v-else class="col" :for="'value-'+f.id" outlined dense reactive-rules lazy-rules :autogrow="multiline(f)" :stack-label="f.type === model.FieldType.DATE" :label="f.name" :type="multiline(f) ? 'textarea' : f.type === model.FieldType.DATE ? 'date' : 'text'" :inputmode="f.type === model.FieldType.INTEGER ? 'numeric' : undefined" :model-value="values[f.id]" :disable="multiline(f) ? busy || modes[f.id] === 'clear' : modes[f.id] !== 'set'" :rules="[(value: string) => modes[f.id] !== 'set' || !['name','address'].includes(f.id) || !!value || $t('assetEditor.required')]" :maxlength="f.id === 'name' ? 160 : f.id === 'address' ? 192 : 2048" :error="fieldErrors[f.id] ? true : null" :error-message="fieldErrors[f.id]" @update:model-value="setValue(f, $event)" />
+<q-select v-if="item || !['name','address','description'].includes(f.id)" class="col-4" outlined dense emit-value map-options :label="$t('assetEditor.change', { field: f.name })" :options="modeOptions(f)" :model-value="focused && modes[f.id] === 'preserve' ? 'set' : modes[f.id]" :disable="busy" @update:model-value="setMode(f, $event)" />
+</template>
 </div></template>
 </template>
 <AddressPrefix v-if="known && !preparing" :key="key(item?.target)+'/'+key(choice?.parent?.target)+'/'+key(initialPrefix?.target)" v-show="!addressReview" ref="prefixEditor" v-model="prefixChoice" :address="values.address ?? ''" :prefix-length="submittedMask" :editing="!!item" :initial-prefix="initialPrefix" :working="working" />
@@ -357,7 +417,7 @@ async function save(next = false) {
 <template v-if="reviewedAddress?.clearPrefix"><dt>Prefix relationship</dt><dd>Remove the relationship only</dd></template>
 <template v-if="addressReview.broadcast || reviewedAddress?.clearBroadcast"><dt>Explicit endpoint broadcast</dt><dd>{{ reviewedAddress?.clearBroadcast ? 'Clear explicitly' : addressReview.broadcast }}</dd></template>
 <template v-for="change in reviewedAddress?.changes" :key="change.name"><dt>{{ fields.find(f => f.id === change.name)?.name ?? change.name }}</dt><dd>{{ display(change) }}</dd></template>
-</dl><p>No allocation, interface assignment, route or provider effect is implied.</p><button type="button" @click="addressReview = undefined; reviewedAddress = undefined; reviewedWorking = undefined">Back to input</button></section>
+</dl><p>No allocation, interface assignment, route or provider effect is implied.</p><q-btn outline rounded no-caps color="primary" :label="$t('assetEditor.backToInput')" @click="addressReview = undefined; reviewedAddress = undefined; reviewedWorking = undefined" /></section>
 <p v-if="addressReview?.zone" class="hint">Host-local zone: {{ addressReview.zone }}</p>
 <p v-if="addressReview && reviewedAddress?.clearBroadcast">The recorded endpoint broadcast will be cleared.</p>
 <p v-if="addressReview && reviewedAddress?.clearPrefix">The prefix relationship will be removed; the prefix remains.</p>
@@ -366,9 +426,10 @@ async function save(next = false) {
 <p v-if="addressReview && derivedBroadcast" class="hint">Calculated subnet broadcast: {{ derivedBroadcast }}. This is a display calculation, not a recorded endpoint setting.</p>
 <p v-else-if="addressReview?.address?.includes(':')" class="hint">IPv6 has no broadcast address.</p>
 <p v-else-if="addressReview?.prefixLength === 31 || addressReview?.prefixLength === 32" class="hint">This mask has no directed broadcast. A /31 may describe a point-to-point link.</p>
-<p v-if="error" role="alert">{{ error }}</p><footer><button type="button" :disabled="busy" @click="emit('close')">Cancel</button><button v-if="focused" type="button" :disabled="busy || preparing" @click="emit('recheck', unresolvedWrite !== undefined)">Recheck without saving</button><button class="primary" :disabled="busy || preparing || placementBusy || (!!placementKind && !placementReady) || (!item && !choice) || (focused && ['conflict','uncertain','denied'].includes(outcome))">{{ busy ? known && !addressReview ? 'Preparing review…' : 'Saving…' : receipt ? 'Record received device' : focused ? saveNext ? 'Save and next' : 'Save and recheck' : known ? addressReview ? 'Save known address' : 'Review known address' : 'Save resource' }}</button><button v-if="receipt" type="button" :disabled="busy || preparing || !choice" @click="save(true)">Record and next</button></footer>
-</form></component></template>
-<style scoped>
-.field-edit > .hint, .field-edit > .role-selector, .field-edit > textarea { grid-column:1/-1; }
-.field-edit > .hint { margin:0; }
-</style>
+<q-banner v-if="error" role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner><footer>
+<q-btn flat rounded no-caps color="primary" :label="$t('assetEditor.cancel')" :disable="busy" @click="emit('close')" />
+<q-btn v-if="focused" outline rounded no-caps color="primary" :label="$t('assetEditor.recheck')" :disable="busy || preparing" @click="emit('recheck', unresolvedWrite !== undefined)" />
+<q-btn type="submit" unelevated rounded no-caps color="primary" :label="$t(`assetEditor.submit.${submitLabel}`)" :disable="busy || preparing || placementBusy || (!!placementKind && !placementReady) || (!item && !choice) || (focused && ['conflict','uncertain','denied'].includes(outcome))" />
+<q-btn v-if="receipt" outline rounded no-caps color="primary" :label="$t('assetEditor.recordNext')" :disable="busy || preparing || !choice" @click="save(true)" />
+</footer>
+</q-form></component></template>

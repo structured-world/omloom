@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { choose } from './choose.ts';
 import { withFieldHost } from './field-host.ts';
 
 for (const width of [1440, 390]) test(`integer forms preserve empty and exact int64 values at ${width}px`, async ({ page }) => {
@@ -26,7 +27,7 @@ for (const width of [1440, 390]) test(`integer forms preserve empty and exact in
     await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name: 'Typed resource', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Edit resource', exact: true }).click();
     dialog=page.getByRole('dialog');
-    await dialog.getByLabel('Capacity change', { exact: true }).selectOption('set');
+    await choose(dialog.getByLabel('Capacity change', { exact: true }), 'Set');
     await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole('alert')).toContainText('Empty input is not zero');
@@ -39,7 +40,7 @@ for (const width of [1440, 390]) test(`integer forms preserve empty and exact in
     for (const exact of ['9007199254740993', '9223372036854775807', '-9223372036854775808']) {
       await page.getByRole('button', { name: 'Edit resource', exact: true }).click();
       dialog = page.getByRole('dialog');
-      await dialog.getByLabel('Capacity change', { exact: true }).selectOption('set');
+      await choose(dialog.getByLabel('Capacity change', { exact: true }), 'Set');
       await dialog.getByLabel('Capacity', { exact: true }).fill(exact);
       await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
       await expect(dialog).toBeHidden();

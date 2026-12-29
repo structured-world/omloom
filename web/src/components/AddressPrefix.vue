@@ -1,16 +1,43 @@
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue';
-import { call, model, AssetKind as K, input, key } from './api';
+import { computed, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
+import { call, model, AssetKind as K, input, key, requestMessage } from './api';
 import { present } from '@/services/present';
+
+type Mode = 'preserve' | 'new' | 'existing' | 'none';
+
 const props = defineProps<{ address: string; prefixLength?: number | undefined; editing?: boolean; initialPrefix?: model.Item | undefined; working: model.WorkingContext }>();
-const id = useId();
 const choice = defineModel<Partial<model.Address>>({ required: true });
-const mode = ref(props.editing ? 'preserve' : props.initialPrefix ? 'existing' : 'new');
-const name = ref(''); const search = ref(''); const selected = ref(props.initialPrefix ? key(props.initialPrefix.target) : '');
-const candidates = ref<model.Item[]>(props.initialPrefix ? [props.initialPrefix] : []); const cursor = ref<string>(); const error = ref('');
+const { t } = useI18n();
+
+const mode = ref<Mode>(props.editing ? 'preserve' : props.initialPrefix ? 'existing' : 'new');
+const name = ref('');
+const search = ref('');
+const selected = ref(props.initialPrefix ? key(props.initialPrefix.target) : '');
+const candidates = ref<model.Item[]>(props.initialPrefix ? [props.initialPrefix] : []);
+const cursor = ref<string>();
+const loading = ref(false);
+const error = ref('');
 let searchTurn = 0;
-watch(search, () => { searchTurn++; cursor.value = undefined; error.value = ''; }, { flush: 'sync' });
+watch(search, () => { searchTurn++; cursor.value = undefined; error.value = ''; loading.value = false; }, { flush: 'sync' });
+
 const cidr = computed(() => props.prefixLength !== undefined || /\/\d+/.test(props.address));
+const modes = computed(() => [
+  ...(props.editing ? [{ value: 'preserve', label: t('addressPrefix.modes.preserve') }] : []),
+  ...(props.initialPrefix ? [] : [{ value: 'new', label: t('addressPrefix.modes.new') }]),
+  { value: 'existing', label: t('addressPrefix.modes.existing') },
+  ...(!props.initialPrefix || props.editing ? [{ value: 'none', label: t(props.editing ? 'addressPrefix.modes.remove' : 'addressPrefix.modes.none') }] : [])
+]);
+const fieldText = (item: model.Item, field: string) => input(item.fields.find(f => f.name === field));
+const prefixes = computed(() => candidates.value.map(item => ({
+  value: key(item.target),
+  label: [
+    fieldText(item, 'cidr'),
+    fieldText(item, 'address_space') || t('addressPrefix.noNamespace'),
+    fieldText(item, 'name') || item.target?.assetId.slice(-8)
+  ].join(' · ')
+})));
+
 function update() {
   const result: Partial<model.Address> = mode.value === 'new' && cidr.value ? present({ createPrefix: true, prefixName: name.value || undefined })
     : mode.value === 'existing' ? present({ prefix: candidates.value.find(i => key(i.target) === selected.value)?.target })
@@ -18,41 +45,58 @@ function update() {
   choice.value = result;
   return result;
 }
+function changeMode() {
+  update();
+  if (mode.value === 'existing') void load();
+}
 async function load(more = false) {
   const next = more ? cursor.value : undefined;
   if (more && !next) return;
   const turn = ++searchTurn;
+  loading.value = true;
   try {
     error.value = '';
     const result = await call({ oneofKind: 'query', query: model.Query.create(present({
-      kinds: [K.PREFIX], columns: ['name','cidr','address_space'], search: search.value,
+      kinds: [K.PREFIX], columns: ['name', 'cidr', 'address_space'], search: search.value,
       limit: 3, cursor: next,
     })) });
     if (turn !== searchTurn) return;
-    if (result.oneofKind !== 'page') throw Error('Prefixes are unavailable');
+    if (result.oneofKind !== 'page') throw Error(t('addressPrefix.unavailable'));
     const kept = candidates.value.find(item => key(item.target) === selected.value);
     if (!more && kept && !result.page.items.some(item => key(item.target) === selected.value)) result.page.items.unshift(kept);
-    if (more && candidates.value.length + result.page.items.length > 128) throw Error('Narrow the search to find another prefix. The current selection is preserved.');
+    if (more && candidates.value.length + result.page.items.length > 128) throw Error(t('addressPrefix.narrow'));
     candidates.value = more ? [...candidates.value, ...result.page.items] : result.page.items;
     cursor.value = result.page.next;
-  } catch (e) { if (turn === searchTurn) error.value = String(e); }
+  } catch (e) {
+    if (turn === searchTurn) error.value = requestMessage(e);
+  } finally {
+    if (turn === searchTurn) loading.value = false;
+  }
 }
-defineExpose({ request: () => { const result = update(); if (mode.value === 'existing' && !result.prefix) throw Error('Select an existing prefix'); return result; } });
+defineExpose({ request: () => { const result = update(); if (mode.value === 'existing' && !result.prefix) throw Error(t('addressPrefix.required')); return result; } });
 </script>
-<template><section aria-label="Prefix knowledge" class="prefix-choice">
-<label :for="id+'-mode'">Prefix relationship</label><select :id="id+'-mode'" v-model="mode" @change="update(); mode === 'existing' && load()">
-<option v-if="editing" value="preserve">Keep the current relationship</option>
-<option v-if="!initialPrefix" value="new">New prefix, namespace unknown</option>
-<option value="existing">Choose an existing prefix</option>
-<option v-if="!initialPrefix || editing" value="none">{{ editing ? 'Remove the relationship only' : 'Record the address only' }}</option>
-</select>
-<template v-if="mode === 'new'"><p v-if="!cidr">Without a mask, only the address will be recorded.</p>
-<template v-else><label>Prefix name (optional)<input v-model="name" maxlength="160" @input="update"></label><p>A new prefix and this address will be saved together. No namespace, interface or allocation is inferred.</p></template></template>
-<template v-if="mode === 'existing'">
-<p>Choose explicitly across permitted prefixes. Equal address text does not establish network identity.</p>
-<label>Find a prefix<input v-model="search" maxlength="256"></label><button type="button" @click="load()">Find prefixes</button>
-<label :for="id+'-existing'">Existing prefix</label><select :id="id+'-existing'" v-model="selected" @change="update"><option value="">Select a prefix</option><option v-for="item in candidates" :key="key(item.target)" :value="key(item.target)">{{ input(item.fields.find(f => f.name === 'cidr')) }} · {{ input(item.fields.find(f => f.name === 'address_space')) || 'Namespace not shown' }} · {{ input(item.fields.find(f => f.name === 'name')) || item.target?.assetId.slice(-8) }}</option></select>
-<button v-if="cursor" type="button" @click="load(true)">More prefixes</button></template>
-<p v-if="error" role="alert">{{ error }}</p>
-</section></template>
-<style scoped>.prefix-choice { margin-block:1rem;padding:1rem;border:1px solid #bed0d5;border-radius:.5rem; } .prefix-choice select,.prefix-choice input { width:100%;min-width:0; } p { overflow-wrap:anywhere; }</style>
+
+<template>
+  <q-card flat bordered tag="section" class="q-my-md" :aria-label="$t('addressPrefix.region')">
+    <q-card-section class="q-gutter-y-md">
+      <q-select v-model="mode" outlined dense emit-value map-options :label="$t('addressPrefix.relationship')" :options="modes" @update:model-value="changeMode" />
+      <template v-if="mode === 'new'">
+        <p v-if="!cidr">{{ $t('addressPrefix.noMask') }}</p>
+        <template v-else>
+          <q-input v-model="name" outlined dense :label="$t('addressPrefix.name')" maxlength="160" @update:model-value="update" />
+          <p>{{ $t('addressPrefix.newHint') }}</p>
+        </template>
+      </template>
+      <template v-if="mode === 'existing'">
+        <p>{{ $t('addressPrefix.existingHint') }}</p>
+        <div class="row items-center q-gutter-x-sm">
+          <q-input v-model="search" class="col" outlined dense :label="$t('addressPrefix.find')" maxlength="256" @keydown.enter.prevent="load()" />
+          <q-btn outline rounded no-caps color="primary" icon="search" :label="$t('addressPrefix.search')" :loading="loading" @click="load()" />
+        </div>
+        <q-select v-model="selected" outlined dense emit-value map-options :label="$t('addressPrefix.existing')" :options="prefixes" @update:model-value="update" />
+        <q-btn v-if="cursor" flat rounded no-caps color="primary" :label="$t('addressPrefix.more')" @click="load(true)" />
+      </template>
+      <q-banner v-if="error" role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner>
+    </q-card-section>
+  </q-card>
+</template>

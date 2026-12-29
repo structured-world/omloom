@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, useId, watch } from 'vue';
+import { ref, onMounted, onBeforeUnmount, onUnmounted, useId, watch } from 'vue';
+import { useQuasar } from 'quasar';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
 
 withDefaults(defineProps<{ title: string; dismissible?: boolean }>(), { dismissible: true });
 const emit = defineEmits<{ close: [] }>();
-const dialog = ref<HTMLDialogElement>();
+const $q = useQuasar();
 const titleId = useId();
 
 const inventory = useLiveInventoryStore();
@@ -19,36 +20,47 @@ watch(
   }
 );
 
+const opener = document.activeElement;
 onMounted(() => {
   inventory.openForms++;
-  dialog.value?.showModal();
 });
 onBeforeUnmount(() => {
   inventory.openForms--;
-  dialog.value?.close();
+});
+onUnmounted(() => {
+  // QDialog returns the focus when it hides; the owner removes it while it is shown.
+  if (document.activeElement === document.body && opener instanceof HTMLElement) opener.focus();
 });
 </script>
 
 <template>
-  <dialog
-    ref="dialog"
+  <!-- The page keeps its selection in the address, so a route change does not end the input. -->
+  <q-dialog
+    :model-value="true"
+    :persistent="!dismissible"
+    :maximized="$q.screen.width <= 700"
+    no-backdrop-dismiss
+    no-route-dismiss
     :aria-labelledby="titleId"
-    @cancel.prevent="dismissible !== false && emit('close')"
+    @update:model-value="emit('close')"
   >
-    <header>
-      <h2 :id="titleId">{{ title }}</h2>
-      <button
-        type="button"
-        aria-label="Close dialog"
-        :disabled="dismissible === false"
-        @click="emit('close')"
-      >
-        ×
-      </button>
-    </header>
-    <q-banner v-if="inventoryChanged" class="bg-info text-dark" role="status">
-      {{ $t('live.changedDuringInput') }}
-    </q-banner>
-    <slot />
-  </dialog>
+    <q-card class="form-dialog">
+      <q-card-section tag="header" class="row items-center justify-between no-wrap">
+        <h2 :id="titleId" class="q-ma-none">{{ title }}</h2>
+        <q-btn
+          flat
+          round
+          icon="close"
+          :aria-label="$t('dialog.close')"
+          :disable="!dismissible"
+          @click="emit('close')"
+        />
+      </q-card-section>
+      <q-separator />
+      <q-banner v-if="inventoryChanged" class="bg-info text-dark" role="status">
+        {{ $t('live.changedDuringInput') }}
+      </q-banner>
+      <slot />
+    </q-card>
+  </q-dialog>
 </template>

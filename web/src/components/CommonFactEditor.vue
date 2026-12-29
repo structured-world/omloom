@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { call, display, evaluateFieldGroup, key, model, requestMessage, typedField, type AssetRef, type Field } from './api';
 import EquipmentField from './EquipmentField.vue';
 
@@ -9,9 +10,13 @@ const props = defineProps<{
   working: model.WorkingContext;
 }>();
 const emit = defineEmits<{ close: []; busy: [boolean]; saved: [targets: AssetRef[]]; accessChanged: []; unconfirmed: [targets: AssetRef[]] }>();
+const { t } = useI18n();
+
 const included = ref(new Set(props.members.map(member => key(member.condition.target))));
 const selected = computed(() => props.members.filter(member => included.value.has(key(member.condition.target))));
-const descriptionMode = ref<'preserve' | 'set' | 'clear'>('preserve');
+const DESCRIPTION_MODES = ['preserve', 'set', 'clear'] as const;
+const descriptionMode = ref<typeof DESCRIPTION_MODES[number]>('preserve');
+const descriptionModes = computed(() => DESCRIPTION_MODES.map(value => ({ value, label: t(`commonFact.changes.${value}`) })));
 const description = ref('');
 const equipment = ref<Field>();
 const valid = ref(true);
@@ -41,8 +46,9 @@ function include(id: string, value: boolean) {
   invalidate();
 }
 function setBusy(value: boolean) { busy.value = value; emit('busy', value); }
-async function review(event: SubmitEvent) {
-  const reviewedDraft = !!proposed.value && event.currentTarget instanceof HTMLFormElement && event.currentTarget.matches(':valid');
+/** After an unconfirmed save the current values can be read even while the draft is invalid. */
+async function review(validDraft: boolean) {
+  const reviewedDraft = validDraft && !!proposed.value;
   if (busy.value || (!uncertain.value && !reviewedDraft) || !selected.value.length) return;
   invalidate();
   const fields = selected.value.map(member => member.condition);
@@ -58,7 +64,7 @@ async function review(event: SubmitEvent) {
         emit('accessChanged');
       },
     });
-    if (reply.oneofKind !== 'requirementEvaluation') throw Error('Current facts are unavailable.');
+    if (reply.oneofKind !== 'requirementEvaluation') throw Error(t('commonFact.errors.facts'));
     preferredAnchor = anchor;
     const { revision, results } = reply.requirementEvaluation;
     const byNode = new Map(results.map(result => [result.node, result]));
@@ -90,7 +96,7 @@ async function apply() {
     const reply = await call({ oneofKind: 'bulk', bulk: model.Bulk.create({
       targets, expected: check.revision, changes: [change], sharedFact: true,
     }) }, { ...props.working, expected: check.revision });
-    if (reply.oneofKind !== 'mutation') throw Error('The save result is unavailable.');
+    if (reply.oneofKind !== 'mutation') throw Error(t('commonFact.errors.result'));
     emit('saved', targets);
   } catch (failure) {
     invalidate();
@@ -103,52 +109,54 @@ async function apply() {
       for (const target of targets) inaccessible.value.add(key(target));
       emit('accessChanged');
     }
-    error.value = uncertain.value ? 'Save not confirmed. Review current values before applying again.' : requestMessage(failure);
+    error.value = uncertain.value ? t('commonFact.errors.unconfirmed') : requestMessage(failure);
   } finally { setBusy(false); }
 }
-function before(row: ReviewRow) { return row.before ? display(row.before) : 'Unknown'; }
 </script>
 
 <template>
-<section class="selected-requirements shared-fact-review" aria-label="Shared fact">
-  <h3 ref="heading" tabindex="-1">Apply one value for {{ field.replaceAll('_', ' ') }}</h3>
-  <p>Use a value and basis that apply to every included device. The batch updates accepted facts together.</p>
-  <form @submit.prevent="review">
-    <fieldset class="shared-fact-members" :disabled="busy">
-      <legend>Included devices</legend>
-      <label v-for="(member, index) in members" :key="key(member.condition.target)">
-        <input type="checkbox" :checked="included.has(key(member.condition.target))" @change="include(key(member.condition.target), ($event.target as HTMLInputElement).checked)" />
-        {{ inaccessible.has(key(member.condition.target)) ? `Device ${index + 1} (unavailable)` : member.label }}
-      </label>
-    </fieldset>
-    <fieldset :disabled="busy">
-      <legend>New accepted value</legend>
-      <template v-if="field === 'description'">
-        <label>Change<select v-model="descriptionMode" @change="invalidate">
-          <option value="preserve">Choose a change</option><option value="set">Set description</option><option value="clear">Clear explicitly</option>
-        </select></label>
-        <label v-if="descriptionMode === 'set'">Description <input v-model="description" maxlength="2048" @input="invalidate" /></label>
+  <section class="q-pa-md" :aria-label="$t('commonFact.region')">
+    <h3 ref="heading" tabindex="-1" class="text-h6 q-mt-none">{{ $t('commonFact.title', { field: field.replaceAll('_', ' ') }) }}</h3>
+    <p>{{ $t('commonFact.hint') }}</p>
+    <q-form class="q-gutter-y-md" :no-error-focus="uncertain" @submit="review(true)" @validation-error="review(false)">
+      <q-card flat bordered role="group" :aria-label="$t('commonFact.members')">
+        <q-card-section class="column">
+          <div class="text-subtitle2">{{ $t('commonFact.members') }}</div>
+          <q-checkbox
+            v-for="(member, index) in members" :key="key(member.condition.target)"
+            :model-value="included.has(key(member.condition.target))" :disable="busy"
+            :label="inaccessible.has(key(member.condition.target)) ? $t('commonFact.unavailableMember', { number: index + 1 }) : member.label"
+            @update:model-value="include(key(member.condition.target), $event)" />
+        </q-card-section>
+      </q-card>
+      <div role="group" class="q-gutter-y-sm" :aria-label="$t('commonFact.value')">
+        <template v-if="field === 'description'">
+          <q-select v-model="descriptionMode" outlined dense emit-value map-options :disable="busy" :label="$t('commonFact.change')" :options="descriptionModes" @update:model-value="invalidate" />
+          <q-input v-if="descriptionMode === 'set'" v-model="description" outlined dense maxlength="2048" :disable="busy" :label="$t('commonFact.description')" @update:model-value="invalidate" />
+        </template>
+        <EquipmentField v-else :name="field" focused allow-clear :disabled="busy" @change="equipment = $event; invalidate()" @valid="valid = $event; invalidate()" />
+      </div>
+      <q-banner v-if="error" role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner>
+      <p v-if="uncertain && preview" role="status">{{ $t('commonFact.currentOnly') }}</p>
+      <q-btn type="submit" outline rounded no-caps color="primary" :loading="busy" :disable="busy || (!uncertain && !proposed) || !selected.length" :label="$t(uncertain ? 'commonFact.reviewCurrent' : 'commonFact.reviewChange')" />
+      <template v-if="preview">
+        <h4 ref="reviewHeading" tabindex="-1" class="text-subtitle1">{{ $t('commonFact.review', { count: preview.rows.length }) }}</h4>
+        <q-list bordered separator class="rounded-borders">
+          <q-item v-for="(row, index) in preview.rows" :key="row.id">
+            <q-item-section class="text-break">
+              <q-item-label class="text-weight-medium">{{ inaccessible.has(row.id) ? $t('commonFact.unavailableFact') : selected[index]?.label }}</q-item-label>
+              <q-item-label v-if="!row.allowed">{{ $t('commonFact.excluded') }}</q-item-label>
+              <template v-else>
+                <q-item-label>{{ $t('commonFact.before', { value: row.before ? display(row.before) : $t('commonFact.unknown') }) }}</q-item-label>
+                <q-item-label v-if="row.source" caption>{{ $t('commonFact.authority', { source: row.source }) }}</q-item-label>
+                <q-item-label v-if="preview.reviewedDraft">{{ $t('commonFact.after', { value: after }) }}</q-item-label>
+              </template>
+            </q-item-section>
+          </q-item>
+        </q-list>
+        <q-btn unelevated rounded no-caps color="primary" :disable="busy || !canApply" :label="$t('commonFact.apply')" @click="apply" />
       </template>
-      <EquipmentField v-else :name="field" focused allow-clear @change="equipment = $event; invalidate()" @valid="valid = $event; invalidate()" />
-    </fieldset>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="uncertain && preview" role="status">These are the current values. They cannot confirm who made the previous change.</p>
-    <button type="submit" :formnovalidate="uncertain" :disabled="busy || (!uncertain && !proposed) || !selected.length">{{ uncertain ? 'Review current values' : 'Review shared change' }}</button>
-    <template v-if="preview">
-      <h4 ref="reviewHeading" tabindex="-1">Review {{ preview.rows.length }} included devices</h4>
-      <ol class="fact-review-list">
-        <li v-for="(row, index) in preview.rows" :key="row.id" class="fact-review-row">
-          <h4>{{ inaccessible.has(row.id) ? 'Unavailable device fact' : selected[index]?.label }}</h4>
-          <p v-if="!row.allowed">This device cannot be changed in this batch. Exclude it explicitly to review a narrower batch.</p>
-          <template v-else>
-            <div class="fact-current"><p>Before: {{ before(row) }}<small v-if="row.source">Accepted authority: {{ row.source }}</small></p></div>
-            <div v-if="preview.reviewedDraft" class="fact-current"><p>After: {{ after }}</p></div>
-          </template>
-        </li>
-      </ol>
-      <button class="primary" type="button" :disabled="busy || !canApply" @click="apply">Apply to reviewed devices</button>
-    </template>
-    <button type="button" :disabled="busy" @click="emit('close')">Back to checks</button>
-  </form>
-</section>
+      <q-btn flat rounded no-caps color="primary" :disable="busy" :label="$t('commonFact.back')" @click="emit('close')" />
+    </q-form>
+  </section>
 </template>

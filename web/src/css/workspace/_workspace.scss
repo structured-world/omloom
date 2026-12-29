@@ -1,3 +1,5 @@
+@use 'tokens' as t;
+
 /* Soft surfaces frame current facts; state and actions keep strong contrast. */
 :root {
   --canvas: #f6f8f7;
@@ -14,7 +16,7 @@
   background: var(--canvas);
   line-height: 1.55;
 }
-input, select, textarea { border-color: #b5c7c1; border-radius: 10px; color: var(--ink); }
+input#{t.$native}, select, textarea#{t.$native} { border-color: #b5c7c1; border-radius: 10px; color: var(--ink); }
 input[type=checkbox] { accent-color: var(--accent-ink); }
 .shell { grid-template-columns: 204px minmax(0, 1fr); }
 .sidebar { padding: 28px 14px; background: #eef3f1; color: var(--ink-soft); border-right: 1px solid #e1e9e5; }
@@ -65,10 +67,6 @@ td:has(.resource-owner) .resource-link { font-size: 13px; font-weight: 500; }
 .detail header .eyebrow { letter-spacing: .3px; font-size: 12px; color: var(--ink-soft); }
 .notice { background: #e8f4ed; border-color: #b7d8c4; color: #23543b; border-radius: 14px; }
 .error { border-radius: 14px; }
-dialog { border-radius: 22px; box-shadow: 0 28px 90px #203e3433; color: var(--ink); }
-dialog::backdrop { background: #1d343b59; }
-dialog label, dialog legend { color: var(--ink-soft); }
-dialog header { background: #f8fbf9; }
 .preview { background: #eef5f2; border-radius: 14px; }
 .detail header { flex-wrap: wrap; }
 .detail h2 { overflow-wrap: anywhere; }
@@ -78,10 +76,7 @@ dialog header { background: #f8fbf9; }
 .phone-refresh { display: none; }
 .phone-context { display: none; }
 .secondary-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-dialog fieldset.choice-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; }
 .choice-list label.check { min-height: 40px; padding: 6px; font-size: 14px; overflow-wrap: anywhere; }
-dialog input, dialog select { min-height: 40px; }
-dialog input[type=checkbox] { min-height: 16px; }
 @media (min-width: 1350px) {
   .workspace-content.split { grid-template-columns: minmax(0, 1fr) 380px; }
   .split .detail { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow: auto; scrollbar-gutter: stable; }
@@ -125,7 +120,7 @@ dialog input[type=checkbox] { min-height: 16px; }
   .phone-context label { display: grid; gap: 6px; }
   .phone-context li { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .workspace-head .primary { order: -1; }
-  button, input, select { min-height: 44px; }
+  button, input#{t.$native}, select { min-height: 44px; }
   input[type=checkbox] { min-height: 20px; width: 20px; height: 20px; }
   .scopebar { margin-bottom: 12px; border-radius: 16px; }
   .inventory-toolbar { padding: 10px; }
@@ -159,14 +154,6 @@ dialog input[type=checkbox] { min-height: 16px; }
   .detail header { flex-direction: column; }
   .detail dl { grid-template-columns: 100px minmax(0, 1fr); }
   .section-title { align-items: start; flex-wrap: wrap; gap: 10px; }
-  dialog { width: 100%; max-width: 100%; height: 100dvh; max-height: 100dvh; margin: 0; border: 0; border-radius: 0; overflow: auto; }
-  dialog header { position: sticky; top: 0; background: #fff; z-index: 1; padding: 12px 16px; }
-  dialog header h2 { font-size: 20px; }
-  dialog header button { min-width: 44px; }
-  dialog form { padding: 16px; }
-  dialog input, dialog select, dialog textarea { font-size: 16px; }
-  dialog footer { position: sticky; bottom: -16px; margin: 20px -16px -16px; padding: 12px 16px max(12px, env(safe-area-inset-bottom)); background: #fff; z-index: 1; }
-  dialog fieldset.choice-list { grid-template-columns: 1fr; }
 }
 .selected-members { max-width: 100%; }
 .selected-members ul { max-height: 15rem; overflow: auto; padding: 0; margin: .5rem 0; list-style: none; }

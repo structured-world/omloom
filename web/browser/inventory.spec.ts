@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
+import { choose, openOptions } from './choose.ts';
 import { workspaceClient } from './workspace-client.ts';
 
 for (const width of [1440, 390]) test(`segment rejection preserves the draft and uncertain retries at ${width}px`, async ({ page }) => {
@@ -152,21 +153,21 @@ test('sparse address edits review explicit unspecified meaning and create a pref
         const dialog = page.getByRole('dialog', { name: 'Edit resource', exact: true });
         // A mask-only edit must preserve the existing meaning through the UI request path.
         await dialog.getByRole('button', { name: 'More known details', exact: true }).click();
-        await expect(dialog.getByRole('combobox', { name: 'Address meaning change', exact: true })).toHaveValue('preserve');
-        await dialog.getByRole('combobox', { name: 'Known prefix length change', exact: true }).selectOption('set');
+        await expect(dialog.getByRole('combobox', { name: 'Address meaning change', exact: true })).toHaveValue('Preserve');
+        await choose(dialog.getByRole('combobox', { name: 'Known prefix length change', exact: true }), 'Set');
         await dialog.getByLabel('Known prefix length', { exact: true }).fill('24');
         await dialog.getByRole('button', { name: 'Review known address', exact: true }).click();
         await dialog.getByRole('button', { name: 'Save known address', exact: true }).click();
         await expect(dialog).toBeHidden();
         expect((await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item.fields.find(f => f.name === 'meaning')?.value.text).toBe('ADDRESS_MEANING_DESTINATION');
         await page.getByRole('button', { name: 'Edit resource', exact: true }).click();
-        await expect(dialog.getByRole('combobox', { name: 'IP address change', exact: true })).toHaveValue('preserve');
+        await expect(dialog.getByRole('combobox', { name: 'IP address change', exact: true })).toHaveValue('Preserve');
         await dialog.getByRole('button', { name: 'More known details', exact: true }).click();
-        await dialog.getByRole('combobox', { name: 'Known prefix length change', exact: true }).selectOption('set');
+        await choose(dialog.getByRole('combobox', { name: 'Known prefix length change', exact: true }), 'Set');
         await dialog.getByLabel('Known prefix length', { exact: true }).fill('24');
-        await dialog.getByRole('combobox', { name: 'Address meaning change', exact: true }).selectOption('set');
-        await dialog.getByRole('combobox', { name: 'Address meaning', exact: true }).selectOption('ADDRESS_MEANING_UNSPECIFIED');
-        await dialog.getByRole('combobox', { name: 'Prefix relationship', exact: true }).selectOption('new');
+        await choose(dialog.getByRole('combobox', { name: 'Address meaning change', exact: true }), 'Set');
+        await choose(dialog.getByRole('combobox', { name: 'Address meaning', exact: true }), 'unspecified');
+        await choose(dialog.getByRole('combobox', { name: 'Prefix relationship', exact: true }), 'New prefix, namespace unknown');
         await dialog.getByLabel('Prefix name (optional)', { exact: true }).fill(`Sparse edit subnet ${width}`);
         await dialog.getByRole('button', { name: 'Review known address', exact: true }).click();
         const review = dialog.getByRole('region', { name: 'Review known address', exact: true });
@@ -203,9 +204,9 @@ test('retained assignment masks create prefixes without resetting meaning on des
         await page.getByRole('button', { name: 'Edit resource', exact: true }).click();
         const dialog = page.getByRole('dialog', { name: 'Edit resource', exact: true });
         await dialog.getByRole('button', { name: 'More known details', exact: true }).click();
-        await expect(dialog.getByRole('combobox', { name: 'Known prefix length change', exact: true })).toHaveValue('preserve');
-        await expect(dialog.getByRole('combobox', { name: 'Address meaning change', exact: true })).toHaveValue('preserve');
-        await dialog.getByRole('combobox', { name: 'Prefix relationship', exact: true }).selectOption('new');
+        await expect(dialog.getByRole('combobox', { name: 'Known prefix length change', exact: true })).toHaveValue('Preserve');
+        await expect(dialog.getByRole('combobox', { name: 'Address meaning change', exact: true })).toHaveValue('Preserve');
+        await choose(dialog.getByRole('combobox', { name: 'Prefix relationship', exact: true }), 'New prefix, namespace unknown');
         await dialog.getByLabel('Prefix name (optional)', { exact: true }).fill(`Retained subnet ${width}`);
         await dialog.getByRole('button', { name: 'Review known address', exact: true }).click();
         await expect(dialog.getByRole('region', { name: 'Review known address', exact: true })).toContainText('192.0.2.0/24');
@@ -393,10 +394,10 @@ test('separately entered assignment masks create the reviewed prefix including s
         await page.goto(`${server.url}/#/?view=1`);
         await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
         const dialog = page.getByRole('dialog');
-        await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'address reference' });
+        await choose(dialog.getByLabel('Resource kind', { exact: true }), 'address reference');
         await dialog.getByLabel('IP address', { exact: true }).fill('192.0.2.42');
         await dialog.getByRole('button', { name: 'More known details', exact: true }).click();
-        await dialog.getByRole('combobox', { name: 'Known prefix length change', exact: true }).selectOption('set');
+        await choose(dialog.getByRole('combobox', { name: 'Known prefix length change', exact: true }), 'Set');
         await dialog.getByLabel('Known prefix length', { exact: true }).fill(String(mask));
         await expect(dialog.getByLabel('Prefix name (optional)', { exact: true })).toBeVisible();
         await dialog.getByLabel('Prefix name (optional)', { exact: true }).fill(`Separate mask ${mask}`);
@@ -432,14 +433,14 @@ test('changing the creation owner resets prefix choices without losing the addre
     await page.goto(`${server.url}/#/?view=1&${scope}`);
     await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByLabel('Create inside', { exact: true }).selectOption(`${owners[0].assetId}/${owners[0].incarnation}`);
-    await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'address reference' });
+    await choose(dialog.getByLabel('Create inside', { exact: true }), 'First server · device');
+    await choose(dialog.getByLabel('Resource kind', { exact: true }), 'address reference');
     await dialog.getByLabel('IP address', { exact: true }).fill('192.0.2.42/24');
-    await dialog.getByLabel('Prefix relationship', { exact: true }).selectOption('existing');
-    await dialog.getByLabel('Existing prefix', { exact: true }).selectOption(`${prefix.assetId}/${prefix.incarnation}`);
-    await dialog.getByLabel('Create inside', { exact: true }).selectOption(`${owners[1].assetId}/${owners[1].incarnation}`);
+    await choose(dialog.getByLabel('Prefix relationship', { exact: true }), 'Choose an existing prefix');
+    await choose(dialog.getByLabel('Existing prefix', { exact: true }), /Previously selected subnet$/);
+    await choose(dialog.getByLabel('Create inside', { exact: true }), 'Second server · device');
     await expect(dialog.getByLabel('IP address', { exact: true })).toHaveValue('192.0.2.42/24');
-    await expect(dialog.getByLabel('Prefix relationship', { exact: true })).toHaveValue('new');
+    await expect(dialog.getByLabel('Prefix relationship', { exact: true })).toHaveValue('New prefix, namespace unknown');
     await dialog.getByRole('button', { name: 'Review known address', exact: true }).click();
     await expect(dialog.getByRole('region', { name: 'Review known address' })).toContainText('New prefix, namespace unknown');
     await dialog.getByRole('button', { name: 'Save known address', exact: true }).click();
@@ -510,15 +511,15 @@ test('known address final review includes every submitted fact on desktop and ph
         await page.goto(`${server.url}/#/?view=1`);
         await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
         const dialog = page.getByRole('dialog');
-        await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'address reference' });
+        await choose(dialog.getByLabel('Resource kind', { exact: true }), 'address reference');
         await dialog.getByLabel('IP address', { exact: true }).fill('192.0.2.42');
         await dialog.getByRole('button', { name: 'More known details', exact: true }).click();
-        await dialog.getByRole('combobox', { name: 'Known local VLAN tag change', exact: true }).selectOption('set');
+        await choose(dialog.getByRole('combobox', { name: 'Known local VLAN tag change', exact: true }), 'Set');
         await dialog.getByLabel('Known local VLAN tag', { exact: true }).fill('101');
-        await dialog.getByRole('combobox', { name: 'Address meaning change', exact: true }).selectOption('set');
-        await dialog.getByLabel('Address meaning', { exact: true }).selectOption('ADDRESS_MEANING_DESTINATION');
+        await choose(dialog.getByRole('combobox', { name: 'Address meaning change', exact: true }), 'Set');
+        await choose(dialog.getByLabel('Address meaning', { exact: true }), 'destination');
         await dialog.getByLabel('Description', { exact: true }).fill('Printer management destination');
-        await dialog.getByRole('combobox', { name: 'Purpose change', exact: true }).selectOption('set');
+        await choose(dialog.getByRole('combobox', { name: 'Purpose change', exact: true }), 'Set');
         await dialog.getByLabel('Purpose', { exact: true }).fill('Family printer');
         await dialog.getByRole('button', { name: 'Review known address', exact: true }).click();
         const review = dialog.getByRole('region', { name: 'Review known address', exact: true });
@@ -624,8 +625,8 @@ test('prefix searches invalidate old cursors and ignore late real responses', as
     await page.goto(`${server.url}/#/?view=1`);
     await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'address reference' });
-    await dialog.getByLabel('Prefix relationship', { exact: true }).selectOption('existing');
+    await choose(dialog.getByLabel('Resource kind', { exact: true }), 'address reference');
+    await choose(dialog.getByLabel('Prefix relationship', { exact: true }), 'Choose an existing prefix');
     await expect(dialog.getByRole('button', { name: 'More prefixes', exact: true })).toBeVisible();
     await dialog.getByLabel('Find a prefix', { exact: true }).fill('Alpha');
     await expect(dialog.getByRole('button', { name: 'More prefixes', exact: true })).toBeHidden();
@@ -633,12 +634,14 @@ test('prefix searches invalidate old cursors and ignore late real responses', as
     await waiting.promise;
     await dialog.getByLabel('Find a prefix', { exact: true }).fill('Beta');
     await dialog.getByRole('button', { name: 'Find prefixes', exact: true }).click();
-    const options = dialog.getByLabel('Existing prefix', { exact: true }).locator('option');
-    await expect(options).toHaveCount(2); await expect(options.last()).toContainText('Beta');
+    // The current answer arrives while the first one is still held back.
+    await expect(dialog.getByRole('button', { name: 'Find prefixes', exact: true })).toBeEnabled();
+    const options = (await openOptions(dialog.getByLabel('Existing prefix', { exact: true }))).getByRole('option');
+    await expect(options).toHaveCount(1); await expect(options.last()).toContainText('Beta');
     release(); await delivered.promise;
     // Let the browser consume and render the released real response before checking absence.
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    await expect(options).toHaveCount(2); await expect(options.last()).toContainText('Beta');
+    await expect(options).toHaveCount(1); await expect(options.last()).toContainText('Beta');
     await expect(dialog.getByRole('button', { name: 'More prefixes', exact: true })).toBeHidden();
   } finally { release?.(); await page.unrouteAll({ behavior: 'wait' }); await server.stop(); await rm(dir, { recursive: true, force: true }); }
 });
@@ -740,9 +743,9 @@ for (const width of [1440, 390]) test(`known prefix refinement, contextual creat
     const creationContext = width < 600 ? page.getByRole('region', { name: 'Local resources', exact: true }) : page;
     await creationContext.getByRole('button', { name: '+ Create resource', exact: true }).click();
     let dialog = page.getByRole('dialog');
-    await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'address reference' });
-    await expect(dialog.getByLabel('Prefix relationship', { exact: true })).toHaveValue('existing');
-    await expect(dialog.getByLabel('Existing prefix', { exact: true })).toHaveValue(`${prefix.assetId}/${prefix.incarnation}`);
+    await choose(dialog.getByLabel('Resource kind', { exact: true }), 'address reference');
+    await expect(dialog.getByLabel('Prefix relationship', { exact: true })).toHaveValue('Choose an existing prefix');
+    await expect(dialog.getByLabel('Existing prefix', { exact: true })).toHaveValue(/Workshop subnet$/);
     await dialog.getByLabel('IP address', { exact: true }).fill('192.0.2.20');
     await dialog.getByRole('button', { name: 'Review known address', exact: true }).click();
     await expect(dialog.getByRole('region', { name: 'Review known address' })).toContainText('Selected prefix');
@@ -815,7 +818,7 @@ for (const width of [1440, 390]) test(`known prefix refinement, contextual creat
     await page.goto(server.url + path);
     await page.getByRole('button', { name: 'Edit resource', exact: true }).click();
     dialog = page.getByRole('dialog');
-    await dialog.getByLabel('Name change', { exact: true }).selectOption('clear');
+    await choose(dialog.getByLabel('Name change', { exact: true }), 'Clear explicitly');
     await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
     await expect(dialog).toBeHidden();
     await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name: '192.0.2.0/24', exact: true })).toBeVisible();
@@ -837,8 +840,8 @@ test('known IP/CIDR review preserves drafts and atomically creates an unresolved
         await page.goto(`${server.url}/#/?view=1`);
         await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
         const dialog = page.getByRole('dialog');
-        await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'address reference' });
-        const raw = '192.0.2.19/24 brd 192.0.2.254';
+        await choose(dialog.getByLabel('Resource kind', { exact: true }), 'address reference');
+        const raw ='192.0.2.19/24 brd 192.0.2.254';
         await dialog.getByLabel('IP address', { exact: true }).fill(raw);
         await dialog.getByRole('button', { name: 'Review known address', exact: true }).click();
         await expect(dialog.getByRole('region', { name: 'Review known address' })).toContainText('192.0.2.0/24');
@@ -846,7 +849,7 @@ test('known IP/CIDR review preserves drafts and atomically creates an unresolved
         await expect(dialog).toContainText('192.0.2.254');
         await dialog.getByRole('button', { name: 'Back to input', exact: true }).click();
         await expect(dialog.getByLabel('IP address', { exact: true })).toHaveValue(raw);
-        await expect(dialog.getByLabel('Prefix relationship', { exact: true })).toHaveValue('new');
+        await expect(dialog.getByLabel('Prefix relationship', { exact: true })).toHaveValue('New prefix, namespace unknown');
         await dialog.getByRole('button', { name: 'Review known address', exact: true }).click();
         await expect(dialog.getByRole('region', { name: 'Review known address' })).toContainText('192.0.2.0/24');
         await page.screenshot({ path: `test-results/known-prefix-review-${width}.png` });
@@ -857,7 +860,7 @@ test('known IP/CIDR review preserves drafts and atomically creates an unresolved
         await expect(page.getByRole('region', { name: 'Resource details' })).toContainText('192.0.2.254');
         await page.getByRole('button', { name: 'Edit resource', exact: true }).click();
         await dialog.getByRole('button', { name: 'More known details', exact: true }).click();
-        await dialog.getByLabel('Explicit endpoint broadcast change', { exact: true }).selectOption('clear');
+        await choose(dialog.getByLabel('Explicit endpoint broadcast change', { exact: true }), 'Clear explicitly');
         await dialog.getByRole('button', { name: 'Review known address', exact: true }).click();
         await expect(dialog).toContainText('The recorded endpoint broadcast will be cleared.');
         await dialog.getByRole('button', { name: 'Save known address', exact: true }).click();
@@ -903,7 +906,7 @@ async function create(page, name, kind = 'DEVICE') {
   if (await close.isVisible()) { await close.click(); await expect(page.getByRole('region', { name: 'Resource details' })).toBeHidden(); }
   await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: kind.toLowerCase().replaceAll('_', ' ') }, { timeout: 5000 });
+  await choose(dialog.getByLabel('Resource kind', { exact: true }), kind.toLowerCase().replaceAll('_', ' '));
   await dialog.getByLabel('Name', { exact: true }).fill(name, { timeout: 5000 });
   await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
   await expect(dialog).toBeHidden();
@@ -1023,7 +1026,7 @@ test('physical planning enters the enclosing selection on desktop and phone',asy
           const command=m.Request.fromBinary(bytes.subarray(5)).command;
           return command.oneofKind==='physical'&&command.physical.action.oneofKind==='read'&&command.physical.action.read.enclosure?.assetId===equipment.assetId;
         });
-        await planner.getByRole('option',{name:'Use equipment: Sibling equipment',exact:true}).click();
+        await page.getByRole('option',{name:'Use equipment: Sibling equipment',exact:true}).click();
         const working=m.Request.fromBinary((await reading).postDataBuffer().subarray(5)).working;
         expect(working.roots).toEqual([site]);expect(working.focus).toBeUndefined();
         await expect(planner.getByLabel('Use an explicit plan-only allocation',{exact:true})).toBeVisible();
@@ -1083,7 +1086,7 @@ test('location and site chassis replacements work on desktop and phone',async({b
         const planner=page.locator('.physical-planner');
         await planner.getByRole('combobox',{name:'Known predecessor or moving part',exact:true}).selectOption({label:`Previous chassis ${suffix}`});
         await planner.getByRole('combobox',{name:'Find equipment',exact:true}).fill(`Incoming chassis ${suffix}`);
-        await planner.getByRole('option',{name:new RegExp(`Incoming chassis ${suffix}`)}).click();
+        await page.getByRole('option',{name:new RegExp(`^Use equipment: Incoming chassis ${suffix}`)}).click();
         await planner.getByRole('button',{name:'Add reviewed physical transition',exact:true}).click();
         await planner.getByLabel('Installation plan name',{exact:true}).fill(`Replace chassis ${suffix}`);
         await planner.getByRole('button',{name:'Save installation plan',exact:true}).click();
@@ -1135,7 +1138,7 @@ test('site facts qualify ordinary replacement on desktop and phone',async({brows
         const planner=page.locator('.physical-planner');
         await planner.getByRole('combobox',{name:'Known predecessor or moving part',exact:true}).selectOption({label:`Old site chassis ${width}`});
         await planner.getByRole('combobox',{name:'Find equipment',exact:true}).fill(`New site chassis ${width}`);
-        await planner.getByRole('option',{name:new RegExp(`New site chassis ${width}`)}).click();
+        await page.getByRole('option',{name:new RegExp(`^Use equipment: New site chassis ${width}`)}).click();
         await planner.getByRole('button',{name:'Add reviewed physical transition',exact:true}).click();
         await planner.getByLabel('Installation plan name',{exact:true}).fill(`Qualified site replacement ${width}`);
         await planner.getByRole('button',{name:'Save installation plan',exact:true}).click();
@@ -1483,7 +1486,7 @@ test('material quantities stay plan-local and partial receiving survives reload 
         const receiving=planner.getByRole('form',{name:'Material receiving',exact:true});
         await receiving.getByLabel('Requested unit number',{exact:true}).fill('3');
         await receiving.getByRole('combobox',{name:'Find material',exact:true}).fill(`Received material ${width}`);
-        await receiving.getByRole('option',{name:`Use material: Received material ${width}`,exact:true}).click();
+        await page.getByRole('option',{name:`Use material: Received material ${width}`,exact:true}).click();
         await receiving.getByLabel('Receipt or reuse basis',{exact:true}).fill('Physically received and selected for this plan');
         await receiving.getByRole('button',{name:'Record actual material allocation',exact:true}).click();
         await expect(planner).toContainText('1 allocated of 3 requested');
@@ -1580,7 +1583,7 @@ test('future material layout reserves space before receiving and installs the se
         await edit.getByLabel('Required quantity',{exact:true}).fill('2');
         await edit.getByText('Reuse an explicit physical specification',{exact:true}).click();
         await edit.getByRole('combobox',{name:'Find material',exact:true}).fill(`Actual receiving unit ${width}`);
-        await edit.getByRole('option',{name:`Use material: Actual receiving unit ${width}`,exact:true}).click();
+        await page.getByRole('option',{name:`Use material: Actual receiving unit ${width}`,exact:true}).click();
         await edit.getByRole('button',{name:'Use selected resource as specification',exact:true}).click();
         await expect(edit.getByRole('button',{name:'Apply material requirement',exact:true})).toBeEnabled();
         await edit.getByRole('button',{name:'Apply material requirement',exact:true}).click();
@@ -1603,7 +1606,7 @@ test('future material layout reserves space before receiving and installs the se
         const receiving=planner.getByRole('form',{name:'Material receiving',exact:true});
         await receiving.getByLabel('Requested unit number',{exact:true}).fill('2');
         await receiving.getByRole('combobox',{name:'Find material',exact:true}).fill(`Actual receiving unit ${width}`);
-        await receiving.getByRole('option',{name:`Use material: Actual receiving unit ${width}`,exact:true}).click();
+        await page.getByRole('option',{name:`Use material: Actual receiving unit ${width}`,exact:true}).click();
         await receiving.getByLabel('Receipt or reuse basis',{exact:true}).fill('Actual unit received for the reserved placement');
         await receiving.getByRole('button',{name:'Record actual material allocation',exact:true}).click();
         await expect(installed).toBeEnabled();await installed.check();
@@ -1644,7 +1647,7 @@ test('recorded power paths use explicit boundaries and expose a visible shared U
         await panel.getByText('Compare recorded power paths',{exact:true}).click();
         await expect(panel.getByRole('region',{name:'Input feed 1',exact:true})).toContainText(feeds[1].name);
         await panel.getByRole('button',{name:'Change input A',exact:true}).click();
-        async function choose(scope,name){await scope.getByRole('combobox').fill(name);await scope.getByRole('option',{name:`Use power: ${name}`,exact:true}).click();}
+        async function choose(scope,name){await scope.getByRole('combobox').fill(name);await page.getByRole('option',{name:`Use power: ${name}`,exact:true}).click();}
         for(let i=0;i<feeds.length;i++)await choose(panel.getByRole('region',{name:`Input feed ${i+1}`,exact:true}),feeds[i].name);
         const boundary=panel.getByRole('region',{name:'Terminal power boundaries',exact:true});
         await panel.getByText('Where the check ends',{exact:true}).click();
@@ -1745,7 +1748,7 @@ test('rack elevations mirror rear coordinates and order reported bodies by depth
         const current=await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'read',read:{enclosure:rack,occupants:true}}})});
         expect(current.physical.occupancy.map(o=>o.placement.volume.x.startUm)).toEqual([0n,0n]);
         await planner.getByRole('combobox',{name:'Find equipment',exact:true}).fill(`Rear placement spare ${width}`);
-        await planner.getByRole('option',{name:`Use equipment: Rear placement spare ${width}`,exact:true}).click();
+        await page.getByRole('option',{name:`Use equipment: Rear placement spare ${width}`,exact:true}).click();
         await planner.getByLabel('Installation plan name',{exact:true}).fill('Rear input placement');
         await planner.getByLabel('Position from usable top (U)',{exact:true}).fill('2');
         await planner.getByRole('button',{name:'Rear elevation',exact:true}).click();
@@ -1802,7 +1805,7 @@ test('space reuse follows reviewed removal prerequisites on desktop and phone',a
         await planner.getByRole('button',{name:'Add reviewed physical transition',exact:true}).click();
         await planner.getByRole('button',{name:'Plan rack placement',exact:true}).click();
         await planner.getByRole('combobox',{name:'Find equipment',exact:true}).fill(`Space reuse spare ${width}`);
-        await planner.getByRole('option',{name:`Use equipment: Space reuse spare ${width}`,exact:true}).click();
+        await page.getByRole('option',{name:`Use equipment: Space reuse spare ${width}`,exact:true}).click();
         await planner.getByRole('button',{name:'Add planned placement',exact:true}).click();
         await planner.getByRole('button',{name:'Check physical requirements',exact:true}).click();
         await expect(planner.getByRole('status')).toHaveText('Physical result unknown: conflict. Nothing was saved or reserved.');
@@ -1836,7 +1839,7 @@ test('space reuse follows reviewed removal prerequisites on desktop and phone',a
         await planner.getByRole('checkbox',{name:'Remove the known part without installing another',exact:true}).uncheck();
         await planner.getByRole('combobox',{name:'Known predecessor or moving part',exact:true}).selectOption({label:`Space reuse spare ${width}`});
         await planner.getByRole('combobox',{name:'Find equipment',exact:true}).fill(`Current occupant ${width}`);
-        await planner.getByRole('option',{name:`Use equipment: Current occupant ${width}`,exact:true}).click();
+        await page.getByRole('option',{name:`Use equipment: Current occupant ${width}`,exact:true}).click();
         await planner.getByRole('button',{name:'Use previous allocation as a proposal',exact:true}).click();
         await planner.getByRole('button',{name:'Add reviewed physical transition',exact:true}).click();
         await expect(planner.getByRole('region',{name:'Step 1 controls',exact:true})).toBeVisible();
@@ -1846,9 +1849,9 @@ test('space reuse follows reviewed removal prerequisites on desktop and phone',a
         const previousPort=planner.getByRole('region',{name:'Previous component port',exact:true});
         const incomingPort=planner.getByRole('region',{name:'Incoming component port',exact:true});
         await previousPort.getByRole('combobox',{name:'Find port',exact:true}).fill(`Previous socket ${width}`);
-        await previousPort.getByRole('option',{name:`Use port: Previous socket ${width}`,exact:true}).click();
+        await page.getByRole('option',{name:`Use port: Previous socket ${width}`,exact:true}).click();
         await incomingPort.getByRole('combobox',{name:'Find port',exact:true}).fill(`Incoming socket ${width}`);
-        await incomingPort.getByRole('option',{name:`Use port: Incoming socket ${width}`,exact:true}).click();
+        await page.getByRole('option',{name:`Use port: Incoming socket ${width}`,exact:true}).click();
         await planner.getByRole('combobox',{name:'Endpoint decision',exact:true}).selectOption(String(m.PhysicalMappingDecision.ACCEPTED));
         await planner.getByRole('button',{name:'Apply endpoint decision to draft',exact:true}).click();
         await expect(planner.locator('.endpoint-mappings')).toContainText(`Incoming socket ${width} · accepted`);
@@ -2025,7 +2028,7 @@ test('cable wiring reports preserve intent on desktop and phone',async({browser}
         await planner.getByLabel('Installation plan name',{exact:true}).fill('Connect fiber');
         await planner.getByRole('combobox',{name:'Cable end',exact:true}).selectOption('A');
         await planner.getByRole('combobox',{name:'Find port',exact:true}).fill(`Fiber socket ${width}`);
-        await planner.getByRole('option',{name:`Use port: Fiber socket ${width}`,exact:true}).click();
+        await page.getByRole('option',{name:`Use port: Fiber socket ${width}`,exact:true}).click();
         await planner.getByRole('combobox',{name:'Intended destination',exact:true}).selectOption(String(m.PhysicalWiringIntent.ADOPT_DESTINATION));
         await planner.getByRole('button',{name:'Add cable-end transition',exact:true}).click();
         await planner.getByRole('button',{name:'Save installation plan',exact:true}).click();
@@ -2161,7 +2164,7 @@ test('partial equipment can use a saved unvalidated allocation on desktop and ph
         const planner=page.locator('.physical-planner');
         await planner.getByLabel('Installation plan name',{exact:true}).fill(`Unvalidated allocation ${width}`);
         await planner.getByRole('combobox',{name:'Find equipment',exact:true}).fill(`Partial equipment ${width}`);
-        await planner.getByRole('option',{name:`Use equipment: Partial equipment ${width}`,exact:true}).click();
+        await page.getByRole('option',{name:`Use equipment: Partial equipment ${width}`,exact:true}).click();
         await planner.getByRole('checkbox',{name:'Use an explicit plan-only allocation',exact:true}).check();
         for(const [axis,length] of [['X','440'],['Y','44.45'],['Z','500']]){
           await planner.getByLabel(`${axis} allocation start (mm)`,{exact:true}).fill('0');
@@ -2273,7 +2276,7 @@ test('physical plan reserves then records installation on desktop and phone',asy
         const planner=page.locator('.physical-planner');
         await planner.getByLabel('Installation plan name',{exact:true}).fill(`Installation ${width}`);
         await planner.getByRole('combobox',{name:'Find equipment',exact:true}).fill(`Planned equipment ${width}`);
-        await planner.getByRole('option',{name:`Use equipment: Planned equipment ${width}`,exact:true}).click();
+        await page.getByRole('option',{name:`Use equipment: Planned equipment ${width}`,exact:true}).click();
         await expect(planner.getByRole('button',{name:'Add planned placement',exact:true})).toBeEnabled();
         if(width===1440){
           const canvas=planner.getByRole('group',{name:'Rack physical placement',exact:true});
@@ -2358,7 +2361,7 @@ test('plan checkpoints gate successive installation on desktop and phone',async(
         await planner.getByLabel('Installation plan name',{exact:true}).fill(`Checkpoint plan ${width}`);
         for(const [name,unit] of [[`Checkpoint A ${width}`,'1'],[`Checkpoint B ${width}`,'2']]){
           await planner.getByRole('combobox',{name:'Find equipment',exact:true}).fill(name);
-          await planner.getByRole('option',{name:`Use equipment: ${name}`,exact:true}).click();
+          await page.getByRole('option',{name:`Use equipment: ${name}`,exact:true}).click();
           await planner.getByLabel('Position from usable top (U)',{exact:true}).fill(unit);
           await planner.getByRole('button',{name:'Add planned placement',exact:true}).click();
         }
@@ -2494,21 +2497,21 @@ test('partial equipment is created and refined on desktop and phone without chan
       try {
       await page.goto(server.url);
       await page.getByRole('button',{name:'+ Create resource',exact:true}).click();
-      let dialog=page.getByRole('dialog');await dialog.getByLabel('Resource kind',{exact:true}).selectOption({label:'device'});
+      let dialog=page.getByRole('dialog');await choose(dialog.getByLabel('Resource kind',{exact:true}),'device');
       await dialog.getByLabel('Name',{exact:true}).fill(`Unresolved rack device ${width}`);
       await dialog.getByText('Equipment knowledge',{exact:true}).click();
-      for(const fact of ['manufacturer','generation','drive_bays','model']){await dialog.getByLabel('Add equipment fact',{exact:true}).selectOption(fact);await dialog.getByRole('button',{name:'Add selected fact',exact:true}).click();}
-      await dialog.getByLabel('Knowledge for manufacturer',{exact:true}).selectOption('known');await dialog.getByLabel('Known manufacturer',{exact:true}).fill('HPE');
-      await dialog.getByLabel('Knowledge for generation',{exact:true}).selectOption('known');await dialog.getByLabel('Known generation',{exact:true}).fill('Gen10');
-      await dialog.getByLabel('Resource kind',{exact:true}).selectOption({label:'virtual machine'});
-      await dialog.getByLabel('Resource kind',{exact:true}).selectOption({label:'device'});
+      for(const fact of ['manufacturer','generation','drive bays','model']){await choose(dialog.getByLabel('Add equipment fact',{exact:true}),fact);await dialog.getByRole('button',{name:'Add selected fact',exact:true}).click();}
+      await choose(dialog.getByLabel('Knowledge for manufacturer',{exact:true}),'Known value');await dialog.getByLabel('Known manufacturer',{exact:true}).fill('HPE');
+      await choose(dialog.getByLabel('Knowledge for generation',{exact:true}),'Known value');await dialog.getByLabel('Known generation',{exact:true}).fill('Gen10');
+      await choose(dialog.getByLabel('Resource kind',{exact:true}),'virtual machine');
+      await choose(dialog.getByLabel('Resource kind',{exact:true}),'device');
       await dialog.getByText('Equipment knowledge',{exact:true}).click();
       await expect(dialog.getByLabel('Known manufacturer',{exact:true})).toHaveValue('HPE');
-      await dialog.getByLabel('Knowledge for drive bays',{exact:true}).selectOption('quantity');await dialog.getByLabel('Evidence basis for drive bays',{exact:true}).fill('Twelve front bays visible; rear concealed');await dialog.getByLabel('Minimum drive bays',{exact:true}).fill('12');
-      await dialog.getByLabel('Knowledge for model',{exact:true}).selectOption('alternatives');await dialog.getByLabel('Evidence basis for model',{exact:true}).fill('Visible front label; exact chassis unresolved');
+      await choose(dialog.getByLabel('Knowledge for drive bays',{exact:true}),'Quantity or range');await dialog.getByLabel('Evidence basis for drive bays',{exact:true}).fill('Twelve front bays visible; rear concealed');await dialog.getByLabel('Minimum drive bays',{exact:true}).fill('12');
+      await choose(dialog.getByLabel('Knowledge for model',{exact:true}),'Possible / excluded values');await dialog.getByLabel('Evidence basis for model',{exact:true}).fill('Visible front label; exact chassis unresolved');
       await dialog.getByRole('button',{name:'Add possible model',exact:true}).click();await dialog.getByLabel('Possible model 1',{exact:true}).fill('DL160');
       await dialog.getByRole('button',{name:'Add possible model',exact:true}).click();await dialog.getByLabel('Possible model 2',{exact:true}).fill('DL120');
-      await dialog.getByLabel('Confidence for model',{exact:true}).selectOption('probability');await dialog.getByLabel('Hypothesis domain for model',{exact:true}).fill('HPE rack models');
+      await choose(dialog.getByLabel('Confidence for model',{exact:true}),'Attributed probability');await dialog.getByLabel('Hypothesis domain for model',{exact:true}).fill('HPE rack models');
       await dialog.getByLabel('Probability percent 1',{exact:true}).fill('60');await dialog.getByLabel('Probability percent 2',{exact:true}).fill('20');await dialog.getByLabel('Calibration basis for model',{exact:true}).fill('Operator supplied corpus/v1');await dialog.getByLabel('Unknown probability percent for model',{exact:true}).fill('20');
       await dialog.getByRole('button',{name:'Add excluded model',exact:true}).click();await dialog.getByLabel('Excluded model 1',{exact:true}).fill('Tower-only chassis');await dialog.getByLabel('Exclusion reason 1',{exact:true}).fill('Rack ears and horizontal enclosure visible');await dialog.getByLabel('Exclusion coverage 1',{exact:true}).fill('Entire front visible');
       await dialog.screenshot({path:`test-results/equipment-editor-${width}.png`});
@@ -2522,7 +2525,7 @@ test('partial equipment is created and refined on desktop and phone without chan
       const originalUrl=page.url();await page.reload();await expect(detail).toContainText('Unknown probability: 20%');
       await page.getByRole('button',{name:'Edit resource',exact:true}).click();dialog=page.getByRole('dialog');await dialog.getByText('Equipment knowledge',{exact:true}).click();
       await expect(dialog.getByLabel('Maximum drive bays',{exact:true})).toHaveValue('');await expect(dialog.getByLabel('Known manufacturer',{exact:true})).toHaveValue('HPE');
-      await dialog.getByLabel('Knowledge for model',{exact:true}).selectOption('model');await dialog.getByLabel('Evidence basis for model',{exact:true}).fill('Reviewed rear chassis label');await dialog.getByLabel('Model issuer',{exact:true}).fill('private/owner');await dialog.getByLabel('Model key',{exact:true}).fill('confirmed-dl160');await dialog.getByLabel('Model basis',{exact:true}).fill('label/v1');
+      await choose(dialog.getByLabel('Knowledge for model',{exact:true}),'Reviewed model reference');await dialog.getByLabel('Evidence basis for model',{exact:true}).fill('Reviewed rear chassis label');await dialog.getByLabel('Model issuer',{exact:true}).fill('private/owner');await dialog.getByLabel('Model key',{exact:true}).fill('confirmed-dl160');await dialog.getByLabel('Model basis',{exact:true}).fill('label/v1');
       await dialog.getByRole('button',{name:'Save resource',exact:true}).click();await expect(dialog).toBeHidden();await expect(detail).toContainText('Known reference: issuer: "private/owner"; key: "confirmed-dl160"; basis: "label/v1"');expect(page.url()).toBe(originalUrl);await expect(detail).toContainText('At least 12 bays; total unknown');
       await page.screenshot({path:`test-results/equipment-${width}.png`,fullPage:true});
       const hash=new URL(page.url()).hash;const params=new URLSearchParams(hash.slice(hash.indexOf('?')+1));
@@ -2548,16 +2551,16 @@ test('equipment editor checks UTF-8 candidate and exclusion bytes before submitt
   const dir=await mkdtemp(join(tmpdir(),'omloom-equipment-utf8-'));const server=await host(dir);
   try{
     await page.goto(server.url);await page.getByRole('button',{name:'+ Create resource',exact:true}).click();const dialog=page.getByRole('dialog');
-    await dialog.getByLabel('Resource kind',{exact:true}).selectOption({label:'device'});await dialog.getByLabel('Name',{exact:true}).fill('UTF8 equipment');
-    await dialog.getByText('Equipment knowledge',{exact:true}).click();await dialog.getByLabel('Add equipment fact',{exact:true}).selectOption('model');await dialog.getByRole('button',{name:'Add selected fact',exact:true}).click();
-    await dialog.getByLabel('Knowledge for model',{exact:true}).selectOption('alternatives');await dialog.getByLabel('Evidence basis for model',{exact:true}).fill('Reviewed label');
+    await choose(dialog.getByLabel('Resource kind',{exact:true}),'device');await dialog.getByLabel('Name',{exact:true}).fill('UTF8 equipment');
+    await dialog.getByText('Equipment knowledge',{exact:true}).click();await choose(dialog.getByLabel('Add equipment fact',{exact:true}),'model');await dialog.getByRole('button',{name:'Add selected fact',exact:true}).click();
+    await choose(dialog.getByLabel('Knowledge for model',{exact:true}),'Possible / excluded values');await dialog.getByLabel('Evidence basis for model',{exact:true}).fill('Reviewed label');
     await dialog.getByRole('button',{name:'Add possible model',exact:true}).click();await dialog.getByLabel('Possible model 1',{exact:true}).fill('Candidate');
     await dialog.getByRole('button',{name:'Add excluded model',exact:true}).click();await dialog.getByLabel('Excluded model 1',{exact:true}).fill('Excluded');await dialog.getByLabel('Exclusion reason 1',{exact:true}).fill('Rear layout differs');await dialog.getByLabel('Exclusion coverage 1',{exact:true}).fill('Rear inspected');
     let requests=0;page.on('request',request=>{if(request.method()==='POST')requests++;});
     for(const [name,valid] of [['Possible model 1','界'.repeat(53)+'x'],['Excluded model 1','a'.repeat(160)]]){
       const before=requests;await dialog.getByLabel(name,{exact:true}).fill('界'.repeat(53)+'xx');
       await expect(dialog.getByRole('alert').filter({hasText:'160 UTF-8 bytes'})).toContainText('Enter at most 160 UTF-8 bytes for each possible or excluded value.');await dialog.getByRole('button',{name:'Save resource',exact:true}).click();expect(requests).toBe(before);
-      await dialog.getByLabel(name,{exact:true}).fill(valid);await expect(dialog.getByText('Error: Enter at most 160 UTF-8 bytes for each possible or excluded value.',{exact:true})).toHaveCount(0);
+      await dialog.getByLabel(name,{exact:true}).fill(valid);await expect(dialog.getByText('Enter at most 160 UTF-8 bytes for each possible or excluded value.',{exact:true})).toHaveCount(0);
     }
     await dialog.getByRole('button',{name:'Save resource',exact:true}).click();await expect(dialog).toBeHidden();
   }finally{await server.stop();await rm(dir,{recursive:true,force:true});}
@@ -2580,8 +2583,8 @@ test('denied equipment fields stay hidden and unchanged after editing on desktop
         await page.goto(`${server.url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
         const detail=page.getByRole('region',{name:'Resource details'});await expect(detail).toContainText('Restricted equipment');await expect(detail).not.toContainText('hidden-model');
         await detail.getByRole('button',{name:'Edit resource',exact:true}).click();const dialog=page.getByRole('dialog');
-        await expect(dialog.getByText('Equipment knowledge',{exact:true})).toHaveCount(0);await expect(dialog.getByLabel('Add equipment fact').locator('option[value="model"]')).toHaveCount(0);await expect(dialog.getByLabel('Knowledge for model',{exact:true})).toHaveCount(0);
-        await dialog.getByLabel('Name change',{exact:true}).selectOption('set');await dialog.getByLabel('Name',{exact:true}).fill(`Restricted equipment ${width}`);await dialog.getByRole('button',{name:'Save resource',exact:true}).click();await expect(dialog).toBeHidden();
+        await expect(dialog.getByText('Equipment knowledge',{exact:true})).toHaveCount(0);await expect(dialog.getByLabel('Add equipment fact')).toHaveCount(0);await expect(dialog.getByLabel('Knowledge for model',{exact:true})).toHaveCount(0);
+        await choose(dialog.getByLabel('Name change',{exact:true}),'Set');await dialog.getByLabel('Name',{exact:true}).fill(`Restricted equipment ${width}`);await dialog.getByRole('button',{name:'Save resource',exact:true}).click();await expect(dialog).toBeHidden();
       }finally{await page.close();}
     }
     await server.stop();server=await host(dir);({m,rpc}=await workspaceClient(server.url));
@@ -2622,7 +2625,7 @@ test('typed DNS and contact values validate on desktop and phone', async ({ page
       await create(page,`Domain label ${width}`,'DOMAIN');
       await page.getByRole('button',{name:'Edit resource',exact:true}).click();
       let dialog=page.getByRole('dialog');
-      await dialog.getByLabel('DNS name change',{exact:true}).selectOption('set');
+      await choose(dialog.getByLabel('DNS name change',{exact:true}),'Set');
       await dialog.getByLabel('DNS name',{exact:true}).fill('bad domain');
       await dialog.getByRole('button',{name:'Save resource',exact:true}).click();
       await expect(dialog.getByRole('alert')).toBeVisible();
@@ -3209,9 +3212,9 @@ test('optional runtime definitions and workload facts work on desktop and phone'
         await page.getByRole('button', { name: 'Close resource details', exact: true }).click();
         await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
         const dialog = page.getByRole('dialog');
-        await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'software release' });
+        await choose(dialog.getByLabel('Resource kind', { exact: true }), 'software release');
         await dialog.getByLabel('Name', { exact: true }).fill(`${suffix} ${width}`);
-        await dialog.getByLabel('Version change', { exact: true }).selectOption('set');
+        await choose(dialog.getByLabel('Version change', { exact: true }), 'Set');
         await dialog.getByLabel('Version', { exact: true }).fill(version);
         await expect(dialog.getByLabel('Version interpretation', { exact: true })).toHaveCount(0);
         await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
@@ -3227,9 +3230,9 @@ test('optional runtime definitions and workload facts work on desktop and phone'
       const workload = await create(page, `Research workload ${width}`, 'WORKLOAD');
       await page.getByRole('button', { name: 'Edit resource', exact: true }).click();
       const editor = page.getByRole('dialog');
-      await editor.getByLabel('Deployment kind change', { exact: true }).selectOption('set');
-      await editor.getByLabel('Deployment kind', { exact: true }).selectOption('WORKLOAD_KIND_COMPOSE');
-      await editor.getByLabel('Ordered Compose file references (one per line) change', { exact: true }).selectOption('set');
+      await choose(editor.getByLabel('Deployment kind change', { exact: true }), 'Set');
+      await choose(editor.getByLabel('Deployment kind', { exact: true }), 'compose');
+      await choose(editor.getByLabel('Ordered Compose file references (one per line) change', { exact: true }), 'Set');
       await editor.getByLabel('Ordered Compose file references (one per line)', { exact: true }).fill('/project/compose.yml\n/project/local.yml');
       await editor.getByRole('button', { name: 'Save resource', exact: true }).click();
       await expect(editor).toBeHidden();
@@ -3267,9 +3270,11 @@ test('runtime context creates workloads and their containers without flattening 
       await expect(page.getByRole('region', { name: 'Resource details' })).toBeHidden();
       await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
       let editor = page.getByRole('dialog');
-      await editor.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'workload' });
-      await expect(editor.getByRole('option', { name: 'device', exact: true })).toHaveCount(0);
-      await expect(editor.getByRole('option', { name: 'port', exact: true })).toHaveCount(0);
+      const kinds = await openOptions(editor.getByLabel('Resource kind', { exact: true }));
+      await expect(kinds.getByRole('option', { name: 'workload', exact: true })).toBeVisible();
+      await expect(kinds.getByRole('option', { name: 'device', exact: true })).toHaveCount(0);
+      await expect(kinds.getByRole('option', { name: 'port', exact: true })).toHaveCount(0);
+      await kinds.getByRole('option', { name: 'workload', exact: true }).click();
       await editor.getByLabel('Name', { exact: true }).fill(`Deployment ${width}`);
       await editor.getByRole('button', { name: 'Save resource', exact: true }).click(); await expect(editor).toBeHidden();
       await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name: `Deployment ${width}`, exact: true })).toBeVisible();
@@ -3282,11 +3287,11 @@ test('runtime context creates workloads and their containers without flattening 
       await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name: `Deployment ${width}`, exact: true })).toBeVisible();
       await page.getByRole('button', { name: '+ Create resource', exact: true }).first().click();
       editor = page.getByRole('dialog');
-      await editor.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'container' });
+      await choose(editor.getByLabel('Resource kind', { exact: true }), 'container');
       await editor.getByLabel('Name', { exact: true }).fill(`Instance ${width}`);
-      await editor.getByLabel('Runtime-local container ID change', { exact: true }).selectOption('set');
+      await choose(editor.getByLabel('Runtime-local container ID change', { exact: true }), 'Set');
       await editor.getByLabel('Runtime-local container ID', { exact: true }).fill(`container-${width}`);
-      await editor.getByLabel('Runtime lifetime evidence change', { exact: true }).selectOption('set');
+      await choose(editor.getByLabel('Runtime lifetime evidence change', { exact: true }), 'Set');
       await editor.getByLabel('Runtime lifetime evidence', { exact: true }).fill(`creation-${width}`);
       await editor.getByRole('button', { name: 'Save resource', exact: true }).click(); await expect(editor).toBeHidden();
       await expect(page.getByRole('region', { name: 'Resource details' })).toContainText(`container-${width}`);
@@ -3471,10 +3476,10 @@ test('leaving hypervisor through another resource kind discards its role', async
       await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
       const dialog = page.getByRole('dialog');
       const kind = dialog.getByLabel('Resource kind', { exact: true });
-      await kind.selectOption({ label: 'Hypervisor (OS installation)' });
-      await kind.selectOption({ label: 'device' });
-      await kind.selectOption({ label: 'software installation' });
-      await expect(dialog.getByLabel('Virtualization role', { exact: true })).toHaveValue('unknown');
+      await choose(kind, 'Hypervisor (OS installation)');
+      await choose(kind, 'device');
+      await choose(kind, 'software installation');
+      await expect(dialog.getByLabel('Virtualization role', { exact: true })).toHaveValue('Unknown');
       await dialog.getByLabel('Name', { exact: true }).fill(`Ordinary installation ${width}`);
       await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
       await expect(dialog).toBeHidden();
@@ -3511,7 +3516,7 @@ test('a VLAN tag requires an initial IP before a creation request is sent', asyn
       const before = (await rpc({ oneofKind: 'query', query: m.Query.create({ limit: 1 }) })).page.revision;
       const sent = mutations;
       await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
-      await expect(dialog.getByRole('alert')).toHaveText('Error: Enter an IP address when specifying a VLAN tag');
+      await expect(dialog.getByRole('alert')).toHaveText('Enter an IP address when specifying a VLAN tag');
       expect(mutations).toBe(sent);
       expect((await rpc({ oneofKind: 'query', query: m.Query.create({ limit: 1 }) })).page.revision).toBe(before);
       await expect(dialog.getByLabel('VLAN tag 1', { exact: true })).toHaveValue('42');
@@ -3602,7 +3607,7 @@ test('placement defaults to unknown and description is editable immediately', as
       await expect(page.getByRole('region', { name: 'Resource details' })).toBeHidden();
       await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
       const dialog = page.getByRole('dialog');
-      await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'Hypervisor (OS installation)' });
+      await choose(dialog.getByLabel('Resource kind', { exact: true }), 'Hypervisor (OS installation)');
       await expect(dialog.getByRole('combobox', { name: 'Find server', exact: true })).toHaveAttribute('placeholder', 'Unknown');
       await expect(dialog.getByLabel('Description', { exact: true })).toBeEnabled();
       await dialog.getByLabel('Description', { exact: true }).fill('Direct description input');
@@ -3640,11 +3645,11 @@ test('observation previews remain read only and reviewed interface addresses sav
       const before = (await rpc({ oneofKind: 'query', query: m.Query.create({ limit: 1 }) })).page.revision;
       await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
       const dialog = page.getByRole('dialog');
-      await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'Hypervisor (OS installation)' });
+      await choose(dialog.getByLabel('Resource kind', { exact: true }), 'Hypervisor (OS installation)');
       await dialog.getByLabel('Name', { exact: true }).fill(`Reviewed node ${width}`);
       await dialog.getByLabel('API endpoint', { exact: true }).fill(`http://127.0.0.1:${provider.address().port}`);
       await dialog.getByText('Optional one-time credentials', { exact: true }).click();
-      await dialog.getByLabel('Authentication', { exact: true }).selectOption('token');
+      await choose(dialog.getByLabel('Authentication', { exact: true }), 'API token');
       await dialog.getByLabel('Token ID', { exact: true }).fill('test@pve!reader');
       await dialog.getByLabel('Token secret', { exact: true }).fill('test-secret');
       await dialog.getByRole('button', { name: 'Observe', exact: true }).click();
@@ -3702,11 +3707,11 @@ test('Enter in observation credentials never saves the resource on desktop and p
           await page.goto(`${server.url}/#/?view=${m.View.VIRTUALIZATION}`);
           await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
           const dialog = page.getByRole('dialog');
-          await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'Hypervisor (OS installation)' });
+          await choose(dialog.getByLabel('Resource kind', { exact: true }), 'Hypervisor (OS installation)');
           await dialog.getByLabel('Name', { exact: true }).fill('Unsaved credential draft');
           await dialog.getByLabel('API endpoint', { exact: true }).fill(`http://127.0.0.1:${provider.address().port}`);
           await dialog.getByText('Optional one-time credentials', { exact: true }).click();
-          await dialog.getByLabel('Authentication', { exact: true }).selectOption(method);
+          await choose(dialog.getByLabel('Authentication', { exact: true }), method === 'login' ? 'Login and password' : 'API token');
           const labels = method === 'login' ? ['Login including realm', 'Password'] : ['Token ID', 'Token secret'];
           await dialog.getByLabel(labels[0], { exact: true }).fill(method === 'login' ? 'test@pve' : 'test@pve!reader');
           await dialog.getByLabel(labels[1], { exact: true }).fill('test-secret');
@@ -3758,11 +3763,11 @@ test('description edits persist for every resource kind on desktop and phone', a
           await page.getByRole('button', { name: 'Edit resource', exact: true }).click();
           const dialog = page.getByRole('dialog');
           if (kind === m.AssetKind.ADDRESS_REFERENCE) await dialog.getByRole('button', { name: 'More known details', exact: true }).click();
-          await expect(dialog.getByLabel('Description change', { exact: true })).toHaveValue('preserve');
+          await expect(dialog.getByLabel('Description change', { exact: true })).toHaveValue('Preserve');
           await expect(dialog.getByLabel('Description', { exact: true })).toBeEnabled();
           const description = `Updated ${m.AssetKind[kind]} at ${width}`;
           await dialog.getByLabel('Description', { exact: true }).fill(description);
-          await expect(dialog.getByLabel('Description change', { exact: true })).toHaveValue('set');
+          await expect(dialog.getByLabel('Description change', { exact: true })).toHaveValue('Set');
           if (kind === m.AssetKind.ADDRESS_REFERENCE) await dialog.getByRole('button', { name: 'Review known address', exact: true }).click();
           await dialog.getByRole('button', { name: /Save (resource|known address)/, exact: true }).click();
           await expect(dialog).toBeHidden();
@@ -3788,16 +3793,16 @@ test('role changes clear a remounted server placement on desktop and phone', asy
       await page.goto(`${server.url}/#/?view=${m.View.SERVICES}`);
       await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
       const dialog = page.getByRole('dialog');
-      await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'software installation' });
+      await choose(dialog.getByLabel('Resource kind', { exact: true }), 'software installation');
       await dialog.getByLabel('Name', { exact: true }).fill(`Role installation ${width}`);
       const role = dialog.getByLabel('Virtualization role', { exact: true });
-      await role.selectOption({ label: 'Installed and enabled' });
+      await choose(role, 'Installed and enabled');
       await dialog.getByLabel('Find server', { exact: true }).fill(`Role server ${width}`);
       await dialog.getByRole('option', { name: `Use server: Role server ${width}`, exact: true }).click();
       await expect(dialog.getByRole('button', { name: 'Save resource', exact: true })).toBeEnabled();
-      await role.selectOption('unknown');
+      await choose(role, 'Unknown');
       await expect(dialog.getByLabel('Find server', { exact: true })).toHaveCount(0);
-      await role.selectOption({ label: 'Installed and enabled' });
+      await choose(role, 'Installed and enabled');
       await expect(dialog.getByLabel('Find server', { exact: true })).toHaveValue('');
       await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
       await expect(dialog).toBeHidden();
@@ -3827,7 +3832,7 @@ test('hypervisor OS and VM placement work from estate and parent on desktop and 
       await expect(page.getByRole('region', { name: 'Resource details' })).toBeHidden();
       await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
       let dialog = page.getByRole('dialog');
-      await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'Hypervisor (OS installation)' });
+      await choose(dialog.getByLabel('Resource kind', { exact: true }), 'Hypervisor (OS installation)');
       await dialog.getByLabel('Find server', { exact: true }).fill(`Server ${width}`);
       await dialog.getByRole('option', { name: `Use server: Server ${width}`, exact: true }).click();
       await dialog.getByLabel('Name', { exact: true }).fill(`Hypervisor ${width}`);
@@ -3841,7 +3846,7 @@ test('hypervisor OS and VM placement work from estate and parent on desktop and 
       expect(hostDetail.relations.some(r => r.from.assetId === hardware.assetId && r.to.assetId === hypervisor.assetId)).toBe(true);
       await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
       dialog = page.getByRole('dialog');
-      await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'virtual machine' });
+      await choose(dialog.getByLabel('Resource kind', { exact: true }), 'virtual machine');
       await expect(dialog.getByText(`Hypervisor: Hypervisor ${width}`, { exact: true })).toBeVisible();
       await dialog.getByLabel('Name', { exact: true }).fill(`Guest ${width}`);
       await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
@@ -3861,9 +3866,9 @@ test('hypervisor OS and VM placement work from estate and parent on desktop and 
       await expect(page.getByRole('region', { name: 'Resource details' })).toBeHidden();
       await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
       dialog = page.getByRole('dialog');
-      await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'Hypervisor (OS installation)' });
+      await choose(dialog.getByLabel('Resource kind', { exact: true }), 'Hypervisor (OS installation)');
       await dialog.getByRole('button', { name: 'Use Proxmox VE defaults', exact: true }).click();
-      await expect(dialog.getByLabel('Virtualization role', { exact: true }).locator('option:checked')).toHaveText('Installed and enabled');
+      await expect(dialog.getByLabel('Virtualization role', { exact: true })).toHaveValue('Installed and enabled');
       await dialog.getByLabel('Name', { exact: true }).fill(`Unplaced hypervisor ${width}`);
       await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
       await expect(dialog).toBeHidden();
@@ -3874,7 +3879,7 @@ test('hypervisor OS and VM placement work from estate and parent on desktop and 
       await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name: `Server ${width}`, exact: true })).toBeVisible();
       await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
       dialog = page.getByRole('dialog');
-      await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'Hypervisor (OS installation)' });
+      await choose(dialog.getByLabel('Resource kind', { exact: true }), 'Hypervisor (OS installation)');
       await expect(dialog.getByText(`Server: Server ${width}`, { exact: true })).toBeVisible();
       await expect(dialog.getByRole('combobox', { name: 'Find server', exact: true })).toHaveCount(0);
       await dialog.getByLabel('Name', { exact: true }).fill(`Second OS ${width}`);
@@ -3885,7 +3890,7 @@ test('hypervisor OS and VM placement work from estate and parent on desktop and 
       await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name: `Server ${width}`, exact: true })).toBeVisible();
       await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
       dialog = page.getByRole('dialog');
-      await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'virtual machine' });
+      await choose(dialog.getByLabel('Resource kind', { exact: true }), 'virtual machine');
       await dialog.getByLabel('Find hypervisor', { exact: true }).click();
       await dialog.getByRole('option', { name: `Use hypervisor: Second OS ${width}`, exact: true }).click();
       await dialog.getByLabel('Name', { exact: true }).fill(`Scoped guest ${width}`);
@@ -3916,7 +3921,7 @@ test('phone placement pages are bounded and preserve the resource draft', async 
     await page.goto(`${server.url}/#/?view=${m.View.VIRTUALIZATION}`);
     await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'Hypervisor (OS installation)' });
+    await choose(dialog.getByLabel('Resource kind', { exact: true }), 'Hypervisor (OS installation)');
     await dialog.getByLabel('Name', { exact: true }).fill('Draft survives placement');
     await dialog.getByLabel('Find server', { exact: true }).click();
     await expect(dialog.getByRole('option', { name: /^Use server:/ })).toHaveCount(25);
@@ -4060,7 +4065,7 @@ test('saved mutation reports metadata refresh failure without an unhandled rejec
     await page.goto(server.url);
     await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'device' });
+    await choose(dialog.getByLabel('Resource kind', { exact: true }), 'device');
     await dialog.getByLabel('Name', { exact: true }).fill('Saved before refresh failure');
     await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
     await expect(dialog).toBeHidden();
@@ -4251,7 +4256,7 @@ test('mutations reset ordinary and local continuations on desktop and phone', as
       await page.getByRole('button', { name: 'Next page →', exact: true }).click();
       await page.getByRole('button', { name: 'root-25', exact: true }).click();
       await page.getByRole('button', { name: 'Edit resource', exact: true }).click();
-      await dialog.getByRole('combobox', { name: 'Description change', exact: true }).selectOption('set');
+      await choose(dialog.getByRole('combobox', { name: 'Description change', exact: true }), 'Set');
       await dialog.getByLabel('Description', { exact: true }).fill(`Detail reviewed at ${width}`);
       await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
       await expect(dialog).toBeHidden();
@@ -4269,7 +4274,7 @@ test('mutations reset ordinary and local continuations on desktop and phone', as
       await expect(page).toHaveURL(/localCursor=/);
       await expect(page.getByRole('button', { name: 'port-25', exact: true })).toBeVisible();
       await page.getByRole('button', { name: 'Edit resource', exact: true }).click();
-      await dialog.getByRole('combobox', { name: 'Name change', exact: true }).selectOption('set');
+      await choose(dialog.getByRole('combobox', { name: 'Name change', exact: true }), 'Set');
       await dialog.getByLabel('Name', { exact: true }).fill(`root-00 Updated parent ${width}`);
       await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
       await expect(dialog).toBeHidden();
@@ -4527,8 +4532,8 @@ test('local network evidence keeps service ownership, coverage and phone navigat
     await categories.getByRole('button',{name:'Hypervisors',exact:true}).click();
     await expect(page.getByRole('button',{name:'Fixture guest',exact:true})).toHaveCount(0);
     await page.getByRole('button',{name:'+ Create resource',exact:true}).click();
-    await expect(page.getByRole('dialog').getByLabel('Resource kind',{exact:true}).locator('option:checked')).toHaveText('Hypervisor (OS installation)');
-    await expect(page.getByRole('dialog').getByLabel('Virtualization role',{exact:true})).toHaveValue('VIRTUALIZATION_ROLE_HYPERVISOR');
+    await expect(page.getByRole('dialog').getByLabel('Resource kind',{exact:true})).toHaveValue('Hypervisor (OS installation)');
+    await expect(page.getByRole('dialog').getByLabel('Virtualization role',{exact:true})).toHaveValue('Installed and enabled');
     await page.getByRole('dialog').getByRole('button',{name:'Cancel',exact:true}).click();
     await categories.getByRole('button',{name:'Virtual machines',exact:true}).click();
     await expect(page.getByRole('button',{name:'Fixture guest',exact:true})).toBeVisible();
@@ -4605,14 +4610,16 @@ test('phone creates local components and returns through the original context', 
     await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toContainText('Inside Guest under review');
-    await expect(dialog.getByLabel('Resource kind', { exact: true }).locator('option').filter({ hasText: /^virtual machine$/ })).toHaveCount(0);
-    await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'interface' });
+    const kinds = await openOptions(dialog.getByLabel('Resource kind', { exact: true }));
+    await expect(kinds.getByRole('option', { name: 'interface', exact: true })).toBeVisible();
+    await expect(kinds.getByRole('option', { name: 'virtual machine', exact: true })).toHaveCount(0);
+    await kinds.getByRole('option', { name: 'interface', exact: true }).click();
     await dialog.getByLabel('Name', { exact: true }).fill('eth0');
     await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
     await expect(dialog).toBeHidden();
     await expect(page.getByRole('region', { name: 'Resource details' })).toContainText('eth0');
     await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
-    await dialog.getByLabel('Resource kind', { exact: true }).selectOption({ label: 'address reference' });
+    await choose(dialog.getByLabel('Resource kind', { exact: true }), 'address reference');
     await dialog.getByLabel('IP address', { exact: true }).fill('192.0.2.10');
     await expect(dialog.getByLabel('Address space', { exact: true })).toHaveCount(0);
     await dialog.getByRole('button', { name: 'Review known address', exact: true }).click();
@@ -4917,11 +4924,11 @@ test('address mapping reviews a new allocation and commits its explicit assignme
     const iface = await create(page,'Guest eth0','INTERFACE');
     await page.getByRole('button',{name:'+ Create resource',exact:true}).click();
     let dialog = page.getByRole('dialog');
-    await dialog.getByLabel('Resource kind',{exact:true}).selectOption({label:'address reference'});
+    await choose(dialog.getByLabel('Resource kind',{exact:true}),'address reference');
     await dialog.getByLabel('IP address',{exact:true}).fill('192.0.2.80');
     await dialog.getByRole('button',{name:'More known details',exact:true}).click();
-    await dialog.getByLabel('Address meaning change',{exact:true}).selectOption('set');
-    await dialog.getByLabel('Address meaning',{exact:true}).selectOption({label:'configured'});
+    await choose(dialog.getByLabel('Address meaning change',{exact:true}),'Set');
+    await choose(dialog.getByLabel('Address meaning',{exact:true}),'configured');
     await dialog.getByRole('button',{name:'Review known address',exact:true}).click();
     await dialog.getByRole('button',{name:'Save known address',exact:true}).click(); await expect(dialog).toBeHidden();
     await page.getByRole('button',{name:'Resolve address in broader scope',exact:true}).click();
@@ -5070,7 +5077,7 @@ test('workspace creation starts with the relevant resource type', async ({ page 
     for (const [view, kind] of [['Virtualization', 'virtual machine'], ['Software & services', 'service'], ['Hardware', 'device']]) {
       await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: view, exact: true }).click();
       await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
-      await expect(page.getByRole('dialog').getByLabel('Resource kind', { exact: true }).locator('option:checked')).toHaveText(kind);
+      await expect(page.getByRole('dialog').getByLabel('Resource kind', { exact: true })).toHaveValue(kind);
       await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
     }
     await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Network', exact: true }).click();
@@ -5243,7 +5250,7 @@ test('phone inventory opens a dedicated detail and returns to the same search', 
     await page.screenshot({ path: 'test-results/phone-resource-detail.png', fullPage: true });
     await page.getByRole('button', { name: 'Edit resource', exact: true }).click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByLabel('Description change', { exact: true }).selectOption('set');
+    await choose(dialog.getByLabel('Description change', { exact: true }), 'Set');
     await dialog.getByLabel('Description', { exact: true }).fill('Checked on site');
     await page.screenshot({ path: 'test-results/phone-edit-resource.png', fullPage: true });
     await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
@@ -5505,7 +5512,7 @@ test('real disk inventory supports editing, context, private saves and restart',
     const originalUrl = page.url();
     await page.getByRole('button', { name: 'Edit resource', exact: true }).click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByLabel('Name change', { exact: true }).selectOption('set');
+    await choose(dialog.getByLabel('Name change', { exact: true }), 'Set');
     await dialog.getByLabel('Name', { exact: true }).fill('Edge primary');
     await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
     await expect(dialog).toBeHidden();

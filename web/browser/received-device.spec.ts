@@ -1,4 +1,5 @@
 import {test,expect} from '@playwright/test';
+import {choose} from './choose.ts';
 import {withFieldHost} from './field-host.ts';
 import {workspaceClient} from './workspace-client.ts';
 
@@ -163,7 +164,7 @@ test('allocating existing equipment clears revision-bound reviews',async({page})
     const receiving=planner.getByRole('form',{name:'Material receiving',exact:true});
     await receiving.getByLabel('Search permitted inventory outside this selection',{exact:true}).check();
     await receiving.getByRole('combobox',{name:'Find material',exact:true}).fill('Actual received node');
-    await receiving.getByRole('option',{name:'Use material: Actual received node',exact:true}).click();
+    await page.getByRole('option',{name:'Use material: Actual received node',exact:true}).click();
     await receiving.getByLabel('Receipt or reuse basis',{exact:true}).fill('Received actual equipment');
     await receiving.getByRole('button',{name:'Record actual material allocation',exact:true}).click();
     await expect(planner).toContainText('Actual material allocation recorded. Nothing was installed.');
@@ -209,14 +210,14 @@ for(const width of [1440,390])test(`received devices remain unplaced and record-
     await expect(editor).toContainText('Unit 2');
     await expect(editor.getByLabel('Name',{exact:true})).toHaveValue('Ordered compute node');
     await editor.getByLabel('Name',{exact:true}).fill('Unpacked node two');
-    await editor.getByLabel('Serial number change',{exact:true}).selectOption('set');
+    await choose(editor.getByLabel('Serial number change',{exact:true}),'Set');
     await editor.getByLabel('Serial number',{exact:true}).fill('SERIAL-TWO');
     await editor.getByRole('button',{name:'Record and next',exact:true}).click();
     await expect(planner).toContainText('1 allocated of 3 requested');
     editor=planner.getByRole('region',{name:'Create received device',exact:true});
     await expect(editor).toContainText('Unit 1');
     await expect(editor.getByLabel('Serial number',{exact:true})).toHaveValue('');
-    await expect(editor.getByLabel('Serial number change',{exact:true})).toHaveValue('preserve');
+    await expect(editor.getByLabel('Serial number change',{exact:true})).toHaveValue('Leave unknown');
     await expect(planner).not.toHaveAttribute('inert','');
     await editor.getByLabel('Name',{exact:true}).fill('Unpacked node one');
     await expect(editor.getByLabel('Name',{exact:true})).toHaveValue('Unpacked node one');
@@ -340,7 +341,7 @@ test('a rejected receipt retains input for an explicit inventory-only action',as
     await planner.getByRole('button',{name:'Create received device',exact:true}).click();
     const editor=planner.getByRole('region',{name:'Create received device',exact:true});
     await editor.getByLabel('Name',{exact:true}).fill('Keep actual input');
-    await editor.getByLabel('Serial number change',{exact:true}).selectOption('set');
+    await choose(editor.getByLabel('Serial number change',{exact:true}),'Set');
     await editor.getByLabel('Serial number',{exact:true}).fill('ACTUAL-SERIAL');
     await f.rpc({oneofKind:'write',write:f.m.Write.create({kind:f.m.AssetKind.DEVICE,changes:[{name:'name',value:{oneofKind:'text',text:'Concurrent inventory'}}]})});
     await editor.getByRole('button',{name:'Record received device',exact:true}).click();
@@ -403,7 +404,7 @@ test('explicit review prepares a rejected receipt without losing actual input',a
     await planner.getByRole('button',{name:'Create received device',exact:true}).click();
     const editor=planner.getByRole('region',{name:'Create received device',exact:true});
     await editor.getByLabel('Name',{exact:true}).fill('Retained actual name');
-    await editor.getByLabel('Serial number change',{exact:true}).selectOption('set');
+    await choose(editor.getByLabel('Serial number change',{exact:true}),'Set');
     await editor.getByLabel('Serial number',{exact:true}).fill('REVIEWED-SERIAL');
     await f.rpc({oneofKind:'write',write:f.m.Write.create({kind:f.m.AssetKind.DEVICE,changes:[{name:'name',value:{oneofKind:'text',text:'Concurrent edit'}}]})});
     await editor.getByRole('button',{name:'Record received device',exact:true}).click();
@@ -554,7 +555,7 @@ test('explicit receipt review refreshes a changed saved plan and retains input',
     await planner.getByRole('button',{name:'Create received device',exact:true}).click();
     const editor=planner.getByRole('region',{name:'Create received device',exact:true});
     await editor.getByLabel('Name',{exact:true}).fill('Retain through plan review');
-    await editor.getByLabel('Serial number change',{exact:true}).selectOption('set');
+    await choose(editor.getByLabel('Serial number change',{exact:true}),'Set');
     await editor.getByLabel('Serial number',{exact:true}).fill('PLAN-REVIEW-SERIAL');
     await f.rpc({oneofKind:'physical',physical:f.m.Physical.create({action:{oneofKind:'save',save:{plan:{...f.plan,name:'Reviewed receiving plan'}}}})});
     await editor.getByRole('button',{name:'Record received device',exact:true}).click();
@@ -666,7 +667,7 @@ for(const width of [1440,390])test(`an unavailable earlier unit does not block a
     await expect(editor).toContainText('Check the existing device');
     await editor.getByRole('button',{name:'Find existing device',exact:true}).click();
     await editor.getByRole('combobox',{name:'Find material',exact:true}).fill('Found original device');
-    await editor.getByRole('option',{name:'Use material: Found original device',exact:true}).click();
+    await page.getByRole('option',{name:'Use material: Found original device',exact:true}).click();
     await editor.getByRole('button',{name:'Use existing device',exact:true}).click();
     await expect(planner).toContainText('Unit 1: Found original device');
     const loaded=(await f.rpc({oneofKind:'physical',physical:f.m.Physical.create({action:{oneofKind:'load',load:{id:f.plan.id}}})})).physical.plan;
@@ -884,7 +885,7 @@ test('inline receiving removes the separate creation and search detour',async({p
     await page.goto(`${url}/#/?view=2`);
     await page.getByRole('button',{name:'+ Create resource',exact:true}).click();
     const dialog=page.getByRole('dialog');
-    await dialog.getByLabel('Resource kind',{exact:true}).selectOption({label:'device'});
+    await choose(dialog.getByLabel('Resource kind',{exact:true}),'device');
     await dialog.getByLabel('Name',{exact:true}).fill('Separate creation node');
     await dialog.getByRole('button',{name:'Save resource',exact:true}).click();
     await expect(dialog).toBeHidden();
@@ -893,7 +894,7 @@ test('inline receiving removes the separate creation and search detour',async({p
     const receiving=planner.getByRole('form',{name:'Material receiving',exact:true});
     await receiving.getByLabel('Search permitted inventory outside this selection',{exact:true}).check();
     await receiving.getByRole('combobox',{name:'Find material',exact:true}).fill('Separate creation node');
-    await receiving.getByRole('option',{name:'Use material: Separate creation node',exact:true}).click();
+    await page.getByRole('option',{name:'Use material: Separate creation node',exact:true}).click();
     await receiving.getByLabel('Receipt or reuse basis',{exact:true}).fill('Received and selected separately');
     await receiving.getByRole('button',{name:'Record actual material allocation',exact:true}).click();
     await expect(planner).toContainText('Unit 1: Separate creation node');

@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { choose } from './choose.ts';
 import { withFieldHost } from './field-host.ts';
 import { workspaceClient } from './workspace-client.ts';
 
@@ -501,7 +502,7 @@ test('exact quantities reject overflow and keep zero distinct from clear', async
     const zero = (await rpc({ oneofKind: 'read', read: m.Read.create({ target, acceptedField: 'drive_bays' }) })).detail.item.fields.find(f => f.name === 'drive_bays').value.equipment.assertion.quantity;
     expect(zero.lower).toBe(0n); expect(zero.upper).toBe(0n);
     await panel.getByRole('button', { name: 'Correct recorded fact', exact: true }).click();
-    await dialog.getByRole('combobox', { name: 'Knowledge for drive bays', exact: true }).selectOption('clear');
+    await choose(dialog.getByRole('combobox', { name: 'Knowledge for drive bays', exact: true }), 'Clear explicitly');
     await dialog.getByRole('button', { name: 'Save and recheck', exact: true }).click();
     await expect(dialog).toBeHidden();
     await expect(panel.getByRole('heading', { name: 'Requirement not established', exact: true })).toBeVisible();
@@ -639,9 +640,9 @@ test('the focused journey removes field hunting and duplicate quantity entry', a
     await expect(dialog.getByLabel('Description', { exact: true })).toHaveCount(1);
     await expect(dialog.getByLabel('Serial number', { exact: true })).toHaveCount(1);
     await step(generic, () => dialog.getByText('Equipment knowledge', { exact: true }).click());
-    await step(generic, () => dialog.getByRole('combobox', { name: 'Add equipment fact', exact: true }).selectOption('drive_bays'));
+    await step(generic, () => choose(dialog.getByRole('combobox', { name: 'Add equipment fact', exact: true }), 'drive bays'));
     await step(generic, () => dialog.getByRole('button', { name: 'Add selected fact', exact: true }).click());
-    await step(generic, () => dialog.getByRole('combobox', { name: 'Knowledge for drive bays', exact: true }).selectOption('quantity'));
+    await step(generic, () => choose(dialog.getByRole('combobox', { name: 'Knowledge for drive bays', exact: true }), 'Quantity or range'));
     for (const name of ['Minimum drive bays', 'Maximum drive bays']) { generic.quantityEntries++; await dialog.getByLabel(name, { exact: true }).fill('8'); }
     await dialog.getByLabel('Evidence basis for drive bays', { exact: true }).fill('Counted physical bays');
     await dialog.getByRole('button', { name: 'Save resource', exact: true }).click(); await expect(dialog).toBeHidden();
