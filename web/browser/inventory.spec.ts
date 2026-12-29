@@ -465,6 +465,32 @@ test('changing the creation owner resets prefix choices without losing the addre
   } finally { await server.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
+test('an allocation waits for the revision it is based on', async ({ page }) => {
+  // Without that revision the server refuses the only person working as a conflict.
+  const dir = await mkdtemp(join(tmpdir(), 'omloom-allocation-basis-')); const server = await host(dir);
+  const held = Promise.withResolvers<void>();
+  try {
+    const { m, rpc } = await workspaceClient(server.url);
+    const parent = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.L2_DOMAIN, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'LAN' } }] }) })).mutation.targets[0];
+    await page.route(`**/${m.Workspace.typeName}/*`, async route => {
+      const bytes = route.request().postDataBuffer();
+      const request = bytes && m.Request.fromBinary(bytes.subarray(5, 5 + bytes.readUInt32BE(1)));
+      if (request?.command.oneofKind === 'query' && request.command.query.kinds.includes(m.AssetKind.ADDRESS_GROUP)) await held.promise;
+      await route.continue();
+    });
+    await page.goto(`${server.url}/#/?asset=${parent.assetId}&incarnation=${parent.incarnation}&view=${m.View.NETWORK}`);
+    await page.getByRole('button', { name: 'Allocate IP / prefix', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Name', { exact: true }).fill('Early VLAN');
+    await dialog.getByLabel('VLAN ID', { exact: true }).fill('10');
+    await expect(dialog.getByRole('button', { name: 'Allocate', exact: true })).toBeDisabled();
+    held.resolve();
+    await dialog.getByRole('button', { name: 'Allocate', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Early VLAN', exact: true })).toBeVisible();
+  } finally { held.resolve(); await page.unrouteAll({ behavior: 'wait' }); await server.stop(); await rm(dir, { recursive: true, force: true }); }
+});
+
 test('network option searches cannot restore stale reference reads or cursors', async ({ page }) => {
   // Hold a real selected-reference read while a later search acquires a newer inventory revision.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-network-option-race-')); const server = await host(dir);
@@ -4031,6 +4057,8 @@ test('VLAN allocated inside an L2 domain remains visible on desktop and phone', 
       const parent = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.L2_DOMAIN, changes: [{ name: 'name', value: { oneofKind: 'text', text: `LAN ${width}` } }] }) })).mutation.targets[0];
       await page.setViewportSize({ width, height: 900 });
       await page.goto(`${server.url}/#/?asset=${parent.assetId}&incarnation=${parent.incarnation}&view=${m.View.NETWORK}`);
+      // The previous domain offers the same action, and a press on its leaving button is lost.
+      await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name: `LAN ${width}`, exact: true })).toBeVisible();
       await page.getByRole('button', { name: 'Allocate IP / prefix', exact: true }).click();
       const dialog = page.getByRole('dialog');
       await dialog.getByLabel('Name', { exact: true }).fill(`VLAN ${width}`);

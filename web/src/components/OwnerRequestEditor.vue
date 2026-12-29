@@ -318,7 +318,7 @@ async function continueEditing() {
 </script>
 
 <template>
-  <Dialog :title="$t('ownerRequest.title')" :dismissible="!busy" @close="emit('close')">
+  <Dialog :title="$t('ownerRequest.title')" :dismissible="!busy" :holds-input="!result" @close="emit('close')">
     <q-card-section v-if="error">
       <q-banner role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner>
     </q-card-section>

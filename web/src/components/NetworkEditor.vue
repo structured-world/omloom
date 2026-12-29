@@ -319,7 +319,7 @@ function save() {
       <q-card-actions align="right">
         <q-btn v-bind="inline" :label="$t('networkEditor.cancel')" @click="emit('close')" />
         <q-btn
-          type="submit" unelevated rounded no-caps color="primary" :disable="busy"
+          type="submit" unelevated rounded no-caps color="primary" :disable="busy || (!needsReview && revision === undefined)"
           :label="$t(`networkEditor.submit.${reviewOnly ? 'prepare' : item ? 'edit' : 'allocate'}`)" />
       </q-card-actions>
     </q-form>

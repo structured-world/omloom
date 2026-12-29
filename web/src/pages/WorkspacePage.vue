@@ -36,7 +36,7 @@ import PhysicalPositions from '@/components/PhysicalPositions.vue';
 import CableEnds from '@/components/CableEnds.vue';
 import AvailabilityAccess from '@/components/AvailabilityAccess.vue';
 import PhysicalOffers from '@/components/PhysicalOffers.vue';
-import { equipmentFields } from '@/components/equipment-fields';
+import { equipmentFields, factName } from '@/components/equipment-fields';
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted, nextTick, defineAsyncComponent } from 'vue';
 const PowerPathsPanel=defineAsyncComponent(()=>import('@/components/PowerPathsPanel.vue'));
 const PhysicalPlanner=defineAsyncComponent(()=>import('@/components/PhysicalPlanner.vue'));
@@ -85,7 +85,7 @@ const editor = ref<'' | 'asset' | 'schema' | 'import' | 'host-import' | 'host-re
 const initialKind = computed(() => query.value.kinds.length===1 ? query.value.kinds[0] as K : ({ [model.View.OVERVIEW]: K.DEVICE, [model.View.NETWORK]: K.ADDRESS_REFERENCE, [model.View.HARDWARE]: K.DEVICE, [model.View.VIRTUALIZATION]: K.VIRTUAL_MACHINE, [model.View.SERVICES]: K.SERVICE })[query.value.view]);
 const kindOptions = kinds.map(k => ({ id: String(k), name: label(k) }));
 const columnOptions = computed(() => {
-  const options = [...['name', 'dns_name', 'description', 'serial'].map(id => ({ id, name: t(`fields.${id}`) })), ...equipmentFields.map(id=>({id,name:id.replaceAll('_',' ')})), ...softwareFields().filter(f=>!equipmentFields.includes(f.id)), ...definitions.value.filter(d => !d.retired)];
+  const options = [...['name', 'dns_name', 'description', 'serial'].map(id => ({ id, name: t(`fields.${id}`) })), ...equipmentFields.map(id => ({ id, name: factName(id) })), ...softwareFields().filter(f=>!equipmentFields.includes(f.id)), ...definitions.value.filter(d => !d.retired)];
   for (const id of query.value.columns) if (!options.some(o => o.id === id)) options.push({ id, name: t('workspace.columns.unavailable', { id }) });
   return options;
 });
@@ -143,7 +143,7 @@ const exportPrefixCidr = computed(() => [model.View.OVERVIEW, model.View.NETWORK
 const exportOptions = computed(() => [
   ...columnOptions.value,
   ...exportColumns.value.filter(id => !columnOptions.value.some(option => option.id === id))
-    .map(id => ({ id, name: id.replaceAll('_', ' ') })),
+    .map(id => ({ id, name: factName(id) })),
 ]);
 const exportSettings = ref(false);
 const exportBusy = ref(false);
@@ -479,7 +479,7 @@ const detailOnly = computed(() => phone.value && !!detail.value?.item);
 const projects = computed(() => views.value.filter(view => view.query?.roots.length));
 const emptyText = computed(() => initialEmpty.value ? 'initial' : query.value.levelOnly ? 'level' : 'noMatch');
 const initialEmpty = computed(()=>query.value.view===model.View.OVERVIEW && !query.value.focus && !query.value.roots.length && !query.value.search && !query.value.kinds.length && !query.value.predicates.length && !query.value.responsibility && !query.value.unplaced);
-const columnLabels = computed(() => query.value.columns.map(id => ({ id, name: definitions.value.find(d => d.id === id)?.name ?? id.replaceAll('_', ' ') })));
+const columnLabels = computed(() => query.value.columns.map(id => ({ id, name: definitions.value.find(d => d.id === id)?.name ?? factName(id) })));
 const selectedItems = computed(() => page.value.items.filter(i => selected.value.includes(key(i.target))));
 const allSelectedVisible = computed(() => !selectionStale.value && selectedItems.value.length === members.value.length);
 const selectedDevices = computed(() => allSelectedVisible.value && selectedItems.value.length > 0 && selectedItems.value.every(item => item.kind === K.DEVICE));
@@ -545,6 +545,7 @@ async function load({ background = false } = {}) {
     if (result.oneofKind !== 'page') throw Error(t('workspace.errors.inventory'));
     page.value = result.page;
     inventory.read(result.page.revision);
+    refreshFailed.value = false;
     if (failedRead.value) {
       if (error.value === failedRead.value) error.value = '';
       failedRead.value = '';
@@ -558,7 +559,7 @@ async function load({ background = false } = {}) {
     const prepared = await call({ oneofKind: 'prepare', prepare: model.Prepare.create({ view: query.value.view }) }, working.value).catch(e=>{ if(turn===generation) error.value=requestMessage(e); return undefined; });
     if (turn !== generation) return;
     if (prepared?.oneofKind === 'actions') preparedActions.value = prepared.actions;
-  } catch (e) { if (turn === generation && (!background || isAccessFailure(e))) { if (isAccessFailure(e)) invalidateExport(); page.value = model.Page.create(); if (topology.value) { topologyPage.value = page.value; topologyFailed.value = true; } if (!target) detail.value = undefined; error.value = requestMessage(e); failedRead.value = error.value; } } finally {
+  } catch (e) { if (turn === generation && (!background || isAccessFailure(e))) { if (isAccessFailure(e)) invalidateExport(); page.value = model.Page.create(); if (topology.value) { topologyPage.value = page.value; topologyFailed.value = true; } if (!target) detail.value = undefined; error.value = requestMessage(e); failedRead.value = error.value; } else if (turn === generation) refreshFailed.value = true; } finally {
     await detailLoad;
     if (turn === generation) {
       loading.value = false;
@@ -712,7 +713,8 @@ function currentSelectionWithoutContinuation(): LocationQuery {
 }
 async function saved(target?: AssetRef) {
   const source = route.fullPath;
-  const turn = generation;
+  // A load still running read the inventory before this save; it must not end the wait.
+  const turn = ++generation;
   loading.value = true;
   editor.value = ''; notice.value = t('workspace.messages.saved');
   refreshNetworkNavigation();
@@ -771,6 +773,8 @@ const inventoryChanged = computed(() => opened.value && inventory.revision > pag
 const refreshHeld = computed(() => detailEdited.value || !!route.query.cursor || !!route.query.localCursor);
 /** The message of a failed read that left nothing shown, until a read succeeds. */
 const failedRead = ref('');
+/** A background read failed, so what is shown stays older than the inventory. */
+const refreshFailed = ref(false);
 let requestedRevision = 0n;
 let reconnected = false;
 watch([() => inventory.revision, () => inventory.connectionLost, () => inventory.openForms, loading, refreshHeld, opened], () => {
@@ -973,7 +977,7 @@ onMounted(async () => {
 <CategoryNav v-if="!detailOnly" :view="query.view" :kinds="query.kinds" @select="kinds => change({kind:kinds.length?kinds.map(String):undefined})" />
 <q-btn v-if="sceneShown" class="q-mb-sm" outline rounded no-caps color="primary" :label="$t('workspace.messages.returnToTable')" @click="spatial=false" />
 <q-banner v-if="inventory.connectionLost" class="bg-warning text-dark" role="status">{{ $t('live.connectionLost') }}</q-banner>
-<q-banner v-else-if="inventoryChanged && refreshHeld && !failedRead" class="bg-info text-dark" role="status">{{ detailEdited ? $t('live.changedDuringInput') : $t('live.changed') }}<template #action><q-btn flat no-caps :label="$t('live.show')" @click="reloadSelection" /></template></q-banner>
+<q-banner v-else-if="inventoryChanged && (refreshHeld || refreshFailed) && !failedRead" class="bg-info text-dark" role="status">{{ detailEdited ? $t('live.changedDuringInput') : $t('live.changed') }}<template #action><q-btn flat no-caps :label="$t('live.show')" @click="reloadSelection" /></template></q-banner>
 <q-banner v-if="notice" dense rounded inline-actions class="notice q-mb-md" role="status">{{ notice }}<template #action><q-btn flat round dense icon="o_close" :aria-label="$t('workspace.messages.dismiss')" @click="notice = ''" /></template></q-banner>
 <q-banner v-if="error" rounded class="bg-negative text-white q-mb-md text-break" role="alert">
   {{ error }}

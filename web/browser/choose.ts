@@ -30,6 +30,8 @@ export async function openOptions(field: Locator): Promise<Locator> {
 /** Reads the whole list of a selection field, which renders only the options near its visible part. */
 export async function optionTexts(field: Locator): Promise<string[]> {
   const options = (await openOptions(field)).getByRole('option');
+  // The list appears a frame before its options.
+  await expect(options).not.toHaveCount(0);
   const texts = new Map<number, string>();
   let total: number;
   do {

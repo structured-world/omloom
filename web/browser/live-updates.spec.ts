@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { withFieldHost } from './field-host.ts';
+import { reportedRevision } from './reported-revision.ts';
 import { workspaceClient } from './workspace-client.ts';
 
 const CHANGED = 'The inventory changed. Your input is kept; review it before saving.';
@@ -14,32 +15,12 @@ async function record(page: Page, name: string) {
   await expect(page.getByRole('button', { name, exact: true })).toBeVisible();
 }
 
-/** One gRPC-Web message and an OK trailer, after which the browser connects again. */
-function streamed(message: Uint8Array) {
-  const frame = (flag: number, body: Uint8Array) => {
-    const head = Buffer.alloc(5);
-    head.writeUInt8(flag, 0);
-    head.writeUInt32BE(body.length, 1);
-    return Buffer.concat([head, body]);
-  };
-  return Buffer.concat([frame(0, message), frame(0x80, Buffer.from('grpc-status:0\r\n'))]);
-}
-
 for (const width of [1440, 390]) {
   test(`a form reports only changes made after its page was read at ${width}px`, async ({ page }) => {
     // The report of a person's own save can arrive after they opened the next form.
     await withFieldHost(async (url: string) => {
       const { m, rpc, revision } = await workspaceClient(url);
-      let reported = await revision();
-      await page.route('**/omloom.workspace.v1.Workspace/Watch', route => route.fulfill({
-        contentType: 'application/grpc-web+proto',
-        body: streamed(m.InventoryRevision.toBinary(m.InventoryRevision.create({ revision: reported })))
-      }));
-      const report = async () => {
-        reported = await revision();
-        // The second answer proves that the first one was handled.
-        for (let i = 0; i < 2; i++) await page.waitForResponse(response => response.url().endsWith('/Watch'));
-      };
+      const report = await reportedRevision(page, revision => m.InventoryRevision.toBinary({ revision }), revision);
       await page.setViewportSize({ width, height: 900 });
       await page.goto(url);
       await record(page, 'Own host');
@@ -66,6 +47,37 @@ for (const width of [1440, 390]) {
       await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Foreign host' } }] }) });
       await report();
       await expect(dialog.getByText(CHANGED, { exact: true })).toBeVisible();
+    });
+  });
+
+  test(`a list that could not be refreshed says so at ${width}px`, async ({ page }) => {
+    // Nobody asked for the background read, so its failure has no other sign.
+    await withFieldHost(async (url: string) => {
+      const { m, rpc } = await workspaceClient(url);
+      const add = (name: string) => rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: name } }] }) });
+      await add('Known host');
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(url);
+      await expect(page.getByRole('button', { name: 'Known host', exact: true })).toBeVisible();
+
+      let refused = 0;
+      await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+        const bytes = route.request().postDataBuffer()!;
+        const { command } = m.Request.fromBinary(bytes.subarray(5, 5 + bytes.readUInt32BE(1)));
+        if (command.oneofKind !== 'query') return route.continue();
+        refused++;
+        await route.fulfill({ headers: { 'content-type': 'application/grpc-web+proto', 'grpc-status': '8', 'grpc-message': 'busy' } });
+      });
+      await add('Missed host');
+      const outdated = page.getByRole('status').filter({ hasText: 'The inventory changed after this page was read.' });
+      await expect(outdated).toBeVisible();
+      expect(refused).toBeGreaterThan(0);
+      await expect(page.getByRole('button', { name: 'Known host', exact: true })).toBeVisible();
+
+      await page.unrouteAll({ behavior: 'wait' });
+      await outdated.getByRole('button', { name: 'Show current inventory', exact: true }).click();
+      await expect(page.getByRole('button', { name: 'Missed host', exact: true })).toBeVisible();
+      await expect(outdated).toHaveCount(0);
     });
   });
 

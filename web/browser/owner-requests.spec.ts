@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { choose } from './choose.ts';
 import { withFieldHost } from './field-host.ts';
+import { reportedRevision } from './reported-revision.ts';
 import { workspaceClient } from './workspace-client.ts';
 
 async function fixture(url) {
@@ -19,7 +20,33 @@ async function fixture(url) {
   return { m, rpc, target, account, revision };
 }
 
-for (const width of [1440, 390]) test(`typed owner request recovers a lost create at ${width}px`, async ({ page }) => {
+test('a saved request does not ask to review input it no longer holds', async ({ page }) => {
+  // The person's own save moves the revision before the page behind the dialog is read again.
+  await withFieldHost(async url => {
+    const { m, target, revision } = await fixture(url);
+    const report = await reportedRevision(page, revision => m.InventoryRevision.toBinary({ revision }), revision);
+    await page.goto(`${url}/#/?asset=${target.assetId}&incarnation=${target.incarnation}`);
+    await page.getByRole('button', { name: 'Request account owner action', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Request account owner action' });
+    await choose(dialog.getByRole('combobox', { name: 'TTL change', exact: true }), 'Set requested value');
+    await dialog.getByLabel('TTL requested value', { exact: true }).fill('0');
+    await dialog.getByLabel('Valid until', { exact: true }).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
+    const held = Promise.withResolvers<void>();
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+      const { command } = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
+      if (command.oneofKind === 'query') await held.promise;
+      await route.continue();
+    });
+    try {
+      await dialog.getByRole('button', { name: 'Save request', exact: true }).click();
+      await expect(dialog.getByText('Request saved', { exact: false })).toBeVisible();
+      await report();
+      await expect(dialog.getByRole('status')).toHaveText('Request saved. Waiting for independent approval.');
+    } finally { held.resolve(); await page.unrouteAll({ behavior: 'wait' }); }
+  });
+});
+
+for (const width of [1440, 390]) test(`typed owner request recovers a lost create at ${width}px`,async ({ page }) => {
   // The actual server commits before the response is lost. No second request or inventory edit is allowed.
   await withFieldHost(async url => {
     const { m, rpc, target, account, revision } = await fixture(url);
