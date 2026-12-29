@@ -5,7 +5,6 @@ import type { QExpansionItem } from 'quasar';
 import { call, model, AssetKind as K, key, input, requestMessage, isAccessFailure, type AssetRef } from './api';
 import PlacementSearch from './PlacementSearch.vue';
 import { useCurrentRead } from '@/composables/use-current-read';
-import { useUnsavedInput } from '@/composables/use-unsaved-input';
 import { present } from '@/services/present';
 
 const props = defineProps<{ target: AssetRef; working: model.WorkingContext; anchor?: model.Item; plan?: boolean; restore?: model.EvaluateRequirements | undefined }>();
@@ -37,10 +36,6 @@ const boundaries = ref<Resource[]>(restoredPaths?.boundaries.map(target => ({ ta
 const choices = ref<Resource[]>([]);
 const choicesRevision = ref<bigint>();
 const candidate = ref<Resource>();
-/** The page restores a checked choice in a new panel; an unchecked one exists only here. */
-const unchecked = ref(false);
-// A plan keeps its panel through a refresh, so its choice needs no protection.
-useUnsavedInput(() => unchecked.value && !props.plan);
 const busy = ref(false); const choosing = ref(false); const error = ref('');
 const choicesError = ref('');
 const result = ref<model.RequirementEvaluation>();
@@ -63,7 +58,6 @@ function fromItem(item?: model.Item): Resource | undefined {
 }
 function isShared(resource: Resource) { return !!shared.value && key(resource.target) === key(shared.value); }
 function changed() {
-  unchecked.value = true;
   active?.abort();
   active = undefined;
   busy.value = false;
@@ -82,8 +76,9 @@ function removeBoundary(index: number) { boundaries.value.splice(index, 1); chan
 function currentQuery() {
   return model.EvaluateRequirements.create({ anchor: props.target, root: 0, nodes: [{ expression: { oneofKind: 'powerPaths', powerPaths: { sources: sources.value.map(item => item!.target!), boundaries: boundaries.value.map(item => item.target!) } } }] });
 }
-function restoreLabels(paths: model.PowerPathWitness[]) {
-  for (const resource of paths.flatMap(path => path.nodes)) {
+/** Shows the current names of the chosen resources. */
+function restoreLabels(resources: Resource[]) {
+  for (const resource of resources) {
     for (const selected of [...sources.value, ...boundaries.value]) {
       if (!selected || key(selected.target) !== key(resource.target)) continue;
       if (resource.name === undefined) delete selected.name;
@@ -100,39 +95,41 @@ function forgetLabels() {
   choosing.value = false;
   initialized = false;
 }
-async function check(restoreFocus = false) {
+/** A quiet check leaves the panel usable and returns false when the person has started something else. */
+async function check({ restoreFocus = false, quiet = false } = {}) {
   active?.abort();
   error.value = '';
-  if (!sources.value.every(item => item?.target)) return;
+  if (!sources.value.every(item => item?.target)) return true;
   const query = currentQuery();
-  if (props.plan) { emit('configure', query); return; }
+  if (props.plan) { emit('configure', query); return true; }
   const request = new AbortController();
   active = request;
-  busy.value = true;
+  busy.value = !quiet;
   emit('remember', query);
-  unchecked.value = false;
   try {
+    const known = props.working.expected;
     const response = await call({ oneofKind: 'evaluateRequirements', evaluateRequirements: query }, model.WorkingContext.create(present({ ...props.working, expected: undefined })), request.signal);
-    if (active !== request || request.signal.aborted) return;
+    if (active !== request || request.signal.aborted) return false;
     if (response.oneofKind !== 'requirementEvaluation') throw Error(t('powerPaths.errors.result'));
-    if (props.working.expected !== undefined && response.requirementEvaluation.revision < props.working.expected) throw Error(t('powerPaths.errors.changed'));
+    if (known !== undefined && response.requirementEvaluation.revision < known) throw Error(t('powerPaths.errors.changed'));
     result.value = response.requirementEvaluation;
     if (evidence.value?.reason === R.RESTRICTED) forgetLabels();
-    restoreLabels(evidence.value?.powerPaths ?? []);
+    restoreLabels(evidence.value?.powerPaths.flatMap(path => path.nodes) ?? []);
     if (restoreFocus) {
       await nextTick();
       if (active === request) heading.value?.focus();
     }
   } catch (failure) {
-    if (active !== request) return;
+    if (active !== request) return false;
     result.value = undefined;
     if (isAccessFailure(failure)) forgetLabels();
     error.value = requestMessage(failure);
   } finally {
     if (active === request) { active = undefined; busy.value = false; }
   }
+  return true;
 }
-async function initialize() {
+async function initialize(quiet = false) {
   if (initialized || choicesRequest || props.plan) return;
   choicesError.value = '';
   if (props.anchor?.kind === K.POWER_FEED) {
@@ -142,7 +139,7 @@ async function initialize() {
   }
   const request = new AbortController();
   choicesRequest = request;
-  choosing.value = true;
+  choosing.value = !quiet;
   // The answer names no revision, but it is at least as new as the page is now.
   const known = props.working.expected;
   try {
@@ -152,7 +149,9 @@ async function initialize() {
     choices.value = reply.detail.powerInputs.inputs;
     choicesRevision.value = known;
     initialized = true;
-    if (reply.detail.powerInputs.complete && choices.value.length === 2 && !sources.value.some(Boolean)) sources.value = [...choices.value];
+    restoreLabels(choices.value);
+    // Later reads never fill in inputs that the person may have cleared.
+    if (!quiet && reply.detail.powerInputs.complete && choices.value.length === 2 && !sources.value.some(Boolean)) sources.value = choices.value.map(choice => ({ ...choice }));
   } catch (failure) {
     if (choicesRequest === request) choicesError.value = requestMessage(failure);
   } finally {
@@ -173,13 +172,13 @@ function reset() {
   choosing.value = false;
   choicesError.value = '';
   changed();
-  unchecked.value = false;
   if (opened.value) void initialize();
 }
 watch(() => key(props.target) + props.working.roots.map(key).join('|'), reset);
 watch(opened, shown => { if (shown) void initialize(); });
-useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.value ? choicesRevision.value : undefined, busy: () => choosing.value, read: () => { initialized = false; return initialize(); } });
-useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.value ? result.value?.revision : undefined, busy: () => busy.value, read: () => check() });
+useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.value ? choicesRevision.value : undefined, busy: () => choosing.value, read: () => { initialized = false; return initialize(true); } });
+useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.value ? result.value?.revision : undefined, busy: () => busy.value, read: () => check({ quiet: true }) });
+watch(() => fromItem(props.anchor), anchor => { if (anchor) restoreLabels([anchor]); });
 // A closed search forgets its text, so what it had found must not stay ready to add.
 watch([opened, boundariesOpened], () => { candidate.value = undefined; });
 onBeforeUnmount(() => {
@@ -191,7 +190,7 @@ onBeforeUnmount(() => {
 onMounted(() => {
   if (!restoredPaths) return;
   void initialize();
-  void check(true);
+  void check({ restoreFocus: true });
 });
 const explanation = computed(() => {
   const reason = evidence.value?.reason;

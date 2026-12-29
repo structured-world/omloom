@@ -3,7 +3,7 @@ import { choose } from './choose.ts';
 import { withFieldHost } from './field-host.ts';
 import type { AssetRef, PhysicalComponentKind } from './messages.ts';
 import { reportedRevision } from './reported-revision.ts';
-import { sentRequest, textField, workspaceClient } from './workspace-client.ts';
+import { sentRequest, textField, textOf, workspaceClient } from './workspace-client.ts';
 
 const CHANGED = 'The inventory changed. Your input is kept; review it before saving.';
 
@@ -42,7 +42,7 @@ test('a restored connection brings the current list and submits nothing again', 
     await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Foreign host' } }] }) });
 
     await page.unroute('**/omloom.workspace.v1.Workspace/Watch');
-    await expect(lost).toHaveCount(0, { timeout: 15_000 });
+    await expect(lost).toHaveCount(0);
     await expect(dialog.getByLabel('Name', { exact: true })).toHaveValue('Interrupted host');
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Foreign host', exact: true })).toBeVisible();
@@ -64,6 +64,7 @@ test('a hidden page closes its connection and catches up when shown', async ({ p
     let opened = 0;
     page.on('request', request => { if (request.url().endsWith('/Watch')) opened++; });
     const connected = page.waitForResponse(response => response.url().endsWith('/Watch'));
+    await page.clock.install();
     await page.goto(url);
     await connected;
     await expect(page.getByRole('button', { name: 'Known host', exact: true })).toBeVisible();
@@ -71,8 +72,9 @@ test('a hidden page closes its connection and catches up when shown', async ({ p
     await show(false);
     await closed;
     await add('Host added meanwhile');
-    // Longer than the first reconnection delay.
-    await page.waitForTimeout(2500);
+    // Any planned reconnection comes due, and its request would precede this one.
+    await page.clock.fastForward('10:00');
+    await page.evaluate(() => fetch('/').then(response => response.text()));
     expect(opened).toBe(1);
     await expect(page.getByRole('button', { name: 'Host added meanwhile', exact: true })).toHaveCount(0);
     await show(true);
@@ -87,39 +89,173 @@ async function describe({ m, rpc, read }: ReturnType<typeof workspaceClient>, ta
   await rpc({ oneofKind: 'write', write: m.Write.create({ target, expected: revision, kind: m.AssetKind.DEVICE, changes: [textField('description', text)] }) }, target);
 }
 
+/** Neither the page nor an open form says that it is behind the inventory. */
+const outdated = (page: Page) => page.getByRole('status').filter({ hasText: 'The inventory changed' });
+
 test('a choice made without typing outlives another change to the same resource', async ({ page }) => {
-  // Lists and checkboxes send no input event, and a newer revision builds the panel again.
+  // Lists and checkboxes send no input event, and the newer resource is shown around them.
   await withFieldHost(async url => {
     const client = workspaceClient(url);
     const { m, create } = client;
     const device = await create(m.AssetKind.DEVICE, 'Shared server');
     const details = page.getByRole('region', { name: 'Resource details', exact: true });
-    const kept = page.getByRole('status').filter({ hasText: CHANGED });
-    const open = () => details.getByText('Usable enclosure space and physical constraints', { exact: true }).click();
     await page.goto(`${url}/#/?view=2&asset=${device.assetId}&incarnation=${device.incarnation}`);
-    await open();
+    await details.getByText('Usable enclosure space and physical constraints', { exact: true }).click();
 
     const kind = details.getByRole('combobox', { name: 'Known physical class', exact: true });
     await choose(kind, 'chassis');
     await describe(client, device, 'First foreign note');
-    await expect(kept).toBeVisible();
+    await expect(details.getByText('First foreign note', { exact: true })).toBeVisible();
     await expect(kind).toHaveValue('chassis');
 
-    // Showing the current inventory gives the input up, so later changes appear by themselves.
-    await kept.getByRole('button', { name: 'Show current inventory', exact: true }).click();
-    await expect(details.getByText('First foreign note', { exact: true })).toBeVisible();
-    await expect(kept).toHaveCount(0);
-    await open();
-    await expect(kind).toHaveValue('unspecified');
-    await describe(client, device, 'Second foreign note');
-    await expect(details.getByText('Second foreign note', { exact: true })).toBeVisible();
-
-    await open();
     const dimensions = details.getByRole('checkbox', { name: 'Usable enclosure dimensions are known', exact: true });
     await dimensions.click();
-    await describe(client, device, 'Third foreign note');
-    await expect(kept).toBeVisible();
+    await describe(client, device, 'Second foreign note');
+    await expect(details.getByText('Second foreign note', { exact: true })).toBeVisible();
     await expect(dimensions).toBeChecked();
+    await expect(kind).toHaveValue('chassis');
+    await expect(outdated(page)).toHaveCount(0);
+  });
+});
+
+test('unfinished input takes in what another person records around it', async ({ page }) => {
+  // The form saves whole facts, so a value it never showed would be overwritten unseen.
+  await withFieldHost(async url => {
+    const { m, rpc, read, create } = workspaceClient(url);
+    const device = await create(m.AssetKind.DEVICE, 'Shared server');
+    const Kind = m.PhysicalComponentKind;
+    const facts = async () => (await read({ oneofKind: 'physical', physical: m.Physical.create({ action: { oneofKind: 'read', read: { enclosure: device, occupants: false } } }) }, device)).physical.definitions;
+    const define = async (basis: string, componentKind: PhysicalComponentKind, mounting: string) => {
+      const definition = m.PhysicalDefinition.create({ target: device, basis, componentKind, mounting });
+      await rpc({ oneofKind: 'physical', physical: m.Physical.create({ action: { oneofKind: 'define', define: { definition } } }) });
+    };
+    await define('First survey', Kind.CHASSIS, 'rail');
+    const details = page.getByRole('region', { name: 'Resource details', exact: true });
+    await page.goto(`${url}/#/?view=2&asset=${device.assetId}&incarnation=${device.incarnation}`);
+    await details.getByText('Usable enclosure space and physical constraints', { exact: true }).click();
+    const basis = details.getByLabel('Measurement or specification source', { exact: true });
+    const kind = details.getByRole('combobox', { name: 'Known physical class', exact: true });
+    await expect(basis).toHaveValue('First survey');
+    await basis.fill('My own survey');
+
+    await define('First survey', Kind.DISK, 'rail');
+    await expect(kind).toHaveValue('disk');
+    await expect(basis).toHaveValue('My own survey');
+    await expect(basis).toBeFocused();
+    await expect(details.getByText('These fields were also changed elsewhere.')).toHaveCount(0);
+
+    // The same field from two people is a decision, and later changes elsewhere keep it open.
+    await define('Second survey', Kind.DISK, 'rail');
+    const recorded = details.getByText('Measurement or specification source is now recorded as: Second survey');
+    await expect(recorded).toBeVisible();
+    await define('Second survey', Kind.DOCK, 'rail');
+    await expect(kind).toHaveValue('dock');
+    await expect(recorded).toBeVisible();
+    await expect(basis).toHaveValue('My own survey');
+    await expect(basis).toBeFocused();
+
+    await details.getByRole('button', { name: 'Use recorded value for Measurement or specification source', exact: true }).click();
+    await expect(basis).toHaveValue('Second survey');
+    await expect(recorded).toHaveCount(0);
+
+    await basis.fill('Agreed survey');
+    await details.getByRole('button', { name: 'Save physical facts', exact: true }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Physical facts saved' })).toBeVisible();
+    const [saved] = await facts();
+    expect([saved?.basis, saved?.componentKind, saved?.mounting]).toEqual(['Agreed survey', Kind.DOCK, 'rail']);
+  });
+});
+
+test('saving one panel or refreshing keeps unfinished input in the others', async ({ page }) => {
+  // The page reads the resource again after a save, and the other panels stay open meanwhile.
+  await withFieldHost(async url => {
+    const { m, create } = workspaceClient(url);
+    const device = await create(m.AssetKind.DEVICE, 'Shared server');
+    const details = page.getByRole('region', { name: 'Resource details', exact: true });
+    await page.goto(`${url}/#/?view=2&asset=${device.assetId}&incarnation=${device.incarnation}`);
+    await details.getByText('Usable enclosure space and physical constraints', { exact: true }).click();
+    const basis = details.getByLabel('Measurement or specification source', { exact: true });
+    await basis.fill('Unfinished survey');
+    await details.getByText('Component positions and bays', { exact: true }).click();
+    await details.getByRole('textbox', { name: 'Structural position key', exact: true }).fill('bay/1');
+    await details.getByRole('textbox', { name: 'Position name', exact: true }).fill('First bay');
+    await choose(details.getByRole('combobox', { name: 'Declared component class', exact: true }), 'disk');
+    await details.getByRole('button', { name: 'Create structural position', exact: true }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Physical position saved.' })).toBeVisible();
+    await expect(details.getByRole('button', { name: 'First bay', exact: true })).toBeVisible();
+    await expect(basis).toHaveValue('Unfinished survey');
+
+    const read = page.waitForResponse(response => response.url().endsWith('/Call') && sentRequest(response.request()).command.oneofKind === 'read');
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await (await read).finished();
+    await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled();
+    await expect(basis).toHaveValue('Unfinished survey');
+  });
+});
+
+test('an edited resource takes in what another person records in it', async ({ page }) => {
+  // Saving against the revision the dialog was opened on would refuse the whole input.
+  await withFieldHost(async url => {
+    const client = workspaceClient(url);
+    const { m, rpc, read, create } = client;
+    const device = await create(m.AssetKind.DEVICE, 'Shared server');
+    const current = async () => (await read({ oneofKind: 'read', read: m.Read.create({ target: device }) }, device)).detail.item;
+    const change = async (...changes: ReturnType<typeof textField>[]) => {
+      const { revision } = await current();
+      await rpc({ oneofKind: 'write', write: m.Write.create({ target: device, expected: revision, kind: m.AssetKind.DEVICE, changes }) }, device);
+    };
+    await page.goto(`${url}/#/?asset=${device.assetId}&incarnation=${device.incarnation}`);
+    await page.getByRole('region', { name: 'Resource details', exact: true }).getByRole('button', { name: 'Edit resource', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Edit resource', exact: true });
+    const name = dialog.getByLabel('Name', { exact: true });
+    await choose(dialog.getByRole('combobox', { name: 'Name change', exact: true }), 'Set');
+    await name.fill('Typed name');
+
+    await change(textField('serial', 'SN-1'), textField('description', 'Foreign note'));
+    await expect(dialog.getByLabel('Serial number', { exact: true })).toHaveValue('SN-1');
+    await expect(dialog.getByLabel('Description', { exact: true })).toHaveValue('Foreign note');
+    await expect(name).toHaveValue('Typed name');
+    await expect(outdated(page)).toHaveCount(0);
+
+    await change(textField('name', 'Foreign name'));
+    await expect(dialog.getByText('Name is now recorded as: Foreign name')).toBeVisible();
+    await expect(name).toHaveValue('Typed name');
+    await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    const { fields } = await current();
+    expect(['name', 'serial', 'description'].map(field => textOf(fields, field))).toEqual(['Typed name', 'SN-1', 'Foreign note']);
+  });
+});
+
+test('a burst of changes is read once at a time', async ({ page }) => {
+  // The host answers few requests at once, and a dropped one still holds its place there.
+  await withFieldHost(async url => {
+    const { m, create, revision } = workspaceClient(url);
+    await create(m.AssetKind.DEVICE, 'Known host');
+    const report = await reportedRevision(page, revision => m.InventoryRevision.toBinary({ revision }), revision);
+    await page.goto(url);
+    await expect(page.getByRole('button', { name: 'Known host', exact: true })).toBeVisible();
+
+    const gate = Promise.withResolvers<void>();
+    let queries = 0;
+    let dropped = 0;
+    page.on('requestfailed', request => { if (request.url().endsWith('/Call')) dropped++; });
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+      if (sentRequest(route).command.oneofKind === 'query') {
+        queries++;
+        await gate.promise;
+      }
+      await route.continue();
+    });
+    for (let number = 1; number <= 4; number++) {
+      await create(m.AssetKind.DEVICE, `Foreign host ${number}`);
+      await report();
+    }
+    expect(queries).toBe(1);
+    gate.resolve();
+    await expect(page.getByRole('button', { name: 'Foreign host 4', exact: true })).toBeVisible();
+    expect(queries).toBeLessThanOrEqual(2);
+    expect(dropped).toBe(0);
   });
 });
 
@@ -229,32 +365,80 @@ test('a checked power path answers for the inventory on the page', async ({ page
   });
 });
 
+test('a checked requirement answers from the observation another person loaded', async ({ page }) => {
+  // An observation leaves the revision of the resource itself unchanged.
+  await withFieldHost(async url => {
+    const client = workspaceClient(url);
+    const { m, rpc, read, revision } = client;
+    const report = (observedAt: number) => m.HostReport.create({
+      version: 1, platform: 'linux', sourceBasis: 'a'.repeat(64), bootBasis: 'b'.repeat(64), observedAt: BigInt(observedAt),
+      findings: [{ key: 'hardware', kind: m.AssetKind.DEVICE, fields: [textField('description', 'Observed note')] }]
+    });
+    const [first, second] = [Date.UTC(2026, 0, 1), Date.UTC(2026, 1, 2)];
+    const adoption = await rpc({ oneofKind: 'hostImport', hostImport: m.HostImport.create({ source: 'Shared source', report: report(first), selection: [{ key: 'hardware' }] }) });
+    const [host] = (await rpc({ oneofKind: 'hostImport', hostImport: m.HostImport.create({ preview: adoption.preview.id }) })).mutation.targets;
+    const load = async (observedAt: number) => {
+      const { sources } = (await read({ oneofKind: 'hostSources', hostSources: m.HostSources.create({ host, report: report(observedAt) }) }, host)).hostSourceOptions;
+      const refresh = m.HostImport.create({ report: report(observedAt), selection: [{ key: 'hardware', target: host }], refresh: { host, sourceRef: sources[0].reference } });
+      const { preview } = await rpc({ oneofKind: 'hostImport', hostImport: refresh }, host);
+      await rpc({ oneofKind: 'hostImport', hostImport: m.HostImport.create({ preview: preview.id }) }, host);
+    };
+    const recorded = async () => (await read({ oneofKind: 'read', read: m.Read.create({ target: host }) }, host)).detail.item.revision;
+    const sampled = (at: number) => page.evaluate(ms => new Date(ms).toLocaleString(), at);
+    await load(first + 1000);
+
+    await page.goto(`${url}/#/?asset=${host.assetId}&incarnation=${host.incarnation}`);
+    const panel = page.locator('.requirements-panel');
+    const result = panel.getByRole('region', { name: 'Requirement result', exact: true });
+    await panel.getByText('Check recorded requirements', { exact: true }).click();
+    await choose(panel.getByRole('combobox', { name: 'Required fact', exact: true }), 'description');
+    await choose(panel.getByRole('combobox', { name: 'Evidence layer', exact: true }), 'Dated observations');
+    await panel.getByRole('textbox', { name: 'Required value', exact: true }).fill('Observed note');
+    await panel.getByRole('button', { name: 'Check requirement', exact: true }).click();
+    await expect(result).toContainText(await sampled(first + 1000));
+
+    const before = await recorded();
+    await load(second);
+    expect(await recorded()).toBe(before);
+    await expect(result).toContainText(await sampled(second));
+    await expect(result).toContainText(`Inventory revision ${await revision()}`);
+
+    // A question that is still being written neither holds the page nor loses its text.
+    const value = panel.getByRole('textbox', { name: 'Required value', exact: true });
+    await expect(value).toHaveValue('Observed note');
+    await value.fill('Another note');
+    await describe(client, host, 'Foreign note');
+    await expect(page.getByRole('region', { name: 'Resource details', exact: true }).getByText('Foreign note', { exact: true })).toBeVisible();
+    await expect(value).toHaveValue('Another note');
+    await expect(result).toHaveCount(0);
+  });
+});
+
 test('a position keeps the class chosen before another change', async ({ page }) => {
-  // The list sends no input event, so the page learns of the choice only from the form.
+  // The person has recorded nothing yet, so the new position exists only in the form.
   await withFieldHost(async url => {
     const client = workspaceClient(url);
     const { m, create } = client;
     const device = await create(m.AssetKind.DEVICE, 'Shared server');
     const details = page.getByRole('region', { name: 'Resource details', exact: true });
-    const kept = page.getByRole('status').filter({ hasText: CHANGED });
     await page.goto(`${url}/#/?view=2&asset=${device.assetId}&incarnation=${device.incarnation}`);
     await details.getByText('Component positions and bays', { exact: true }).click();
     const kind = details.getByRole('combobox', { name: 'Declared component class', exact: true });
     await choose(kind, 'disk');
     await describe(client, device, 'Foreign note');
-    await expect(kept).toBeVisible();
+    await expect(details.getByText('Foreign note', { exact: true })).toBeVisible();
     await expect(kind).toHaveValue('disk');
+    await expect(outdated(page)).toHaveCount(0);
   });
 });
 
 test('input that began during a background read is kept', async ({ page }) => {
-  // The read starts without unsaved input, and its answer would replace the panel being edited.
+  // The read starts without unsaved input, and its answer must not replace what was entered since.
   await withFieldHost(async url => {
     const client = workspaceClient(url);
     const { m, create } = client;
     const device = await create(m.AssetKind.DEVICE, 'Shared server');
     const details = page.getByRole('region', { name: 'Resource details', exact: true });
-    const kept = page.getByRole('status').filter({ hasText: CHANGED });
     await page.goto(`${url}/#/?view=2&asset=${device.assetId}&incarnation=${device.incarnation}`);
     await details.getByText('Usable enclosure space and physical constraints', { exact: true }).click();
     const kind = details.getByRole('combobox', { name: 'Known physical class', exact: true });
@@ -273,21 +457,15 @@ test('input that began during a background read is kept', async ({ page }) => {
     await describe(client, device, 'Foreign note');
     await expect.poll(() => delayed).toBe(1);
     await choose(kind, 'chassis');
-    const answered = page.waitForResponse(response => response.url().endsWith('/Call') && sentRequest(response.request()).command.oneofKind === 'read');
     answer();
-    await (await answered).finished();
-    await expect(kept).toBeVisible();
-    await expect(kind).toHaveValue('chassis');
-    await expect(details.getByText('Foreign note', { exact: true })).toHaveCount(0);
-
-    await kept.getByRole('button', { name: 'Show current inventory', exact: true }).click();
     await expect(details.getByText('Foreign note', { exact: true })).toBeVisible();
-    await expect(kept).toHaveCount(0);
+    await expect(kind).toHaveValue('chassis');
+    await expect(outdated(page)).toHaveCount(0);
   });
 });
 
 test('a chosen power input outlives another change until the paths are checked', async ({ page }) => {
-  // The inputs are chosen with buttons, and only a checked pair is restored afterwards.
+  // The inputs are chosen with buttons, and an unchecked choice exists only in the panel.
   await withFieldHost(async url => {
     const client = workspaceClient(url);
     const { m, rpc, create } = client;
@@ -297,7 +475,6 @@ test('a chosen power input outlives another change until the paths are checked',
       await rpc({ oneofKind: 'relation', relation: m.Relationship.create({ relation: { from: device, to: input, kind: m.RelationKind.POWERED_BY } }) });
     }
     const details = page.getByRole('region', { name: 'Resource details', exact: true });
-    const kept = page.getByRole('status').filter({ hasText: CHANGED });
     const panel = page.getByRole('group', { name: 'Recorded power paths', exact: true });
     const input = (number: number, name: string) => panel.getByRole('region', { name: `Input feed ${number}`, exact: true }).getByRole('button', { name, exact: true });
     await page.goto(`${url}/#/?view=2&asset=${device.assetId}&incarnation=${device.incarnation}`);
@@ -305,13 +482,14 @@ test('a chosen power input outlives another change until the paths are checked',
 
     await input(1, 'PSU connector one').click();
     await describe(client, device, 'First foreign note');
-    await expect(kept).toBeVisible();
+    await expect(details.getByText('First foreign note', { exact: true })).toBeVisible();
     await expect(input(1, 'Change input A')).toBeVisible();
 
     await input(2, 'PSU connector two').click();
     await panel.getByRole('button', { name: 'Check power path separation', exact: true }).click();
-    await expect(details.getByText('First foreign note', { exact: true })).toBeVisible();
-    await expect(kept).toHaveCount(0);
+    await describe(client, device, 'Second foreign note');
+    await expect(details.getByText('Second foreign note', { exact: true })).toBeVisible();
+    await expect(outdated(page)).toHaveCount(0);
     await expect(input(1, 'Change input A')).toBeVisible();
     await expect(input(2, 'Change input B')).toBeVisible();
   });

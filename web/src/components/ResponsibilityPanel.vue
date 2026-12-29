@@ -12,7 +12,7 @@ import { present } from '@/services/present';
 const props = defineProps<{ item: model.Item; working: model.WorkingContext }>();
 const emit = defineEmits<{ changed: []; open: [target: AssetRef] }>();
 const { t } = useI18n();
-const { busy, error, exclusively } = useExclusive();
+const { busy, error, exclusively, quietly } = useExclusive();
 
 const action = { outline: true, rounded: true, noCaps: true, color: 'primary' };
 const { CLAIMED_OWNER, OPERATOR, BENEFICIARY, ACCOUNT_CONTROLLER, CREATOR } = model.ResponsibilityFacet;
@@ -29,14 +29,18 @@ const restricted = computed(() => state.value?.writable.some(facet => !state.val
 const facetName = (facet: model.ResponsibilityFacet) => model.ResponsibilityFacet[facet];
 const status = (value: model.ResponsibilityStatus) => t(`responsibility.statuses.${model.ResponsibilityStatus[value]}`);
 
-async function load(includeSources = false) {
+async function read(includeSources = false) {
   const result = await call({ oneofKind: 'responsibility', responsibility: model.Responsibility.create(present({ target: props.item.target, action: model.ResponsibilityAction.READ, includeSources })) }, context.value);
   if (result.oneofKind !== 'responsibility') throw Error(t('responsibility.unavailable'));
-  state.value = result.responsibility;
+  return result.responsibility;
 }
+function show(next: model.ResponsibilityState) {
+  state.value = next;
+}
+const load = async (includeSources = false) => show(await read(includeSources));
 const refresh = () => exclusively(() => load());
 onMounted(refresh);
-useCurrentRead({ accepted: () => props.working.expected, shown: () => state.value?.revision, busy: () => busy.value, read: refresh });
+useCurrentRead({ accepted: () => props.working.expected, shown: () => state.value?.revision, busy: () => busy.value, read: () => quietly(read, show) });
 
 function edit(facet: model.ResponsibilityFacet) {
   return exclusively(async () => {

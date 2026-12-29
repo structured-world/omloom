@@ -16,6 +16,7 @@ import type { Face } from './physical-elevation';
 import { MAX_STEPS, dropStep, outstanding, placementKey } from './physical-plan';
 import { micrometres, millimetres, signedMicrometres, upperMicrometres } from './physical-units';
 import { adjacentRackUnit, offsetAllocation, rackAllocation, rackUnitAt } from './rack-grid';
+import { useCurrentRead } from '@/composables/use-current-read';
 import { usePhysicalRules } from '@/composables/use-physical-rules';
 import { useRules } from '@/composables/use-rules';
 import { present } from '@/services/present';
@@ -51,9 +52,12 @@ const view = ref(model.PhysicalView.create());
 const revision = ref(props.working.expected);
 const current = computed(() => model.WorkingContext.create(present({ ...props.working, expected: revision.value })));
 let changed = false;
+/** Counts the person's requests: a background read that one of them overtakes is dropped. */
+let requests = 0;
 
 async function run(action: () => void | Promise<void>) {
   if (busy.value || props.inactive) return false;
+  requests++;
   changed = false;
   busy.value = true;
   error.value = '';
@@ -84,25 +88,34 @@ function acceptRevision(value: bigint) {
   }
   revision.value = value;
 }
-async function invoke(action: model.Physical['action']) {
+async function ask(action: model.Physical['action']) {
   const response = await call({ oneofKind: 'physical', physical: { action } }, current.value);
   if (response.oneofKind !== 'physical') throw Error(t('physicalPlanner.errors.unavailable'));
-  if (WRITES.includes(action.oneofKind) && response.physical.revision !== revision.value) changed = true;
-  acceptRevision(response.physical.revision);
-  if (response.physical.plan) planItems.value = response.physical.items;
   return response.physical;
+}
+async function invoke(action: model.Physical['action']) {
+  const answer = await ask(action);
+  if (WRITES.includes(action.oneofKind) && answer.revision !== revision.value) changed = true;
+  acceptRevision(answer.revision);
+  if (answer.plan) planItems.value = answer.items;
+  return answer;
 }
 
 /* The enclosure and the saved plans. */
 const plans = ref<model.PhysicalPlanSummary[]>([]);
 const nextPlans = ref<string>();
-async function summaries(after?: string) {
-  const reply = await invoke({ oneofKind: 'list', list: present({ after, limit: PAGE_SIZE }) });
+const planList = (after?: string): model.Physical['action'] => ({ oneofKind: 'list', list: present({ after, limit: PAGE_SIZE }) });
+const enclosure = (after?: string): model.Physical['action'] => ({ oneofKind: 'read', read: present({ enclosure: props.target, occupants: true, after }) });
+const endList = (after?: string): model.Physical['action'] => ({ oneofKind: 'cableEnds', cableEnds: present({ cable: props.target, after }) });
+function showPlans(reply: model.PhysicalView) {
   plans.value = reply.plans;
   nextPlans.value = reply.next;
 }
+async function summaries(after?: string) {
+  showPlans(await invoke(planList(after)));
+}
 async function refresh(resetGrid = true, after?: string) {
-  view.value = await invoke({ oneofKind: 'read', read: present({ enclosure: props.target, occupants: true, after }) });
+  view.value = await invoke(enclosure(after));
   if (resetGrid && rackGrid.value) unit.value = String(rackGrid.value.firstUnit);
   if (props.kind === K.CABLE) await loadEnds();
 }
@@ -129,24 +142,30 @@ watch(() => props.inactive, inactive => {
   void open();
 }, { immediate: true });
 
-let parentBasis = props.working.expected;
-watch([() => props.working.expected, () => props.inactive, busy], async () => {
-  if (props.inactive) { parentBasis = undefined; return; }
-  if (!loaded.value || busy.value || parentBasis === props.working.expected) return;
-  parentBasis = props.working.expected;
-  // A current read can outrun its parent; it must not start a refresh loop.
-  if (props.working.expected === view.value.revision) return;
-  const acknowledged = notice.value;
-  await run(async () => {
-    try {
-      assessment.value = undefined;
-      await refresh(false);
-      await summaries();
-    } finally {
-      notice.value = acknowledged;
-    }
-  });
-});
+let followError = '';
+/** Shows what others have changed around the plan, which stays editable meanwhile. */
+async function follow() {
+  const before = requests;
+  let failure = '';
+  try {
+    const seen = await ask(enclosure());
+    const listed = await ask(planList());
+    const ends = props.kind === K.CABLE ? await ask(endList()) : undefined;
+    if (before !== requests) return false;
+    acceptRevision(seen.revision);
+    view.value = seen;
+    showPlans(listed);
+    if (ends) showEnds(ends);
+  } catch (e) {
+    if (before !== requests) return false;
+    failure = explain(e);
+  }
+  // Why the person's own request failed stays on the screen.
+  if (error.value === followError) error.value = failure;
+  followError = failure;
+  return true;
+}
+useCurrentRead({ accepted: () => props.working.expected, shown: () => loaded.value ? view.value.revision : undefined, busy: () => busy.value || !!props.inactive, read: follow });
 
 /* The plan being edited. */
 const plan = ref<model.PhysicalPlan>();
@@ -586,10 +605,12 @@ const intents = computed(() => [Intent.PRESERVE, ...(wiringState.value === 'port
 // Only an attached port can become the intended destination.
 watch(wiringState, state => { if (state !== 'port' && wiringIntent.value === Intent.ADOPT_DESTINATION) wiringIntent.value = Intent.PRESERVE; });
 
-async function loadEnds(after?: string) {
-  const reply = await invoke({ oneofKind: 'cableEnds', cableEnds: present({ cable: props.target, after }) });
+function showEnds(reply: model.PhysicalView) {
   cableEnds.value = reply.cableEnds;
   endsNext.value = reply.next;
+}
+async function loadEnds(after?: string) {
+  showEnds(await invoke(endList(after)));
 }
 function attachment(): model.PhysicalWiring['after'] {
   if (wiringState.value === 'loose') return { oneofKind: 'loose', loose: {} };

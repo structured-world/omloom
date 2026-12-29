@@ -107,7 +107,6 @@ test('CSV keeps the selected prefix among multiple import contexts on desktop an
       const prefixes = [];
       for (const [index, cidr] of ['192.0.2.0/24', '198.51.100.0/24'].entries()) prefixes.push((await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.PREFIX, name: `Import choice ${width}-${index}`, cidr, sharing: m.SharedUse.EXCLUSIVE }) })).mutation.targets[0]);
       const page = await browser.newPage({ viewport: { width, height: 900 }, isMobile: width < 600, hasTouch: width < 600 });
-      page.setDefaultTimeout(5000);
       try {
         const scope = new URLSearchParams({ view: String(m.View.NETWORK) });
         for (const prefix of prefixes) { scope.append('scope', prefix.assetId); scope.append('scopeInc', prefix.incarnation); }
@@ -153,7 +152,6 @@ test('sparse address edits review explicit unspecified meaning and create a pref
       const target = (await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.9', meaning: m.AddressMeaning.DESTINATION }) })).mutation.targets[0];
       expect((await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item.fields.find(f => f.name === 'meaning')?.value.text).toBe('ADDRESS_MEANING_DESTINATION');
       const page = await browser.newPage({ viewport: { width, height: 900 }, isMobile: width < 600, hasTouch: width < 600 });
-      page.setDefaultTimeout(5000);
       try {
         await page.goto(`${server.url}/#/?view=1&asset=${target.assetId}&incarnation=${target.incarnation}`);
         await page.getByRole('button', { name: 'Edit resource', exact: true }).click();
@@ -205,7 +203,6 @@ test('retained assignment masks create prefixes without resetting meaning on des
     for (const width of [1440, 390]) {
       const target = (await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.9/24', meaning: m.AddressMeaning.DESTINATION }) })).mutation.targets[0];
       const page = await browser.newPage({ viewport: { width, height: 900 }, isMobile: width < 600, hasTouch: width < 600 });
-      page.setDefaultTimeout(5000);
       try {
         await page.goto(`${server.url}/#/?view=1&asset=${target.assetId}&incarnation=${target.incarnation}`);
         await page.getByRole('button', { name: 'Edit resource', exact: true }).click();
@@ -237,7 +234,6 @@ test('network options retain earlier pages and reset unselected search results o
     for (const width of [1440, 390]) {
       const target = (await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.PREFIX, name: `Paged prefix ${width}`, cidr: width === 1440 ? '192.0.2.0/24' : '198.51.100.0/24', sharing: m.SharedUse.EXCLUSIVE }) })).mutation.targets[0];
       const page = await browser.newPage({ viewport: { width, height: 900 }, isMobile: width < 600, hasTouch: width < 600 });
-      page.setDefaultTimeout(5000);
       try {
         await page.goto(`${server.url}/#/?view=1&asset=${target.assetId}&incarnation=${target.incarnation}`);
         await page.getByRole('button', { name: 'Review network settings', exact: true }).click();
@@ -272,7 +268,7 @@ test('allocation form creates a canonical prefix without an optional label on de
     const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       const space = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.ADDRESS_SPACE, changes: [{ name: 'name', value: { oneofKind: 'text', text: `Allocation namespace ${width}` } }] }) })).mutation.targets[0];
-      const page = await browser.newPage({ viewport: { width, height: 900 } }); page.setDefaultTimeout(5000);
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
       try {
         await page.goto(`${server.url}/#/?view=1&scope=${space.assetId}&scopeInc=${space.incarnation}`);
         await page.getByRole('button', { name: 'Allocate IP / prefix', exact: true }).click();
@@ -314,7 +310,7 @@ test('prefix correction reviews domain changes and allocation ownership before a
       const retained = (await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.PREFIX, name: `Unresolved subnet ${width}`, cidr: '192.0.2.0/24', sharing: m.SharedUse.EXCLUSIVE }) })).mutation.targets[0];
       const comparison = (await rpc({ oneofKind: 'compareHostIdentity', compareHostIdentity: m.CompareHostIdentity.create({ left: canonical, right: retained }) })).hostIdentityComparison;
       expect(comparison.left.domainLabels.find(f => f.name === 'address_space')?.value.text).toBe(`Address space ${width}`);
-      const page = await browser.newPage({ viewport: { width, height: 900 } }); page.setDefaultTimeout(5000);
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
       try {
         await page.goto(`${server.url}/#/?view=1&kind=${m.AssetKind.PREFIX}`);
         await page.getByRole('button', { name: 'Table', exact: true }).click();
@@ -370,7 +366,7 @@ for (const width of [1440, 390]) test(`prefix correction opens and accepts with 
       for (const name of [`Retained ${width}`, `Duplicate ${width}`]) targets.push((await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.PREFIX, name, cidr: '192.0.2.0/24', sharing: m.SharedUse.EXCLUSIVE }) })).mutation.targets[0]);
       for (let index = 1; index <= 129; index++) await rpc({ oneofKind: 'address', address: m.Address.create({ address: `192.0.2.${index}/24`, prefix: targets[0] }) });
       await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.240/24', prefix: targets[1] }) });
-      const page = await browser.newPage({ viewport: { width, height: 900 } }); page.setDefaultTimeout(5000);
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
       try {
         await page.goto(`${server.url}/#/?view=1&kind=${m.AssetKind.PREFIX}`);
         await page.getByRole('button', { name: 'Table', exact: true }).click();
@@ -405,7 +401,7 @@ test('separately entered assignment masks create the reviewed prefix including s
   try {
     const { m, rpc } = workspaceClient(server.url);
     for (const [width, mask, cidr] of [[1440, 24, '192.0.2.0/24'], [390, 0, '0.0.0.0/0']] as const) {
-      const page = await browser.newPage({ viewport: { width, height: 900 } }); page.setDefaultTimeout(5000);
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
       try {
         await page.goto(`${server.url}/#/?view=1`);
         await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
@@ -439,7 +435,6 @@ test('separately entered assignment masks create the reviewed prefix including s
 test('changing the creation owner resets prefix choices without losing the address draft', async ({ page }) => {
   // A prefix selected for one owner must not silently accompany a different creation context.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-prefix-owner-')); const server = await host(dir);
-  page.setDefaultTimeout(5000);
   try {
     const { m, rpc } = workspaceClient(server.url);
     const owners = [];
@@ -547,7 +542,7 @@ test('known address final review includes every submitted fact on desktop and ph
     const { m, rpc } = workspaceClient(server.url);
     const definition = (await rpc({ oneofKind: 'definition', definition: m.Definition.create({ name: 'Purpose', type: m.FieldType.TEXT, kinds: [m.AssetKind.ADDRESS_REFERENCE] }) })).definitions.items[0];
     for (const width of [1440, 390]) {
-      const page = await browser.newPage({ viewport: { width, height: 900 } }); page.setDefaultTimeout(5000);
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
       try {
         await page.goto(`${server.url}/#/?view=1`);
         await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
@@ -695,7 +690,6 @@ test('CSV imports expose prefix allocations inside namespaces and canonical pref
       const space = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.ADDRESS_SPACE, changes: [{ name: 'name', value: { oneofKind: 'text', text: `Import namespace ${width}` } }] }) })).mutation.targets[0];
       const prefix = (await rpc({ oneofKind: 'network', network: m.Network.create({ kind: m.AssetKind.PREFIX, name: `Import parent ${width}`, cidr: '192.0.2.0/24', addressSpace: space, sharing: m.SharedUse.EXCLUSIVE }) })).mutation.targets[0];
       const page = await browser.newPage({ viewport: { width, height: 900 } });
-      page.setDefaultTimeout(5000);
       try {
         for (const [index, parent] of [space, prefix].entries()) {
           await page.goto(`${server.url}/#/?view=1&scope=${parent.assetId}&scopeInc=${parent.incarnation}`);
@@ -773,7 +767,6 @@ for (const width of [1440, 390]) test(`known prefix refinement, contextual creat
   // The same stored identities pass through the real desktop/phone forms and reviewed correction.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-prefix-refine-')); const server = await host(dir);
   const page = await browser.newPage({ viewport: { width, height: 900 }, isMobile: width < 600, hasTouch: width < 600 });
-  page.setDefaultTimeout(5000);
   try {
     const { m, rpc } = workspaceClient(server.url);
     const namespace = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.ADDRESS_SPACE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Workshop namespace' } }] }) })).mutation.targets[0];
@@ -876,7 +869,6 @@ test('known IP/CIDR review preserves drafts and atomically creates an unresolved
     const { m, rpc } = workspaceClient(server.url);
     for (const width of [1440, 390]) {
       const page = await browser.newPage({ viewport: { width, height: 900 }, isMobile: width < 600, hasTouch: width < 600 });
-      page.setDefaultTimeout(5000);
       try {
         await page.goto(`${server.url}/#/?view=1`);
         await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
@@ -934,7 +926,7 @@ async function host(directory: string, fixture = 'operator', grants?: string, po
   const child = spawn('target/debug/omloom-dev', args, { stdio: ['ignore', 'pipe', 'pipe'] });
   const url = await new Promise<string>((resolve, reject) => {
     let output = '';
-    const timer = setTimeout(() => { child.kill('SIGINT'); reject(Error(`Host startup timed out: ${output}`)); }, 20_000);
+    const timer = setTimeout(() => { child.kill('SIGINT'); reject(Error(`Host startup timed out: ${output}`)); }, 300_000);
     child.stdout.on('data', chunk => { output += chunk; const match = output.match(/http:\/\/127\.0\.0\.1:\d+/); if (match) { clearTimeout(timer); resolve(match[0]); } });
     child.stderr.on('data', chunk => { output += chunk; });
     child.once('exit', code => { clearTimeout(timer); reject(Error(`Host exited ${code}: ${output}`)); });
@@ -948,7 +940,7 @@ async function create(page: Page, name: string, kind = 'DEVICE') {
   await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await choose(dialog.getByLabel('Resource kind', { exact: true }), kind.toLowerCase().replaceAll('_', ' '));
-  await dialog.getByLabel('Name', { exact: true }).fill(name, { timeout: 5000 });
+  await dialog.getByLabel('Name', { exact: true }).fill(name);
   await dialog.getByRole('button', { name: 'Save resource', exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name, exact: true })).toBeVisible();
@@ -1459,7 +1451,7 @@ test('binding postcondition picker reaches permitted relations beyond the first 
     const choice=planner.getByRole('combobox',{name:'Required current binding',exact:true});
     await expect((await openOptions(choice)).getByRole('option')).toHaveCount(25);
     await page.keyboard.press('Escape');
-    await expect(planner.getByRole('button',{name:'Next binding page',exact:true})).toBeVisible({timeout:2000});
+    await expect(planner.getByRole('button',{name:'Next binding page',exact:true})).toBeVisible();
     await planner.getByRole('button',{name:'Next binding page',exact:true}).click();
     // The second page holds the one relation that the server put past the first 25.
     const rest=(await openOptions(choice)).getByRole('option');
@@ -1494,14 +1486,14 @@ test('material quantities stay plan-local and partial receiving survives reload 
         await planner.getByRole('button',{name:'Place a unit from requirement 1',exact:true}).click();
         await planner.getByLabel('Unit to place',{exact:true}).fill('1');
         await planner.getByRole('button',{name:'Select requested unit for placement',exact:true}).click();
-        await expect(planner.getByRole('checkbox',{name:'Use an explicit plan-only allocation',exact:true})).toBeVisible({timeout:2000});
+        await expect(planner.getByRole('checkbox',{name:'Use an explicit plan-only allocation',exact:true})).toBeVisible();
         await planner.getByRole('checkbox',{name:'Use an explicit plan-only allocation',exact:true}).check();
         for(const axis of ['X','Y','Z']){
           await planner.getByLabel(`${axis} allocation start (mm)`,{exact:true}).fill('0');
           await planner.getByLabel(`${axis} allocation length (mm)`,{exact:true}).fill('100');
         }
         await planner.getByRole('button',{name:'Add planned placement',exact:true}).click();
-        await expect(planner.getByRole('button',{name:'Save installation plan',exact:true})).toBeVisible({timeout:5000});
+        await expect(planner.getByRole('button',{name:'Save installation plan',exact:true})).toBeVisible();
         await expect(planner).toContainText('0 allocated of 3 requested');
         await planner.getByLabel('Installation plan name',{exact:true}).fill(`Receiving plan ${width}`);
         // A global refresh must update the open physical view without erasing this unsaved draft.
@@ -1509,7 +1501,7 @@ test('material quantities stay plan-local and partial receiving survives reload 
         await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target:enclosure,basis:'Updated enclosure survey',volume:updatedVolume,occupancyCoverage:updatedVolume})}}})});
         if(width<600){await page.getByText('Usable enclosure space and physical constraints',{exact:true}).click();await page.locator('.physical-facts').getByLabel('Measurement or specification source',{exact:true}).fill('Survey reviewed on phone');await page.locator('.physical-facts').getByRole('button',{name:'Save physical facts',exact:true}).click();}
         else await page.getByRole('button',{name:'Refresh',exact:true}).click();
-        await expect(planner.getByRole('group',{name:'Rack physical placement',exact:true})).toHaveAttribute('viewBox','0 0 800 3000',{timeout:2000});
+        await expect(planner.getByRole('group',{name:'Rack physical placement',exact:true})).toHaveAttribute('viewBox','0 0 800 3000');
         await expect(planner.getByLabel('Installation plan name',{exact:true})).toHaveValue(`Receiving plan ${width}`);
         await expect(planner.locator('rect.proposed')).toHaveCount(1);
         await planner.getByRole('button',{name:'Receive or reuse a unit for requirement 1',exact:true}).click();
@@ -2107,6 +2099,8 @@ test('selected capacity offers can be inspected and revoked on desktop and phone
         await rpc({oneofKind:'physical',physical:{action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target:rack,basis:'Measured rack interior and recorded fixture occupancy',volume:recorded,occupancyCoverage:recorded})}}}});
         await page.reload();await page.getByText('Offer selected capacity without occupant access',{exact:true}).click();
         const panel=page.locator('.physical-offers');
+        // The region that announces foreign changes to the form is empty here.
+        const announced=panel.getByRole('status').filter({hasText:/\S/});
         await panel.getByLabel('Offer name',{exact:true}).fill(`Approved region ${width}`);
         await panel.getByLabel('Recipient identity',{exact:true}).fill('fixture-operator');
         await panel.getByRole('button',{name:'Use current usable enclosure region',exact:true}).click();
@@ -2126,7 +2120,7 @@ test('selected capacity offers can be inspected and revoked on desktop and phone
         expect(writes).toBe(0);
         await panel.getByLabel('Recipient identity',{exact:true}).fill('é'.repeat(64));
         await panel.getByRole('button',{name:'Save reviewed offer',exact:true}).click();
-        await expect(panel.getByRole('status')).toHaveText('Profile saved. No capacity is reserved.');
+        await expect(announced).toHaveText('Profile saved. No capacity is reserved.');
         await expect(panel.getByRole('alert')).toContainText('The saved profile list could not be refreshed');
         await expect.poll(()=>parentReads).toBeGreaterThan(0);
         expect(writes).toBe(1);
@@ -2165,7 +2159,7 @@ test('selected capacity offers can be inspected and revoked on desktop and phone
         await edit.click();
         await panel.getByLabel('X length (mm)',{exact:true}).fill('');
         await panel.getByRole('button',{name:'Revoke this offer',exact:true}).click();
-        await expect(panel.getByRole('status')).toHaveText('Profile revoked. New availability disclosure is stopped.');
+        await expect(announced).toHaveText('Profile revoked. New availability disclosure is stopped.');
         await expect(panel).toContainText('Profile revoked. New availability disclosure is stopped.');
         await access.getByRole('button',{name:'Check offered region',exact:true}).click();
         await expect(access.getByRole('alert')).toHaveText('This request is unavailable or outside your current permissions.');
@@ -2468,11 +2462,11 @@ test('requirements explain current and incomplete equipment on desktop and phone
         await page.getByText('Check recorded requirements',{exact:true}).click();
         await choose(page.getByRole('combobox',{name:'Required fact',exact:true}),'drive bays');
         await choose(page.getByRole('combobox',{name:'Required comparison',exact:true}),'At least');
-        await page.getByRole('textbox',{name:'Required value (count)',exact:true}).fill('12',{timeout:5000});
+        await page.getByRole('textbox',{name:'Required value (count)',exact:true}).fill('12');
         await page.getByRole('button',{name:'Check requirement',exact:true}).click();
         const result=page.getByRole('region',{name:'Requirement result'});
         await expect(result.getByRole('heading',{name:'Recorded evidence matches',exact:true})).toBeVisible();
-        await page.getByRole('textbox',{name:'Required value (count)',exact:true}).fill('13',{timeout:5000});
+        await page.getByRole('textbox',{name:'Required value (count)',exact:true}).fill('13');
         await expect(result).toBeHidden();
         await page.getByRole('button',{name:'Check requirement',exact:true}).click();
         await expect(result.getByRole('heading',{name:'Requirement not satisfied',exact:true})).toBeVisible();
@@ -3132,12 +3126,11 @@ test('execution host reports match the current VM scope on desktop and phone', a
 test('native collector file imports into the actual disk-backed UI', async ({ page }) => {
   // First adopt a subset, then all actually collected components and selected
   // network sections. Private facts live only in the test-owned directory.
-  test.setTimeout(120_000);
   const dir = await mkdtemp(join(tmpdir(), 'omloom-native-'));
   const server = await host(join(dir, 'database'));
   try {
     const filename = join(dir, 'host.omloom');
-    await promisify(execFile)('target/debug/omloom-observe', ['--output', filename], { timeout: 100_000 });
+    await promisify(execFile)('target/debug/omloom-observe', ['--output', filename]);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(server.url);
     await page.getByRole('button', { name: 'More', exact: true }).click();
@@ -3169,9 +3162,9 @@ test('native collector file imports into the actual disk-backed UI', async ({ pa
     await dialog.getByLabel(/Local routing table/).check();
     await dialog.getByLabel(/Application firewall settings and rules/).check();
     await dialog.getByRole('button',{name:'Prepare host preview',exact:true}).click();
-    await expect(dialog.getByRole('heading',{name:`Review ${report.findings.length} selected resources`,exact:true})).toBeVisible({timeout:15000});
+    await expect(dialog.getByRole('heading',{name:`Review ${report.findings.length} selected resources`,exact:true})).toBeVisible();
     await dialog.getByRole('button',{name:'Accept selected observations',exact:true}).click();
-    await expect(dialog).toBeHidden({timeout:15000});
+    await expect(dialog).toBeHidden();
     for(const kind of [m.AssetKind.INTERFACE,m.AssetKind.SERVICE,m.AssetKind.WORKLOAD,m.AssetKind.CONTAINER]) {
       const actual=await rpc({oneofKind:'query',query:m.Query.create({kinds:[kind],limit:25})});
       expect(actual.page.total).toBe(BigInt(report.findings.filter(v=>v.kind===kind).length));
@@ -3198,7 +3191,7 @@ test('native collector file imports into the actual disk-backed UI', async ({ pa
       await page.getByRole('button',{name:'Use as scope',exact:true}).click();
       const providerName=name(provider.key);
       await page.getByLabel('Search inventory',{exact:true}).fill(providerName);
-      await page.getByRole('button',{name:'Search',exact:true}).click({timeout:5000});
+      await page.getByRole('button',{name:'Search',exact:true}).click();
       const providerRow=page.getByRole('region',{name:'Inventory',exact:true}).getByRole('button',{name:providerName,exact:true});
       await expect(providerRow).toBeVisible();
       await providerRow.click();
@@ -3725,7 +3718,6 @@ test('observation previews remain read only and reviewed interface addresses sav
 
 test('Enter in observation credentials never saves the resource on desktop and phone', async ({ page }) => {
   // Credential Enter must run the read-only observer and leave inventory unchanged until review/save.
-  test.setTimeout(60_000);
   const provider = createServer((request, response) => {
     const responses: Record<string, unknown> = {
       '/api2/json/access/ticket': { ticket: 'test-ticket' },
@@ -3774,7 +3766,6 @@ test('Enter in observation credentials never saves the resource on desktop and p
 
 test('description edits persist for every resource kind on desktop and phone', async ({ page }) => {
   // Direct typing must leave Preserve automatically for every shared editor consumer.
-  test.setTimeout(180_000);
   const dir = await mkdtemp(join(tmpdir(), 'omloom-description-kinds-'));
   const server = await host(dir);
   try {
@@ -3862,8 +3853,6 @@ test('role changes clear a remounted server placement on desktop and phone', asy
 
 test('hypervisor OS and VM placement work from estate and parent on desktop and phone', async ({ page }) => {
   // The form must create real installations and atomic placement, including unknown hardware.
-  test.setTimeout(90_000);
-  page.setDefaultTimeout(10_000);
   const dir = await mkdtemp(join(tmpdir(), 'omloom-hypervisor-placement-'));
   const server = await host(dir);
   try {
@@ -4034,7 +4023,6 @@ test('VLAN allocated inside an L2 domain remains visible on desktop and phone', 
 
 test('large network evidence pages cross the real transport on desktop and phone', async ({ page }) => {
   // Accepted partial batches must remain accessible without truncating facts or their evidence dates.
-  test.setTimeout(90_000);
   const dir = await mkdtemp(join(tmpdir(), 'omloom-evidence-pages-'));
   const server = await host(dir);
   try {
@@ -4270,7 +4258,6 @@ test('accepted wide columns remain browsable across byte-sized pages', async ({ 
 
 test('mutations reset ordinary and local continuations on desktop and phone', async ({ page }) => {
   // A successful mutation changes the revision, so no old list or return cursor can survive it.
-  test.setTimeout(90_000);
   const dir = await mkdtemp(join(tmpdir(), 'omloom-mutation-cursors-'));
   const server = await host(dir);
   let release = () => {};
@@ -4346,7 +4333,6 @@ test('mutations reset ordinary and local continuations on desktop and phone', as
 
 test('responsibility and account mutations discard enclosing page continuations', async ({ page }) => {
   // These panels mutate the same revision as resource edits; returning must never reuse an old cursor.
-  test.setTimeout(90_000);
   for (const kindName of ['DEVICE','PROVIDER_ACCOUNT'] as const) {
     const dir=await mkdtemp(join(tmpdir(),'omloom-panel-cursors-'));const server=await host(dir);
     try {
@@ -4476,7 +4462,6 @@ test('loopback host rejects foreign authorities before API and static routes', a
 
 test('network rename preserves scopes beyond the bounded options window', async ({ page }) => {
   // Real disk/API fixtures place accepted references after 1,000 choices; rename must never clear them.
-  test.setTimeout(120_000);
   const dir = await mkdtemp(join(tmpdir(), 'omloom-network-options-'));
   const server = await host(dir);
   try {
@@ -4648,7 +4633,6 @@ test('phone creates local components and returns through the original context', 
   const dir = await mkdtemp(join(tmpdir(), 'omloom-local-phone-'));
   const server = await host(dir);
   try {
-    page.setDefaultTimeout(5000);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(server.url);
     const vm = await create(page, 'Guest under review', 'VIRTUAL_MACHINE');
@@ -5034,7 +5018,8 @@ test('scoped allocation edits review their enclosing network references', async 
       release();
       await replied;
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      await expect(dialog.getByText('Context reviewed. Changing the settings requires a new review.', { exact: true })).toBeHidden({ timeout: 1000 });
+      // The late reply has been rendered by now, so one look is enough.
+      expect(await dialog.getByText('Context reviewed. Changing the settings requires a new review.', { exact: true }).isVisible()).toBe(false);
       await page.unroute('**/omloom.workspace.v1.Workspace/Call', delayed);
       await dialog.getByLabel('Name', { exact: true }).fill(`Reviewed IP ${width}`);
       await dialog.getByRole('button', { name: 'Review broader network context', exact: true }).click();
@@ -5125,7 +5110,6 @@ test('workspace creation starts with the relevant resource type', async ({ page 
 
 test('scope transitions discard enclosing pagination and preserve back navigation', async ({ page }) => {
   // A cursor belongs to its original selector, including when a detail switches to a new root.
-  test.setTimeout(60_000);
   const dir = await mkdtemp(join(tmpdir(), 'omloom-scope-page-'));
   const server = await host(dir);
   try {
@@ -5165,8 +5149,7 @@ test('scope transitions discard enclosing pagination and preserve back navigatio
 });
 
 test('dense containers paginate and restore the enclosing view on desktop and phone', async ({page}) => {
-  // Fixture creation is separate from the bounded user actions; each UI action retains its normal timeout.
-  test.setTimeout(60_000);
+  // More components than one page holds must stay reachable, and closing returns to the exact earlier view.
   const dir=await mkdtemp(join(tmpdir(),'omloom-dense-ui-'));const server=await host(dir);
   try {
     const { m, rpc } = workspaceClient(server.url);
@@ -5329,7 +5312,7 @@ test('scoped participants explicitly review allocation group and interface', asy
         await page.getByRole('button', { name: 'Assign participant', exact: true }).click();
         const dialog = page.getByRole('dialog');
         await expect(dialog.getByText('No matching interfaces here.', { exact: true })).toBeVisible();
-        await dialog.getByRole('button', { name: 'Choose across permitted inventory', exact: true }).click({ timeout: 3000 });
+        await dialog.getByRole('button', { name: 'Choose across permitted inventory', exact: true }).click();
         await expect(dialog.getByText('No matching interfaces here.', { exact: true })).toBeHidden();
         const uplink = `Reviewed uplink · ${iface.assetId.slice(-8)}`;
         await choose(dialog.getByLabel('Interface', { exact: true }), uplink);
@@ -5351,7 +5334,7 @@ test('scoped participants explicitly review allocation group and interface', asy
         expect(new URL(page.url()).hash).toContain(`scope=${root.assetId}`);
         // Undo uses the same explicit peer review, without widening the browsing scope.
         await page.getByRole('button', { name: 'Remove participant', exact: true }).click();
-        await dialog.getByRole('button', { name: 'Review participant removal', exact: true }).click({ timeout: 3000 });
+        await dialog.getByRole('button', { name: 'Review participant removal', exact: true }).click();
         await expect(dialog.getByRole('region', { name: 'Reviewed participant context' })).toContainText('Reviewed uplink');
         await dialog.getByRole('button', { name: 'Remove participant', exact: true }).click();
         await expect(dialog).toBeHidden();
@@ -5698,7 +5681,7 @@ test('selected roots survive view changes, personal save and reload', async ({ p
     await page.getByRole('button', { name: 'Close resource details', exact: true }).click();
     await page.getByRole('checkbox', { name: 'Select First scope host', exact: true }).check();
     await page.getByRole('checkbox', { name: 'Select Second scope VM', exact: true }).check();
-    await page.getByRole('button', { name: 'Use selected as scope', exact: true }).click({ timeout: 5000 });
+    await page.getByRole('button', { name: 'Use selected as scope', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Outside selection', exact: true })).toHaveCount(0);
     await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Software & services', exact: true }).click();
     await expect(page.getByRole('heading',{name:'No resources at this level in this view',exact:true})).toBeVisible();

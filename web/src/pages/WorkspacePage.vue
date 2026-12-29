@@ -77,6 +77,9 @@ const page = ref(model.Page.create()); const detail = ref<model.Detail>(); const
 const topologyPage = ref(model.Page.create());
 const detailStale = ref(false);
 const detailLoading = ref(false);
+/** Another resource is on its way. Reading the same one again leaves its panels and their input in place. */
+const detailLeaving = computed(() => loading.value &&
+  key(detail.value?.item?.target) !== key({ assetId: String(route.query.asset ?? ''), incarnation: String(route.query.incarnation ?? '') }));
 const networkCursor = ref<string>(); const networkLoading = ref(false);
 const preparedActions = ref(model.Actions.create());
 const participantRemoval = ref<model.Participant>();
@@ -520,16 +523,15 @@ async function load({ background = false } = {}) {
     loading.value = true; error.value = ''; failedRead.value = '';
     topologyFailed.value = false;
     preparedActions.value = model.Actions.create();
-    detailEdited.value = false;
-  }
+  } else backgroundTurn.value = turn;
   const signature = JSON.stringify(model.Query.toJson(model.Query.create(present({ ...query.value, cursor: undefined }))));
   if (signature !== loadedQuery) { selected.value = []; invalidateExport(); search.value = query.value.search; loadedQuery = signature; }
   const target = route.query.asset && route.query.incarnation ? { assetId: String(route.query.asset), incarnation: String(route.query.incarnation) } : undefined;
   if (!background) detailLoading.value = !!target;
-  /** Input that began during this read outweighs its answer. */
+  /** A form that was opened during this read outweighs its answer. */
   let yielded = false;
   const showDetail = (next: model.Detail) => { detail.value = next; detailLoading.value = false; detailStale.value = false; networkCursor.value = undefined; };
-  const detailRead = target && read(target);
+  const detailRead = target && read(target, { signal });
   const detailLoad = detailRead ? detailRead.then(next => {
     if (turn === generation && !background) showDetail(next);
   }).catch(e => {
@@ -550,7 +552,7 @@ async function load({ background = false } = {}) {
     if (turn !== generation) return;
     if (background && (refreshHeld.value || inventory.openForms)) {
       yielded = true;
-      // The same revision is read again once the input is saved or dropped.
+      // The same revision is read again once the form is closed or the list returns to its start.
       requestedRevision = 0n;
       return;
     }
@@ -574,6 +576,7 @@ async function load({ background = false } = {}) {
     if (prepared?.oneofKind === 'actions') preparedActions.value = prepared.actions;
   } catch (e) { if (turn === generation && (!background || isAccessFailure(e))) { if (isAccessFailure(e)) invalidateExport(); page.value = model.Page.create(); if (topology.value) { topologyPage.value = page.value; topologyFailed.value = true; } if (!target) detail.value = undefined; error.value = requestMessage(e); failedRead.value = error.value; } else if (turn === generation) refreshFailed.value = true; } finally {
     await detailLoad;
+    if (backgroundTurn.value === turn) backgroundTurn.value = undefined;
     if (turn === generation) {
       loading.value = false;
       // A request made during this load belongs to the next one.
@@ -589,9 +592,9 @@ async function metadata() {
   const [i, d, v] = await Promise.all([call({ oneofKind: 'identity', identity: {} }), call({ oneofKind: 'definitions', definitions: {} }), call({ oneofKind: 'views', views: {} })]);
   if (i.oneofKind === 'identity') identity.value = i.identity; if (d.oneofKind === 'definitions') definitions.value = d.definitions.items; if (v.oneofKind === 'views') views.value = v.views.items;
 }
-async function read(target: AssetRef, relationsCursor?: string, networkCursor?: string) {
+async function read(target: AssetRef, { signal, ...cursors }: { relationsCursor?: string | undefined; networkCursor?: string | undefined; signal?: AbortSignal } = {}) {
   const working = model.WorkingContext.create(present({ roots: query.value.roots, focus: query.value.view === model.View.NETWORK ? undefined : target }));
-  const result = await call({ oneofKind: 'read', read: model.Read.create(present({ target, relationsCursor, networkCursor })) }, working);
+  const result = await call({ oneofKind: 'read', read: model.Read.create(present({ target, ...cursors })) }, working, signal);
   if (result.oneofKind !== 'detail') throw Error(t('workspace.errors.resource'));
   return result.detail;
 }
@@ -600,7 +603,7 @@ async function networkEvidence(cursor?: string) {
   if (!target || networkLoading.value) return;
   networkLoading.value = true;
   try {
-    const next = await read(target, undefined, cursor);
+    const next = await read(target, { networkCursor: cursor });
     if (detail.value === current) {
       detail.value = cursor ? present({ ...current, hostNetwork: next.hostNetwork, networkNext: next.networkNext }) : next;
       networkCursor.value = cursor;
@@ -612,7 +615,7 @@ async function nextRelations() {
   const current=detail.value; const target=current?.item?.target;
   if (!target || !current.relationsNext) return;
   try {
-    const next=await read(target,current.relationsNext);
+    const next=await read(target,{relationsCursor:current.relationsNext});
     if (detail.value===current) detail.value=present({...current,relations:next.relations,related:next.related,relationsNext:next.relationsNext});
   } catch(e) {error.value=requestMessage(e);}
 }
@@ -779,22 +782,22 @@ function refreshNetworkNavigation() {
   void loadSites();
 }
 const inventory = useLiveInventoryStore();
-const detailEdited = ref(false);
 const opened = ref(false);
 const inventoryChanged = computed(() => opened.value && inventory.revision > page.value.revision);
-const inputHeld = computed(() => detailEdited.value || inventory.unsavedInputs > 0);
-// A page cursor belongs to one revision, and unsaved input belongs to the person.
-const refreshHeld = computed(() => inputHeld.value || !!route.query.cursor || !!route.query.localCursor);
+// A page cursor belongs to one revision.
+const refreshHeld = computed(() => !!route.query.cursor || !!route.query.localCursor);
+/** The background load that is running; revisions that arrive meanwhile are read once after it. */
+const backgroundTurn = ref<number>();
 /** The message of a failed read that left nothing shown, until a read succeeds. */
 const failedRead = ref('');
 /** A background read failed, so what is shown stays older than the inventory. */
 const refreshFailed = ref(false);
 let requestedRevision = 0n;
 let reconnected = false;
-watch([() => inventory.revision, () => inventory.connectionLost, () => inventory.openForms, loading, refreshHeld, opened], () => {
+watch([() => inventory.revision, () => inventory.connectionLost, () => inventory.openForms, loading, refreshHeld, opened, backgroundTurn], () => {
   // After a reconnect the same revision is read again if the earlier read failed.
   if (inventory.connectionLost) { requestedRevision = 0n; reconnected = true; return; }
-  if (!inventoryChanged.value || loading.value || inventory.openForms || refreshHeld.value || inventory.revision === requestedRevision) return;
+  if (!inventoryChanged.value || loading.value || backgroundTurn.value !== undefined || inventory.openForms || refreshHeld.value || inventory.revision === requestedRevision) return;
   // On a working connection a failed read is repeated only by the person.
   if (failedRead.value && !reconnected) return;
   reconnected = false;
@@ -991,7 +994,7 @@ onMounted(async () => {
 <CategoryNav v-if="!detailOnly" :view="query.view" :kinds="query.kinds" @select="kinds => change({kind:kinds.length?kinds.map(String):undefined})" />
 <q-btn v-if="sceneShown" class="q-mb-sm" outline rounded no-caps color="primary" :label="$t('workspace.messages.returnToTable')" @click="spatial=false" />
 <q-banner v-if="inventory.connectionLost" class="bg-warning text-dark" role="status">{{ $t('live.connectionLost') }}</q-banner>
-<q-banner v-else-if="inventoryChanged && (refreshHeld || refreshFailed) && !failedRead" class="bg-info text-dark" role="status">{{ inputHeld ? $t('live.changedDuringInput') : $t('live.changed') }}<template #action><q-btn flat no-caps :label="$t('live.show')" @click="reloadSelection" /></template></q-banner>
+<q-banner v-else-if="inventoryChanged && (refreshHeld || refreshFailed) && !failedRead" class="bg-info text-dark" role="status">{{ $t('live.changed') }}<template #action><q-btn flat no-caps :label="$t('live.show')" @click="reloadSelection" /></template></q-banner>
 <q-banner v-if="notice" dense rounded inline-actions class="notice q-mb-md" role="status">{{ notice }}<template #action><q-btn flat round dense icon="o_close" :aria-label="$t('workspace.messages.dismiss')" @click="notice = ''" /></template></q-banner>
 <q-banner v-if="error" rounded class="bg-negative text-white q-mb-md text-break" role="alert">
   {{ error }}
@@ -1100,7 +1103,7 @@ onMounted(async () => {
   </div>
 </footer>
 </div></div></section>
-<section v-if="detail?.item" class="detail" :aria-label="$t('resourceDetails.label')" @input="detailEdited = true">
+<section v-if="detail?.item" class="detail" :aria-label="$t('resourceDetails.label')">
 <ResourceSummary ref="summary" :item="detail.item" :name="detailName" :definitions="definitions" :writable="!!identity?.writable" :phone="phone" :nested="parameters('trail').length > 0"
   @close="closeDetail" @scope="scopeToDetail" @edit="edit" @explore="exploreNeighborhood(detail.item.target)" />
 <LocalResources v-if="phone" :view="query.view" :items="page.items.filter(i => key(i.target) !== key(detail?.item?.target))" :more="!!page.next" :creatable="!!identity?.writable && actions.creations.length > 0"
@@ -1116,18 +1119,18 @@ onMounted(async () => {
 <CurrentAddresses v-for="value in detail.currentAddresses" :key="value.sourceId" :value="value" />
 <IdentityCandidates v-if="detail.item.target&&[K.DEVICE,K.VIRTUAL_MACHINE,K.SOFTWARE_INSTALLATION,K.INTERFACE].includes(detail.item.kind)" :key="'candidates/'+key(detail.item.target)" :target="detail.item.target" :working="enclosing" :reloading="loading" @compare="compareCandidate" />
 <HostIdentityEvidence :observations="detail.identity" />
-<SegmentPanel v-if="detail.item.target && !loading && [K.VIRTUAL_MACHINE,K.L2_DOMAIN].includes(detail.item.kind)" :key="'segments/'+key(detail.item.target)+'/'+detail.item.revision" :item="detail.item" :working="working" :recordable="actions.recordSegment" @open="openTargetInOwnScope" @edit="recordSegment" />
+<SegmentPanel v-if="detail.item.target && !loading && [K.VIRTUAL_MACHINE,K.L2_DOMAIN].includes(detail.item.kind)" :key="'segments/'+key(detail.item.target)" :item="detail.item" :working="working" :recordable="actions.recordSegment" @open="openTargetInOwnScope" @edit="recordSegment" />
 <p v-if="detailStale" role="status">{{ $t('resourceDetails.stale') }}</p>
-<RequirementsPanel v-if="detail.item.target&&[K.DEVICE,K.PROVIDER_ACCOUNT].includes(detail.item.kind)" :key="key(detail.item.target)" :target="detail.item.target" :kind="detail.item.kind" :revision="detail.item.revision" :refreshing="detailLoading" :owner-action-disabled="loading||detailStale" :working="working" :view="query.view" :refresh="saved" :initial-question="initialNeighborhoodQuestion" @question="rememberNeighborhoodQuestion" @review="reviewFindings" @owner-request="ownerRequestContext={account:$event}" />
-<PhysicalFacts v-if="detail.item.target&&!loading&&[K.SITE,K.RACK,K.DEVICE,K.PORT,K.CABLE,K.LOCATION,K.PHYSICAL_COMPONENT,K.PHYSICAL_POSITION,K.POWER_FEED].includes(detail.item.kind)" :key="key(detail.item.target)+'/'+detail.item.revision" :target="detail.item.target" :kind="detail.item.kind" :working="working" :reveal="powerCorrection === key(detail.item.target)" @equipment="edit" @saved="savedInPanel('factsSaved')" />
-<PowerPathsPanel v-if="detail.item.target&&!loading&&[K.RACK,K.DEVICE,K.PORT,K.PHYSICAL_COMPONENT,K.POWER_FEED].includes(detail.item.kind)" :key="'power/'+key(detail.item.target)+'/'+detail.item.revision" :target="detail.item.target" :anchor="detail.item" :working="working" :restore="restoredPower" @remember="rememberPower" @inspect="inspectPower" />
+<RequirementsPanel v-if="detail.item.target&&[K.DEVICE,K.PROVIDER_ACCOUNT].includes(detail.item.kind)" :key="key(detail.item.target)" :target="detail.item.target" :kind="detail.item.kind" :refreshing="detailLoading" :owner-action-disabled="loading||detailStale" :working="working" :view="query.view" :refresh="saved" :initial-question="initialNeighborhoodQuestion" @question="rememberNeighborhoodQuestion" @review="reviewFindings" @owner-request="ownerRequestContext={account:$event}" />
+<PhysicalFacts v-if="detail.item.target&&!detailLeaving&&[K.SITE,K.RACK,K.DEVICE,K.PORT,K.CABLE,K.LOCATION,K.PHYSICAL_COMPONENT,K.PHYSICAL_POSITION,K.POWER_FEED].includes(detail.item.kind)" :key="'facts/'+key(detail.item.target)" :target="detail.item.target" :kind="detail.item.kind" :working="working" :reveal="powerCorrection === key(detail.item.target)" @equipment="edit" @saved="savedInPanel('factsSaved')" />
+<PowerPathsPanel v-if="detail.item.target&&!detailLeaving&&[K.RACK,K.DEVICE,K.PORT,K.PHYSICAL_COMPONENT,K.POWER_FEED].includes(detail.item.kind)" :key="'power/'+key(detail.item.target)" :target="detail.item.target" :anchor="detail.item" :working="working" :restore="restoredPower" @remember="rememberPower" @inspect="inspectPower" />
 <!-- Keep drafts mounted across navigation. Planning explicitly enters the enclosing selection, preserving its roots rather than the card focus. -->
 <PhysicalPlanner v-if="detail.item.target&&[K.SITE,K.LOCATION,K.RACK,K.PHYSICAL_POSITION,K.CABLE].includes(detail.item.kind)" :key="'plan/'+key(detail.item.target)" :target="detail.item.target" :kind="detail.item.kind" :working="enclosing" :definitions="definitions" :inactive="loading" @changed="load" @open="openTargetInOwnScope" />
-<PhysicalPositions v-if="detail.item.target&&!loading&&[K.RACK,K.DEVICE,K.PORT,K.PHYSICAL_COMPONENT].includes(detail.item.kind)" :key="'positions/'+key(detail.item.target)" :target="detail.item.target" :working="working" @open="open" @changed="savedInPanel('positionSaved')" />
-<ResponsibilityPanel v-if="detail.item&&!loading" :key="key(detail.item.target)+'/'+detail.item.revision" :item="detail.item" :working="working" @changed="saved()" @open="open" />
+<PhysicalPositions v-if="detail.item.target&&!detailLeaving&&[K.RACK,K.DEVICE,K.PORT,K.PHYSICAL_COMPONENT].includes(detail.item.kind)" :key="'positions/'+key(detail.item.target)" :target="detail.item.target" :working="working" @open="open" @changed="savedInPanel('positionSaved')" />
+<ResponsibilityPanel v-if="detail.item&&!loading" :key="'responsibility/'+key(detail.item.target)" :item="detail.item" :working="working" @changed="saved()" @open="open" />
 <CableEnds v-if="detail.item.target&&detail.item.kind===K.CABLE" :key="'ends/'+key(detail.item.target)" :target="detail.item.target" :working="working" :inactive="loading" @changed="savedInPanel('cableEndSaved')" />
 <PhysicalOffers v-if="detail.item.target&&[K.RACK,K.PHYSICAL_POSITION,K.DEVICE].includes(detail.item.kind)" :key="'offers/'+key(detail.item.target)" :target="detail.item.target" :working="working" :inactive="loading" @changed="load"/>
-<AccountPanel v-if="detail.item?.kind===K.PROVIDER_ACCOUNT&&!loading&&!detailLoading&&!detailStale&&identity" :key="key(detail.item.target)+'/'+detail.item.revision" :item="detail.item" :working="working" :actor="identity.name" :definitions="definitions" @changed="saved()" @open="open" @share="editor='view'" />
+<AccountPanel v-if="detail.item?.kind===K.PROVIDER_ACCOUNT&&!loading&&!detailLoading&&!detailStale&&identity" :key="'account/'+key(detail.item.target)" :item="detail.item" :working="working" :actor="identity.name" :definitions="definitions" @changed="saved()" @open="open" @share="editor='view'" />
 <div v-if="identity?.writable" class="row q-gutter-sm q-mt-sm">
   <q-btn v-if="detail.item.target&&detail.item.kind!==K.PROVIDER_ACCOUNT" v-bind="secondary" :disable="loading||detailLoading||detailStale" :label="$t('resourceDetails.ownerAction')" @click="ownerRequestContext={target:detail.item.target}" />
   <q-btn v-if="[K.CONTAINER,K.WORKLOAD].includes(detail.item.kind)" v-bind="secondary" :disable="loading||detailLoading||detailStale" :label="$t(detail.item.kind===K.CONTAINER?'resourceDetails.recordRecreation':'resourceDetails.recordInstance')" @click="recordingContainer=detail.item" />

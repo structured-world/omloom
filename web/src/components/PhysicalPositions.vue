@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { call, input, key, model, type AssetRef } from './api';
+import RecordedMeanwhile from './RecordedMeanwhile.vue';
 import { useCurrentRead } from '@/composables/use-current-read';
 import { useDraft } from '@/composables/use-draft';
 import { useExclusive } from '@/composables/use-exclusive';
@@ -12,7 +13,7 @@ const props = defineProps<{ target: AssetRef; working: model.WorkingContext }>()
 const emit = defineEmits<{ open: [target: AssetRef]; changed: [] }>();
 const { t } = useI18n();
 const { required } = useRules();
-const { busy, error, exclusively } = useExclusive();
+const { busy, error, exclusively, quietly } = useExclusive();
 
 const PAGE_SIZE = 25;
 const { PhysicalComponentKind: Kind } = model;
@@ -24,7 +25,10 @@ const kindOptions = Object.values(Kind).filter(kind => typeof kind === 'number')
 const opened = ref(false);
 const view = ref<model.PhysicalView>();
 const pages = ref<(string | undefined)[]>([undefined]);
-const { editing, draft, draftNumber, edit, follow } = useDraft(draftOf);
+const { editing, draft, draftNumber, conflicts, edit, follow, take } = useDraft(draftOf);
+const FIELD_LABELS: Record<string, string> = { structuralKey: 'physicalPositions.key', name: 'physicalPositions.name', componentKind: 'physicalPositions.kind' };
+const fieldLabel = (path: string) => t(FIELD_LABELS[path] ?? path);
+const fieldText = (path: string, value: unknown) => path === 'componentKind' ? kindName(value as model.PhysicalComponentKind) : undefined;
 
 function title(target: AssetRef | undefined) {
   const item = view.value?.items.find(candidate => key(candidate.target) === key(target));
@@ -38,22 +42,28 @@ async function request(action: model.Physical['action']) {
   if (reply.oneofKind !== 'physical') throw Error(t('physicalPositions.unavailable'));
   return reply.physical;
 }
+const readPage = (after?: string) => request({ oneofKind: 'positions', positions: present({ owner: props.target, after, limit: PAGE_SIZE }) });
+function show(page: model.PhysicalView) {
+  view.value = page;
+  follow(page.positions, (position, chosen) => key(position.target) === key(chosen.target));
+}
 /** `trail` holds the cursors of the pages up to the one to read. */
 function load(trail: (string | undefined)[]) {
   return exclusively(async () => {
-    view.value = await request({ oneofKind: 'positions', positions: present({ owner: props.target, after: trail.at(-1), limit: PAGE_SIZE }) });
+    show(await readPage(trail.at(-1)));
     pages.value = trail;
-    follow(view.value.positions, (position, chosen) => key(position.target) === key(chosen.target));
   });
 }
 function save() {
   return exclusively(async () => {
     await request({ oneofKind: 'position', position: present({ ...draft.value, owner: props.target, expected: editing.value?.revision }) });
+    edit();
     emit('changed');
+    show(await readPage(pages.value.at(-1)));
   });
 }
 watch(opened, shown => { if (shown && !view.value) void load([undefined]); });
-useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.value ? view.value?.revision : undefined, busy: () => busy.value, read: () => load(pages.value) });
+useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.value ? view.value?.revision : undefined, busy: () => busy.value, read: () => quietly(() => readPage(pages.value.at(-1)), show) });
 </script>
 
 <template>
@@ -87,6 +97,7 @@ useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.val
             <q-input v-model="draft.name" v-bind="control" maxlength="160" :disable="busy" :label="$t('physicalPositions.name')" :rules="required" />
             <q-select v-model="draft.componentKind" v-bind="control" emit-value map-options :disable="busy" :options="kindOptions" :label="$t('physicalPositions.kind')" />
             <p class="text-grey-8">{{ $t('physicalPositions.kindHint') }}</p>
+            <RecordedMeanwhile :conflicts="conflicts" :label="fieldLabel" :text="fieldText" :disable="busy" @take="take" />
             <q-btn type="submit" unelevated rounded no-caps color="primary" :disable="busy" :label="$t(editing ? 'physicalPositions.save' : 'physicalPositions.create')" />
           </q-form>
         </template>

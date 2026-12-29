@@ -9,10 +9,14 @@ import ObserveHypervisor from './ObserveHypervisor.vue';
 import EquipmentField from './EquipmentField.vue';
 import { equipmentFields as equipmentNames, factName } from './equipment-fields';
 import KnownAddressReview from './KnownAddressReview.vue';
+import RecordedMeanwhile from './RecordedMeanwhile.vue';
 import { softwareChoiceLabel } from './software-fields';
 import { call, typedField, input, display, label, key, model, requestMessage, AssetKind, type AssetRef, type Field } from './api';
+import { useCurrentRead } from '@/composables/use-current-read';
 import { useSoftwareFields } from '@/composables/use-software-fields';
+import type { DraftConflict } from '@/services/merge-draft';
 import { present } from '@/services/present';
+import { useLiveInventoryStore } from '@/stores/live-inventory';
 import { useFieldErrors } from '@/composables/use-field-errors';
 import { useI18n } from 'vue-i18n';
 import { QForm } from 'quasar';
@@ -31,6 +35,8 @@ const form = ref<QForm>();
 let entryFocus:Element|null=null;
 let focusPending=true;
 const reviewedItem = ref(props.item);
+/** The edited resource as this form knows it. */
+const knownItem = computed(() => reviewedItem.value ?? props.item);
 const outcome = ref<'' | 'conflict' | 'uncertain' | 'reviewed' | 'denied'>('');
 const unresolvedWrite = ref<'conflict' | 'uncertain'>();
 const uncertain = computed(() => unresolvedWrite.value === 'uncertain');
@@ -165,7 +171,7 @@ const roleOptions = computed(() => [
     { label: t('assetEditor.role.disabled'), value: ROLE_DISABLED },
   ] : []),
 ]);
-const editedName = computed(() => input(props.item?.fields.find(f => f.name === 'name')) || props.item?.target?.assetId.slice(-8) || '');
+const editedName = computed(() => input(knownItem.value?.fields.find(f => f.name === 'name')) || props.item?.target?.assetId.slice(-8) || '');
 const parentContext = computed(() => {
   const parent = parents.value[0];
   if (props.item || !parent || parents.value.length !== 1) return undefined;
@@ -229,7 +235,7 @@ function setValue(field: EditorField, value: string | number | null) {
 watch(fields, available => {
   for (const f of available) {
     const first = !(f.id in values);
-    if (!(f.id in values)) values[f.id] = input(props.item?.fields.find(v => v.name === f.id));
+    if (!(f.id in values)) values[f.id] = input(knownItem.value?.fields.find(v => v.name === f.id));
     if (first && f.id === 'name' && props.receipt) values[f.id] = props.receipt.name;
     if (!(f.id in modes)) modes[f.id] = props.item ? 'preserve' : ['name', 'address'].includes(f.id) ? 'set' : 'preserve';
     if (!props.item && hypervisor.value && f.id === 'virtualization_role' && first) { values[f.id] = ROLE_ENABLED; modes[f.id] = 'set'; }
@@ -293,6 +299,76 @@ function reviewedChanges() {
   return focused.value ? selected.filter(value => !WireField.equals(value, reviewedItem.value?.fields.find(f => f.name === value.name))) : selected;
 }
 const delta = computed(() => { try { return reviewedChanges(); } catch { return []; } });
+/* The dialog that edits a resource shows what others record in it meanwhile. */
+const inventory = useLiveInventoryStore();
+const follows = !!props.item && !focused.value && !props.inline;
+const followedRevision = ref(props.working.expected);
+/** What others recorded could not be read, so the dialog says only that there is something new. */
+const followFailed = ref(false);
+const conflicts = ref<DraftConflict[]>([]);
+/** A new number builds the control of a fact anew, because it reads its value only once. */
+const equipmentVersions = reactive<Record<string, number>>({});
+const recordedField = (item: model.Item | undefined, name: string) => item?.fields.find(field => field.name === name);
+const conflictLabel = (name: string) => equipmentNames.includes(name) ? factName(name) : fieldName(name);
+
+function showRecorded(name: string, item: model.Item | undefined) {
+  if (!equipmentNames.includes(name)) { values[name] = input(recordedField(item, name)); return; }
+  equipmentChanges[name] = undefined;
+  equipmentVersions[name] = (equipmentVersions[name] ?? 0) + 1;
+}
+/** Untouched fields take the recorded values; the others keep the person's and report the difference. */
+function adopt(next: model.Item) {
+  const previous = knownItem.value;
+  const undecided = conflicts.value.map(conflict => conflict.path);
+  const found: DraftConflict[] = [];
+  const merge = (name: string, touched: boolean, settled: boolean) => {
+    const recorded = recordedField(next, name);
+    const changed = input(recorded) !== input(recordedField(previous, name)) || display(recorded) !== display(recordedField(previous, name));
+    if (!touched) { if (changed) showRecorded(name, next); }
+    else if (!settled && (changed || undecided.includes(name))) found.push({ path: name, value: display(recorded) });
+  };
+  for (const { id } of fields.value) {
+    const entered = modes[id] === 'clear' ? '' : values[id] ?? '';
+    merge(id, modes[id] !== 'preserve', entered === input(recordedField(next, id)));
+  }
+  for (const name of equipmentFields.value) {
+    const recorded = recordedField(next, name);
+    if (recorded && !selectedEquipment.value.includes(name)) selectedEquipment.value.push(name);
+    const entered = equipmentChanges[name];
+    merge(name, entered !== undefined || equipmentValidity[name] === false, !!entered && !!recorded && WireField.equals(entered, recorded));
+  }
+  reviewedItem.value = next;
+  conflicts.value = found;
+}
+function takeRecorded(name: string) {
+  if (!equipmentNames.includes(name)) modes[name] = 'preserve';
+  showRecorded(name, knownItem.value);
+  clear(name);
+  conflicts.value = conflicts.value.filter(conflict => conflict.path !== name);
+}
+const follow = async () => {
+  if (!props.item?.target) return true;
+  const revision = inventory.revision;
+  const working = model.WorkingContext.create(present({ ...props.working, focus: props.item.target, expected: undefined }));
+  try {
+    const current = await call({ oneofKind: 'read', read: model.Read.create({ target: props.item.target }) }, working);
+    const prepared = await call({ oneofKind: 'prepare', prepare: model.Prepare.create({ view: props.view }) }, working);
+    if (!mounted) return true;
+    if (busy.value || addressReview.value) return false;
+    if (current.oneofKind !== 'detail' || !current.detail.item || prepared.oneofKind !== 'actions') throw Error(t('assetEditor.errors.response'));
+    actions.value = prepared.actions;
+    adopt(current.detail.item);
+    followedRevision.value = revision;
+    followFailed.value = false;
+  } catch {
+    followFailed.value = true;
+  }
+  return true;
+};
+useCurrentRead({
+  accepted: () => follows ? inventory.revision : undefined, shown: () => followedRevision.value,
+  busy: () => busy.value || preparing.value || !!addressReview.value, read: follow
+});
 async function reviewCurrent() {
   if (!props.item?.target || !props.fieldMask?.[0]) return;
   preparing.value = true; error.value = '';
@@ -350,7 +426,7 @@ async function save(next = false) {
     let command: model.Request['command'];
     if (known.value) {
       const extra = prefixEditor.value?.request() ?? {};
-      const address = model.Address.create(present({ ...extra, target: props.item?.target, expected: props.item?.revision, parent }));
+      const address = model.Address.create(present({ ...extra, target: props.item?.target, expected: knownItem.value?.revision, parent }));
       for (const change of changes) {
         if (change.name === 'address') address.address = values.address ?? '';
         else if (change.name === 'prefix_length') { if (modes.prefix_length === 'clear') address.clearPrefixLength = true; else address.prefixLength = Number(values.prefix_length); }
@@ -390,7 +466,7 @@ async function save(next = false) {
   } finally { busy.value = false; }
 }
 </script>
-<template><component :is="inline ? 'section' : Dialog" :title="$t(`assetEditor.titles.${receipt ? 'receipt' : focused ? 'focused' : item ? 'edit' : known ? 'address' : 'create'}`)" :dismissible="!busy" @close="emit('close')"><q-form ref="form" :aria-label="$t('assetEditor.form')" @submit="save()">
+<template><component :is="inline ? 'section' : Dialog" :title="$t(`assetEditor.titles.${receipt ? 'receipt' : focused ? 'focused' : item ? 'edit' : known ? 'address' : 'create'}`)" v-bind="inline ? {} : { dismissible: !busy, holdsInput: !follows || followFailed || !!addressReview }" @close="emit('close')"><q-form ref="form" :aria-label="$t('assetEditor.form')" @submit="save()">
 <q-card-section class="q-gutter-y-md" :class="{ 'q-px-none': inline }">
 <p v-if="question">{{ $t('assetEditor.question', { question }) }}</p>
 <section v-if="focused && reviewedItem" :aria-label="$t('assetEditor.fact.review')">
@@ -416,7 +492,7 @@ async function save(next = false) {
 <InitialAddresses v-if="!receipt && !item && kind !== undefined && [AssetKind.DEVICE,AssetKind.VIRTUAL_MACHINE,AssetKind.SOFTWARE_INSTALLATION].includes(kind)" v-model="initialAddresses" :errors="rowErrors" @edited="clearRow" />
 <q-btn v-if="!item && kind === AssetKind.SOFTWARE_INSTALLATION && fields.some(f => f.id === 'virtualization_role')" v-bind="secondary" :label="$t('assetEditor.proxmoxDefaults')" @click="useProxmox" />
 <q-expansion-item v-if="equipmentFields.length" :default-opened="focused" :label="$t('assetEditor.equipment')" header-class="q-px-none"><p v-if="!focused">{{ $t('assetEditor.equipmentHint') }}</p>
-<EquipmentField v-for="name in selectedEquipment.filter(f=>equipmentFields.includes(f))" :key="name" :name="name" :focused="focused" :disabled="busy" :value="equipmentChanges[name] ?? item?.fields.find(f=>f.name===name)" @change="equipmentChanges[name]=$event;emit('edited')" @valid="equipmentValidity[name]=$event" />
+<EquipmentField v-for="name in selectedEquipment.filter(f=>equipmentFields.includes(f))" :key="`${name}/${equipmentVersions[name] ?? 0}`" :name="name" :focused="focused" :disabled="busy" :value="equipmentChanges[name] ?? knownItem?.fields.find(f=>f.name===name)" @change="equipmentChanges[name]=$event;emit('edited')" @valid="equipmentValidity[name]=$event" />
 <div v-if="!focused" class="row items-center q-gutter-sm q-mb-md"><q-select v-model="equipmentToAdd" class="col fact-value" outlined dense emit-value map-options :label="$t('assetEditor.addFact')" :options="equipmentFields.filter(f=>!selectedEquipment.includes(f)).map(name=>({value:name,label:factName(name)}))" /><q-btn v-bind="secondary" :label="$t('assetEditor.addSelectedFact')" :disable="!equipmentToAdd" @click="addEquipment" /></div>
 </q-expansion-item>
 <div v-if="known"><q-btn flat rounded no-caps color="primary" :icon="more ? 'expand_less' : 'expand_more'" :label="$t(more ? 'assetEditor.hideDetails' : 'assetEditor.moreDetails')" :aria-expanded="more" @click="more = !more" /></div>
@@ -432,6 +508,7 @@ async function save(next = false) {
 </template>
 <AddressPrefix v-if="known && !preparing" :key="key(item?.target)+'/'+key(choice?.parent?.target)+'/'+key(initialPrefix?.target)" v-show="!addressReview" ref="prefixEditor" v-model="prefixChoice" :address="values.address ?? ''" :prefix-length="submittedMask" :editing="!!item" :initial-prefix="initialPrefix" :working="working" />
 <KnownAddressReview v-if="addressReview && reviewedAddress" :review="addressReview" :address="reviewedAddress" :field-name="fieldName" @back="backToInput" />
+<RecordedMeanwhile v-if="follows && !addressReview" :conflicts="conflicts" :label="conflictLabel" :disable="busy" @take="takeRecorded" />
 <q-banner v-if="error" role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner>
 </q-card-section>
 <q-card-actions align="right" :class="{ 'q-px-none': inline }">

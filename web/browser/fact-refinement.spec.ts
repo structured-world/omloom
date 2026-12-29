@@ -12,7 +12,6 @@ interface HeldReplies {
 }
 
 async function setup(page: Page, url: string, width = 1440) {
-  page.setDefaultTimeout(5000);
   const client = workspaceClient(url); const { m, rpc } = client;
   const target = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Measured server' } }, { name: 'description', value: { oneofKind: 'text', text: 'Preserve this description' } }] }) })).mutation.targets[0];
   await page.setViewportSize({ width, height: 900 });
@@ -441,6 +440,8 @@ test('an obsolete answer cannot finish or replace a newer question', async ({ pa
     const { m, rpc, target, panel } = await setup(page, url);
     const item = (await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item;
     await rpc({ oneofKind: 'write', write: m.Write.create({ target, expected: item.revision, kind: m.AssetKind.DEVICE, changes: [{ name: 'drive_bays', value: { oneofKind: 'integer', integer: 8n } }] }) });
+    // The recorded change answers the open question again before the held checks begin.
+    await expect(panel.getByRole('heading', { name: 'Requirement not satisfied', exact: true })).toBeVisible();
     await page.exposeFunction('isRequirementRequest', (body: number[]) => m.Request.fromBinary(framed(Buffer.from(body))).command.oneofKind === 'evaluateRequirements');
     await page.evaluate(() => {
       const held = window as Window & typeof globalThis & HeldReplies;
@@ -717,11 +718,37 @@ test('a resource refresh invalidates the answer without changing the accepted re
   });
 });
 
+test('a fact can be clarified while its answer is brought up to date', async ({ page }) => {
+  // Nobody asked for the repeated check, so it must neither block the person nor swallow the click.
+  await withFieldHost(async url => {
+    const { m, create, revision, panel } = await setup(page, url);
+    const gate = Promise.withResolvers<void>(); const held = Promise.withResolvers<void>();
+    let reads = 0;
+    await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
+      const { command } = sentRequest(route);
+      if (command.oneofKind === 'evaluateRequirements') { held.resolve(); await gate.promise; }
+      if (command.oneofKind === 'read' && command.read.acceptedField) { reads++; }
+      await route.continue();
+    });
+    await create(m.AssetKind.DEVICE, 'Foreign server');
+    await held.promise;
+    await panel.getByRole('button', { name: 'Clarify this fact', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Clarify recorded fact', exact: true });
+    await expect(dialog).toBeVisible();
+    expect(reads).toBe(1);
+    gate.resolve();
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(panel.getByRole('region', { name: 'Requirement result' })).toContainText(`Inventory revision ${await revision()}`);
+  });
+});
+
 test('a loading resource cannot check the previous target', async ({ page }) => {
   // Keep the old card mounted, but never send its anchor with the new working focus.
   await withFieldHost(async url => {
-    const { m, rpc, target, panel } = await setup(page, url);
+    const { m, rpc, revision, target, panel } = await setup(page, url);
     const next = (await rpc({ oneofKind: 'write', write: m.Write.create({ kind: m.AssetKind.DEVICE, changes: [{ name: 'name', value: { oneofKind: 'text', text: 'Next device' } }] }) })).mutation.targets[0];
+    // The new device answers the open question again, and only later checks are counted.
+    await expect(panel.getByRole('region', { name: 'Requirement result' })).toContainText(`Inventory revision ${await revision()}`);
     let evaluations = 0;
     const gate = Promise.withResolvers<void>(); const held = Promise.withResolvers<void>();
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {

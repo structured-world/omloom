@@ -117,7 +117,16 @@ export default {
     changed: 'The inventory changed after this page was read.',
     changedDuringInput: 'The inventory changed. Your input is kept; review it before saving.',
     connectionLost: 'Connection lost. This page may be out of date. Reconnecting…',
-    show: 'Show current inventory'
+    show: 'Show current inventory',
+    recorded: {
+      hint: 'These fields were also changed elsewhere. Saving records your values.',
+      value: '{field} is now recorded as: {value}',
+      empty: 'not recorded',
+      yes: 'Yes',
+      no: 'No',
+      use: 'Use recorded value',
+      useFor: 'Use recorded value for {field}'
+    }
   },
   request: {
     failed: 'The request could not be completed.',

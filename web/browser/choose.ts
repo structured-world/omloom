@@ -69,12 +69,15 @@ export async function search(field: Locator, text: string) {
   await field.fill(text);
 }
 
-/** Chooses an option by the text a person reads. */
+/**
+ * Chooses an option by the text a person reads and waits until the list has left the screen.
+ * A list that is still fading covers the controls below it and takes their clicks.
+ */
 export async function choose(field: Locator, option: string | RegExp) {
   await expect(field).toBeEnabled();
   const list = await openOptions(field);
   const choice = list.getByRole('option', typeof option === 'string' ? { name: option, exact: true } : { name: option });
   await reveal(list.getByRole('option'), choice);
   await choice.click();
-  await expect(field).toHaveAttribute('aria-expanded', 'false');
+  await expect(list).toHaveCount(0);
 }

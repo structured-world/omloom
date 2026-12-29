@@ -1,33 +1,35 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { call, model, key, identityName, requestMessage, AssetKind as K, type AssetRef } from './api';
+import { call, model, key, identityName, AssetKind as K, type AssetRef } from './api';
 import { useCurrentRead } from '@/composables/use-current-read';
+import { useExclusive } from '@/composables/use-exclusive';
 import { present } from '@/services/present';
 
 const props = defineProps<{ item: model.Item; working: model.WorkingContext; recordable: boolean }>();
 const emit = defineEmits<{ open: [target: AssetRef]; edit: [subjects: model.Item[], membership?: model.SegmentMembership] }>();
 const { t } = useI18n();
 
-const page = ref<model.SegmentMembershipPage>(); const busy = ref(false); const error = ref('');
+const { busy, error, exclusively, quietly } = useExclusive();
+const page = ref<model.SegmentMembershipPage>();
 
-async function load(cursor?: string) {
-  if (!props.item.target) return;
-  busy.value = true;
-  error.value = '';
+async function read(cursor?: string) {
   try {
-    const reply = await call({ oneofKind: 'segmentMemberships', segmentMemberships: model.SegmentMemberships.create(present({ targets: [props.item.target], cursor })) }, model.WorkingContext.create(present({ ...props.working, expected: undefined })));
+    const targets = props.item.target ? [props.item.target] : [];
+    const reply = await call({ oneofKind: 'segmentMemberships', segmentMemberships: model.SegmentMemberships.create(present({ targets, cursor })) }, model.WorkingContext.create(present({ ...props.working, expected: undefined })));
     if (reply.oneofKind !== 'segmentMembershipPage') throw Error(t('segmentPanel.unavailable'));
-    page.value = reply.segmentMembershipPage;
+    return reply.segmentMembershipPage;
   } catch (e) {
     page.value = undefined;
-    error.value = requestMessage(e);
-  } finally {
-    busy.value = false;
+    throw e;
   }
 }
+function show(next: model.SegmentMembershipPage) {
+  page.value = next;
+}
+const load = (cursor?: string) => exclusively(async () => show(await read(cursor)));
 // A cursor belongs to one revision, so a newer list starts from its first page.
-useCurrentRead({ accepted: () => props.working.expected, shown: () => page.value?.revision, busy: () => busy.value, read: () => load() });
+useCurrentRead({ accepted: () => props.working.expected, shown: () => page.value?.revision, busy: () => busy.value, read: () => quietly(read, show) });
 </script>
 
 <template>

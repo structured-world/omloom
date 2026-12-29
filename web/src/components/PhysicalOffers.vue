@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { call, model, requestMessage, type AssetRef } from './api';
 import { micrometres, millimetres, signedMicrometres } from './physical-units';
+import RecordedMeanwhile from './RecordedMeanwhile.vue';
 import { useCurrentRead } from '@/composables/use-current-read';
 import { useDraft } from '@/composables/use-draft';
 import { useExclusive } from '@/composables/use-exclusive';
@@ -15,7 +16,7 @@ const emit = defineEmits<{ changed: [] }>();
 const { t } = useI18n();
 const { required } = useRules();
 const { length: lengthRules, coordinate: originRules } = usePhysicalRules();
-const { busy, error, exclusively } = useExclusive();
+const { busy, error, exclusively, quietly } = useExclusive();
 
 const RECIPIENT_BYTES = 128;
 const AXES = ['x', 'y', 'z'] as const;
@@ -35,7 +36,7 @@ const loaded = computed(() => listRevision.value !== undefined);
 const shownAfter = ref<string>();
 const offers = ref<model.PhysicalOffer[]>([]);
 const next = ref<string>();
-const { editing, draft, draftNumber, edit, follow } = useDraft(draftOf);
+const { editing, draft, draftNumber, conflicts, edit, follow, take } = useDraft(draftOf);
 const blocked = computed(() => busy.value || props.inactive);
 
 function regionOf(volume?: model.PhysicalVolume) {
@@ -51,23 +52,37 @@ function draftOf(offer?: model.PhysicalOffer) {
     region: regionOf(offer?.region)
   };
 }
-async function invoke(action: model.Physical['action']) {
+function fieldLabel(path: string) {
+  const [field = '', axis = '', side] = path.split('.');
+  if (field === 'region') return t(side === 'start' ? 'physicalOffers.origin' : 'physicalOffers.length', { axis: axis.toUpperCase() });
+  if (field === 'name') return t('physicalOffers.name');
+  return field === 'recipient' ? t('physicalOffers.identity') : t(`physicalOffers.disclosures.${field}`);
+}
+async function ask(action: model.Physical['action']) {
   const reply = await call({ oneofKind: 'physical', physical: { action } }, present({ ...props.working, expected: revision.value }));
   if (reply.oneofKind !== 'physical') throw Error(t('physicalOffers.errors.unavailable'));
-  revision.value = reply.physical.revision;
   return reply.physical;
+}
+async function invoke(action: model.Physical['action']) {
+  const answer = await ask(action);
+  revision.value = answer.revision;
+  return answer;
 }
 function run(action: () => Promise<void>) {
   notice.value = '';
   return exclusively(action);
 }
-async function load(after?: string) {
-  const view = await invoke({ oneofKind: 'offers', offers: present({ enclosure: props.target, after }) });
+const readPage = (after?: string) => ask({ oneofKind: 'offers', offers: present({ enclosure: props.target, after }) });
+function show(view: model.PhysicalView) {
+  revision.value = view.revision;
   offers.value = view.offers;
   next.value = view.next;
-  shownAfter.value = after;
   listRevision.value = view.revision;
   follow(view.offers, (offer, chosen) => offer.id === chosen.id);
+}
+async function load(after?: string) {
+  show(await readPage(after));
+  shownAfter.value = after;
 }
 function useEnvelope() {
   return run(async () => {
@@ -102,7 +117,7 @@ function revoke(offer: model.PhysicalOffer) {
 }
 watch(opened, shown => { if (shown && !loaded.value) void run(() => load()); });
 // The outcome of the person's own save stays on the screen.
-useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.value ? listRevision.value : undefined, busy: () => blocked.value, read: () => exclusively(() => load(shownAfter.value)) });
+useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.value ? listRevision.value : undefined, busy: () => blocked.value, read: () => quietly(() => readPage(shownAfter.value), show) });
 </script>
 
 <template>
@@ -140,6 +155,7 @@ useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.val
             <div v-for="disclosure in DISCLOSURES" :key="disclosure">
               <q-checkbox v-model="draft[disclosure]" :disable="blocked" :label="$t(`physicalOffers.disclosures.${disclosure}`)" />
             </div>
+            <RecordedMeanwhile :conflicts="conflicts" :label="fieldLabel" :disable="blocked" @take="take" />
             <div class="row q-gutter-sm">
               <q-btn type="submit" unelevated rounded no-caps color="primary" :disable="blocked" :label="$t('physicalOffers.save')" />
               <q-btn v-if="editing && !editing.revoked" outline rounded no-caps color="negative" :disable="blocked" :label="$t('physicalOffers.revoke')" @click="revoke(editing)" />

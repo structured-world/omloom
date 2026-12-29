@@ -4,9 +4,11 @@ import { useI18n } from 'vue-i18n';
 import { call, model, key, input, requestMessage, type AssetRef } from './api';
 import { parseChannels } from './channel-list';
 import MatingEditor from './MatingEditor.vue';
+import RecordedMeanwhile from './RecordedMeanwhile.vue';
 import { useCurrentRead } from '@/composables/use-current-read';
 import { useDraft } from '@/composables/use-draft';
 import { useExclusive } from '@/composables/use-exclusive';
+import { useMatingText } from '@/composables/use-mating-text';
 import { usePhysicalRules } from '@/composables/use-physical-rules';
 import { useRules } from '@/composables/use-rules';
 import { present } from '@/services/present';
@@ -16,7 +18,8 @@ const emit = defineEmits<{ changed: [] }>();
 const { t } = useI18n();
 const { required } = useRules();
 const { channels: channelRules } = usePhysicalRules();
-const { busy, error, exclusively } = useExclusive();
+const { matingLabel, matingText } = useMatingText();
+const { busy, error, exclusively, quietly } = useExclusive();
 
 const control = { outlined: true, dense: true, lazyRules: true };
 const inline = { flat: true, rounded: true, noCaps: true, color: 'primary' };
@@ -27,8 +30,9 @@ const view = ref(model.PhysicalView.create());
 const opened = ref(false);
 /** The end after which the shown page starts, absent for the first page. */
 const shownAfter = ref<string>();
-const { editing, draft, draftNumber, edit, follow } = useDraft(draftOf);
+const { editing, draft, draftNumber, conflicts, edit, follow, take } = useDraft(draftOf);
 const blocked = computed(() => busy.value || props.inactive);
+const fieldLabel = (path: string) => matingLabel(path) ?? t(`cableEnds.${path}`);
 
 function draftOf(end?: model.PhysicalCableEnd) {
   return {
@@ -48,13 +52,16 @@ function attachment({ attachment: known }: model.PhysicalCableEnd) {
 async function invoke(action: model.Physical['action']) {
   const reply = await call({ oneofKind: 'physical', physical: { action } }, { ...props.working, expected: view.value.revision });
   if (reply.oneofKind !== 'physical') throw Error(t('cableEnds.errors.unavailable'));
-  view.value.revision = reply.physical.revision;
   return reply.physical;
 }
+const readPage = (after?: string) => invoke({ oneofKind: 'cableEnds', cableEnds: present({ cable: props.target, after }) });
+function show(page: model.PhysicalView) {
+  view.value = page;
+  follow(page.cableEnds, (end, chosen) => end.key === chosen.key);
+}
 async function read(after?: string) {
-  view.value = await invoke({ oneofKind: 'cableEnds', cableEnds: present({ cable: props.target, after }) });
+  show(await readPage(after));
   shownAfter.value = after;
-  follow(view.value.cableEnds, (end, chosen) => end.key === chosen.key);
 }
 function load(after?: string) {
   return exclusively(async () => {
@@ -62,12 +69,13 @@ function load(after?: string) {
     opened.value = true;
   });
 }
-useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.value ? view.value.revision : undefined, busy: () => blocked.value, read: () => load(shownAfter.value) });
+useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.value ? view.value.revision : undefined, busy: () => blocked.value, read: () => quietly(() => readPage(shownAfter.value), show) });
 function save() {
   return exclusively(async () => {
     const { connector, channels, ...entered } = draft.value;
     const end = model.PhysicalCableEnd.create(present({ ...entered, connector: connector || undefined, channels: parseChannels(channels) }));
-    await invoke({ oneofKind: 'cableEnd', cableEnd: present({ cable: props.target, expected: editing.value?.revision, end }) });
+    const recorded = await invoke({ oneofKind: 'cableEnd', cableEnd: present({ cable: props.target, expected: editing.value?.revision, end }) });
+    view.value.revision = recorded.revision;
     edit();
     emit('changed');
     // The definition is already recorded: a failed read must not look like a failed save.
@@ -110,6 +118,7 @@ function save() {
         <q-input v-model="draft.channels" v-bind="control" maxlength="384" :disable="blocked" :label="$t('cableEnds.channels')" :placeholder="$t('physical.channelsExample')" :rules="channelRules" />
         <p class="text-grey-8">{{ $t('cableEnds.channelsHint') }}</p>
         <MatingEditor v-model="draft.mating" :disable="blocked" />
+        <RecordedMeanwhile :conflicts="conflicts" :label="fieldLabel" :text="matingText" :disable="blocked" @take="take" />
         <div class="row q-gutter-sm">
           <q-btn type="submit" unelevated rounded no-caps color="primary" :disable="blocked" :label="$t('cableEnds.save')" />
           <q-btn v-if="editing" v-bind="secondary" :disable="blocked" :label="$t('cableEnds.another')" @click="edit()" />

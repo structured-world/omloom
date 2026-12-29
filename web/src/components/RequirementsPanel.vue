@@ -4,9 +4,10 @@ import {useI18n} from 'vue-i18n';
 import {call,model,enumLabel,key,requestMessage,AssetKind,type AssetRef} from './api';
 import AssetEditor from './AssetEditor.vue';
 import RequirementQuestion from './RequirementQuestion.vue';
+import {useCurrentRead} from '@/composables/use-current-read';
 import {focusedControl} from '@/services/focused-control';
 import {present} from '@/services/present';
-const props=defineProps<{target:AssetRef;kind:AssetKind;working:model.WorkingContext;plan?:boolean;revision?:bigint;refreshing?:boolean;ownerActionDisabled?:boolean;view?:model.View;refresh?:()=>Promise<void>;initialQuestion?:{query:model.EvaluateRequirements; label:string}|undefined}>();
+const props=defineProps<{target:AssetRef;kind:AssetKind;working:model.WorkingContext;plan?:boolean;refreshing?:boolean;ownerActionDisabled?:boolean;view?:model.View;refresh?:()=>Promise<void>;initialQuestion?:{query:model.EvaluateRequirements; label:string}|undefined}>();
 const emit=defineEmits<{configure:[query:model.EvaluateRequirements];review:[conditions:model.FieldRequirement[]];ownerRequest:[account:AssetRef];question:[value:{query:model.EvaluateRequirements;label:string}|undefined]}>();
 const {t}=useI18n();
 const busy=ref(false);const error=ref('');
@@ -19,8 +20,8 @@ let generation=0;let disposed=false;let returnFocus:HTMLElement|undefined;
 onBeforeUnmount(()=>{disposed=true;generation++;});
 const contextKey=computed(()=>model.WorkingContext.toJsonString(model.WorkingContext.create(present({...props.working,expected:undefined}))));
 function invalidate(){generation++;result.value=undefined;error.value='';busy.value=false;}
-watch(()=>props.revision,invalidate);
-// Observation values and freshness can change without an accepted-state revision.
+// Observations change without a revision of the resource, so the answer follows the inventory.
+useCurrentRead({accepted:()=>props.working.expected,shown:()=>result.value?.revision,busy:()=>busy.value||!!props.refreshing,read:reevaluate});
 let restorePending=!!props.initialQuestion;
 function restoreQuestion(){
   if(!restorePending||props.refreshing||!question.value)return;
@@ -50,23 +51,34 @@ function reviewFindings(){
   const fields=question.value?.nodes.flatMap(node=>node.expression.oneofKind==='field'?[node.expression.field]:[])??[];
   if(fields.length)emit('review',fields);
 }
-async function evaluate(query:model.EvaluateRequirements,restoreFocus=false){
-  if(props.refreshing)return;
-  const turn=++generation;busy.value=true;error.value='';result.value=undefined;
+/** Shows the answer to a question unless something newer has replaced its turn; then returns false. */
+async function answer(query:model.EvaluateRequirements,turn:number){
   try{
     const response=await call({oneofKind:'evaluateRequirements',evaluateRequirements:query},model.WorkingContext.create(present({...props.working,expected:undefined})));
-    if(disposed||turn!==generation)return;
+    if(disposed||turn!==generation)return false;
     if(response.oneofKind!=='requirementEvaluation')throw Error(t('requirements.panel.unavailable'));
-    result.value=response.requirementEvaluation;
+    result.value=response.requirementEvaluation;error.value='';
     // A successful query can restrict a field without returning a transport error.
     if(result.value.results.some(entry=>entry.reason===model.RequirementReason.RESTRICTED))refinement.value=undefined;
-    if(restoreFocus){await nextTick();resultHeading.value?.focus();}
-  }catch(e){if(!disposed&&turn===generation){
+  }catch(e){
+    if(disposed||turn!==generation)return false;
+    result.value=undefined;
     error.value=requestMessage(e);
     const code=e instanceof Error&&'code' in e?e.code:undefined;
     if(code==='PERMISSION_DENIED'||code==='NOT_FOUND')refinement.value=undefined;
-  }}
-  finally{if(!disposed&&turn===generation)busy.value=false;}
+  }
+  return true;
+}
+async function evaluate(query:model.EvaluateRequirements,{restoreFocus=false}={}){
+  if(props.refreshing)return;
+  const turn=++generation;busy.value=true;error.value='';result.value=undefined;
+  if(!await answer(query,turn))return;
+  busy.value=false;
+  if(restoreFocus){await nextTick();resultHeading.value?.focus();}
+}
+/** Answers the same question again in the background; anything the person starts goes first. */
+async function reevaluate(){
+  return question.value&&answer(question.value,generation);
 }
 async function clarify(entry:model.RequirementResult){
   const query=question.value;
@@ -96,7 +108,7 @@ async function recheck(saved=false,retainInput=false){
     busy.value=true;
     try{await props.refresh();}catch(e){error.value=requestMessage(e);busy.value=false;return;}
   }
-  if(!disposed&&question.value===query&&contextKey.value===context)await evaluate(query,true);
+  if(!disposed&&question.value===query&&contextKey.value===context)await evaluate(query,{restoreFocus:true});
 }
 function changed(){
   restorePending=false;

@@ -7,11 +7,13 @@ import { parseChannels } from './channel-list';
 import MatingEditor from './MatingEditor.vue';
 import { millimetres, micrometres, nonnegativeMicrometres, signedMicrometres } from './physical-units';
 import { railGrid } from './rack-grid';
+import RecordedMeanwhile from './RecordedMeanwhile.vue';
 import { useCurrentRead } from '@/composables/use-current-read';
+import { useDraft } from '@/composables/use-draft';
 import { useExclusive } from '@/composables/use-exclusive';
+import { useMatingText } from '@/composables/use-mating-text';
 import { usePhysicalRules } from '@/composables/use-physical-rules';
 import { useRules, type NumberInput } from '@/composables/use-rules';
-import { useUnsavedInput } from '@/composables/use-unsaved-input';
 import { present } from '@/services/present';
 
 const props = defineProps<{ target: AssetRef; kind: K; working: model.WorkingContext; reveal?: boolean }>();
@@ -19,7 +21,8 @@ const emit = defineEmits<{ saved: []; equipment: [] }>();
 const { t } = useI18n();
 const { required, chosen, within } = useRules();
 const measured = usePhysicalRules();
-const { busy, error, exclusively } = useExclusive(measured.explain);
+const { matingLabel, matingText } = useMatingText();
+const { busy, error, exclusively, quietly } = useExclusive(measured.explain);
 
 const MAX_UINT32 = 0xffffffff;
 const AXES = ['x', 'y', 'z'] as const;
@@ -41,13 +44,28 @@ const powered = equipment || [K.PORT, K.POWER_FEED].includes(props.kind);
 const opened = ref(false);
 const panel = ref<ComponentPublicInstance>();
 const sections = reactive({ power: false, grid: false, occupancy: false, capacity: false, clearance: false });
-const current = ref<model.PhysicalDefinition>();
 const revision = ref<bigint>();
-const form = ref(formOf());
-const edited = ref(false);
-useUnsavedInput(() => edited.value);
-// Reading the facts replaces the whole form; the person changes it in place.
-watch(form, (next, previous) => { edited.value = next === previous; }, { deep: true });
+const { editing: current, draft: form, conflicts, edit, adopt, take } = useDraft(formOf);
+
+function fieldLabel(path: string) {
+  const [field = '', part = '', side = ''] = path.split('.');
+  switch (field) {
+    case 'mating': return matingLabel(path) ?? path;
+    case 'powerSourcesComplete': return t('physicalFacts.power.complete');
+    case 'assemblyKind': return t('physicalFacts.assembly');
+    case 'mounting': return t('physicalFacts.capacity.mounting');
+    case 'quantities': return t(`physicalFacts.capacity.${part}`);
+    case 'volume': return t(`physicalFacts.dimensions.${part}`);
+    case 'occupancy': return side ? t(`physicalFacts.occupancy.${side}`, { axis: part.toUpperCase() }) : t('physicalFacts.occupancy.known');
+    default: return t(`physicalFacts.${path}`);
+  }
+}
+function fieldText(path: string, value: unknown) {
+  if (path === 'componentKind') return t(`physical.components.${Component[value as model.PhysicalComponentKind]}`);
+  if (path === 'assemblyKind') return t(`physical.assemblies.${Assembly[value as model.PhysicalAssemblyKind]}`);
+  if (path === 'grid.direction' && value) return t(`physicalFacts.grid.directions.${Direction[value as model.PhysicalRackDirection]}`);
+  return matingText(path, value);
+}
 
 function formOf(known?: model.PhysicalDefinition) {
   const length = (axis: Axis) => { const extent = known?.volume?.[axis]; return extent ? millimetres(extent.lengthUm) : ''; };
@@ -108,14 +126,15 @@ function copyRegion() {
 async function request(action: model.Physical['action'], refusal: string) {
   const reply = await call({ oneofKind: 'physical', physical: { action } }, present({ ...props.working, expected: revision.value ?? props.working.expected }));
   if (reply.oneofKind !== 'physical') throw Error(refusal);
-  revision.value = reply.physical.revision;
-  current.value = reply.physical.definitions[0];
+  return reply.physical;
+}
+const read = () => request({ oneofKind: 'read', read: { enclosure: props.target, occupants: false } }, t('physicalFacts.errors.unavailable'));
+function show(view: model.PhysicalView) {
+  revision.value = view.revision;
+  adopt(view.definitions[0]);
 }
 function load() {
-  return exclusively(async () => {
-    await request({ oneofKind: 'read', read: { enclosure: props.target, occupants: false } }, t('physicalFacts.errors.unavailable'));
-    form.value = formOf(current.value);
-  });
+  return exclusively(async () => show(await read()));
 }
 function save() {
   return exclusively(async () => {
@@ -128,7 +147,9 @@ function save() {
       volume: volume.known ? enteredVolume() : undefined, rackGrid: grid.known ? enteredGrid() : undefined,
       occupancyCoverage: occupancy.known ? enteredOccupancy() : undefined, clearance: clearance.known ? enteredClearance() : undefined
     }));
-    await request({ oneofKind: 'define', define: { definition } }, t('physicalFacts.errors.unsaved'));
+    const recorded = await request({ oneofKind: 'define', define: { definition } }, t('physicalFacts.errors.unsaved'));
+    revision.value = recorded.revision;
+    edit(recorded.definitions[0]);
     emit('saved');
   });
 }
@@ -149,7 +170,7 @@ async function revealPanel() {
   (panel.value?.$el as HTMLElement | undefined)?.querySelector<HTMLElement>('.q-item')?.focus();
 }
 watch(opened, shown => { if (shown && revision.value === undefined) void load(); });
-useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.value ? revision.value : undefined, busy: () => busy.value, read: load });
+useCurrentRead({ accepted: () => props.working.expected, shown: () => opened.value ? revision.value : undefined, busy: () => busy.value, read: () => quietly(read, show) });
 watch(() => props.reveal, revealPanel);
 onMounted(revealPanel);
 </script>
@@ -226,6 +247,7 @@ onMounted(revealPanel);
             <MatingEditor v-model="form.mating" :disable="busy" />
             <q-input v-model="form.channels" v-bind="control" maxlength="384" :disable="busy" :label="$t('physicalFacts.channels')" :placeholder="$t('physical.channelsExample')" :rules="measured.channels" />
           </template>
+          <RecordedMeanwhile :conflicts="conflicts" :label="fieldLabel" :text="fieldText" :disable="busy" @take="take" />
           <q-btn type="submit" unelevated rounded no-caps color="primary" :disable="busy" :label="$t('physicalFacts.save')" />
         </q-form>
       </div>

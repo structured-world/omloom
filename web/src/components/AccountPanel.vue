@@ -14,7 +14,7 @@ import { present } from '@/services/present';
 const props = defineProps<{ item: model.Item; working: model.WorkingContext; actor: string; definitions: model.Definition[] }>();
 const emit = defineEmits<{ changed: []; open: [target: AssetRef]; share: [] }>();
 const { t } = useI18n();
-const { busy, error, exclusively } = useExclusive();
+const { busy, error, exclusively, quietly } = useExclusive();
 
 const action = { outline: true, rounded: true, noCaps: true, color: 'primary' };
 const inline = { flat: true, rounded: true, noCaps: true, color: 'primary' };
@@ -87,7 +87,7 @@ function refreshAccount(requestsCursor?: string) {
 }
 onMounted(() => refreshAccount());
 // A cursor belongs to one revision, so newer requests start from their first page.
-useCurrentRead({ accepted: () => props.working.expected, shown: () => state.value?.revision, busy: () => busy.value, read: () => refreshAccount() });
+useCurrentRead({ accepted: () => props.working.expected, shown: () => state.value?.revision, busy: () => busy.value, read: () => refreshRequired.value ? refreshAccount() : quietly(() => sendAccount({}), next => { state.value = next; }) });
 
 /** Its caller shows a failure next to the input that caused it. */
 async function change(request: Partial<model.ExternalAccount>, working?: model.WorkingContext) {
