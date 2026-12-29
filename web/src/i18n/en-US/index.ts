@@ -7,6 +7,8 @@ import bindingCheck from './binding-check';
 import bulkEditor from './bulk-editor';
 import cableEnds from './cable-ends';
 import commonFact from './common-fact';
+import containerRecording from './container-recording';
+import containerRecreation from './container-recreation';
 import endpointMappings from './endpoint-mappings';
 import equipmentField from './equipment-field';
 import exportDialog from './export-dialog';
@@ -55,6 +57,8 @@ export default {
   bulkEditor,
   cableEnds,
   commonFact,
+  containerRecording,
+  containerRecreation,
   endpointMappings,
   equipmentField,
   exportDialog,

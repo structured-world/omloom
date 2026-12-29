@@ -180,7 +180,7 @@ test('a second independent browser reads an accepted recording without browser c
       await other.getByRole('button',{name:'Record new instance'}).click();
       const reopened = other.getByRole('dialog');
       const recordings = reopened.getByRole('region',{name:'Recent recordings'});
-      await expect(recordings.getByRole('listitem')).toHaveText(['Partial worker Open recorded instance']);
+      await expect(recordings.getByRole('listitem')).toHaveText([/^Partial worker\s*Open recorded instance$/]);
       await expect(recordings.getByRole('button',{name:'Open recorded instance'})).toBeVisible();
       await expect(reopened.getByLabel('Name',{exact:true})).toHaveValue('');
       expect((await rpc({oneofKind:'query',query:m.Query.create({kinds:[m.AssetKind.CONTAINER],limit:25})})).page.total).toBe(1n);
