@@ -61,7 +61,6 @@
 .section-title { display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #e6ecee; margin-top: 20px; padding-top: 15px; }
 .section-title h3 { margin: 0; }
 .back-to-list { display: none; }
-.choice-list label.check { min-height: 40px; padding: 6px; font-size: 14px; overflow-wrap: anywhere; }
 
 @media (min-width: 1350px) {
   .workspace-content.split { grid-template-columns: minmax(0, 1fr) 380px; }

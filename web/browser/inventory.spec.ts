@@ -1429,11 +1429,14 @@ test('binding postcondition picker reaches permitted relations beyond the first 
     await planner.getByText('Check an exact physical or logical binding',{exact:true}).click();
     await planner.getByRole('button',{name:'Load permitted current bindings',exact:true}).click();
     const choice=planner.getByRole('combobox',{name:'Required current binding',exact:true});
-    await expect(choice.locator('option')).toHaveCount(26);
+    await expect((await openOptions(choice)).getByRole('option')).toHaveCount(25);
+    await page.keyboard.press('Escape');
     await expect(planner.getByRole('button',{name:'Next binding page',exact:true})).toBeVisible({timeout:2000});
     await planner.getByRole('button',{name:'Next binding page',exact:true}).click();
-    await expect(choice.locator('option')).toHaveCount(2);
-    await choice.selectOption(ids[0]);
+    // The second page holds the one relation that the server put past the first 25.
+    const rest=(await openOptions(choice)).getByRole('option');
+    await expect(rest).toHaveCount(1);
+    await rest.click();
     await expect(planner.getByRole('button',{name:'Next binding page',exact:true})).toHaveCount(0);
     await planner.getByRole('button',{name:'Use binding as postcondition',exact:true}).click();
     await expect(planner.getByRole('list',{name:'Configured postcondition',exact:true})).toContainText('Required exact binding revision');
@@ -1859,9 +1862,9 @@ test('space reuse follows reviewed removal prerequisites on desktop and phone',a
         await checkpoint.getByText('Check an exact physical or logical binding',{exact:true}).click();
         await checkpoint.getByRole('button',{name:'Load permitted current bindings',exact:true}).click();
         const bindingChoice=checkpoint.getByRole('combobox',{name:'Required current binding',exact:true});
-        await expect(bindingChoice.locator('option')).toHaveCount(2);
-        const bindingId=await bindingChoice.locator('option').evaluateAll(options=>options.map(o=>o.value).find(Boolean));
-        expect(bindingId).toBeDefined();await bindingChoice.selectOption(bindingId);
+        const bindings=(await openOptions(bindingChoice)).getByRole('option');
+        await expect(bindings).toHaveCount(1);
+        await bindings.click();
         await checkpoint.getByRole('button',{name:'Use binding as postcondition',exact:true}).click();
         await expect(checkpoint.getByRole('list',{name:'Configured postcondition',exact:true})).toContainText('Required exact binding revision');
         await planner.getByRole('button',{name:'Check physical requirements',exact:true}).click();

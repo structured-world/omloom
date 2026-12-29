@@ -1,22 +1,41 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { display, key, label, type model } from './api';
-const props=defineProps<{finding:model.HostFinding;candidates:model.Item[]}>();
-defineEmits<{confirm:[value:model.Item]}>();
-const fields=computed(()=>[...new Set([...props.finding.fields.map(v=>v.name),...props.candidates.flatMap(v=>v.fields.map(v=>v.name))])]);
+import { display, key, label, type AssetRef, type Field, type model } from './api';
+
+const props = defineProps<{ finding: model.HostFinding; candidates: model.Item[] }>();
+const emit = defineEmits<{ confirm: [value: model.Item] }>();
+
+const names = computed(() => [...new Set([...props.finding.fields, ...props.candidates.flatMap(candidate => candidate.fields)].map(field => field.name))]);
+const value = (fields: Field[], name: string) => fields.find(field => field.name === name);
+const address = (target: AssetRef) => `#/?asset=${encodeURIComponent(target.assetId)}&incarnation=${encodeURIComponent(target.incarnation)}`;
 </script>
-<template><section aria-label="Compare observation candidates">
-<h4>Review the same subject layer</h4>
-<p>Matching records this package against an existing resource. It does not merge records, copy permissions or authorize a connection. Missing values are unknown.</p>
-<div class="candidate-comparison"><article v-for="candidate in candidates" :key="key(candidate.target)">
-<h5>{{ label(candidate.kind) }}: {{ display(candidate.fields.find(v=>v.name==='name')) }}</h5>
-<p>Exact resource: {{ candidate.target?.assetId }} · {{ candidate.target?.incarnation }}</p>
-<a v-if="candidate.target" :href="`#/?asset=${encodeURIComponent(candidate.target.assetId)}&incarnation=${encodeURIComponent(candidate.target.incarnation)}`" target="_blank" rel="noopener">Inspect current resource and attachments</a>
-<dl><template v-for="field in fields" :key="field"><dt>{{ field.replaceAll('_',' ') }}</dt><dd>Package: {{ finding.fields.some(v=>v.name===field)?display(finding.fields.find(v=>v.name===field)):'Unknown' }}</dd><dd>Declared: {{ candidate.fields.some(v=>v.name===field)?display(candidate.fields.find(v=>v.name===field)):'Unknown or unavailable' }}</dd></template></dl>
-<button type="button" @click="$emit('confirm',candidate)">Confirm this existing resource</button>
-</article></div></section></template>
-<style scoped>
-.candidate-comparison{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:1rem}
-article{min-width:0;border:1px solid var(--border,#ccd8dc);border-radius:.5rem;padding:.75rem;overflow-wrap:anywhere}
-dt{font-weight:600;margin-top:.6rem}dd{margin:.2rem 0}
-</style>
+
+<template>
+  <section :aria-label="$t('identityCandidate.label')">
+    <h4>{{ $t('identityCandidate.title') }}</h4>
+    <p>{{ $t('identityCandidate.hint') }}</p>
+    <div class="row q-col-gutter-md">
+      <div v-for="candidate in candidates" :key="key(candidate.target)" class="col-12 col-sm-6">
+        <q-card tag="article" flat bordered class="text-break">
+          <q-card-section class="q-gutter-y-sm">
+            <h5>{{ $t('identityCandidate.candidate', { kind: label(candidate.kind), name: display(value(candidate.fields, 'name')) }) }}</h5>
+            <p>{{ $t('identityCandidate.exact', { id: candidate.target?.assetId, incarnation: candidate.target?.incarnation }) }}</p>
+            <a v-if="candidate.target" :href="address(candidate.target)" target="_blank" rel="noopener">{{ $t('identityCandidate.inspect') }}</a>
+            <q-list dense>
+              <q-item v-for="name in names" :key="name" class="q-px-none">
+                <q-item-section>
+                  <q-item-label class="text-weight-medium">{{ name.replaceAll('_', ' ') }}</q-item-label>
+                  <q-item-label>{{ $t('identityCandidate.observed', { value: value(finding.fields, name) ? display(value(finding.fields, name)) : $t('identityCandidate.unknown') }) }}</q-item-label>
+                  <q-item-label>{{ $t('identityCandidate.declared', { value: value(candidate.fields, name) ? display(value(candidate.fields, name)) : $t('identityCandidate.unavailable') }) }}</q-item-label>
+                </q-item-section>
+              </q-item>
+            </q-list>
+          </q-card-section>
+          <q-card-actions>
+            <q-btn outline rounded no-caps color="primary" :label="$t('identityCandidate.confirm')" @click="emit('confirm', candidate)" />
+          </q-card-actions>
+        </q-card>
+      </div>
+    </div>
+  </section>
+</template>

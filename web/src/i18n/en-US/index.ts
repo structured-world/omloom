@@ -1,20 +1,28 @@
 import addressPrefix from './address-prefix';
 import assetEditor from './asset-editor';
+import availability from './availability';
+import bindingCheck from './binding-check';
 import commonFact from './common-fact';
 import equipmentField from './equipment-field';
+import identityCandidate from './identity-candidate';
 import observeHypervisor from './observe-hypervisor';
 import physicalMaterials from './physical-materials';
 import placement from './placement';
+import selectionEditor from './selection-editor';
 import workspace from './workspace';
 
 export default {
   addressPrefix,
   assetEditor,
+  availability,
+  bindingCheck,
   commonFact,
   equipmentField,
+  identityCandidate,
   observeHypervisor,
   physicalMaterials,
   placement,
+  selectionEditor,
   workspace,
   dialog: {
     close: 'Close dialog'
