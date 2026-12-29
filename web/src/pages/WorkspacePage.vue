@@ -769,8 +769,9 @@ const inventory = useLiveInventoryStore();
 const detailEdited = ref(false);
 const opened = ref(false);
 const inventoryChanged = computed(() => opened.value && inventory.revision > page.value.revision);
-// A page cursor belongs to one revision, and typed input belongs to the person.
-const refreshHeld = computed(() => detailEdited.value || !!route.query.cursor || !!route.query.localCursor);
+const inputHeld = computed(() => detailEdited.value || inventory.unsavedInputs > 0);
+// A page cursor belongs to one revision, and unsaved input belongs to the person.
+const refreshHeld = computed(() => inputHeld.value || !!route.query.cursor || !!route.query.localCursor);
 /** The message of a failed read that left nothing shown, until a read succeeds. */
 const failedRead = ref('');
 /** A background read failed, so what is shown stays older than the inventory. */
@@ -977,7 +978,7 @@ onMounted(async () => {
 <CategoryNav v-if="!detailOnly" :view="query.view" :kinds="query.kinds" @select="kinds => change({kind:kinds.length?kinds.map(String):undefined})" />
 <q-btn v-if="sceneShown" class="q-mb-sm" outline rounded no-caps color="primary" :label="$t('workspace.messages.returnToTable')" @click="spatial=false" />
 <q-banner v-if="inventory.connectionLost" class="bg-warning text-dark" role="status">{{ $t('live.connectionLost') }}</q-banner>
-<q-banner v-else-if="inventoryChanged && (refreshHeld || refreshFailed) && !failedRead" class="bg-info text-dark" role="status">{{ detailEdited ? $t('live.changedDuringInput') : $t('live.changed') }}<template #action><q-btn flat no-caps :label="$t('live.show')" @click="reloadSelection" /></template></q-banner>
+<q-banner v-else-if="inventoryChanged && (refreshHeld || refreshFailed) && !failedRead" class="bg-info text-dark" role="status">{{ inputHeld ? $t('live.changedDuringInput') : $t('live.changed') }}<template #action><q-btn flat no-caps :label="$t('live.show')" @click="reloadSelection" /></template></q-banner>
 <q-banner v-if="notice" dense rounded inline-actions class="notice q-mb-md" role="status">{{ notice }}<template #action><q-btn flat round dense icon="o_close" :aria-label="$t('workspace.messages.dismiss')" @click="notice = ''" /></template></q-banner>
 <q-banner v-if="error" rounded class="bg-negative text-white q-mb-md text-break" role="alert">
   {{ error }}

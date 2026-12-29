@@ -1,7 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
+import { choose } from './choose.ts';
 import { withFieldHost } from './field-host.ts';
+import type { AssetRef } from './messages.ts';
 import { reportedRevision } from './reported-revision.ts';
-import { workspaceClient } from './workspace-client.ts';
+import { textField, workspaceClient } from './workspace-client.ts';
 
 const CHANGED = 'The inventory changed. Your input is kept; review it before saving.';
 
@@ -76,6 +78,79 @@ test('a hidden page closes its connection and catches up when shown', async ({ p
     await show(true);
     await expect(page.getByRole('button', { name: 'Host added meanwhile', exact: true })).toBeVisible();
     expect(opened).toBe(2);
+  });
+});
+
+/** Another person's change to the description of a resource. */
+async function describe({ m, rpc, read }: ReturnType<typeof workspaceClient>, target: AssetRef, text: string) {
+  const { revision } = (await read({ oneofKind: 'read', read: m.Read.create({ target }) }, target)).detail.item;
+  await rpc({ oneofKind: 'write', write: m.Write.create({ target, expected: revision, kind: m.AssetKind.DEVICE, changes: [textField('description', text)] }) }, target);
+}
+
+test('a choice made without typing outlives another change to the same resource', async ({ page }) => {
+  // Lists and checkboxes send no input event, and a newer revision builds the panel again.
+  await withFieldHost(async url => {
+    const client = workspaceClient(url);
+    const { m, create } = client;
+    const device = await create(m.AssetKind.DEVICE, 'Shared server');
+    const details = page.getByRole('region', { name: 'Resource details', exact: true });
+    const kept = page.getByRole('status').filter({ hasText: CHANGED });
+    const open = () => details.getByText('Usable enclosure space and physical constraints', { exact: true }).click();
+    await page.goto(`${url}/#/?view=2&asset=${device.assetId}&incarnation=${device.incarnation}`);
+    await open();
+
+    const kind = details.getByRole('combobox', { name: 'Known physical class', exact: true });
+    await choose(kind, 'chassis');
+    await describe(client, device, 'First foreign note');
+    await expect(kept).toBeVisible();
+    await expect(kind).toHaveValue('chassis');
+
+    // Showing the current inventory gives the input up, so later changes appear by themselves.
+    await kept.getByRole('button', { name: 'Show current inventory', exact: true }).click();
+    await expect(details.getByText('First foreign note', { exact: true })).toBeVisible();
+    await expect(kept).toHaveCount(0);
+    await open();
+    await expect(kind).toHaveValue('unspecified');
+    await describe(client, device, 'Second foreign note');
+    await expect(details.getByText('Second foreign note', { exact: true })).toBeVisible();
+
+    await open();
+    const dimensions = details.getByRole('checkbox', { name: 'Usable enclosure dimensions are known', exact: true });
+    await dimensions.click();
+    await describe(client, device, 'Third foreign note');
+    await expect(kept).toBeVisible();
+    await expect(dimensions).toBeChecked();
+  });
+});
+
+test('a chosen power input outlives another change until the paths are checked', async ({ page }) => {
+  // The inputs are chosen with buttons, and only a checked pair is restored afterwards.
+  await withFieldHost(async url => {
+    const client = workspaceClient(url);
+    const { m, rpc, create } = client;
+    const device = await create(m.AssetKind.DEVICE, 'Server with two inputs');
+    for (const name of ['PSU connector one', 'PSU connector two']) {
+      const input = await create(m.AssetKind.PORT, name);
+      await rpc({ oneofKind: 'relation', relation: m.Relationship.create({ relation: { from: device, to: input, kind: m.RelationKind.POWERED_BY } }) });
+    }
+    const details = page.getByRole('region', { name: 'Resource details', exact: true });
+    const kept = page.getByRole('status').filter({ hasText: CHANGED });
+    const panel = page.getByRole('group', { name: 'Recorded power paths', exact: true });
+    const input = (number: number, name: string) => panel.getByRole('region', { name: `Input feed ${number}`, exact: true }).getByRole('button', { name, exact: true });
+    await page.goto(`${url}/#/?view=2&asset=${device.assetId}&incarnation=${device.incarnation}`);
+    await panel.getByText('Compare recorded power paths', { exact: true }).click();
+
+    await input(1, 'PSU connector one').click();
+    await describe(client, device, 'First foreign note');
+    await expect(kept).toBeVisible();
+    await expect(input(1, 'Change input A')).toBeVisible();
+
+    await input(2, 'PSU connector two').click();
+    await panel.getByRole('button', { name: 'Check power path separation', exact: true }).click();
+    await expect(details.getByText('First foreign note', { exact: true })).toBeVisible();
+    await expect(kept).toHaveCount(0);
+    await expect(input(1, 'Change input A')).toBeVisible();
+    await expect(input(2, 'Change input B')).toBeVisible();
   });
 });
 

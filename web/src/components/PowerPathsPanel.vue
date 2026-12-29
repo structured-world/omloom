@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import type { QExpansionItem } from 'quasar';
 import { call, model, AssetKind as K, key, input, requestMessage, isAccessFailure, type AssetRef } from './api';
 import PlacementSearch from './PlacementSearch.vue';
+import { useUnsavedInput } from '@/composables/use-unsaved-input';
 import { present } from '@/services/present';
 
 const props = defineProps<{ target: AssetRef; working: model.WorkingContext; anchor?: model.Item; plan?: boolean; restore?: model.EvaluateRequirements | undefined }>();
@@ -34,6 +35,10 @@ const sources = ref<(Resource | undefined)[]>(restoredPaths?.sources.map(target 
 const boundaries = ref<Resource[]>(restoredPaths?.boundaries.map(target => ({ target })) ?? []);
 const choices = ref<Resource[]>([]);
 const candidate = ref<Resource>();
+/** The page restores a checked choice in a new panel; an unchecked one exists only here. */
+const unchecked = ref(false);
+// A plan keeps its panel through a refresh, so its choice needs no protection.
+useUnsavedInput(() => unchecked.value && !props.plan);
 const busy = ref(false); const choosing = ref(false); const error = ref('');
 const choicesError = ref('');
 const result = ref<model.RequirementEvaluation>();
@@ -56,6 +61,7 @@ function fromItem(item?: model.Item): Resource | undefined {
 }
 function isShared(resource: Resource) { return !!shared.value && key(resource.target) === key(shared.value); }
 function changed() {
+  unchecked.value = true;
   active?.abort();
   active = undefined;
   busy.value = false;
@@ -102,6 +108,7 @@ async function check(restoreFocus = false) {
   active = request;
   busy.value = true;
   emit('remember', query);
+  unchecked.value = false;
   try {
     const response = await call({ oneofKind: 'evaluateRequirements', evaluateRequirements: query }, model.WorkingContext.create(present({ ...props.working, expected: undefined })), request.signal);
     if (active !== request || request.signal.aborted) return;
@@ -159,6 +166,7 @@ function reset() {
   choosing.value = false;
   choicesError.value = '';
   changed();
+  unchecked.value = false;
   if (opened.value) void initialize();
 }
 watch(() => key(props.target) + props.working.roots.map(key).join('|'), reset);

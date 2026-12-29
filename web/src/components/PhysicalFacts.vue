@@ -10,6 +10,7 @@ import { railGrid } from './rack-grid';
 import { useExclusive } from '@/composables/use-exclusive';
 import { usePhysicalRules } from '@/composables/use-physical-rules';
 import { useRules, type NumberInput } from '@/composables/use-rules';
+import { useUnsavedInput } from '@/composables/use-unsaved-input';
 import { present } from '@/services/present';
 
 const props = defineProps<{ target: AssetRef; kind: K; working: model.WorkingContext; reveal?: boolean }>();
@@ -42,6 +43,10 @@ const sections = reactive({ power: false, grid: false, occupancy: false, capacit
 const current = ref<model.PhysicalDefinition>();
 const revision = ref<bigint>();
 const form = ref(formOf());
+const edited = ref(false);
+useUnsavedInput(() => edited.value);
+// Reading the facts replaces the whole form; the person changes it in place.
+watch(form, (next, previous) => { edited.value = next === previous; }, { deep: true });
 
 function formOf(known?: model.PhysicalDefinition) {
   const length = (axis: Axis) => { const extent = known?.volume?.[axis]; return extent ? millimetres(extent.lengthUm) : ''; };

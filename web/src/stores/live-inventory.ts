@@ -7,6 +7,8 @@ export const useLiveInventoryStore = defineStore('live-inventory', () => {
   const readRevision = ref(0n);
   const connectionLost = ref(false);
   const openForms = ref(0);
+  /** Panels of the page that hold input the person has not saved. */
+  const unsavedInputs = ref(0);
   /** There are changes that the person has not been shown. */
   const changedSinceRead = computed(
     () => readRevision.value > 0n && revision.value > readRevision.value
@@ -23,5 +25,14 @@ export const useLiveInventoryStore = defineStore('live-inventory', () => {
   function lost() {
     connectionLost.value = true;
   }
-  return { revision, changedSinceRead, connectionLost, openForms, received, read, lost };
+  return {
+    revision,
+    changedSinceRead,
+    connectionLost,
+    openForms,
+    unsavedInputs,
+    received,
+    read,
+    lost
+  };
 });
