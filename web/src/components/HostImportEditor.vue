@@ -8,8 +8,8 @@ import HostFindingMatch from './HostFindingMatch.vue';
 import { AssetKind, call, display, input, model, requestMessage, type AssetRef } from './api';
 import { HOST_KINDS, unclassified } from './host-finding';
 import { readHostReport } from './host-report';
-import { softwareFields } from './software-fields';
 import { useRules } from '@/composables/use-rules';
+import { useSoftwareFields } from '@/composables/use-software-fields';
 import { provenNotCommitted } from '@/services/mutation-outcome';
 import { present } from '@/services/present';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
@@ -26,7 +26,7 @@ const FILE_PROBLEMS: Record<string, string> = { Limit: 'limit', UnsupportedRepor
 const primary = { unelevated: true, rounded: true, noCaps: true, color: 'primary' };
 const secondary = { outline: true, rounded: true, noCaps: true, color: 'primary' };
 const inline = { flat: true, rounded: true, noCaps: true, color: 'primary' };
-const fieldLabels = new Map(softwareFields().map(field => [field.id, field.name]));
+const fieldLabels = new Map<string, string>(useSoftwareFields()().map(field => [field.id, field.name]));
 
 // Navigation under this dialog must not change what is being reviewed.
 const working = model.WorkingContext.create(props.working);

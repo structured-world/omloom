@@ -49,18 +49,12 @@
 .selected-members { max-height: 15rem; }
 
 .detail { padding: 18px; min-width: 0; }
-.detail header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 12px; margin-bottom: 15px; }
-.detail header .eyebrow { font-size: 12px; font-weight: 650; letter-spacing: .3px; color: var(--ink-soft); margin-bottom: 6px; }
 .detail h2 { overflow-wrap: anywhere; }
 .detail h3 { margin-top: 20px; }
-.detail dl { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 9px 15px; font-size: 13px; }
-.detail dt { color: var(--ink-soft); text-transform: capitalize; }
-.detail dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.detail ul { list-style: none; padding: 0; }
-.detail li { margin: 5px 0; }
-.section-title { display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #e6ecee; margin-top: 20px; padding-top: 15px; }
-.section-title h3 { margin: 0; }
-.back-to-list { display: none; }
+dl { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 9px 15px; font-size: 13px; }
+dt { color: var(--ink-soft); }
+dt::first-letter { text-transform: capitalize; }
+dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 
 @media (min-width: 1350px) {
   .workspace-content.split { grid-template-columns: minmax(0, 1fr) 380px; }
@@ -80,14 +74,9 @@
   .workspace-navigation { background: none; padding-inline: 12px; }
   .scopebar { min-height: 36px; }
   .brand { font-size: 22px; margin-bottom: 0; }
-  .phone-context { display: grid; gap: 12px; margin: 16px 0; padding: 12px; border: 1px solid #d5e0e3; border-radius: 8px; }
-  .phone-context li { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .back-to-list { display: inline-flex; margin-bottom: 16px; }
   .split .physical-scene { display: none; }
   .detail { padding: 14px; }
-  .detail header { flex-direction: column; }
-  .detail dl { grid-template-columns: 100px minmax(0, 1fr); }
-  .section-title { align-items: start; flex-wrap: wrap; gap: 10px; }
+  dl { grid-template-columns: 100px minmax(0, 1fr); }
 }
 
 .export-preview { max-height: 18rem; overflow: auto; white-space: pre; }

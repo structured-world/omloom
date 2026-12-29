@@ -8,8 +8,10 @@ import AddressPrefix from './AddressPrefix.vue';
 import ObserveHypervisor from './ObserveHypervisor.vue';
 import EquipmentField from './EquipmentField.vue';
 import { equipmentFields as equipmentNames } from './equipment-fields';
-import { softwareFields, softwareChoiceLabel } from './software-fields';
+import KnownAddressReview from './KnownAddressReview.vue';
+import { softwareChoiceLabel } from './software-fields';
 import { call, typedField, input, display, label, key, model, requestMessage, AssetKind, type AssetRef, type Field } from './api';
+import { useSoftwareFields } from '@/composables/use-software-fields';
 import { present } from '@/services/present';
 import { useFieldErrors } from '@/composables/use-field-errors';
 import { useI18n } from 'vue-i18n';
@@ -19,6 +21,12 @@ const props = defineProps<{ item?: model.Item | undefined; definitions: model.De
 const emit = defineEmits<{ close: []; edited: []; saved: [target?: AssetRef]; recheck: [unresolved:boolean]; pending: [value:boolean] }>();
 const focused = computed(() => props.fieldMask !== undefined);
 const { t } = useI18n();
+const softwareFields = useSoftwareFields();
+const secondary = { outline: true, rounded: true, noCaps: true, color: 'primary' };
+/** The server accepts no more addresses in one creation. */
+const MAX_ADDRESSES = 16;
+const ROLE_ENABLED = `VIRTUALIZATION_ROLE_${model.VirtualizationRole[model.VirtualizationRole.HYPERVISOR]}`;
+const ROLE_DISABLED = `VIRTUALIZATION_ROLE_${model.VirtualizationRole[model.VirtualizationRole.NOT_HYPERVISOR]}`;
 const form = ref<QForm>();
 let entryFocus:Element|null=null;
 let focusPending=true;
@@ -41,20 +49,12 @@ const prefixChoice = ref<Partial<model.Address>>({});
 const prefixEditor = ref<InstanceType<typeof AddressPrefix>>();
 const addressReview = ref<model.AddressReview>();
 const reviewedAddress = ref<model.Address>();
-const reviewedMeaning = computed(() => {
-  const meaning = reviewedAddress.value?.meaning;
-  return meaning === undefined ? undefined : model.AddressMeaning[meaning]?.toLowerCase().replaceAll('_', ' ');
-});
 const reviewedWorking = ref<model.WorkingContext>();
-const derivedBroadcast = computed(() => {
-  const review = addressReview.value;
-  if (!review?.address || review.prefixLength === undefined || review.prefixLength >= 31 || review.address.includes(':')) return undefined;
-  const octets = review.address.split('.').map(Number);
-  const value = octets.reduce((ip, octet) => ip * 256 + octet, 0);
-  const hosts = 2 ** (32 - review.prefixLength);
-  const broadcast = Math.floor(value / hosts) * hosts + hosts - 1;
-  return [24,16,8,0].map(shift => Math.floor(broadcast / 2 ** shift) % 256).join('.');
-});
+function backToInput() {
+  addressReview.value = undefined;
+  reviewedAddress.value = undefined;
+  reviewedWorking.value = undefined;
+}
 const values = reactive<Record<string, string>>({});
 const equipmentChanges = reactive<Record<string, Field | undefined>>({});
 const equipmentValidity = reactive<Record<string,boolean>>({});
@@ -85,8 +85,8 @@ async function reprepareCreation(){
   try{
     const response=await call({oneofKind:'prepare',prepare:model.Prepare.create({view:props.view})},model.WorkingContext.create(present({...props.working,expected:undefined})));
     if(!mounted)return false;
-    if(response.oneofKind!=='actions')throw Error('Inventory creation could not be prepared.');
-    if(props.receipt&&!response.actions.creations.some(choice=>choice.kind===AssetKind.DEVICE&&!choice.parent))throw Error('Device creation is not permitted in this inventory context.');
+    if(response.oneofKind!=='actions')throw Error(t('assetEditor.errors.creation'));
+    if(props.receipt&&!response.actions.creations.some(choice=>choice.kind===AssetKind.DEVICE&&!choice.parent))throw Error(t('assetEditor.errors.receipt'));
     actions.value=response.actions;
     return true;
   }catch(e){error.value=requestMessage(e);return false;}finally{preparing.value=false;}
@@ -101,7 +101,7 @@ const choices = computed(() => actions.value?.creations.filter(c => key(c.parent
 const baseChoice = computed(() => choices.value.find(c => c.kind === kind.value));
 const choice = computed(() => placement.value ? placementActions.value?.creations.find(c => c.kind === kind.value && key(c.parent?.target) === key(placement.value?.target)) : baseChoice.value);
 const initialPrefix = computed(() => choice.value?.prefixContext);
-const placementKind = computed(() => !props.item && (kind.value === AssetKind.VIRTUAL_MACHINE && baseChoice.value?.parent?.kind !== AssetKind.SOFTWARE_INSTALLATION ? 'hypervisor' : !baseChoice.value?.parent && kind.value === AssetKind.SOFTWARE_INSTALLATION && (hypervisor.value || (modes.virtualization_role === 'set' && values.virtualization_role === virtualizationChoices[0]!.value)) ? 'server' : undefined));
+const placementKind = computed(() => !props.item && (kind.value === AssetKind.VIRTUAL_MACHINE && baseChoice.value?.parent?.kind !== AssetKind.SOFTWARE_INSTALLATION ? 'hypervisor' : !baseChoice.value?.parent && kind.value === AssetKind.SOFTWARE_INSTALLATION && (hypervisor.value || (modes.virtualization_role === 'set' && values.virtualization_role === ROLE_ENABLED)) ? 'server' : undefined));
 const placementRoots = computed(() => baseChoice.value?.parent?.target ? [baseChoice.value.parent.target] : props.working.roots);
 const resourceType = computed({
   get: () => kind.value === undefined ? '' : kind.value === AssetKind.SOFTWARE_INSTALLATION && hypervisor.value ? 'hypervisor' : String(kind.value),
@@ -110,15 +110,11 @@ const resourceType = computed({
     const chosen: AssetKind = value === 'hypervisor' ? AssetKind.SOFTWARE_INSTALLATION : Number(value);
     hypervisor.value = value === 'hypervisor' || (props.view === model.View.VIRTUALIZATION && chosen === AssetKind.SOFTWARE_INSTALLATION);
     kind.value = chosen;
-    if (hypervisor.value) { values.virtualization_role = virtualizationChoices[0]!.value; modes.virtualization_role = 'set'; }
+    if (hypervisor.value) { values.virtualization_role = ROLE_ENABLED; modes.virtualization_role = 'set'; }
     else if (previous) { values.virtualization_role = ''; modes.virtualization_role = 'preserve'; }
   },
 });
 const known = computed(() => kind.value === AssetKind.ADDRESS_REFERENCE);
-const virtualizationChoices = [
-  { value: `VIRTUALIZATION_ROLE_${model.VirtualizationRole[model.VirtualizationRole.HYPERVISOR]}`, label: 'Installed and enabled' },
-  { value: `VIRTUALIZATION_ROLE_${model.VirtualizationRole[model.VirtualizationRole.NOT_HYPERVISOR]}`, label: 'Not installed or disabled' },
-];
 const roleInput = computed({
   get: () => modes.virtualization_role === 'preserve' ? props.item ? 'preserve' : 'unknown' : modes.virtualization_role === 'clear' ? 'unknown' : values.virtualization_role,
   set: (value: string) => {
@@ -131,20 +127,21 @@ const roleInput = computed({
 const fields = computed<EditorField[]>(() => {
   const allowed = props.item ? actions.value?.fields : (choice.value?.fields ?? baseChoice.value?.fields);
   if (!allowed) return [];
+  const text = { type: model.FieldType.TEXT, choices: [] };
   const builtins: EditorField[] = known.value ? [
-    { id: 'address', name: 'IP address', type: model.FieldType.TEXT, choices: [], advanced: false },
-    { id: 'prefix_length', name: 'Known prefix length', type: model.FieldType.INTEGER, choices: [], advanced: true },
-    { id: 'vlan_tag', name: 'Known local VLAN tag', type: model.FieldType.INTEGER, choices: [], advanced: true },
-    { id: 'meaning', name: 'Address meaning', type: model.FieldType.CHOICE, choices: Object.values(model.AddressMeaning).filter((v): v is number => typeof v === 'number').map(v => `ADDRESS_MEANING_${model.AddressMeaning[v]!}`), advanced: true },
-    { id: 'zone', name: 'Known local IPv6 zone', type: model.FieldType.TEXT, choices: [], advanced: true },
-    { id: 'broadcast', name: 'Explicit endpoint broadcast', type: model.FieldType.TEXT, choices: [], advanced: true },
-    { id: 'description', name: 'Description', type: model.FieldType.TEXT, choices: [], advanced: true },
+    { ...text, id: 'address', name: t('fields.address'), advanced: false },
+    { ...text, id: 'prefix_length', name: t('fields.prefix_length'), type: model.FieldType.INTEGER, advanced: true },
+    { ...text, id: 'vlan_tag', name: t('fields.vlan_tag'), type: model.FieldType.INTEGER, advanced: true },
+    { id: 'meaning', name: t('fields.meaning'), type: model.FieldType.CHOICE, choices: Object.values(model.AddressMeaning).filter((v): v is number => typeof v === 'number').map(v => `ADDRESS_MEANING_${model.AddressMeaning[v]!}`), advanced: true },
+    { ...text, id: 'zone', name: t('fields.zone'), advanced: true },
+    { ...text, id: 'broadcast', name: t('fields.broadcast'), advanced: true },
+    { ...text, id: 'description', name: t('fields.description'), advanced: true },
   ] : [
-    { id: 'name', name: 'Name', type: model.FieldType.TEXT, choices: [], advanced: false },
-    { id: 'dns_name', name: 'DNS name', type: model.FieldType.TEXT, choices: [], advanced: false },
-    { id: 'description', name: 'Description', type: model.FieldType.TEXT, choices: [], advanced: false },
-    { id: 'serial', name: 'Serial number', type: model.FieldType.TEXT, choices: [], advanced: false },
-    { id: 'virtualization_role', name: 'Virtualization role', type: model.FieldType.CHOICE, choices: virtualizationChoices.map(v => v.value), advanced: false },
+    { ...text, id: 'name', name: t('fields.name'), advanced: false },
+    { ...text, id: 'dns_name', name: t('fields.dns_name'), advanced: false },
+    { ...text, id: 'description', name: t('fields.description'), advanced: false },
+    { ...text, id: 'serial', name: t('fields.serial'), advanced: false },
+    { id: 'virtualization_role', name: t('fields.virtualization_role'), type: model.FieldType.CHOICE, choices: [ROLE_ENABLED, ROLE_DISABLED], advanced: false },
   ];
   const custom = props.definitions.filter(d => !d.retired && kind.value !== undefined && d.kinds.includes(kind.value))
     .map(d => ({ id: d.id, name: d.name, type: d.type, choices: d.choices, advanced: false }));
@@ -163,8 +160,27 @@ const resourceOptions = computed(() => {
 const roleOptions = computed(() => [
   ...(props.item ? [{ label: t('assetEditor.role.keep'), value: 'preserve' }] : []),
   { label: t(kind.value === AssetKind.DEVICE ? 'assetEditor.role.retired' : 'assetEditor.role.unknown'), value: 'unknown' },
-  ...(kind.value === AssetKind.SOFTWARE_INSTALLATION ? virtualizationChoices : []),
+  ...(kind.value === AssetKind.SOFTWARE_INSTALLATION ? [
+    { label: t('assetEditor.role.enabled'), value: ROLE_ENABLED },
+    { label: t('assetEditor.role.disabled'), value: ROLE_DISABLED },
+  ] : []),
 ]);
+const editedName = computed(() => input(props.item?.fields.find(f => f.name === 'name')) || props.item?.target?.assetId.slice(-8) || '');
+const parentContext = computed(() => {
+  const parent = parents.value[0];
+  if (props.item || !parent || parents.value.length !== 1) return undefined;
+  const role = kind.value === AssetKind.VIRTUAL_MACHINE && parent.kind === AssetKind.SOFTWARE_INSTALLATION ? 'hypervisor'
+    : hypervisor.value && parent.kind === AssetKind.DEVICE ? 'server' : 'inside';
+  return t(`assetEditor.context.${role}`, { name: parentLabel(parent) });
+});
+/** The accepted value of a reviewed fact and the change this form would save. */
+function reviewedFact(name: string) {
+  const change = delta.value.find(f => f.name === name);
+  const field = name.replaceAll('_', ' ');
+  const value = display(reviewedItem.value?.fields.find(f => f.name === name)) || t('assetEditor.unknown');
+  return change ? t('assetEditor.fact.changed', { field, value, next: display(change) }) : t('assetEditor.fact.recorded', { field, value });
+}
+const fieldName = (id: string) => fields.value.find(f => f.id === id)?.name ?? id;
 function modeOptions(field: EditorField) {
   const clearable = !['name','address','meaning'].includes(field.id) || (field.id === 'name' && kind.value === AssetKind.PREFIX);
   return [
@@ -216,7 +232,7 @@ watch(fields, available => {
     if (!(f.id in values)) values[f.id] = input(props.item?.fields.find(v => v.name === f.id));
     if (first && f.id === 'name' && props.receipt) values[f.id] = props.receipt.name;
     if (!(f.id in modes)) modes[f.id] = props.item ? 'preserve' : ['name', 'address'].includes(f.id) ? 'set' : 'preserve';
-    if (!props.item && hypervisor.value && f.id === 'virtualization_role' && first) { values[f.id] = virtualizationChoices[0]!.value; modes[f.id] = 'set'; }
+    if (!props.item && hypervisor.value && f.id === 'virtualization_role' && first) { values[f.id] = ROLE_ENABLED; modes[f.id] = 'set'; }
   }
 }, { immediate: true });
 watch([kind, hypervisor, selectedParent, placementKind], () => { placement.value = undefined; placementActions.value = undefined; placementReady.value = true; placementGeneration++; placementBusy.value = false; });
@@ -227,8 +243,8 @@ async function selectPlacement(item?: model.Item) {
   if (!item?.target) return;
   try {
     const reply = await call({ oneofKind: 'prepare', prepare: model.Prepare.create({ view: props.view }) }, model.WorkingContext.create(present({ ...props.working, focus: item.target, expected: undefined })));
-    if (reply.oneofKind !== 'actions') throw Error('Placement cannot be prepared');
-    if (!reply.actions.creations.some(c => c.kind === kind.value && key(c.parent?.target) === key(item.target))) throw Error('You cannot create this resource at the selected placement. Choose another placement.');
+    if (reply.oneofKind !== 'actions') throw Error(t('assetEditor.errors.placement'));
+    if (!reply.actions.creations.some(c => c.kind === kind.value && key(c.parent?.target) === key(item.target))) throw Error(t('assetEditor.errors.placementDenied'));
     if (turn === placementGeneration) placementActions.value = reply.actions;
   } catch (e) { if (turn === placementGeneration) error.value = requestMessage(e); }
   finally { if (turn === placementGeneration) placementBusy.value = false; }
@@ -240,7 +256,7 @@ const parentLabel = (parent: model.Item) => input(parent.fields.find(f => f.name
 function useProxmox() {
   if (!values.name) values.name = 'Proxmox VE';
   modes.name = 'set';
-  values.virtualization_role = virtualizationChoices[0]!.value;
+  values.virtualization_role = ROLE_ENABLED;
   modes.virtualization_role = 'set';
 }
 function useObservation(value: { name?: string | undefined; addresses: model.InitialAddress[] }) {
@@ -249,22 +265,22 @@ function useObservation(value: { name?: string | undefined; addresses: model.Ini
   for (const address of value.addresses) {
     if (!merged.some(a => a.address === address.address && a.interfaceName === address.interfaceName && a.vlanTag === address.vlanTag)) merged.push(model.InitialAddress.create(address));
   }
-  if (merged.length > 16) { error.value = 'Keep at most 16 addresses in this creation. Existing input was preserved.'; return; }
+  if (merged.length > MAX_ADDRESSES) { error.value = t('assetEditor.errors.tooManyAddresses'); return; }
   initialAddresses.value = merged;
   if (value.name !== undefined) { values.name = value.name; modes.name = 'set'; }
 }
 onMounted(async () => {
   entryFocus=document.activeElement;
   try {
-    if (focused.value && (props.fieldMask?.length !== 1 || props.item?.kind !== AssetKind.DEVICE)) throw Error('Choose one accepted device fact.');
+    if (focused.value && (props.fieldMask?.length !== 1 || props.item?.kind !== AssetKind.DEVICE)) throw Error(t('assetEditor.errors.oneFact'));
     const working = model.WorkingContext.create(present({ ...props.working, focus: props.item?.target ?? props.working.focus, expected: undefined }));
     const reply = await call({ oneofKind: 'prepare', prepare: model.Prepare.create({ view: props.view }) }, working);
-    if (reply.oneofKind !== 'actions') throw Error('Creation context is unavailable');
+    if (reply.oneofKind !== 'actions') throw Error(t('assetEditor.errors.context'));
     if (!mounted) return;
     actions.value = reply.actions;
     if (focused.value && !props.fieldMask!.every(name => reply.actions.fields.includes(name))) {
       outcome.value = 'denied'; reviewedItem.value = undefined; actions.value = undefined;
-      throw Error('This fact is no longer available for editing.');
+      throw Error(t('assetEditor.errors.factDenied'));
     }
     if (!props.item && parents.value.length === 1) selectedParent.value = key(parents.value[0]!.target);
   } catch (e) { error.value = requestMessage(e); } finally {
@@ -285,8 +301,8 @@ async function reviewCurrent() {
     const current = await call({ oneofKind: 'read', read: model.Read.create({ target: props.item.target, acceptedField: props.fieldMask[0] }) }, working);
     const prepared = await call({ oneofKind: 'prepare', prepare: model.Prepare.create({ view: props.view }) }, working);
     if (!mounted) return;
-    if (current.oneofKind !== 'detail' || !current.detail.item || prepared.oneofKind !== 'actions') throw Error('The current fact could not be read.');
-    if (!prepared.actions.fields.includes(props.fieldMask[0])) { outcome.value = 'denied'; throw Error('This fact is no longer available for editing.'); }
+    if (current.oneofKind !== 'detail' || !current.detail.item || prepared.oneofKind !== 'actions') throw Error(t('assetEditor.errors.factUnread'));
+    if (!prepared.actions.fields.includes(props.fieldMask[0])) { outcome.value = 'denied'; throw Error(t('assetEditor.errors.factDenied')); }
     reviewedItem.value = current.detail.item; actions.value = prepared.actions; outcome.value = 'reviewed';
   } catch (e) {
     const code = e instanceof Error && 'code' in e ? e.code : undefined;
@@ -303,18 +319,18 @@ async function save(next = false) {
   try {
     if (known.value && reviewedAddress.value && reviewedWorking.value) {
       const reply = await call({ oneofKind: 'address', address: reviewedAddress.value }, reviewedWorking.value);
-      if (reply.oneofKind !== 'mutation') throw Error('Unexpected address response');
+      if (reply.oneofKind !== 'mutation') throw Error(t('assetEditor.errors.response'));
       emit('saved', props.item ? undefined : reply.mutation.targets[0]); return;
     }
-    if (kind.value === undefined || !actions.value || (!props.item && !choice.value)) throw Error('Choose a resource and its actual parent');
-    if(equipmentFields.value.some(name=>equipmentValidity[name]===false))throw Error('Correct the equipment input before saving.');
-    if (focused.value && ['conflict', 'uncertain', 'denied'].includes(outcome.value)) throw Error('Read and review the current fact before another save.');
+    if (kind.value === undefined || !actions.value || (!props.item && !choice.value)) throw Error(t('assetEditor.errors.choice'));
+    if (equipmentFields.value.some(name => equipmentValidity[name] === false)) throw Error(t('assetEditor.errors.equipment'));
+    if (focused.value && ['conflict', 'uncertain', 'denied'].includes(outcome.value)) throw Error(t('assetEditor.errors.unreviewed'));
     const changes = reviewedChanges();
-    if (placementKind.value && !placementReady.value) throw Error('Choose a listed placement or clear the search to leave it unknown');
+    if (placementKind.value && !placementReady.value) throw Error(t('assetEditor.errors.placementUnchosen'));
     if (props.item && !changes.length && !known.value) { if (focused.value) emit('recheck', uncertain.value); else emit('saved'); return; }
     const working = model.WorkingContext.create(present({ ...(focused.value ? editWorking : props.working), focus: props.working.focus && placement.value?.target ? placement.value.target : props.working.focus, expected: placementActions.value?.revision ?? actions.value.revision }));
     if (props.receipt) {
-      if (kind.value !== AssetKind.DEVICE || choice.value?.parent) throw Error('Choose the permitted unplaced device context.');
+      if (kind.value !== AssetKind.DEVICE || choice.value?.parent) throw Error(t('assetEditor.errors.receiptContext'));
       await props.receipt.submit(changes, working, next);
       return;
     }
@@ -324,9 +340,9 @@ async function save(next = false) {
     if (!props.item && [AssetKind.DEVICE, AssetKind.VIRTUAL_MACHINE, AssetKind.SOFTWARE_INSTALLATION].includes(kind.value)) {
       for (const value of initialAddresses.value) {
         if (!value.address.trim() && value.vlanTag === undefined) continue;
-        if (!value.address.trim()) throw Error('Enter an IP address when specifying a VLAN tag');
+        if (!value.address.trim()) throw Error(t('assetEditor.errors.vlanWithoutAddress'));
         const parts = value.address.trim().split('/');
-        if (parts.length > 2 || (parts.length === 2 && !/^\d{1,3}$/.test(parts[1]!))) throw Error('Enter a valid IP address and optional prefix length');
+        if (parts.length > 2 || (parts.length === 2 && !/^\d{1,3}$/.test(parts[1]!))) throw Error(t('assetEditor.errors.addressFormat'));
         submittedRows.value.push(value);
         addresses.push(model.InitialAddress.create(present({ address: parts[0], prefixLength: parts.length === 2 ? Number(parts[1]) : value.prefixLength, vlanTag: value.vlanTag, interfaceName: value.interfaceName })));
       }
@@ -349,10 +365,10 @@ async function save(next = false) {
         delete working.focus;
       }
       const refreshed = await call({ oneofKind: 'prepare', prepare: model.Prepare.create({ view: props.view }) }, model.WorkingContext.create(present({ ...working, expected: undefined })));
-      if (refreshed.oneofKind !== 'actions') throw Error('The current address context is unavailable');
+      if (refreshed.oneofKind !== 'actions') throw Error(t('assetEditor.errors.addressContext'));
       working.expected = refreshed.actions.revision;
       const preview = await call({ oneofKind: 'previewAddress', previewAddress: address }, working);
-      if (preview.oneofKind !== 'addressReview') throw Error('Address review is unavailable');
+      if (preview.oneofKind !== 'addressReview') throw Error(t('assetEditor.errors.addressReview'));
       addressReview.value = preview.addressReview; reviewedAddress.value = address;
       reviewedWorking.value = model.WorkingContext.create({ ...working, expected: preview.addressReview.revision });
       return;
@@ -360,7 +376,7 @@ async function save(next = false) {
     dispatched = true;
     const reply = await call(command, working);
     if (!mounted) return;
-    if (reply.oneofKind !== 'mutation') throw Error('Unexpected resource response');
+    if (reply.oneofKind !== 'mutation') throw Error(t('assetEditor.errors.response'));
     emit('saved', props.item ? undefined : reply.mutation.targets[0]);
   } catch (e) {
     error.value = refuse(e);
@@ -375,64 +391,59 @@ async function save(next = false) {
 }
 </script>
 <template><component :is="inline ? 'section' : Dialog" :title="$t(`assetEditor.titles.${receipt ? 'receipt' : focused ? 'focused' : item ? 'edit' : known ? 'address' : 'create'}`)" :dismissible="!busy" @close="emit('close')"><q-form ref="form" :aria-label="$t('assetEditor.form')" @submit="save()">
-<p v-if="question">{{ question }}. This is the question, not the value to record.</p>
-<section v-if="focused && reviewedItem" aria-label="Review fact change"><p>{{ input(reviewedItem.fields.find(f=>f.name==='name')) || 'Device' }}</p><p v-for="name in fieldMask" :key="name">Currently recorded {{ name.replaceAll('_',' ') }}: {{ display(reviewedItem.fields.find(f=>f.name===name)) || 'Unknown' }}<template v-if="delta.find(f=>f.name===name)"> → {{ display(delta.find(f=>f.name===name)) }}</template></p></section>
-<p v-if="uncertain" role="status">The write outcome is unknown. Reading the current fact does not establish whether this attempt saved it. No write is retried automatically.</p>
-<q-btn v-if="focused && ['conflict','uncertain'].includes(outcome)" outline rounded no-caps color="primary" :label="$t('assetEditor.readCurrent')" :disable="preparing" @click="reviewCurrent" />
-<div v-if="preparing" role="status" :aria-label="$t('assetEditor.checkingActions')" class="q-gutter-y-md q-my-md"><q-skeleton v-for="row in 4" :key="row" type="QInput" height="40px" /></div>
+<q-card-section class="q-gutter-y-md" :class="{ 'q-px-none': inline }">
+<p v-if="question">{{ $t('assetEditor.question', { question }) }}</p>
+<section v-if="focused && reviewedItem" :aria-label="$t('assetEditor.fact.review')">
+<p>{{ input(reviewedItem.fields.find(f => f.name === 'name')) || $t('assetEditor.fact.device') }}</p>
+<p v-for="name in fieldMask" :key="name" class="text-break">{{ reviewedFact(name) }}</p>
+</section>
+<p v-if="uncertain" role="status">{{ $t('assetEditor.uncertain') }}</p>
+<q-btn v-if="focused && ['conflict','uncertain'].includes(outcome)" v-bind="secondary" :label="$t('assetEditor.readCurrent')" :disable="preparing" @click="reviewCurrent" />
+<div v-if="preparing" role="status" :aria-label="$t('assetEditor.checkingActions')"><div class="q-gutter-y-md"><q-skeleton v-for="row in 4" :key="row" type="QInput" height="40px" /></div></div>
 <template v-if="(!preparing || focused) && !addressReview">
-<p v-if="known" class="hint">{{ $t('assetEditor.addressHint') }}</p>
-<p v-else-if="!focused" class="hint">{{ $t('assetEditor.accepted') }}</p>
-<p v-if="kind === AssetKind.CONTAINER" class="hint">Container IDs belong to an actual runtime. Link that runtime in a broader scope; a replacement gets a new container identity.</p>
-<p v-if="kind === AssetKind.WORKLOAD" class="hint">Keep selected launch references if known. Compose labels identify grouping, not a verified owner or the original launch command.</p>
-<p v-if="item && !focused" class="context-chip">Editing {{ input(item.fields.find(f => f.name === 'name')) || item.target?.assetId.slice(-8) }}</p>
-<p v-else-if="!item && parents.length === 1" class="context-chip">{{ kind === AssetKind.VIRTUAL_MACHINE && parents[0]!.kind === AssetKind.SOFTWARE_INSTALLATION ? 'Hypervisor: ' : hypervisor && parents[0]!.kind === AssetKind.DEVICE ? 'Server: ' : 'Inside ' }}{{ parentLabel(parents[0]!) }}</p>
+<p v-if="known" class="text-grey-8">{{ $t('assetEditor.addressHint') }}</p>
+<p v-else-if="!focused" class="text-grey-8">{{ $t('assetEditor.accepted') }}</p>
+<p v-if="kind === AssetKind.CONTAINER" class="text-grey-8">{{ $t('assetEditor.containerHint') }}</p>
+<p v-if="kind === AssetKind.WORKLOAD" class="text-grey-8">{{ $t('assetEditor.workloadHint') }}</p>
+<p v-if="item && !focused" class="text-weight-medium text-break">{{ $t('assetEditor.context.editing', { name: editedName }) }}</p>
+<p v-else-if="parentContext" class="text-weight-medium text-break">{{ parentContext }}</p>
 <q-select v-if="!item && parents.length > 1" v-model="selectedParent" outlined dense emit-value map-options :label="$t('assetEditor.parent')" :options="parents.map(p => ({ value: key(p.target), label: `${parentLabel(p)} · ${label(p.kind)}` }))" :rules="[(value: string) => !!value || $t('assetEditor.parentRequired')]" lazy-rules />
-<p v-if="!item && choice?.parent" class="hint">Review ownership in the new resource's responsibility card. Owned-component links can supply inheritance; catalog and runtime placement do not assign a workload's owner.</p>
+<p v-if="!item && choice?.parent" class="text-grey-8">{{ $t('assetEditor.ownershipHint') }}</p>
 <q-select v-if="!focused" v-model="resourceType" outlined dense emit-value map-options :label="$t('assetEditor.kind')" :options="resourceOptions" :no-option-label="$t('assetEditor.noAction')" :disable="!!item || busy || !!receipt" :rules="[(value: string) => !!value || $t('assetEditor.choiceRequired')]" lazy-rules />
 <PlacementPicker v-if="placementKind" :kind="placementKind" :roots="placementRoots" @select="selectPlacement" @ready="placementReady = $event" />
 <p v-if="placementBusy" role="status">{{ $t('assetEditor.placementChecking') }}</p>
 <ObserveHypervisor v-if="!item && kind === AssetKind.SOFTWARE_INSTALLATION" :current-name="values.name" @use="useObservation" />
 <InitialAddresses v-if="!receipt && !item && kind !== undefined && [AssetKind.DEVICE,AssetKind.VIRTUAL_MACHINE,AssetKind.SOFTWARE_INSTALLATION].includes(kind)" v-model="initialAddresses" :errors="rowErrors" @edited="clearRow" />
-<q-btn v-if="!item && kind === AssetKind.SOFTWARE_INSTALLATION && fields.some(f => f.id === 'virtualization_role')" outline rounded no-caps color="primary" :label="$t('assetEditor.proxmoxDefaults')" @click="useProxmox" />
+<q-btn v-if="!item && kind === AssetKind.SOFTWARE_INSTALLATION && fields.some(f => f.id === 'virtualization_role')" v-bind="secondary" :label="$t('assetEditor.proxmoxDefaults')" @click="useProxmox" />
 <q-expansion-item v-if="equipmentFields.length" :default-opened="focused" :label="$t('assetEditor.equipment')" header-class="q-px-none"><p v-if="!focused">{{ $t('assetEditor.equipmentHint') }}</p>
 <EquipmentField v-for="name in selectedEquipment.filter(f=>equipmentFields.includes(f))" :key="name" :name="name" :focused="focused" :disabled="busy" :value="equipmentChanges[name] ?? item?.fields.find(f=>f.name===name)" @change="equipmentChanges[name]=$event;emit('edited')" @valid="equipmentValidity[name]=$event" />
-<div v-if="!focused" class="row items-center q-gutter-sm q-mb-md"><q-select v-model="equipmentToAdd" class="col" outlined dense emit-value map-options :label="$t('assetEditor.addFact')" :options="equipmentFields.filter(f=>!selectedEquipment.includes(f)).map(name=>({value:name,label:name.replaceAll('_',' ')}))" /><q-btn outline rounded no-caps color="primary" :label="$t('assetEditor.addSelectedFact')" :disable="!equipmentToAdd" @click="addEquipment" /></div>
+<div v-if="!focused" class="row items-center q-gutter-sm q-mb-md"><q-select v-model="equipmentToAdd" class="col fact-value" outlined dense emit-value map-options :label="$t('assetEditor.addFact')" :options="equipmentFields.filter(f=>!selectedEquipment.includes(f)).map(name=>({value:name,label:name.replaceAll('_',' ')}))" /><q-btn v-bind="secondary" :label="$t('assetEditor.addSelectedFact')" :disable="!equipmentToAdd" @click="addEquipment" /></div>
 </q-expansion-item>
-<q-btn v-if="known" class="q-mb-md" flat rounded no-caps color="primary" :icon="more ? 'expand_less' : 'expand_more'" :label="$t(more ? 'assetEditor.hideDetails' : 'assetEditor.moreDetails')" :aria-expanded="more" @click="more = !more" />
-<template v-for="f in fields" :key="f.id"><div v-if="!f.advanced || more" class="row items-start q-col-gutter-sm">
-<q-select v-if="f.id === 'virtualization_role'" v-model="roleInput" class="col-12" :for="'value-'+f.id" outlined dense emit-value map-options :label="f.name" :options="roleOptions" :hint="$t(kind === AssetKind.DEVICE ? 'assetEditor.role.retiredHint' : 'assetEditor.role.hint')" :error="!!fieldErrors[f.id]" :error-message="fieldErrors[f.id]" @update:model-value="clear(f.id)" />
+<div v-if="known"><q-btn flat rounded no-caps color="primary" :icon="more ? 'expand_less' : 'expand_more'" :label="$t(more ? 'assetEditor.hideDetails' : 'assetEditor.moreDetails')" :aria-expanded="more" @click="more = !more" /></div>
+<template v-for="f in fields" :key="f.id"><div v-if="!f.advanced || more" class="row items-start q-gutter-x-sm">
+<q-select v-if="f.id === 'virtualization_role'" v-model="roleInput" class="col" :for="'value-'+f.id" outlined dense emit-value map-options :label="f.name" :options="roleOptions" :hint="$t(kind === AssetKind.DEVICE ? 'assetEditor.role.retiredHint' : 'assetEditor.role.hint')" :error="!!fieldErrors[f.id]" :error-message="fieldErrors[f.id]" @update:model-value="clear(f.id)" />
 <template v-else>
-<q-select v-if="f.choices.length || f.type === model.FieldType.BOOLEAN" class="col" :for="'value-'+f.id" outlined dense emit-value map-options reactive-rules lazy-rules :label="f.name" :options="valueOptions(f)" :model-value="values[f.id]" :disable="modes[f.id] !== 'set'" :rules="[(value: string) => modes[f.id] !== 'set' || !!value || $t('assetEditor.choiceRequired')]" :error="fieldErrors[f.id] ? true : null" :error-message="fieldErrors[f.id]" @update:model-value="setValue(f, $event)" />
+<q-select v-if="f.choices.length || f.type === model.FieldType.BOOLEAN" class="col fact-value" :for="'value-'+f.id" outlined dense emit-value map-options reactive-rules lazy-rules :label="f.name" :options="valueOptions(f)" :model-value="values[f.id]" :disable="modes[f.id] !== 'set'" :rules="[(value: string) => modes[f.id] !== 'set' || !!value || $t('assetEditor.choiceRequired')]" :error="fieldErrors[f.id] ? true : null" :error-message="fieldErrors[f.id]" @update:model-value="setValue(f, $event)" />
 <!-- Integer text goes directly to BigInt; number inputs round valid int64 values. -->
-<q-input v-else class="col" :for="'value-'+f.id" outlined dense reactive-rules lazy-rules :autogrow="multiline(f)" :stack-label="f.type === model.FieldType.DATE" :label="f.name" :type="multiline(f) ? 'textarea' : f.type === model.FieldType.DATE ? 'date' : 'text'" :inputmode="f.type === model.FieldType.INTEGER ? 'numeric' : undefined" :model-value="values[f.id]" :disable="multiline(f) ? busy || modes[f.id] === 'clear' : modes[f.id] !== 'set'" :rules="[(value: string) => modes[f.id] !== 'set' || !['name','address'].includes(f.id) || !!value || $t('assetEditor.required')]" :maxlength="f.id === 'name' ? 160 : f.id === 'address' ? 192 : 2048" :error="fieldErrors[f.id] ? true : null" :error-message="fieldErrors[f.id]" @update:model-value="setValue(f, $event)" />
-<q-select v-if="item || !['name','address','description'].includes(f.id)" class="col-4" outlined dense emit-value map-options :label="$t('assetEditor.change', { field: f.name })" :options="modeOptions(f)" :model-value="focused && modes[f.id] === 'preserve' ? 'set' : modes[f.id]" :disable="busy" @update:model-value="setMode(f, $event)" />
+<q-input v-else class="col fact-value" :for="'value-'+f.id" outlined dense reactive-rules lazy-rules :autogrow="multiline(f)" :stack-label="f.type === model.FieldType.DATE" :label="f.name" :type="multiline(f) ? 'textarea' : f.type === model.FieldType.DATE ? 'date' : 'text'" :inputmode="f.type === model.FieldType.INTEGER ? 'numeric' : undefined" :model-value="values[f.id]" :disable="multiline(f) ? busy || modes[f.id] === 'clear' : modes[f.id] !== 'set'" :rules="[(value: string) => modes[f.id] !== 'set' || !['name','address'].includes(f.id) || !!value || $t('assetEditor.required')]" :maxlength="f.id === 'name' ? 160 : f.id === 'address' ? 192 : 2048" :error="fieldErrors[f.id] ? true : null" :error-message="fieldErrors[f.id]" @update:model-value="setValue(f, $event)" />
+<q-select v-if="item || !['name','address','description'].includes(f.id)" class="fact-change" outlined dense emit-value map-options :label="$t('assetEditor.change', { field: f.name })" :options="modeOptions(f)" :model-value="focused && modes[f.id] === 'preserve' ? 'set' : modes[f.id]" :disable="busy" @update:model-value="setMode(f, $event)" />
 </template>
 </div></template>
 </template>
 <AddressPrefix v-if="known && !preparing" :key="key(item?.target)+'/'+key(choice?.parent?.target)+'/'+key(initialPrefix?.target)" v-show="!addressReview" ref="prefixEditor" v-model="prefixChoice" :address="values.address ?? ''" :prefix-length="submittedMask" :editing="!!item" :initial-prefix="initialPrefix" :working="working" />
-<section v-if="addressReview" aria-label="Review known address"><h3>Review known address</h3><dl>
-<dt>Address</dt><dd>{{ addressReview.address }}</dd>
-<dt>Assignment mask</dt><dd>{{ reviewedAddress?.clearPrefixLength ? 'Clear explicitly' : addressReview.prefixLength === undefined ? 'Unknown' : '/'+addressReview.prefixLength }}</dd>
-<template v-if="reviewedMeaning"><dt>Address meaning</dt><dd>{{ reviewedMeaning }}</dd></template>
-<template v-if="addressReview.zone || reviewedAddress?.clearZone"><dt>Local IPv6 zone</dt><dd>{{ reviewedAddress?.clearZone ? 'Clear explicitly' : addressReview.zone }}</dd></template>
-<template v-if="addressReview.prefixCidr"><dt>{{ reviewedAddress?.createPrefix ? 'New prefix, namespace unknown' : 'Selected prefix' }}</dt><dd>{{ addressReview.prefixCidr }}</dd></template>
-<template v-if="reviewedAddress?.clearPrefix"><dt>Prefix relationship</dt><dd>Remove the relationship only</dd></template>
-<template v-if="addressReview.broadcast || reviewedAddress?.clearBroadcast"><dt>Explicit endpoint broadcast</dt><dd>{{ reviewedAddress?.clearBroadcast ? 'Clear explicitly' : addressReview.broadcast }}</dd></template>
-<template v-for="change in reviewedAddress?.changes" :key="change.name"><dt>{{ fields.find(f => f.id === change.name)?.name ?? change.name }}</dt><dd>{{ display(change) }}</dd></template>
-</dl><p>No allocation, interface assignment, route or provider effect is implied.</p><q-btn outline rounded no-caps color="primary" :label="$t('assetEditor.backToInput')" @click="addressReview = undefined; reviewedAddress = undefined; reviewedWorking = undefined" /></section>
-<p v-if="addressReview?.zone" class="hint">Host-local zone: {{ addressReview.zone }}</p>
-<p v-if="addressReview && reviewedAddress?.clearBroadcast">The recorded endpoint broadcast will be cleared.</p>
-<p v-if="addressReview && reviewedAddress?.clearPrefix">The prefix relationship will be removed; the prefix remains.</p>
-<p v-if="addressReview && reviewedAddress?.prefix" class="hint">Selected prefix reference: {{ reviewedAddress.prefix.assetId }}/{{ reviewedAddress.prefix.incarnation }}</p>
-<p v-if="addressReview && reviewedAddress?.createPrefix && reviewedAddress.prefixName" class="hint">New prefix name: {{ reviewedAddress.prefixName }}</p>
-<p v-if="addressReview && derivedBroadcast" class="hint">Calculated subnet broadcast: {{ derivedBroadcast }}. This is a display calculation, not a recorded endpoint setting.</p>
-<p v-else-if="addressReview?.address?.includes(':')" class="hint">IPv6 has no broadcast address.</p>
-<p v-else-if="addressReview?.prefixLength === 31 || addressReview?.prefixLength === 32" class="hint">This mask has no directed broadcast. A /31 may describe a point-to-point link.</p>
-<q-banner v-if="error" role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner><footer>
+<KnownAddressReview v-if="addressReview && reviewedAddress" :review="addressReview" :address="reviewedAddress" :field-name="fieldName" @back="backToInput" />
+<q-banner v-if="error" role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner>
+</q-card-section>
+<q-card-actions align="right" :class="{ 'q-px-none': inline }">
 <q-btn flat rounded no-caps color="primary" :label="$t('assetEditor.cancel')" :disable="busy" @click="emit('close')" />
-<q-btn v-if="focused" outline rounded no-caps color="primary" :label="$t('assetEditor.recheck')" :disable="busy || preparing" @click="emit('recheck', unresolvedWrite !== undefined)" />
+<q-btn v-if="focused" v-bind="secondary" :label="$t('assetEditor.recheck')" :disable="busy || preparing" @click="emit('recheck', unresolvedWrite !== undefined)" />
 <q-btn type="submit" unelevated rounded no-caps color="primary" :label="$t(`assetEditor.submit.${submitLabel}`)" :disable="busy || preparing || placementBusy || (!!placementKind && !placementReady) || (!item && !choice) || (focused && ['conflict','uncertain','denied'].includes(outcome))" />
-<q-btn v-if="receipt" outline rounded no-caps color="primary" :label="$t('assetEditor.recordNext')" :disable="busy || preparing || !choice" @click="save(true)" />
-</footer>
+<q-btn v-if="receipt" v-bind="secondary" :label="$t('assetEditor.recordNext')" :disable="busy || preparing || !choice" @click="save(true)" />
+</q-card-actions>
 </q-form></component></template>
+
+<style scoped lang="scss">
+/* The form also stands in a narrow column, so the pair wraps by its own width, not by the window's. */
+.fact-value { min-width: 220px; }
+.fact-change { flex: 1 0 170px; }
+</style>

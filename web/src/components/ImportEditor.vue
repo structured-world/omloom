@@ -2,9 +2,9 @@
 import { ref, computed, onMounted, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import Dialog from './FormDialog.vue';
-import { softwareFields } from './software-fields';
 import { call, model, key, label, display, requestMessage, AssetKind } from './api';
 import { equipmentFields } from './equipment-fields';
+import { useSoftwareFields } from '@/composables/use-software-fields';
 import { present } from '@/services/present';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
 
@@ -12,6 +12,7 @@ const props = defineProps<{ definitions: model.Definition[]; working: model.Work
 const emit = defineEmits<{ close: []; saved: [] }>();
 const { t } = useI18n();
 const inventory = useLiveInventoryStore();
+const softwareFields = useSoftwareFields();
 
 /** The server refuses an import with more mappings. */
 const MAX_MAPPINGS = 32;

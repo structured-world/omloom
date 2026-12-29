@@ -14,11 +14,13 @@ async function settled(field: Locator) {
     .map(animation => animation.finished)));
 }
 
+/** The box a person clicks. The named element only holds the focus, and the label also spans the hint below. */
+const box = (field: Locator) => field.locator('xpath=ancestor::*[contains(concat(" ", @class, " "), " q-field__control ")][1]');
+
 /** Opens a selection field and returns the list of its options. */
 export async function openOptions(field: Locator): Promise<Locator> {
   await settled(field);
-  // The named element only holds the focus; a person clicks the field around it.
-  await field.locator('xpath=ancestor::label[1]').click();
+  await box(field).click();
   // The list exists only while it is open; the field names it then.
   await expect(field).toHaveAttribute('aria-controls', /./);
   const id = await field.getAttribute('aria-controls');
@@ -38,7 +40,7 @@ export async function optionTexts(field: Locator): Promise<string[]> {
     total = read[0]?.total ?? 0;
     if (texts.size < total) await options.last().scrollIntoViewIfNeeded();
   } while (texts.size < total);
-  await field.locator('xpath=ancestor::label[1]').click();
+  await box(field).click();
   await expect(field).toHaveAttribute('aria-expanded', 'false');
   return [...texts].sort(([left], [right]) => left - right).map(([, text]) => text);
 }
@@ -68,11 +70,6 @@ export async function search(field: Locator, text: string) {
 /** Chooses an option by the text a person reads. */
 export async function choose(field: Locator, option: string | RegExp) {
   await expect(field).toBeEnabled();
-  if (await field.evaluate(element => element instanceof HTMLSelectElement)) {
-    const text = await field.locator('option').filter({ hasText: option }).first().textContent();
-    await field.selectOption({ label: typeof option === 'string' ? option : text ?? '' });
-    return;
-  }
   const list = await openOptions(field);
   const choice = list.getByRole('option', typeof option === 'string' ? { name: option, exact: true } : { name: option });
   await reveal(list.getByRole('option'), choice);

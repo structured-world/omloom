@@ -85,7 +85,7 @@ function addressLabel(address: model.InitialAddress) {
             <q-input v-model="tokenId" outlined dense :label="$t('observeHypervisor.tokenId')" placeholder="user@pve!token" autocomplete="off" maxlength="1024" :disable="busy" @keydown.enter.prevent="observe" />
             <q-input v-model="tokenSecret" outlined dense type="password" :label="$t('observeHypervisor.tokenSecret')" autocomplete="off" maxlength="1024" :disable="busy" @keydown.enter.prevent="observe" />
           </template>
-          <p class="hint">{{ $t('observeHypervisor.credentialsHint') }}</p>
+          <p class="text-grey-8">{{ $t('observeHypervisor.credentialsHint') }}</p>
         </div>
       </q-expansion-item>
       <q-banner v-if="error" role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner>
@@ -100,12 +100,12 @@ function addressLabel(address: model.InitialAddress) {
         <template v-if="node">
           <q-checkbox v-model="includeName" :label="$t('observeHypervisor.useName', { name: node.name })" />
           <p v-if="node.cpuModel || node.memoryBytes !== undefined">{{ node.cpuModel }}<template v-if="node.memoryBytes !== undefined"> · {{ memory(node.memoryBytes) }}</template></p>
-          <p v-if="node.addresses.length > 16" class="hint">{{ $t('observeHypervisor.limit') }}</p>
+          <p v-if="node.addresses.length > 16" class="text-grey-8">{{ $t('observeHypervisor.limit') }}</p>
           <div class="column">
             <q-checkbox v-for="(address, i) in node.addresses" :key="i" v-model="selected" :val="i" :label="addressLabel(address)" :disable="!selected.includes(i) && selected.length >= 16" />
           </div>
-          <p v-for="limitation in node.limitations" :key="limitation" class="hint">{{ limitation }}</p>
-          <p class="hint">{{ $t('observeHypervisor.hint') }}</p>
+          <p v-for="limitation in node.limitations" :key="limitation" class="text-grey-8">{{ limitation }}</p>
+          <p class="text-grey-8">{{ $t('observeHypervisor.hint') }}</p>
           <q-btn outline rounded no-caps color="primary" :label="$t('observeHypervisor.use')" @click="apply" />
         </template>
       </q-card-section>

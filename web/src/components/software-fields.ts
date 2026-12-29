@@ -4,37 +4,56 @@ import { InstallationKind, WorkloadKind, AssetLifecycle } from '../generated/oml
 function choices(values: Record<number, string>, prefix: string): string[] {
   return Object.entries(values).filter(([n]) => Number(n) > 0).map(([, name]) => `${prefix}${name}`);
 }
-const definitions: Record<string, { name: string; choices?: string[]; date?: boolean; integer?:boolean }> = {
-  cpu_model: { name: 'Reported CPU model (not a unique identifier)' },
-  logical_cpus: { name: 'OS-visible logical CPUs', integer:true },
-  visible_memory_bytes: { name: 'OS-visible memory (bytes)', integer:true },
-  publisher: { name: 'Publisher' }, raw_name: { name: 'Original product label' },
-  normalization_basis: { name: 'Reviewed normalization source' },
-  version: { name: 'Version' }, raw_version: { name: 'Original version label' },
-  edition: { name: 'Edition' }, architecture: { name: 'Architecture' }, artifact_digest: { name: 'Artifact SHA-256 digest' },
-  installation_kind: { name: 'Installation purpose', choices: choices(InstallationKind, 'INSTALLATION_KIND_') },
-  installation_scope: { name: 'Installation path or package scope' },
-  workload_kind: { name: 'Deployment kind', choices: choices(WorkloadKind, 'WORKLOAD_KIND_') },
-  compose_project: { name: 'Compose project (grouping only)' }, compose_service: { name: 'Compose service (grouping only)' },
-  compose_files: { name: 'Ordered Compose file references (one per line)' }, working_directory: { name: 'Host working directory reference' },
-  repository_reference: { name: 'Repository reference (without credentials)' }, source_revision: { name: 'Source revision' },
-  dockerfile_path: { name: 'Dockerfile path reference' }, invocation_reference: { name: 'Reviewed launch specification reference' },
-  image_digest: { name: 'Image SHA-256 digest' }, runtime_object_id: { name: 'Runtime-local container ID' },
-  runtime_lifetime: { name: 'Runtime lifetime evidence' },
-  lifecycle: { name: 'Inventory lifecycle', choices: choices(AssetLifecycle, 'ASSET_LIFECYCLE_') },
-  warranty_until: { name: 'Warranty through', date: true }, support_until: { name: 'Support through', date: true },
-  contract_reference: { name: 'Contract reference (without keys)' },
-  purpose: { name: 'Purpose' }, supplier: { name: 'Supplier' }, model: { name: 'Model reference' },
-  purchase_reference: { name: 'Purchase reference' }, lifecycle_date: { name: 'Lifecycle date', date: true },
-  disposal_reference: { name: 'Attributed disposal evidence reference' },
+const text = { type: FieldType.TEXT, choices: [] as string[] };
+const date = { ...text, type: FieldType.DATE };
+const integer = { ...text, type: FieldType.INTEGER };
+const choice = (values: Record<number, string>, prefix: string) => ({ type: FieldType.CHOICE, choices: choices(values, prefix) });
+
+/** The message catalog names every one of them. */
+const definitions = {
+  cpu_model: text,
+  logical_cpus: integer,
+  visible_memory_bytes: integer,
+  publisher: text,
+  raw_name: text,
+  normalization_basis: text,
+  version: text,
+  raw_version: text,
+  edition: text,
+  architecture: text,
+  artifact_digest: text,
+  installation_kind: choice(InstallationKind, 'INSTALLATION_KIND_'),
+  installation_scope: text,
+  workload_kind: choice(WorkloadKind, 'WORKLOAD_KIND_'),
+  compose_project: text,
+  compose_service: text,
+  compose_files: text,
+  working_directory: text,
+  repository_reference: text,
+  source_revision: text,
+  dockerfile_path: text,
+  invocation_reference: text,
+  image_digest: text,
+  runtime_object_id: text,
+  runtime_lifetime: text,
+  lifecycle: choice(AssetLifecycle, 'ASSET_LIFECYCLE_'),
+  warranty_until: date,
+  support_until: date,
+  contract_reference: text,
+  purpose: text,
+  supplier: text,
+  model: text,
+  purchase_reference: text,
+  lifecycle_date: date,
+  disposal_reference: text,
 };
+type SoftwareField = keyof typeof definitions;
+const isSoftwareField = (id: string): id is SoftwareField => Object.hasOwn(definitions, id);
+
 export function softwareFields(allowed: string[] = Object.keys(definitions)) {
-  return allowed.flatMap(id => {
-    const field = definitions[id];
-    return field ? [{ id, name: field.name, type: field.choices ? FieldType.CHOICE : field.date ? FieldType.DATE : field.integer ? FieldType.INTEGER : FieldType.TEXT, choices: field.choices ?? [], advanced: false }] : [];
-  });
+  return allowed.filter(isSoftwareField).map(id => ({ id, ...definitions[id], advanced: false }));
 }
 export function softwareChoiceLabel(id: string, value: string): string {
-  if (!definitions[id]?.choices?.includes(value)) return value;
+  if (!isSoftwareField(id) || !definitions[id].choices.includes(value)) return value;
   return value.replace(/^(INSTALLATION_KIND_|WORKLOAD_KIND_|ASSET_LIFECYCLE_)/, '').toLowerCase().replaceAll('_', ' ');
 }

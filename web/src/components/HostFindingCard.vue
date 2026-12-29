@@ -3,7 +3,7 @@ import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { AssetKind, display, label, type model } from './api';
 import { comparable, findingName, unclassified } from './host-finding';
-import { softwareFields } from './software-fields';
+import { useSoftwareFields } from '@/composables/use-software-fields';
 
 const props = defineProps<{
   finding: model.HostFinding;
@@ -27,7 +27,7 @@ const { t } = useI18n();
 
 const inline = computed(() => ({ flat: true, rounded: true, noCaps: true, color: 'primary', disable: props.disable }));
 const secondary = computed(() => ({ outline: true, rounded: true, noCaps: true, color: 'primary', disable: props.disable }));
-const fieldLabels = new Map(softwareFields().map(field => [field.id, field.name]));
+const fieldLabels = new Map<string, string>(useSoftwareFields()().map(field => [field.id, field.name]));
 const fieldsShown = ref(false);
 
 const title = computed(() => t('hostImport.finding.title', {

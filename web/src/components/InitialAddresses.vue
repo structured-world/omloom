@@ -77,6 +77,6 @@ function editAddress(row: model.InitialAddress, value: string | number | null) {
         @click="addresses.splice(index, 1)"
       />
     </div>
-    <p class="hint">{{ $t('assetEditor.addresses.hint') }}</p>
+    <p class="text-grey-8">{{ $t('assetEditor.addresses.hint') }}</p>
   </section>
 </template>

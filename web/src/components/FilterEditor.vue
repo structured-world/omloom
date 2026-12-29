@@ -3,8 +3,8 @@ import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import Dialog from './FormDialog.vue';
 import TypedValue from './TypedValue.vue';
-import { softwareFields } from './software-fields';
 import { model, requestMessage, typedField } from './api';
+import { useSoftwareFields } from '@/composables/use-software-fields';
 import { useRules } from '@/composables/use-rules';
 import { present } from '@/services/present';
 
@@ -12,6 +12,7 @@ const props = defineProps<{ definitions: model.Definition[]; predicates: model.P
 const emit = defineEmits<{ close: []; apply: [model.Predicate[], model.ResponsibilityFilter?] }>();
 const { t } = useI18n();
 const { required } = useRules();
+const softwareFields = useSoftwareFields();
 
 const BUILT_IN = ['name', 'dns_name', 'description', 'serial'] as const;
 const FACETS = [model.ResponsibilityFacet.CLAIMED_OWNER, model.ResponsibilityFacet.OPERATOR, model.ResponsibilityFacet.BENEFICIARY, model.ResponsibilityFacet.ACCOUNT_CONTROLLER];

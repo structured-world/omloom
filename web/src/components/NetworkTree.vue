@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onScopeDispose, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { AssetKind as K, call, identityName, key, label, type AssetRef, type model } from './api';
+import { AssetKind as K, call, identityName, key, label, requestMessage, type AssetRef, type model } from './api';
 import { present } from '@/services/present';
 
 const props = defineProps<{ query: model.Query; refresh: number; selected?: AssetRef | undefined; ancestors: string[] }>();
@@ -35,7 +35,7 @@ async function load(position?: string) {
     const visible = new Set(items.value.map(item => key(item.target)));
     for (const target of expanded.value) if (!visible.has(target)) expanded.value.delete(target);
   } catch (failure) {
-    if (!controller.signal.aborted) error.value = String(failure);
+    if (!controller.signal.aborted) error.value = requestMessage(failure);
   } finally {
     if (!controller.signal.aborted) loading.value = false;
   }
@@ -59,7 +59,7 @@ watch(() => props.refresh, () => void load(), { immediate: true });
     {{ error }}
     <q-btn flat rounded no-caps color="primary" :label="$t('workspace.tree.reload')" @click="load()" />
   </p>
-  <p v-else-if="!items.length && !next" class="hint">{{ $t('workspace.tree.empty') }}</p>
+  <p v-else-if="!items.length && !next" class="text-grey-8">{{ $t('workspace.tree.empty') }}</p>
   <!-- QTree keeps every loaded node; a level here is one page that the server may replace. -->
   <q-list v-if="!error && items.length" tag="ul" class="network-tree">
     <li v-for="item in items" :key="key(item.target)">

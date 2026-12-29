@@ -2904,7 +2904,7 @@ test('reviewed identity correction keeps both boots and reverses on desktop and 
       }
       await page.setViewportSize({width,height:900});await page.goto(`${server.url}/#/?view=2&asset=${targets[0][0].assetId}&incarnation=${targets[0][0].incarnation}`);
       await page.getByRole('button',{name:'Find possible duplicates in enclosing selection',exact:true}).click();
-      await page.getByRole('region',{name:'Identity candidates',exact:true}).locator('li').filter({hasText:`${prefix} right`}).getByRole('button',{name:'Compare with candidate',exact:true}).click();const dialog=page.getByRole('dialog');
+      await page.getByRole('region',{name:'Identity candidates',exact:true}).getByRole('listitem').filter({hasText:`${prefix} right`}).getByRole('button',{name:'Compare with candidate',exact:true}).click();const dialog=page.getByRole('dialog');
       await dialog.getByRole('button',{name:'Plan identity correction',exact:true}).click();
       await dialog.getByRole('radio',{name:'Same hardware, different OS installations',exact:true}).check();
       await dialog.getByRole('button',{name:'Continue',exact:true}).click();
@@ -4614,8 +4614,8 @@ test('local network evidence keeps service ownership, coverage and phone navigat
     // A partial collection must leave the first address's date intact in the actual UI.
     await rpc({oneofKind:'interfaceAddresses',interfaceAddresses:m.InterfaceAddresses.create({interface:tunnel,source:'Fixture collector',observedAt:2000n,complete:false,addresses:[{address:'192.0.2.51',stability:m.AddressStability.STABLE,state:m.AddressState.PREFERRED}]})},tunnel);
     await page.reload();
-    await expect(current.locator('li').filter({hasText:'192.0.2.50'}).locator('time')).toHaveAttribute('datetime',new Date(1000).toISOString());
-    await expect(current.locator('li').filter({hasText:'192.0.2.51'}).locator('time')).toHaveAttribute('datetime',new Date(2000).toISOString());
+    await expect(current.getByRole('listitem').filter({hasText:'192.0.2.50'}).locator('time')).toHaveAttribute('datetime',new Date(1000).toISOString());
+    await expect(current.getByRole('listitem').filter({hasText:'192.0.2.51'}).locator('time')).toHaveAttribute('datetime',new Date(2000).toISOString());
     const listener=await object(m.AssetKind.SERVICE,'Plain listener',os);
     await rpc({ oneofKind: 'hostNetwork', hostNetwork: m.HostNetwork.create({ installation: os, source: 'Test collection', observedAt: 1000n, basis: 'test-boot', socketCoverage: 'Kernel verified; process coverage partial', routeCoverage: 'Local IPv4 table', applicationCoverage: 'verified', packetFilterCoverage: 'not run or blocked: permission denied', firewallEnabled: true, blockAll: false, sockets: [
       { service, protocol: 'udp', family: 'IPv4', bind: '*', port: 51820 },
@@ -5242,9 +5242,10 @@ test('dense containers paginate and restore the enclosing view on desktop and ph
       await expect(details.getByRole('heading',{name:'Dense chassis',exact:true})).toBeVisible();
       await expect(page.getByRole('alert')).toHaveCount(0);
       await expect(details.getByRole('button',{name:'Next relationships',exact:true})).toBeVisible();
-      const firstRelations=await details.locator(':scope > ul').innerText();
+      const relations=details.getByRole('list',{name:'Typed relationships',exact:true});
+      const firstRelations=await relations.innerText();
       await details.getByRole('button',{name:'Next relationships',exact:true}).click();
-      await expect.poll(()=>details.locator(':scope > ul').innerText()).not.toBe(firstRelations);
+      await expect.poll(()=>relations.innerText()).not.toBe(firstRelations);
       if(width<700) await choose(page.getByRole('combobox',{name:'Resource perspective',exact:true}),'Software & services');
       else await page.getByRole('navigation',{name:'Views',exact:true}).getByRole('button',{name:'Software & services',exact:true}).click();
       await details.getByRole('button',{name:'Close resource details',exact:true}).click();

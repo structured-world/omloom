@@ -1,20 +1,38 @@
 <script setup lang="ts">
-import { model, enumLabel } from './api';
-defineProps<{value:model.InterfaceAddressView}>();
-const stability=(value:model.AddressStability)=>enumLabel(model.AddressStability, value);
-const state=(value:model.AddressState)=>enumLabel(model.AddressState, value);
+import { computed } from 'vue';
+import { enumLabel, model } from './api';
+
+const props = defineProps<{ value: model.InterfaceAddressView }>();
+
+const time = (at: bigint) => new Date(Number(at)).toLocaleString();
+const facts = computed(() => props.value.observations.flatMap(({ value: fact, observedAt }) => fact ? [{
+  address: fact.prefixLength === undefined ? fact.address : `${fact.address}/${fact.prefixLength}`,
+  stability: enumLabel(model.AddressStability, fact.stability),
+  state: enumLabel(model.AddressState, fact.state),
+  observedAt
+}] : []));
 </script>
-<template><section v-if="value.coverage" aria-label="Current interface addresses">
-  <h3>Current interface addresses</h3>
-  <p v-if="value.bindingUnresolved" class="hint">Legacy source attribution is unresolved. These facts keep their original dates and are not assigned to a new collector.</p>
-  <p class="hint">{{ value.coverage.source }}. Latest collection: {{ new Date(Number(value.coverage.observedAt)).toLocaleString() }}. {{ value.coverage.complete ? 'Complete selected source scope.' : 'Partial refresh; omitted facts preserve their earlier dates.' }}</p>
-  <ul><template v-for="fact in value.observations" :key="fact.value?.address"><li v-if="fact.value">
-    <span class="mono">{{ fact.value.address }}{{ fact.value.prefixLength === undefined ? '' : '/'+fact.value.prefixLength }}</span>
-    <small>{{ stability(fact.value.stability) }} · {{ state(fact.value.state) }} ·
-      <template v-if="fact.observedAt !== undefined">Observed <time :datetime="new Date(Number(fact.observedAt)).toISOString()">{{ new Date(Number(fact.observedAt)).toLocaleString() }}</time></template>
-      <template v-else>Observation time unavailable in the migrated partial collection.</template>
-    </small>
-  </li></template></ul>
-  <p v-if="!value.observations.length" class="hint">No retained addresses in the supplied source scope. Temporary addresses are not retained.</p>
-</section></template>
-<style scoped>li{overflow-wrap:anywhere;padding:6px 0}small{display:block;color:#58717a}</style>
+
+<template>
+  <section v-if="value.coverage" :aria-label="$t('resourceDetails.addresses.title')">
+    <h3>{{ $t('resourceDetails.addresses.title') }}</h3>
+    <p v-if="value.bindingUnresolved" class="text-grey-8">{{ $t('resourceDetails.addresses.unresolved') }}</p>
+    <p class="text-grey-8">{{ $t(value.coverage.complete ? 'resourceDetails.addresses.complete' : 'resourceDetails.addresses.partial', { source: value.coverage.source, time: time(value.coverage.observedAt) }) }}</p>
+    <p v-if="!facts.length" class="text-grey-8">{{ $t('resourceDetails.addresses.none') }}</p>
+    <q-list v-else separator>
+      <q-item v-for="fact in facts" :key="fact.address" class="q-px-none">
+        <q-item-section class="text-break">
+          <q-item-label class="mono">{{ fact.address }}</q-item-label>
+          <q-item-label caption>
+            <i18n-t v-if="fact.observedAt !== undefined" keypath="resourceDetails.addresses.observed" scope="global">
+              <template #stability>{{ fact.stability }}</template>
+              <template #state>{{ fact.state }}</template>
+              <template #time><time :datetime="new Date(Number(fact.observedAt)).toISOString()">{{ time(fact.observedAt) }}</time></template>
+            </i18n-t>
+            <template v-else>{{ $t('resourceDetails.addresses.undated', { stability: fact.stability, state: fact.state }) }}</template>
+          </q-item-label>
+        </q-item-section>
+      </q-item>
+    </q-list>
+  </section>
+</template>

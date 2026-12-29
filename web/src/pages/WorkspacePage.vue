@@ -1,5 +1,11 @@
 <script setup lang="ts">
+import AddressAllocation from '@/components/AddressAllocation.vue';
 import HostNetwork from '@/components/HostNetwork.vue';
+import IdentityCandidates from '@/components/IdentityCandidates.vue';
+import LocalResources from '@/components/LocalResources.vue';
+import ResourceEvidence from '@/components/ResourceEvidence.vue';
+import ResourceRelations from '@/components/ResourceRelations.vue';
+import ResourceSummary from '@/components/ResourceSummary.vue';
 import NetworkTree from '@/components/NetworkTree.vue';
 import HostImportEditor from '@/components/HostImportEditor.vue';
 import CategoryNav from '@/components/CategoryNav.vue';
@@ -9,6 +15,7 @@ import SelectedResources from '@/components/SelectedResources.vue';
 import WorkspaceActions from '@/components/WorkspaceActions.vue';
 import WorkspaceNavigation from '@/components/WorkspaceNavigation.vue';
 import { workspaceViews } from '@/components/workspace-views';
+import { useSoftwareFields } from '@/composables/use-software-fields';
 import { useWorkspaceWidth } from '@/composables/use-workspace-width';
 import { useI18n } from 'vue-i18n';
 import CurrentAddresses from '@/components/CurrentAddresses.vue';
@@ -29,7 +36,6 @@ import PhysicalPositions from '@/components/PhysicalPositions.vue';
 import CableEnds from '@/components/CableEnds.vue';
 import AvailabilityAccess from '@/components/AvailabilityAccess.vue';
 import PhysicalOffers from '@/components/PhysicalOffers.vue';
-import { softwareFields } from '@/components/software-fields';
 import { equipmentFields } from '@/components/equipment-fields';
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted, nextTick, defineAsyncComponent } from 'vue';
 const PowerPathsPanel=defineAsyncComponent(()=>import('@/components/PowerPathsPanel.vue'));
@@ -56,7 +62,7 @@ import { downloadCsv } from '@/components/csv-download';
 import { focusedControl } from '@/services/focused-control';
 import { present } from '@/services/present';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
-import { call, model, label, display, resourceName as resourceTitle, identityName as identityTitle, key, kinds, AssetKind as K, RelationKind, text, isAccessFailure, requestMessage, type AssetRef, type Relation } from '@/components/api';
+import { call, model, label, display, resourceName as resourceTitle, identityName as identityTitle, key, kinds, AssetKind as K, text, isAccessFailure, requestMessage, type AssetRef, type Relation } from '@/components/api';
 const router = useRouter(); const route = useRoute();
 const { t } = useI18n();
 const { phone } = useWorkspaceWidth();
@@ -79,8 +85,8 @@ const editor = ref<'' | 'asset' | 'schema' | 'import' | 'host-import' | 'host-re
 const initialKind = computed(() => query.value.kinds.length===1 ? query.value.kinds[0] as K : ({ [model.View.OVERVIEW]: K.DEVICE, [model.View.NETWORK]: K.ADDRESS_REFERENCE, [model.View.HARDWARE]: K.DEVICE, [model.View.VIRTUALIZATION]: K.VIRTUAL_MACHINE, [model.View.SERVICES]: K.SERVICE })[query.value.view]);
 const kindOptions = kinds.map(k => ({ id: String(k), name: label(k) }));
 const columnOptions = computed(() => {
-  const options = [{ id: 'name', name: 'Name' }, { id: 'dns_name', name: 'DNS name' }, { id: 'description', name: 'Description' }, { id: 'serial', name: 'Serial number' }, ...equipmentFields.map(id=>({id,name:id.replaceAll('_',' ')})), ...softwareFields().filter(f=>!equipmentFields.includes(f.id)), ...definitions.value.filter(d => !d.retired)];
-  for (const id of query.value.columns) if (!options.some(o => o.id === id)) options.push({ id, name: `${id} (unavailable)` });
+  const options = [...['name', 'dns_name', 'description', 'serial'].map(id => ({ id, name: t(`fields.${id}`) })), ...equipmentFields.map(id=>({id,name:id.replaceAll('_',' ')})), ...softwareFields().filter(f=>!equipmentFields.includes(f.id)), ...definitions.value.filter(d => !d.retired)];
+  for (const id of query.value.columns) if (!options.some(o => o.id === id)) options.push({ id, name: t('workspace.columns.unavailable', { id }) });
   return options;
 });
 let listScroll = 0;
@@ -100,7 +106,10 @@ async function inspectPower(target: AssetRef, correct: boolean) {
   if (correct) powerCorrection.value = key(target);
   await openTargetInOwnScope(target);
 }
-const detailHeading = ref<HTMLElement>();
+const softwareFields = useSoftwareFields();
+const secondary = { outline: true, rounded: true, noCaps: true, color: 'primary' };
+const summary = ref<InstanceType<typeof ResourceSummary>>();
+const detailHeading = computed(() => summary.value?.heading);
 type SelectedMember = { target: AssetRef; title: string };
 const members = ref<SelectedMember[]>([]);
 const selectionRevision = ref<bigint>();
@@ -112,10 +121,10 @@ const selected = computed({
     const remaining = members.value.filter(member => keys.includes(key(member.target)));
     const added = keys.filter(id => !remaining.some(member => key(member.target) === id));
     if (added.length && remaining.length && selectionStale.value) {
-      error.value = 'Inventory changed. Clear the selection or refresh its revision before adding resources.';
+      error.value = t('workspace.errors.selectionStale');
       return;
     }
-    if (keys.length > 100) { error.value = 'Select at most 100 resources.'; return; }
+    if (keys.length > 100) { error.value = t('workspace.errors.selectionLimit'); return; }
     if (!remaining.length) selectionRevision.value = added.length ? page.value.revision : undefined;
     for (const id of added) {
       const item = page.value.items.find(item => key(item.target) === id);
@@ -162,7 +171,6 @@ async function placementSaved(vm: AssetRef, host: AssetRef) {
   placementVm.value = undefined;
   await router.push({path:'/',query:{view:String(model.View.VIRTUALIZATION),scope:[host.assetId],scopeInc:[host.incarnation],asset:vm.assetId,incarnation:vm.incarnation}});
 }
-const identityCandidates=ref<model.Item[]>();const findingCandidates=ref(false);
 const resolvedAlias=ref<model.ResolvedIdentity>();
 const comparable = computed(() => {
   const items = page.value.items.filter(item => selected.value.includes(key(item.target)));
@@ -173,20 +181,16 @@ function compareIdentity() {
   const scope = branch.value && !route.query.asset ? enclosing.value : working.value;
   if (comparable.value && items[0]?.target && items[1]?.target) identityPair.value = {left:items[0].target,right:items[1].target,working:model.WorkingContext.create(scope)};
 }
-async function findIdentityCandidates(){
-  const current=detail.value;if(!current?.item?.target||findingCandidates.value)return;
-  findingCandidates.value=true;error.value='';identityCandidates.value=undefined;
-  try{const value=await call({oneofKind:'findIdentityCandidates',findIdentityCandidates:model.FindIdentityCandidates.create({target:current.item.target})},enclosing.value);if(value.oneofKind!=='identityCandidates')throw Error('Candidate search is unavailable.');if(detail.value===current)identityCandidates.value=value.identityCandidates.items;}
-  catch(e){if(detail.value===current)error.value=String(e);}finally{findingCandidates.value=false;}
+function compareCandidate(right: AssetRef) {
+  const left = detail.value?.item?.target;
+  if (left) identityPair.value = { left, right, working: model.WorkingContext.create(enclosing.value) };
 }
-function compareCandidate(item:model.Item){const left=detail.value?.item?.target;if(left&&item.target)identityPair.value={left,right:item.target,working:model.WorkingContext.create(enclosing.value)};}
 async function resolveIdentityReference(){
   if(typeof route.query.asset!=='string'||typeof route.query.incarnation!=='string')return;
-  try{const value=await call({oneofKind:'resolveIdentity',resolveIdentity:model.ResolveIdentity.create({original:{assetId:route.query.asset,incarnation:route.query.incarnation}})},enclosing.value);if(value.oneofKind!=='resolvedIdentity')throw Error('Reference resolution is unavailable.');resolvedAlias.value=value.resolvedIdentity;}
-  catch(e){error.value=String(e);}
+  try{const value=await call({oneofKind:'resolveIdentity',resolveIdentity:model.ResolveIdentity.create({original:{assetId:route.query.asset,incarnation:route.query.incarnation}})},enclosing.value);if(value.oneofKind!=='resolvedIdentity')throw Error(t('workspace.errors.resolution'));resolvedAlias.value=value.resolvedIdentity;}
+  catch(e){error.value=requestMessage(e);}
 }
 const viewSearch = ref('');
-const viewOptions = computed(() => workspaceViews.map(({ view, name }) => ({ value: view, label: t(`workspace.views.${name}.title`) })));
 function parameters(name: string): string[] {
   const value = route.query[name];
   if (value === undefined) return [];
@@ -289,7 +293,7 @@ function pin(value: model.NetworkPin) {
   const id = key(value.target);
   if (pins.value.length < MAX_LAYOUT_PINS || pins.value.some(previous => key(previous.target) === id)) {
     movedPins.value.set(id, value);
-  } else notice.value = 'This view already has 64 manual positions. Reset positions to arrange a new set.';
+  } else notice.value = t('workspace.messages.layoutFull');
 }
 function clearPins() {
   movedPins.value.clear();
@@ -304,7 +308,7 @@ function replaceSavedPins(next: model.NetworkPin[]) {
     if (slots.has(id)) continue;
     if (slots.size === MAX_LAYOUT_PINS) {
       movedPins.value.delete(id);
-      notice.value = 'Some new moves did not fit. All saved positions were kept.';
+      notice.value = t('workspace.messages.movesDropped');
     } else slots.add(id);
   }
 }
@@ -334,7 +338,7 @@ async function loadSites(cursor?: string) {
     siteNext.value = reply.page.next;
     siteCursor.value = cursor;
   } catch (e) {
-    if (siteRequest === request && !request.signal.aborted) siteError.value = String(e);
+    if (siteRequest === request && !request.signal.aborted) siteError.value = requestMessage(e);
   }
 }
 function chooseSite(value: string) {
@@ -357,10 +361,10 @@ async function chooseProject(id: string) {
     const view = id ? await currentView(id, current) : undefined;
     if (!current()) return;
     const roots = view?.query?.roots ?? [];
-    if (id && !roots.length) throw Error('This project selection is no longer available.');
+    if (id && !roots.length) throw Error(t('workspace.errors.project'));
     await change({ scope: roots.map(root => root.assetId), scopeInc: roots.map(root => root.incarnation), project: id || undefined });
   } catch (failure) {
-    if (current()) error.value = String(failure);
+    if (current()) error.value = requestMessage(failure);
   }
 }
 const query = computed(() => model.Query.create(present({
@@ -435,7 +439,7 @@ async function relaxScope(id: ScopeRestriction) {
   try {
     const checked = await call({ oneofKind:'queryPresence', queryPresence:relaxedQuery(id) }, undefined, operation.signal);
     if (scopeRequest !== operation) return;
-    if (checked.oneofKind !== 'queryPresence' || checked.queryPresence.revision !== page.value.revision) throw Error('Inventory changed; refresh the current selection.');
+    if (checked.oneofKind !== 'queryPresence' || checked.queryPresence.revision !== page.value.revision) throw Error(t('workspace.errors.changed'));
     await router.push({path:'/',query:next});
     scopeUndo.value={previous,applied:route.fullPath};
   } catch (failure) { if (scopeRequest === operation) error.value=requestMessage(failure); }
@@ -512,7 +516,7 @@ async function load({ background = false } = {}) {
   const signal = inventoryRequest.signal;
   const turn = ++generation;
   if (!background) {
-    identityCandidates.value=undefined;resolvedAlias.value=undefined;
+    resolvedAlias.value = undefined;
     loading.value = true; error.value = ''; failedRead.value = '';
     topologyFailed.value = false;
     preparedActions.value = model.Actions.create();
@@ -531,14 +535,14 @@ async function load({ background = false } = {}) {
     const unavailable = code === 'PERMISSION_DENIED' || code === 'NOT_FOUND' || code === 'ABORTED';
     detailStale.value = !unavailable && key(detail.value?.item?.target) === key(target);
     if (!detailStale.value) detail.value = undefined;
-    error.value = String(e);
+    error.value = requestMessage(e);
   }) : Promise.resolve();
   detailRefresh = detailLoad;
   try {
     const requested = model.Query.create({ ...query.value, columns: topology.value ? ['name'] : query.value.columns });
     const result = await call({ oneofKind: 'query', query: requested }, undefined, signal);
     if (turn !== generation) return;
-    if (result.oneofKind !== 'page') throw Error('Unexpected inventory response');
+    if (result.oneofKind !== 'page') throw Error(t('workspace.errors.inventory'));
     page.value = result.page;
     inventory.read(result.page.revision);
     if (failedRead.value) {
@@ -551,10 +555,10 @@ async function load({ background = false } = {}) {
     }
     if (topology.value) topologyPage.value = result.page;
     if (!target) { detail.value = undefined; networkCursor.value = undefined; }
-    const prepared = await call({ oneofKind: 'prepare', prepare: model.Prepare.create({ view: query.value.view }) }, working.value).catch(e=>{ if(turn===generation) error.value=String(e); return undefined; });
+    const prepared = await call({ oneofKind: 'prepare', prepare: model.Prepare.create({ view: query.value.view }) }, working.value).catch(e=>{ if(turn===generation) error.value=requestMessage(e); return undefined; });
     if (turn !== generation) return;
     if (prepared?.oneofKind === 'actions') preparedActions.value = prepared.actions;
-  } catch (e) { if (turn === generation && (!background || isAccessFailure(e))) { if (isAccessFailure(e)) invalidateExport(); page.value = model.Page.create(); if (topology.value) { topologyPage.value = page.value; topologyFailed.value = true; } if (!target) detail.value = undefined; error.value = String(e); failedRead.value = error.value; } } finally {
+  } catch (e) { if (turn === generation && (!background || isAccessFailure(e))) { if (isAccessFailure(e)) invalidateExport(); page.value = model.Page.create(); if (topology.value) { topologyPage.value = page.value; topologyFailed.value = true; } if (!target) detail.value = undefined; error.value = requestMessage(e); failedRead.value = error.value; } } finally {
     await detailLoad;
     if (turn === generation) {
       loading.value = false;
@@ -574,7 +578,7 @@ async function metadata() {
 async function read(target: AssetRef, relationsCursor?: string, networkCursor?: string) {
   const working = model.WorkingContext.create(present({ roots: query.value.roots, focus: query.value.view === model.View.NETWORK ? undefined : target }));
   const result = await call({ oneofKind: 'read', read: model.Read.create(present({ target, relationsCursor, networkCursor })) }, working);
-  if (result.oneofKind !== 'detail') throw Error('Unexpected resource response');
+  if (result.oneofKind !== 'detail') throw Error(t('workspace.errors.resource'));
   return result.detail;
 }
 async function networkEvidence(cursor?: string) {
@@ -587,7 +591,7 @@ async function networkEvidence(cursor?: string) {
       detail.value = cursor ? present({ ...current, hostNetwork: next.hostNetwork, networkNext: next.networkNext }) : next;
       networkCursor.value = cursor;
     }
-  } catch(e) { error.value = String(e); }
+  } catch(e) { error.value = requestMessage(e); }
   finally { networkLoading.value = false; }
 }
 async function nextRelations() {
@@ -596,7 +600,7 @@ async function nextRelations() {
   try {
     const next=await read(target,current.relationsNext);
     if (detail.value===current) detail.value=present({...current,relations:next.relations,related:next.related,relationsNext:next.relationsNext});
-  } catch(e) {error.value=String(e);}
+  } catch(e) {error.value=requestMessage(e);}
 }
 async function change(values: Record<string, string | string[] | undefined>) {
   if ('scope' in values && !('project' in values)) values.project = undefined;
@@ -618,7 +622,7 @@ async function selectedScope() {
 }
 async function filters(predicates: model.Predicate[],responsibility?:model.ResponsibilityFilter) {
   const json = model.Query.toJson(model.Query.create({ predicates }));
-  if (!json || typeof json !== 'object' || Array.isArray(json)) throw Error('Invalid query definition');
+  if (!json || typeof json !== 'object' || Array.isArray(json)) throw Error(t('workspace.errors.query'));
   editor.value = ''; await change({ filter: predicates.length ? JSON.stringify(json.predicates) : undefined, responsibility:responsibility ? JSON.stringify(model.ResponsibilityFilter.toJson(responsibility)) : undefined });
 }
 function openFromTopology(target: AssetRef) {
@@ -653,14 +657,14 @@ async function closeDetail() {
   if (parent) {
     try {
       const restored = selectionState(parent);
-      if (typeof restored.asset !== 'string' || typeof restored.incarnation !== 'string') throw Error('The parent context is invalid');
+      if (typeof restored.asset !== 'string' || typeof restored.incarnation !== 'string') throw Error(t('workspace.errors.parent'));
       await router.push({ path: '/', query: { ...restored, trail: trail.length ? trail : undefined } });
-    } catch (e) { error.value = String(e); }
+    } catch (e) { error.value = requestMessage(e); }
   } else if (returnQuery) {const query=returnQuery; returnQuery=undefined; await router.push({path:'/',query});}
   else if (typeof route.query.origin==='string') {
     try {
       await router.push({path:'/',query:selectionState(route.query.origin)});
-    } catch(e){error.value=String(e);}
+    } catch(e){error.value=requestMessage(e);}
   }
   else await router.push({ path: '/', query: { ...route.query, asset: undefined, incarnation: undefined, trail: undefined, localSearch: undefined, localKind: undefined, localFilter: undefined, localCursor: undefined } });
 }
@@ -678,7 +682,7 @@ watch(detail, async (value, previous) => {
 });
 function selectionState(encoded: string): LocationQuery {
   const value: unknown = JSON.parse(encoded);
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.values(value).every(v => typeof v === 'string' || v === null || (Array.isArray(v) && v.every(x => typeof x === 'string' || x === null)))) throw Error('The saved selection is invalid');
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.values(value).every(v => typeof v === 'string' || v === null || (Array.isArray(v) && v.every(x => typeof x === 'string' || x === null)))) throw Error(t('workspace.errors.selection'));
   return value as LocationQuery;
 }
 function withoutContinuation(selection: LocationQuery, origin = true): LocationQuery {
@@ -686,7 +690,7 @@ function withoutContinuation(selection: LocationQuery, origin = true): LocationQ
   delete next.cursor; delete next.localCursor;
   if (origin && next.origin !== undefined) {
     try {
-      if (typeof next.origin !== 'string') throw Error('The saved selection is invalid');
+      if (typeof next.origin !== 'string') throw Error(t('workspace.errors.selection'));
       next.origin = JSON.stringify(withoutContinuation(selectionState(next.origin), false));
     } catch { delete next.origin; }
   }
@@ -710,7 +714,7 @@ async function saved(target?: AssetRef) {
   const source = route.fullPath;
   const turn = generation;
   loading.value = true;
-  editor.value = ''; notice.value = 'Changes saved to local storage.';
+  editor.value = ''; notice.value = t('workspace.messages.saved');
   refreshNetworkNavigation();
   try {
     const next = currentSelectionWithoutContinuation();
@@ -726,7 +730,7 @@ async function saved(target?: AssetRef) {
     await nextTick();
     await detailRefresh;
     await nextTick();
-  } catch (e) { if (source === route.fullPath && turn === generation) { error.value = String(e); loading.value = false; } }
+  } catch (e) { if (source === route.fullPath && turn === generation) { error.value = requestMessage(e); loading.value = false; } }
 }
 async function reloadSelection() {
   refreshNetworkNavigation();
@@ -737,7 +741,7 @@ async function reloadSelection() {
     const next=currentSelectionWithoutContinuation();
     if(router.resolve({path:'/',query:next}).fullPath!==route.fullPath)await router.replace({path:'/',query:next});
     else await load();
-  }catch(e){if(source===route.fullPath&&turn===generation){error.value=String(e);loading.value=false;}}
+  }catch(e){if(source===route.fullPath&&turn===generation){error.value=requestMessage(e);loading.value=false;}}
 }
 async function refreshSelection() {
   if (page.value.revision >= latestExportRevision.value) {
@@ -790,7 +794,7 @@ async function useView(v: model.SavedView) {
     v = await currentView(v.id, current);
     if (!current()) return;
   } catch (failure) {
-    if (current()) error.value = String(failure);
+    if (current()) error.value = requestMessage(failure);
     return;
   }
   if (!v.query) return;
@@ -804,10 +808,10 @@ async function useView(v: model.SavedView) {
 }
 async function currentView(id: string, current: () => boolean) {
   const result = await call({ oneofKind: 'views', views: {} });
-  if (result.oneofKind !== 'views') throw Error('Saved views are unavailable.');
+  if (result.oneofKind !== 'views') throw Error(t('workspace.errors.views'));
   if (current()) views.value = result.views.items;
   const view = result.views.items.find(view => view.id === id);
-  if (!view) throw Error('This saved view is no longer available.');
+  if (!view) throw Error(t('workspace.errors.view'));
   return view;
 }
 async function exportCsv(exact: boolean) {
@@ -822,17 +826,20 @@ async function exportCsv(exact: boolean) {
       : { oneofKind: 'query', query: model.Query.create(query.value) };
     const result = await call({ oneofKind: 'export', export: { selection, spreadsheet: true } }, undefined, request.signal);
     if (request.signal.aborted || exportRequest !== request) return;
-    if (result.oneofKind !== 'download') throw Error('Export unavailable.');
+    if (result.oneofKind !== 'download') throw Error(t('workspace.errors.export'));
     observeExportRevision(result.download.revision);
     downloadCsv(result.download.csv);
-    if (result.download.incomplete) notice.value = 'CSV downloaded. Some requested values are absent or unavailable.';
-  } catch (e) { if (!request.signal.aborted) error.value = String(e); }
+    if (result.download.incomplete) notice.value = t('workspace.messages.exportIncomplete');
+  } catch (e) { if (!request.signal.aborted) error.value = requestMessage(e); }
   finally { if (exportRequest === request) { exportRequest = undefined; exportBusy.value = false; } }
 }
-function relations() { editor.value = 'relation'; }
-function relatedName(target: AssetRef | undefined) {
-  const related = detail.value?.related.find(i => key(i.target) === key(target));
-  return display(related?.fields.find(f => f.name === 'name')) || target?.assetId.slice(-8);
+function scopeToDetail() {
+  const target = detail.value?.item?.target;
+  return change({ scope: target?.assetId, scopeInc: target?.incarnation, asset: undefined, incarnation: undefined, trail: undefined });
+}
+function savedInPanel(message: 'factsSaved' | 'positionSaved' | 'cableEndSaved') {
+  notice.value = t(`workspace.messages.${message}`);
+  void load();
 }
 function removeParticipant(participant: model.Participant) {
   participantRemoval.value = participant; editor.value = 'member';
@@ -840,7 +847,7 @@ function removeParticipant(participant: model.Participant) {
 async function removeRelation(relation: Relation) {
   // Navigation can change the focus while this relationship is still visible.
   const roots = [relation.from, relation.to].filter((target): target is AssetRef => !!target);
-  try { await call({ oneofKind: 'relation', relation: { relation, remove: true } }, model.WorkingContext.create({ roots, expected: page.value.revision })); await saved(); } catch (e) { error.value = String(e); }
+  try { await call({ oneofKind: 'relation', relation: { relation, remove: true } }, model.WorkingContext.create({ roots, expected: page.value.revision })); await saved(); } catch (e) { error.value = requestMessage(e); }
 }
 function allocate() { editing.value = undefined; editor.value = 'network'; }
 type Handlers<Name extends string> = Record<Name, () => unknown>;
@@ -897,7 +904,7 @@ watch([() => route.query.saved, () => query.value.view === model.View.NETWORK, l
   } catch (failure) {
     if (current()) {
       savedPins.value = [];
-      error.value = String(failure);
+      error.value = requestMessage(failure);
     }
   }
 }, { immediate: true });
@@ -916,7 +923,7 @@ onMounted(async () => {
     await metadata();
     await load();
   } catch (e) {
-    error.value = String(e);
+    error.value = requestMessage(e);
   } finally {
     opened.value = true;
   }
@@ -1064,10 +1071,10 @@ onMounted(async () => {
 <div v-if="!page.items.length && !loading && !error && !neighborhoodRoot" class="column items-center text-center q-pa-lg">
   <q-icon name="o_grid_view" size="lg" color="primary" />
   <h2 class="q-mt-sm">{{ $t(`workspace.empty.${emptyText}`) }}</h2>
-  <p class="hint">{{ $t(`workspace.empty.${emptyText}Hint`) }}</p>
+  <p class="text-grey-8">{{ $t(`workspace.empty.${emptyText}Hint`) }}</p>
   <q-btn v-if="identity?.writable" unelevated rounded no-caps color="primary" :label="$t('workspace.empty.create')" @click="create" />
 </div>
-<footer class="row items-center justify-between q-pa-md hint">
+<footer class="row items-center justify-between q-pa-md text-grey-8">
   <span>{{ $t('workspace.inventory.revision', { revision: page.revision.toString() }) }}</span>
   <div>
     <q-btn v-if="query.cursor" flat rounded no-caps color="primary" :label="$t('workspace.inventory.firstPage')" @click="change({ cursor: undefined })" />
@@ -1075,40 +1082,51 @@ onMounted(async () => {
   </div>
 </footer>
 </div></div></section>
-<section v-if="detail?.item" class="detail" aria-label="Resource details" @input="detailEdited = true"><button class="back-to-list" @click="closeDetail">{{ parameters('trail').length ? 'Back to parent' : 'Back to inventory' }}</button><header><div><p class="eyebrow">{{ label(detail.item.kind) }}</p><h2 ref="detailHeading" tabindex="-1">{{ detailName || 'Resource details' }}</h2></div><div class="actions"><button @click="change({ scope: detail.item.target?.assetId, scopeInc: detail.item.target?.incarnation, asset: undefined, incarnation: undefined, trail: undefined })">Use as scope</button><button v-if="identity?.writable" @click="edit">Edit resource</button><button aria-label="Close resource details" @click="closeDetail">×</button></div></header><dl><template v-for="f in detail.item.fields" :key="f.name"><dt>{{ definitions.find(d => d.id === f.name)?.name ?? f.name.replaceAll('_',' ') }}</dt><dd>{{ display(f) }}</dd></template><dt>Stable identity</dt><dd class="mono">{{ detail.item.target?.assetId }}</dd><dt>Incarnation</dt><dd class="mono">{{ detail.item.target?.incarnation }}</dd><dt>Accepted revision</dt><dd>{{ detail.item.revision.toString() }}</dd></dl>
-<button v-if="detail.item.target" @click="exploreNeighborhood(detail.item.target)">Explore recorded connections</button>
-<section v-if="phone" class="phone-context" aria-label="Local resources"><q-select outlined dense emit-value map-options label="Resource perspective" :model-value="query.view" :options="viewOptions" @update:model-value="view => change({ view: String(view), kind: undefined })" /><div class="actions"><button v-if="identity?.writable && actions.creations.length" class="primary" @click="create">+ Create resource</button><button v-if="identity?.writable && query.view === model.View.NETWORK && actions.allocations.length" @click="allocate">Allocate IP / prefix</button></div><ul><li v-for="item in page.items.filter(i => key(i.target) !== key(detail?.item?.target))" :key="key(item.target)"><button @click="open(item.target)">{{ resourceName(item) || item.target?.assetId.slice(-8) }}</button><span>{{ label(item.kind) }}</span></li></ul><button v-if="page.next" @click="change({ cursor: page.next })">Next local resources</button></section>
-<section v-if="[K.IP_ADDRESS, K.PREFIX, K.VLAN, K.ADDRESS_GROUP].includes(detail.item.kind)"><div class="section-title"><h3>{{ detail.item.kind === K.PREFIX ? 'Prefix details' : 'Address allocation' }}</h3><button v-if="identity?.writable" @click="editing = detail.item; editor = 'network'">Review network settings</button><button v-if="identity?.writable && [K.IP_ADDRESS, K.ADDRESS_GROUP].includes(detail.item.kind)" @click="editor = 'member'">Assign participant</button></div><p v-if="detail.group">Shared group: <button @click="open(detail.group.target)">{{ display(detail.group.fields.find(f => f.name === 'name')) }} · {{ detail.group.target?.assetId.slice(-8) }}</button></p><p v-if="!detail.participantsComplete" class="hint">Participant coverage is restricted. Missing participants do not prove the allocation is free.</p><ul><li v-for="p in detail.participants" :key="key(p.interface)"><button @click="open(p.interface)">Interface {{ p.interface?.assetId.slice(-8) }}</button><span v-if="p.priority !== undefined"> · Intended priority {{ p.priority }}</span><button v-if="identity?.writable" @click="removeParticipant(p)">Remove participant</button></li></ul></section>
-<button v-if="detail.item.kind === K.ADDRESS_REFERENCE && identity?.writable" @click="editor = 'binding'">Resolve address in broader scope</button>
-<button v-if="identity?.writable&&[K.DEVICE,K.VIRTUAL_MACHINE].includes(detail.item.kind)" :disabled="detailLoading||detailStale" @click="editing=detail.item;editor='host-refresh'">Load observation package</button>
+<section v-if="detail?.item" class="detail" :aria-label="$t('resourceDetails.label')" @input="detailEdited = true">
+<ResourceSummary ref="summary" :item="detail.item" :name="detailName" :definitions="definitions" :writable="!!identity?.writable" :phone="phone" :nested="parameters('trail').length > 0"
+  @close="closeDetail" @scope="scopeToDetail" @edit="edit" @explore="exploreNeighborhood(detail.item.target)" />
+<LocalResources v-if="phone" :view="query.view" :items="page.items.filter(i => key(i.target) !== key(detail?.item?.target))" :more="!!page.next" :creatable="!!identity?.writable && actions.creations.length > 0"
+  :allocatable="!!identity?.writable && query.view === model.View.NETWORK && actions.allocations.length > 0" :name="resourceName"
+  @view="view => change({ view: String(view), kind: undefined })" @create="create" @allocate="allocate" @open="open" @next="change({ cursor: page.next })" />
+<AddressAllocation v-if="[K.IP_ADDRESS, K.PREFIX, K.VLAN, K.ADDRESS_GROUP].includes(detail.item.kind)" :detail="detail" :kind="detail.item.kind" :writable="!!identity?.writable"
+  @review="editing = detail.item; editor = 'network'" @assign="editor = 'member'" @remove="removeParticipant" @open="open" />
+<div v-if="identity?.writable" class="row q-gutter-sm">
+  <q-btn v-if="detail.item.kind === K.ADDRESS_REFERENCE" v-bind="secondary" :label="$t('resourceDetails.resolveAddress')" @click="editor = 'binding'" />
+  <q-btn v-if="[K.DEVICE,K.VIRTUAL_MACHINE].includes(detail.item.kind)" v-bind="secondary" :disable="detailLoading||detailStale" :label="$t('resourceDetails.loadObservations')" @click="editing=detail.item;editor='host-refresh'" />
+  <q-btn v-if="detail.item.kind === K.VIRTUAL_MACHINE && detail.item.target" v-bind="secondary" :label="$t('resourceDetails.changeHypervisor')" @click="placementVm=detail.item.target" />
+</div>
 <CurrentAddresses v-for="value in detail.currentAddresses" :key="value.sourceId" :value="value" />
-<section v-if="[K.DEVICE,K.VIRTUAL_MACHINE,K.SOFTWARE_INSTALLATION,K.INTERFACE].includes(detail.item.kind)" aria-label="Identity candidates"><button :disabled="findingCandidates" @click="findIdentityCandidates">Find possible duplicates in enclosing selection</button><p v-if="findingCandidates" role="status">Checking indexed source claims…</p><template v-if="identityCandidates"><p v-if="!identityCandidates.length">No comparable candidates are available in this selection. Missing evidence does not prove that there are no duplicates.</p><ul><li v-for="candidate in identityCandidates" :key="key(candidate.target)">{{ label(candidate.kind) }} · {{ display(candidate.fields.find(v=>v.name==='name')) }} <button @click="compareCandidate(candidate)">Compare with candidate</button></li></ul></template></section>
-<button v-if="detail.item.kind === K.VIRTUAL_MACHINE && identity?.writable && detail.item.target" @click="placementVm=detail.item.target">Change hypervisor after migration</button>
+<IdentityCandidates v-if="detail.item.target&&[K.DEVICE,K.VIRTUAL_MACHINE,K.SOFTWARE_INSTALLATION,K.INTERFACE].includes(detail.item.kind)" :key="'candidates/'+key(detail.item.target)" :target="detail.item.target" :working="enclosing" :reloading="loading" @compare="compareCandidate" />
 <HostIdentityEvidence :observations="detail.identity" />
 <SegmentPanel v-if="detail.item.target && !loading && [K.VIRTUAL_MACHINE,K.L2_DOMAIN].includes(detail.item.kind)" :key="'segments/'+key(detail.item.target)+'/'+detail.item.revision" :item="detail.item" :working="working" :recordable="actions.recordSegment" @open="openTargetInOwnScope" @edit="recordSegment" />
-<p v-if="detailStale" role="status">Showing the previous resource read. Refresh before relying on these details.</p>
+<p v-if="detailStale" role="status">{{ $t('resourceDetails.stale') }}</p>
 <RequirementsPanel v-if="detail.item.target&&[K.DEVICE,K.PROVIDER_ACCOUNT].includes(detail.item.kind)" :key="key(detail.item.target)" :target="detail.item.target" :kind="detail.item.kind" :revision="detail.item.revision" :refreshing="detailLoading" :owner-action-disabled="loading||detailStale" :working="working" :view="query.view" :refresh="saved" :initial-question="initialNeighborhoodQuestion" @question="rememberNeighborhoodQuestion" @review="reviewFindings" @owner-request="ownerRequestContext={account:$event}" />
-<PhysicalFacts v-if="detail.item.target&&!loading&&[K.SITE,K.RACK,K.DEVICE,K.PORT,K.CABLE,K.LOCATION,K.PHYSICAL_COMPONENT,K.PHYSICAL_POSITION,K.POWER_FEED].includes(detail.item.kind)" :key="key(detail.item.target)+'/'+detail.item.revision" :target="detail.item.target" :kind="detail.item.kind" :working="working" :reveal="powerCorrection === key(detail.item.target)" @equipment="edit" @saved="notice='Physical facts saved.'; load()" />
+<PhysicalFacts v-if="detail.item.target&&!loading&&[K.SITE,K.RACK,K.DEVICE,K.PORT,K.CABLE,K.LOCATION,K.PHYSICAL_COMPONENT,K.PHYSICAL_POSITION,K.POWER_FEED].includes(detail.item.kind)" :key="key(detail.item.target)+'/'+detail.item.revision" :target="detail.item.target" :kind="detail.item.kind" :working="working" :reveal="powerCorrection === key(detail.item.target)" @equipment="edit" @saved="savedInPanel('factsSaved')" />
 <PowerPathsPanel v-if="detail.item.target&&!loading&&[K.RACK,K.DEVICE,K.PORT,K.PHYSICAL_COMPONENT,K.POWER_FEED].includes(detail.item.kind)" :key="'power/'+key(detail.item.target)+'/'+detail.item.revision" :target="detail.item.target" :anchor="detail.item" :working="working" :restore="restoredPower" @remember="rememberPower" @inspect="inspectPower" />
 <!-- Keep drafts mounted across navigation. Planning explicitly enters the enclosing selection, preserving its roots rather than the card focus. -->
 <PhysicalPlanner v-if="detail.item.target&&[K.SITE,K.LOCATION,K.RACK,K.PHYSICAL_POSITION,K.CABLE].includes(detail.item.kind)" :key="'plan/'+key(detail.item.target)" :target="detail.item.target" :kind="detail.item.kind" :working="enclosing" :definitions="definitions" :inactive="loading" @changed="load" @open="openTargetInOwnScope" />
-<PhysicalPositions v-if="detail.item.target&&!loading&&[K.RACK,K.DEVICE,K.PORT,K.PHYSICAL_COMPONENT].includes(detail.item.kind)" :key="'positions/'+key(detail.item.target)" :target="detail.item.target" :working="working" @open="open" @changed="notice='Physical position saved.'; load()" />
+<PhysicalPositions v-if="detail.item.target&&!loading&&[K.RACK,K.DEVICE,K.PORT,K.PHYSICAL_COMPONENT].includes(detail.item.kind)" :key="'positions/'+key(detail.item.target)" :target="detail.item.target" :working="working" @open="open" @changed="savedInPanel('positionSaved')" />
 <ResponsibilityPanel v-if="detail.item&&!loading" :key="key(detail.item.target)+'/'+detail.item.revision" :item="detail.item" :working="working" @changed="saved()" @open="open" />
-<CableEnds v-if="detail.item.target&&detail.item.kind===K.CABLE" :key="'ends/'+key(detail.item.target)" :target="detail.item.target" :working="working" :inactive="loading" @changed="notice='Cable-end definition saved.';load()" />
+<CableEnds v-if="detail.item.target&&detail.item.kind===K.CABLE" :key="'ends/'+key(detail.item.target)" :target="detail.item.target" :working="working" :inactive="loading" @changed="savedInPanel('cableEndSaved')" />
 <PhysicalOffers v-if="detail.item.target&&[K.RACK,K.PHYSICAL_POSITION,K.DEVICE].includes(detail.item.kind)" :key="'offers/'+key(detail.item.target)" :target="detail.item.target" :working="working" :inactive="loading" @changed="load"/>
 <AccountPanel v-if="detail.item?.kind===K.PROVIDER_ACCOUNT&&!loading&&!detailLoading&&!detailStale&&identity" :key="key(detail.item.target)+'/'+detail.item.revision" :item="detail.item" :working="working" :actor="identity.name" :definitions="definitions" @changed="saved()" @open="open" @share="editor='view'" />
-<button v-if="detail.item.target&&detail.item.kind!==K.PROVIDER_ACCOUNT&&identity?.writable" :disabled="loading||detailLoading||detailStale" @click="ownerRequestContext={target:detail.item.target}">Request account owner action</button>
+<div v-if="identity?.writable" class="row q-gutter-sm q-mt-sm">
+  <q-btn v-if="detail.item.target&&detail.item.kind!==K.PROVIDER_ACCOUNT" v-bind="secondary" :disable="loading||detailLoading||detailStale" :label="$t('resourceDetails.ownerAction')" @click="ownerRequestContext={target:detail.item.target}" />
+  <q-btn v-if="[K.CONTAINER,K.WORKLOAD].includes(detail.item.kind)" v-bind="secondary" :disable="loading||detailLoading||detailStale" :label="$t(detail.item.kind===K.CONTAINER?'resourceDetails.recordRecreation':'resourceDetails.recordInstance')" @click="recordingContainer=detail.item" />
+</div>
 <OwnerRequestEditor v-if="ownerRequestContext&&identity" v-bind="ownerRequestContext" :working="working" :actor="identity.name" :definitions="definitions" @close="ownerRequestContext=undefined" @saved="saved()" @recovered="saved()" />
-<button v-if="[K.CONTAINER,K.WORKLOAD].includes(detail.item.kind)&&identity?.writable" :disabled="loading||detailLoading||detailStale" @click="recordingContainer=detail.item">{{ detail.item.kind===K.CONTAINER?'Record recreation':'Record new instance' }}</button>
 <ContainerRecreationPanel v-if="identity&&detail.item.target&&[K.WORKLOAD,K.SOFTWARE_INSTALLATION,K.DEVICE,K.VIRTUAL_MACHINE,K.SITE,K.LOCATION,K.RACK].includes(detail.item.kind)" ref="recreationPanel" :key="key(detail.item.target)" :working="model.WorkingContext.create({roots:[detail.item.target],expected:page.revision})" :writable="identity.writable" :visible-workloads="visibleRecreationWorkloads" :refresh-current="reloadSelection" @indicators="setRecreationIndicators" @changed="saved()" @open="openTargetInOwnScope" />
 <ContainerRecording v-if="recordingContainer&&identity" :anchor="recordingContainer" @close="recordingContainer=undefined" @inspect="async workload => { recordingContainer=undefined; await openTargetInOwnScope(workload); }" @saved="async (workload, instance) => { recordingContainer=undefined; recordedContainer={workload,instance}; await openTargetInOwnScope(workload); await saved(); }" />
-<p v-if="recordedContainer&&key(recordedContainer.workload)===key(detail.item.target)" role="status">Instance recorded. <button @click="open(recordedContainer.instance)">Open recorded instance</button></p>
-<p v-if="detail.networkNext || networkCursor" class="hint">Showing one bounded evidence page. Observation counts and filters apply to this page.</p>
+<p v-if="recordedContainer&&key(recordedContainer.workload)===key(detail.item.target)" role="status">{{ $t('resourceDetails.recorded') }} <q-btn flat dense no-caps color="primary" :label="$t('resourceDetails.openRecorded')" @click="open(recordedContainer.instance)" /></p>
+<p v-if="detail.networkNext || networkCursor" class="text-grey-8">{{ $t('resourceDetails.network.bounded') }}</p>
 <HostNetwork v-for="evidence in detail.hostNetwork" :key="evidence.sourceId" :evidence="evidence" @open="open" />
-<div v-if="detail.networkNext || networkCursor" class="actions"><button v-if="networkCursor" :disabled="networkLoading" @click="networkEvidence()">First evidence page</button><button v-if="detail.networkNext" :disabled="networkLoading" @click="networkEvidence(detail.networkNext)">Next evidence page</button></div>
-<div class="section-title"><h3>Typed relationships</h3><button v-if="identity?.writable" @click="relations">Connections in broader scope</button></div><p v-if="!detail.relations.length" class="hint">No relationships visible in this scope. This does not establish absence outside it.</p><ul><li v-for="r in detail.relations" :key="r.relationId"><button @click="open(key(r.from) === key(detail.item?.target) ? r.to : r.from)">{{ RelationKind[r.kind]?.replace('RELATION_KIND_', '').toLowerCase().replaceAll('_',' ') }} · {{ relatedName(key(r.from) === key(detail.item?.target) ? r.to : r.from) }}</button><button v-if="identity?.writable" @click="removeRelation(r)">Remove relationship</button></li></ul>
-<button v-if="detail.relationsNext" @click="nextRelations">Next relationships</button>
-<template v-for="section in [{ title: 'Observed evidence', items: detail.observed }, { title: 'Import proposals', items: detail.imported }]" :key="section.title"><h3>{{ section.title }}</h3><p v-if="!section.items.length" class="hint">{{ detail.hostNetwork.length && section.title === 'Observed evidence' ? 'No additional visible field evidence.' : 'No visible current evidence. Accepted values are not observations.' }}</p><div v-for="o in section.items" :key="o.evidence?.sourceId"><p class="mono">Source {{ o.evidence?.sourceId }}</p><dl><template v-for="f in o.evidence?.fields" :key="f.name"><dt>{{ f.name }}</dt><dd>{{ display(f) }}</dd></template></dl></div></template></section>
+<div v-if="detail.networkNext || networkCursor" class="row q-gutter-sm">
+  <q-btn v-if="networkCursor" flat rounded no-caps color="primary" :disable="networkLoading" :label="$t('resourceDetails.network.first')" @click="networkEvidence()" />
+  <q-btn v-if="detail.networkNext" flat rounded no-caps color="primary" :disable="networkLoading" :label="$t('resourceDetails.network.next')" @click="networkEvidence(detail.networkNext)" />
+</div>
+<ResourceRelations :detail="detail" :writable="!!identity?.writable" @connect="editor = 'relation'" @open="open" @remove="removeRelation" @next="nextRelations" />
+<ResourceEvidence :detail="detail" />
+</section>
 </div><AvailabilityAccess/></q-page></q-page-container></q-layout>
 <AssetEditor v-if="editor === 'asset'" :item="editing" :initial-kind="initialKind" :initial-hypervisor="query.view === model.View.VIRTUALIZATION && query.kinds.length === 1 && query.kinds[0] === K.SOFTWARE_INSTALLATION" :definitions="definitions" :working="working" :view="query.view" @close="editor = ''" @saved="saved" />
 <SchemaEditor v-if="editor === 'schema'" :definitions="definitions" :revision="page.revision" @close="editor = ''" @saved="saved" />
@@ -1127,7 +1145,7 @@ onMounted(async () => {
 <SelectedRequirements v-if="factReview" :items="factReview.items" :working="factReview.working" :definitions="definitions" :findings="factReview.findings" @close="factReview=undefined" @saved="saved" />
 <RelationEditor v-if="editor === 'relation' && detail?.item?.target" :target="detail.item.target" :working="enclosing" @close="editor = ''" @saved="saved" />
 <AddressBinding v-if="editor === 'binding' && detail?.item" :item="detail.item" :working="enclosing" :definitions="definitions" @close="editor = ''" @saved="saved" />
-<SelectionEditor v-if="editor === 'kinds'" title="Resource kinds" :options="kindOptions" :selected="query.kinds.map(String)" :allow-empty="true" @close="editor = ''" @apply="values => { editor = ''; change({ kind: values }); }" />
-<SelectionEditor v-if="editor === 'columns'" title="Columns" :options="columnOptions" :selected="query.columns" :allow-empty="false" @close="editor = ''" @apply="values => { editor = ''; change({ columns: values.join(',') }); }" />
+<SelectionEditor v-if="editor === 'kinds'" :title="$t('workspace.columns.kinds')" :options="kindOptions" :selected="query.kinds.map(String)" :allow-empty="true" @close="editor = ''" @apply="values => { editor = ''; change({ kind: values }); }" />
+<SelectionEditor v-if="editor === 'columns'" :title="$t('workspace.columns.title')" :options="columnOptions" :selected="query.columns" :allow-empty="false" @close="editor = ''" @apply="values => { editor = ''; change({ columns: values.join(',') }); }" />
 <ExportDialog v-if="exportSettings && selectionRevision !== undefined" :targets="members.map(member => member.target)" :columns="exportColumns" :options="exportOptions" :revision="selectionRevision" :include-prefix-cidr="exportPrefixCidr" @refreshed="observeExportRevision" @close="exportSettings = false" />
 </template>

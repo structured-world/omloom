@@ -40,6 +40,7 @@ import receivedDevice from './received-device';
 import relationEditor from './relation-editor';
 import replacementReview from './replacement-review';
 import requirements from './requirements';
+import resourceDetails from './resource-details';
 import responsibility from './responsibility';
 import rules from './rules';
 import schemaEditor from './schema-editor';
@@ -95,6 +96,7 @@ export default {
   relationEditor,
   replacementReview,
   requirements,
+  resourceDetails,
   responsibility,
   rules,
   schemaEditor,

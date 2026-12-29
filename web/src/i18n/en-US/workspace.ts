@@ -79,7 +79,34 @@ export default {
     corrected: 'Corrected reference',
     correctedText: 'Original reference {original}. Current permitted identity: {name}.',
     openRetained: 'Open retained resource',
-    returnToTable: 'Return to table'
+    returnToTable: 'Return to table',
+    saved: 'Changes saved to local storage.',
+    factsSaved: 'Physical facts saved.',
+    positionSaved: 'Physical position saved.',
+    cableEndSaved: 'Cable-end definition saved.',
+    exportIncomplete: 'CSV downloaded. Some requested values are absent or unavailable.',
+    layoutFull: 'This view already has 64 manual positions. Reset positions to arrange a new set.',
+    movesDropped: 'Some new moves did not fit. All saved positions were kept.'
+  },
+  errors: {
+    selectionStale: 'Inventory changed. Clear the selection or refresh its revision before adding resources.',
+    selectionLimit: 'Select at most 100 resources.',
+    resolution: 'Reference resolution is unavailable.',
+    project: 'This project selection is no longer available.',
+    changed: 'Inventory changed; refresh the current selection.',
+    inventory: 'Unexpected inventory response',
+    resource: 'Unexpected resource response',
+    query: 'Invalid query definition',
+    parent: 'The parent context is invalid',
+    selection: 'The saved selection is invalid',
+    views: 'Saved views are unavailable.',
+    view: 'This saved view is no longer available.',
+    export: 'Export unavailable.'
+  },
+  columns: {
+    unavailable: '{id} (unavailable)',
+    kinds: 'Resource kinds',
+    title: 'Columns'
   },
   inventory: {
     label: 'Inventory',
