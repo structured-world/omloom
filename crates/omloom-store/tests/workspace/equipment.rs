@@ -184,10 +184,10 @@ fn equipment_denial_validation_and_stale_edits_are_atomic() -> TestResult {
         panic!()
     };
     a.residual_ppm = Some(0);
-    assert!(matches!(
-        write(&store, &actor, &target, vec![bad]),
-        Err(Error::Invalid)
-    ));
+    assert_eq!(
+        refused_field(write(&store, &actor, &target, vec![bad])),
+        ("write.changes[0].value".into(), FieldReason::InvalidClaim)
+    );
     let bad_unit = wire::Field {
         name: "drive_bays".into(),
         value: Some(V::Equipment(wire::EquipmentClaim {
@@ -199,10 +199,10 @@ fn equipment_denial_validation_and_stale_edits_are_atomic() -> TestResult {
             })),
         })),
     };
-    assert!(matches!(
-        write(&store, &actor, &target, vec![bad_unit]),
-        Err(Error::Invalid)
-    ));
+    assert_eq!(
+        refused_field(write(&store, &actor, &target, vec![bad_unit])),
+        ("write.changes[0].value".into(), FieldReason::InvalidClaim)
+    );
     assert_eq!(store.usage()?, before);
     let old = store.asset(AssetRef::try_from(&target)?)?.revision;
     write(
@@ -507,15 +507,16 @@ fn legacy_equipment_evidence_survives_full_save_and_freshness_refresh() -> TestR
         .as_mut()
         .ok_or("evidence")?
         .fields[0] = text_field("manufacturer", &"y".repeat(200));
-    assert!(matches!(
-        store.save_asset(
+    // A direct save has no command, so the asset's own field is the whole path.
+    assert_eq!(
+        refused_field(store.save_asset(
             &admit(wire::record::Body::Asset(after.clone())),
             Some(after.revision),
             "fixture",
             400
-        ),
-        Err(Error::Invalid)
-    ));
+        )),
+        ("manufacturer".into(), FieldReason::TooLong { bytes: 160 })
+    );
     assert_eq!(store.usage()?, before);
     assert!(
         store
@@ -531,15 +532,15 @@ fn legacy_equipment_evidence_survives_full_save_and_freshness_refresh() -> TestR
         .find(|v| v.field.as_ref().is_some_and(|f| f.name == "manufacturer"))
         .ok_or("manufacturer")?
         .authority_id = omloom_contracts::ids::AuthorityId::generate().to_string();
-    assert!(matches!(
-        store.save_asset(
+    assert_eq!(
+        refused_field(store.save_asset(
             &admit(wire::record::Body::Asset(reassigned.clone())),
             Some(reassigned.revision),
             "fixture",
             400
-        ),
-        Err(Error::Invalid)
-    ));
+        )),
+        ("manufacturer".into(), FieldReason::TooLong { bytes: 160 })
+    );
     Ok(())
 }
 

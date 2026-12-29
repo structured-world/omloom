@@ -10,5 +10,5 @@
     "rootDir": "web/src",
     "outDir": "dist"
   },
-  "include": ["web/src/**/*.ts"]
+  "include": ["web/src/codec.ts", "web/src/browser-corpus.ts", "web/src/generated/**/*.ts"]
 }

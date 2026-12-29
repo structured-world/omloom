@@ -48,20 +48,24 @@ fn metadata_props(metadata: &api::AccountMetadata) -> Result<Properties> {
         api::LocatorKind::try_from(metadata.sender_kind),
         Ok(api::LocatorKind::Unspecified | api::LocatorKind::Email | api::LocatorKind::Domain)
     ) {
-        return Err(Error::Invalid);
+        return Err(Error::field("sender_kind", FieldReason::UnknownChoice));
     }
-    for (value, kind) in [
-        (&metadata.sender, metadata.sender_kind),
-        (&metadata.recovery_route, metadata.recovery_route_kind),
+    responsibility::bounded_value("issuer", &metadata.issuer, 256)?;
+    responsibility::bounded_value("subject", &metadata.subject, 256)?;
+    for (name, value, kind) in [
+        ("sender", &metadata.sender, metadata.sender_kind),
+        (
+            "recovery_route",
+            &metadata.recovery_route,
+            metadata.recovery_route_kind,
+        ),
     ] {
         if let Some(value) = value {
-            typed_values::locator(kind, value)?;
+            typed_values::locator(name, kind, value)?;
         } else if kind != api::LocatorKind::Unspecified as i32 {
-            return Err(Error::Invalid);
+            return Err(Error::field(name, FieldReason::Required));
         }
     }
-    responsibility::bounded_value(&metadata.issuer, 256, true)?;
-    responsibility::bounded_value(&metadata.subject, 256, true)?;
     if !matches!(
         api::ExternalAccountKind::try_from(metadata.kind),
         Ok(api::ExternalAccountKind::Administration | api::ExternalAccountKind::Programmatic)
@@ -91,9 +95,11 @@ fn metadata_props(metadata: &api::AccountMetadata) -> Result<Properties> {
         ("recovery_route", &metadata.recovery_route, 512),
     ] {
         if let Some(value) = value {
-            responsibility::bounded_value(value, max, true)?;
+            responsibility::bounded_value(name, value, max)?;
             if name == "credential_binding_id" {
-                value.parse::<AuthorityId>().map_err(|_| Error::Invalid)?;
+                value
+                    .parse::<AuthorityId>()
+                    .map_err(|_| Error::field(name, FieldReason::InvalidReference))?;
             }
             data.insert(name.into(), text(value));
         }
@@ -388,7 +394,7 @@ impl Store {
             if !context.field(target, target_kind, "account.request", true) {
                 return Err(Error::Denied);
             }
-            responsibility::bounded_value(&request.change, 64, true)?;
+            responsibility::bounded_value("change", &request.change, 64)?;
             if !token(&request.change) || request.arguments.len() > MAX_FIELDS {
                 return Err(Error::Invalid);
             }

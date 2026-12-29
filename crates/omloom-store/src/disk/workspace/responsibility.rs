@@ -131,8 +131,8 @@ fn inheritable(facet: Facet) -> bool {
 pub(super) fn validate_filter(filter: &api::ResponsibilityFilter) -> Result<Facet> {
     let facet = Facet::try_from(filter.facet).map_err(|_| Error::Invalid)?;
     field_name(facet)?;
-    bounded_value(&filter.issuer, 256, true)?;
-    bounded_value(&filter.subject, 256, true)?;
+    bounded_value("issuer", &filter.issuer, 256)?;
+    bounded_value("subject", &filter.subject, 256)?;
     Ok(facet)
 }
 fn assignment_key(target: AssetRef, facet: Facet) -> String {
@@ -147,14 +147,18 @@ fn party_lookup(facet: Facet, issuer: &str, subject: &str) -> String {
     }
     base16ct::lower::encode_string(&hash.finalize())
 }
-pub(super) fn bounded_value(value: &str, max: usize, required: bool) -> Result<()> {
-    if value.len() > max
-        || (required && value.trim().is_empty())
-        || value.chars().any(char::is_control)
-    {
-        return Err(Error::Invalid);
-    }
-    Ok(())
+/// Checks required single-line text; `name` is the field reported on refusal.
+pub(super) fn bounded_value(name: &str, value: &str, max: usize) -> Result<()> {
+    let reason = if value.trim().is_empty() {
+        FieldReason::Required
+    } else if value.len() > max {
+        FieldReason::TooLong { bytes: max }
+    } else if value.chars().any(char::is_control) {
+        FieldReason::ControlCharacters
+    } else {
+        return Ok(());
+    };
+    Err(Error::field(name, reason))
 }
 fn assignment_props(value: &api::ResponsibilityAssignment) -> Result<Properties> {
     let facet = Facet::try_from(value.facet).map_err(|_| Error::Invalid)?;
@@ -169,17 +173,20 @@ fn assignment_props(value: &api::ResponsibilityAssignment) -> Result<Properties>
             if value.source_relation.is_some() || value.source_revision.is_some() {
                 return Err(Error::Invalid);
             }
-            let party = value.party.as_ref().ok_or(Error::Invalid)?;
-            bounded_value(&party.issuer, 256, true)?;
-            bounded_value(&party.subject, 256, true)?;
-            bounded_value(&party.name, 160, true)?;
+            let party = value
+                .party
+                .as_ref()
+                .ok_or_else(|| Error::field("party", FieldReason::Required))?;
+            bounded_value("party.issuer", &party.issuer, 256)?;
+            bounded_value("party.subject", &party.subject, 256)?;
+            bounded_value("party.name", &party.name, 160)?;
             if !matches!(
                 api::PartyKind::try_from(party.kind),
                 Ok(api::PartyKind::Individual
                     | api::PartyKind::Organization
                     | api::PartyKind::Team)
             ) {
-                return Err(Error::Invalid);
+                return Err(Error::field("party.kind", FieldReason::UnknownChoice));
             }
             row.extend(props([
                 ("issuer", text(&party.issuer)),
@@ -211,7 +218,7 @@ fn assignment_props(value: &api::ResponsibilityAssignment) -> Result<Properties>
         _ => return Err(Error::Invalid),
     }
     if let Some(contact) = &value.contact {
-        typed_values::locator(value.contact_kind, contact)?;
+        typed_values::locator("contact", value.contact_kind, contact)?;
         row.insert("contact".into(), text(contact));
         if value.contact_kind != api::LocatorKind::Unspecified as i32 {
             row.insert("contact_kind".into(), int(value.contact_kind as u64)?);
@@ -424,7 +431,7 @@ impl Tx<'_> {
                 return Err(Error::Conflict);
             }
             let mut seen = BTreeSet::new();
-            for requested in &request.changes {
+            for (index, requested) in request.changes.iter().enumerate() {
                 let mut assignment = requested.clone();
                 let facet = Facet::try_from(assignment.facet).map_err(|_| Error::Invalid)?;
                 let field = field_name(facet)?;
@@ -449,7 +456,8 @@ impl Tx<'_> {
                         assignment.source_revision = Some(source.revision);
                     }
                 }
-                let data = assignment_props(&assignment)?;
+                let data = assignment_props(&assignment)
+                    .map_err(|error| error.within(format_args!("changes[{index}]")))?;
                 if let Some(id) = &assignment.source_relation {
                     let relation = tx.get(&format!("relation/{id}"))?.ok_or(Error::Missing)?;
                     if assignment.source_revision != Some(number(&relation, "revision")?) {

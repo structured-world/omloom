@@ -54,7 +54,7 @@ fn contextual_outcome_parent(actor: &str, domain: &str, source: AssetRef) -> Str
 pub(in crate::disk::workspace) fn normalize(request: &mut api::Address) -> Result<()> {
     parse_input(request)?;
     if request.broadcast.is_some() && request.target.is_none() && request.prefix_length.is_none() {
-        return Err(Error::Invalid);
+        return Err(Error::field("prefix_length", FieldReason::Required));
     }
     Ok(())
 }
@@ -67,14 +67,17 @@ pub(in crate::disk::workspace) fn parse_input(request: &mut api::Address) -> Res
     if raw.len() > 192 {
         return Err(Error::Limit);
     }
+    let refused = || Error::field("address", FieldReason::InvalidAddress);
     let mut words = raw.split_ascii_whitespace();
-    let literal = words.next().ok_or(Error::Invalid)?;
+    let literal = words
+        .next()
+        .ok_or_else(|| Error::field("address", FieldReason::Required))?;
     let (literal, mask) = match literal.split_once('/') {
         Some((ip, mask)) => {
             if mask.is_empty() || !mask.bytes().all(|byte| byte.is_ascii_digit()) {
-                return Err(Error::Invalid);
+                return Err(refused());
             }
-            (ip, Some(mask.parse::<u32>().map_err(|_| Error::Invalid)?))
+            (ip, Some(mask.parse::<u32>().map_err(|_| refused())?))
         }
         None => (literal, None),
     };
@@ -82,7 +85,7 @@ pub(in crate::disk::workspace) fn parse_input(request: &mut api::Address) -> Res
         Some((ip, zone)) => (ip, Some(zone)),
         None => (literal, None),
     };
-    let address: IpAddr = literal.parse().map_err(|_| Error::Invalid)?;
+    let address: IpAddr = literal.parse().map_err(|_| refused())?;
     if let Some(mask) = mask {
         if request.clear_prefix_length || request.prefix_length.is_some_and(|v| v != mask) {
             return Err(Error::Invalid);
@@ -97,19 +100,18 @@ pub(in crate::disk::workspace) fn parse_input(request: &mut api::Address) -> Res
     }
     if let Some(token) = words.next() {
         if token != "brd" {
+            return Err(refused());
+        }
+        let broadcast = words.next().ok_or_else(refused)?;
+        if request.clear_broadcast || request.broadcast.as_deref().is_some_and(|v| v != broadcast) {
             return Err(Error::Invalid);
         }
-        let broadcast = words.next().ok_or(Error::Invalid)?;
         if !address.is_ipv4()
-            || request.clear_broadcast
-            || request.broadcast.as_deref().is_some_and(|v| v != broadcast)
             || words.next().is_some()
+            || broadcast.parse::<std::net::Ipv4Addr>().is_err()
         {
-            return Err(Error::Invalid);
+            return Err(Error::field("address", FieldReason::InvalidBroadcast));
         }
-        broadcast
-            .parse::<std::net::Ipv4Addr>()
-            .map_err(|_| Error::Invalid)?;
         request.broadcast = Some(broadcast.into());
     }
     validate_details(
@@ -121,7 +123,7 @@ pub(in crate::disk::workspace) fn parse_input(request: &mut api::Address) -> Res
     if request.broadcast.is_some()
         && (!address.is_ipv4() || request.prefix_length.is_some_and(|mask| mask >= 31))
     {
-        return Err(Error::Invalid);
+        return Err(Error::field("broadcast", FieldReason::InvalidBroadcast));
     }
     request.address = Some(address.to_string());
     Ok(())
@@ -275,7 +277,7 @@ impl Tx<'_> {
             .prefix_length
             .map(i64::from)
             .or_else(|| retained.as_ref()?.get("prefix_length")?.as_int())
-            .ok_or(Error::Invalid)?;
+            .ok_or_else(|| Error::field("prefix_length", FieldReason::Required))?;
         let block = ipnet::IpNet::new(address, u8::try_from(mask).map_err(|_| Error::Invalid)?)
             .map_err(|_| Error::Invalid)?
             .trunc();
@@ -306,23 +308,28 @@ impl Tx<'_> {
             }
         }
         let store = self.store;
-        let targets = store.workspace_network_in(
-            self,
-            context,
-            api::Network {
-                kind: wire::AssetKind::Prefix as i32,
-                cidr: block.to_string(),
-                name: request.prefix_name.take().unwrap_or_default(),
-                sharing: api::SharedUse::Exclusive as i32,
-                ..Default::default()
-            },
-            &api::WorkingContext {
-                expected: working.expected,
-                ..Default::default()
-            },
-            now,
-            Vec::new(),
-        )?;
+        let targets = store
+            .workspace_network_in(
+                self,
+                context,
+                api::Network {
+                    kind: wire::AssetKind::Prefix as i32,
+                    cidr: block.to_string(),
+                    name: request.prefix_name.take().unwrap_or_default(),
+                    sharing: api::SharedUse::Exclusive as i32,
+                    ..Default::default()
+                },
+                &api::WorkingContext {
+                    expected: working.expected,
+                    ..Default::default()
+                },
+                now,
+                Vec::new(),
+            )
+            // Only the label comes from the person; the range is derived here.
+            .map_err(|error| {
+                error.relocate(|name| (name == "name").then(|| "prefix_name".into()))
+            })?;
         Ok(Some(parse_target(targets.first())?))
     }
 

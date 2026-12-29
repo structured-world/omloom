@@ -1,6 +1,7 @@
 target/
 dist/
 node_modules/
+.quasar/
 .yarn/install-state.gz
 __pycache__/
 *.pyc

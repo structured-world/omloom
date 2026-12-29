@@ -60,8 +60,12 @@ fn existing_only_refresh_preserves_intent_and_unselected_parents() -> TestResult
     assert_eq!(review.rows.len(), 1);
     let result = host_import::accept(&store, &review)?;
     assert_eq!(result.targets, vec![accepted.targets[2].clone()]);
-    assert_eq!(before_host, read(&store, &accepted.targets[0])?);
-    assert_eq!(before_os, read(&store, &accepted.targets[1])?);
+    // Only the revision of the read itself moves on for the unselected parents.
+    let revision = store.usage()?.revision;
+    for (before, target) in [before_host, before_os].into_iter().zip(&accepted.targets) {
+        assert!(before.revision < revision);
+        assert_eq!(api::Detail { revision, ..before }, read(&store, target)?);
+    }
     let interface = read(&store, &accepted.targets[2])?;
     assert_eq!(
         interface.item.as_ref().unwrap().fields,

@@ -92,10 +92,10 @@ fn legacy_device_role_can_be_cleared_but_never_assigned() -> TestResult {
         "virtualization_role",
         "VIRTUALIZATION_ROLE_HYPERVISOR",
     )];
-    assert!(matches!(
-        call(&store, &actor, Command::Write(assign)),
-        Err(Error::Invalid)
-    ));
+    assert_eq!(
+        refused_field(call(&store, &actor, Command::Write(assign))),
+        ("write.changes[0].value".into(), FieldReason::NotApplicable)
+    );
     assert!(matches!(
         call(
             &store,
@@ -464,17 +464,26 @@ fn initial_addresses_are_atomic_and_do_not_invent_interfaces_or_vlans() -> TestR
     let mut bad = request.clone();
     bad.addresses[1].address = "not an address".into();
     let before = store.usage()?;
-    assert!(matches!(
-        call(&store, &actor, Command::Create(bad)),
-        Err(Error::Invalid)
-    ));
+    assert_eq!(
+        refused_field(call(&store, &actor, Command::Create(bad))),
+        (
+            "create.addresses[1].address".into(),
+            FieldReason::InvalidAddress
+        )
+    );
     assert_eq!(store.usage()?, before);
     let mut bad_prefix = request.clone();
     bad_prefix.addresses[1].prefix_length = Some(129);
-    assert!(matches!(
-        call(&store, &actor, Command::Create(bad_prefix)),
-        Err(Error::Invalid)
-    ));
+    assert_eq!(
+        refused_field(call(&store, &actor, Command::Create(bad_prefix))),
+        (
+            "create.addresses[1].prefix_length".into(),
+            FieldReason::OutOfRange {
+                least: 0,
+                most: 128
+            }
+        )
+    );
     assert_eq!(
         store.usage()?,
         before,
@@ -1794,15 +1803,15 @@ fn next_available_rejects_ranges_outside_the_parent_prefix() -> TestResult {
             ..Default::default()
         };
         let before = store.usage()?;
-        assert!(matches!(
-            within(
+        assert_eq!(
+            refused_field(within(
                 &store,
                 &actor,
                 focused(&store, &prefix)?,
                 Command::Network(request.clone())
-            ),
-            Err(Error::Invalid)
-        ));
+            )),
+            ("network.cidr".into(), FieldReason::OutsideParent)
+        );
         assert_eq!(store.usage()?, before);
         request.cidr = inside.into();
         let allocated = changed(within(
@@ -2003,15 +2012,15 @@ fn prefix_creation_remains_visible_without_reselecting_upstream_topology() -> Te
     let before = store.usage()?;
     let mut outside = request;
     outside.cidr = "198.51.100.1/32".into();
-    assert!(matches!(
-        within(
+    assert_eq!(
+        refused_field(within(
             &store,
             &actor,
             focused(&store, &prefix)?,
             Command::Network(outside)
-        ),
-        Err(Error::Invalid)
-    ));
+        )),
+        ("network.cidr".into(), FieldReason::OutsideParent)
+    );
     assert_eq!(store.usage()?, before);
     Ok(())
 }
@@ -2460,8 +2469,8 @@ fn creation_choices_and_projection_follow_the_resource() -> TestResult {
         }),
     )?);
     let before = store.usage()?;
-    assert!(matches!(
-        within(
+    assert_eq!(
+        refused_field(within(
             &store,
             &actor,
             focused(&store, &child)?,
@@ -2472,9 +2481,9 @@ fn creation_choices_and_projection_follow_the_resource() -> TestResult {
                 changes: vec![text_field("serial", "not a physical component")],
                 ..Default::default()
             })
-        ),
-        Err(Error::Invalid)
-    ));
+        )),
+        ("write.changes[0].value".into(), FieldReason::NotApplicable)
+    );
     assert_eq!(store.usage()?, before);
     let read = detail(&store, &actor, &vm)?;
     assert_eq!(read.relations.len(), 1);

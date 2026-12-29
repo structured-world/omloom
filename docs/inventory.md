@@ -21,20 +21,24 @@ yarn install --immutable
 yarn dev
 ```
 
-`yarn start` is an alias. The command generates clients, checks/builds the UI
-into `var/development-ui`, then compiles and starts the Rust host with the
-`operator` fixture and persistent database `var/development`. It selects a free
-loopback port and prints its URL. The first Rust compilation can take several
-minutes. Ctrl+C stops the host; restart after source changes (no live reload).
+The command generates the clients, then runs the Rust host on port 9086 and the
+interface at `http://127.0.0.1:9000`, which passes API calls to the host. Both
+listen on this machine only. Changes of the interface and of the protobuf files
+apply at once; restart the command after changing Rust code. The host uses the
+`operator` fixture and the persistent database `var/development`. The first Rust
+compilation can take several minutes. Ctrl+C stops everything.
 
-Pass host options directly, for example:
+`yarn start` builds the interface into `dist/app` and serves it from the host
+itself, without live reload, on a free loopback port that it prints.
+
+Pass host options directly to either command, for example:
 
 ```sh
-yarn dev --port 9086 --fixture viewer --data var/viewer-test
+yarn start --port 9087 --fixture viewer --data var/viewer-test
 ```
 
-Explicit options override the development defaults. Choose a different port if
-one is occupied. Closing and restarting with the same data path preserves
+Explicit options override the development defaults. The interface of `yarn dev`
+expects the host on port 9086, so change the port only with `yarn start`. Closing and restarting with the same data path preserves
 inventory. Never open the same directory from two independent host processes.
 The command does not open or import another existing local database implicitly.
 

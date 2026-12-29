@@ -80,8 +80,8 @@ fn shared_fact_bulk_is_atomic_and_writes_only_changed_fields() -> TestResult {
         ),
         Err(Error::Invalid)
     ));
-    assert!(matches!(
-        store.workspace(
+    assert_eq!(
+        refused_field(store.workspace(
             &actor,
             batch(
                 targets.clone(),
@@ -89,9 +89,9 @@ fn shared_fact_bulk_is_atomic_and_writes_only_changed_fields() -> TestResult {
                 wire::field::Value::Integer(-1)
             ),
             101
-        ),
-        Err(Error::Invalid)
-    ));
+        )),
+        ("bulk.changes[0].value".into(), FieldReason::Negative)
+    );
     assert_eq!(store.usage()?, before);
 
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -424,6 +424,7 @@ fn focused_fact_read_is_selective_authorized_and_read_only() -> TestResult {
         detail.as_ref(),
         &api::Detail {
             item: Some(item.clone()),
+            revision: before.revision,
             ..Default::default()
         }
     );
@@ -517,6 +518,7 @@ fn focused_fact_read_returns_only_the_populated_permitted_field() -> TestResult 
         detail.as_ref(),
         &api::Detail {
             item: Some(item.clone()),
+            revision: before.revision,
             ..Default::default()
         }
     );

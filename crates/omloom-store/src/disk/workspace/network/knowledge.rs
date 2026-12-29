@@ -232,9 +232,7 @@ impl Tx<'_> {
                 _ => return Err(Error::Invalid),
             }
         }
-        if result.cidr.len() > 64 || result.cidr.parse::<IpNet>().is_err() {
-            return Err(Error::Invalid);
-        }
+        parse_cidr(&result.cidr)?;
         Ok((result, changes))
     }
 
@@ -255,12 +253,13 @@ impl Tx<'_> {
             || request.previous_group_revision.is_some()
             || request.vrid.is_some()
             || request.sharing != api::SharedUse::Exclusive as i32
-            || request.cidr.len() > 64
-            || request.name.len() > 160
         {
             return Err(Error::Invalid);
         }
-        let block: IpNet = request.cidr.parse().map_err(|_| Error::Invalid)?;
+        if request.name.len() > 160 {
+            return Err(Error::field("name", FieldReason::TooLong { bytes: 160 }));
+        }
+        let block = parse_cidr(&request.cidr)?;
         self.check_network_context(context, working, &request)?;
         changes.extend(prefix_name_changes(
             request.name.trim().into(),

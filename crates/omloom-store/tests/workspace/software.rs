@@ -309,15 +309,18 @@ fn workload_facts_are_typed_and_container_lifetimes_do_not_mutate() -> TestResul
         ),
         Err(Error::Invalid)
     ));
-    assert!(matches!(
-        write(
+    assert_eq!(
+        refused_field(write(
             &store,
             Some(&workload),
             K::Workload,
             &[("repository_reference", "https://token@example.test/repo")]
-        ),
-        Err(Error::Invalid)
-    ));
+        )),
+        (
+            "write.changes[0].value".into(),
+            FieldReason::LocatorWithCredentials
+        )
+    );
     assert_eq!(store.usage()?, before);
     Ok(())
 }
@@ -1554,24 +1557,24 @@ fn compose_reference_validation_preserves_order_and_bounds_work() -> TestResult 
         &[("name", "Bounded recipe"), ("compose_files", &eight)],
     )?;
     let before = store.usage()?;
-    assert!(matches!(
-        write(
-            &store,
-            Some(&target),
-            K::Workload,
-            &[("compose_files", &format!("{eight}\n/project/extra.yml"))]
-        ),
-        Err(Error::Invalid)
-    ));
-    assert!(matches!(
-        write(
-            &store,
-            Some(&target),
-            K::Workload,
-            &[("compose_files", "/project/base.yml\n/project/base.yml")]
-        ),
-        Err(Error::Invalid)
-    ));
+    for files in [
+        format!("{eight}\n/project/extra.yml"),
+        "/project/base.yml\n/project/base.yml".into(),
+    ] {
+        assert_eq!(
+            refused_field(write(
+                &store,
+                Some(&target),
+                K::Workload,
+                &[("compose_files", &files)]
+            )),
+            (
+                "write.changes[0].value".into(),
+                FieldReason::InvalidPathList
+            ),
+            "{files}"
+        );
+    }
     assert_eq!(store.usage()?, before);
     let asset = store.asset(AssetRef::try_from(&target)?)?;
     assert!(

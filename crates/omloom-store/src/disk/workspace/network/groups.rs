@@ -74,7 +74,7 @@ impl Store {
                 return Err(Error::Invalid);
             }
             let Some(vrid @ 1..=255) = request.vrid else {
-                return Err(Error::Invalid);
+                return Err(Error::field("vrid", VRID_RANGE));
             };
             let namespace = protocol_key(link, number(&old, "family")?, vrid);
             if let Some(owner) = tx.get(&namespace)?
@@ -205,16 +205,22 @@ impl Tx<'_> {
             }
             return Ok(None);
         }
-        if !matches!(sharing, api::SharedUse::Vrrp | api::SharedUse::Anycast)
-            || request.group_name.trim().is_empty()
-            || request.group_name.len() > 160
-        {
+        if !matches!(sharing, api::SharedUse::Vrrp | api::SharedUse::Anycast) {
             return Err(Error::Invalid);
+        }
+        if request.group_name.trim().is_empty() {
+            return Err(Error::field("group_name", FieldReason::Required));
+        }
+        if request.group_name.len() > 160 {
+            return Err(Error::field(
+                "group_name",
+                FieldReason::TooLong { bytes: 160 },
+            ));
         }
         let namespace = if sharing == api::SharedUse::Vrrp {
             let link = parse_target(request.link.as_ref())?;
             let Some(vrid @ 1..=255) = request.vrid else {
-                return Err(Error::Invalid);
+                return Err(Error::field("vrid", VRID_RANGE));
             };
             if number(&self.visible_asset(context, link)?, "kind")?
                 != wire::AssetKind::L2Domain as u64

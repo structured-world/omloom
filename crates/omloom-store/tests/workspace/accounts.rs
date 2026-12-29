@@ -290,8 +290,15 @@ fn contextual_owner_request_prepares_and_recovers_typed_properties() -> TestResu
     );
     let mut invalid = request.clone();
     invalid.arguments[1].value = Some(wire::field::Value::Text("not a boolean".into()));
-    assert!(
-        matches!(owner_call(&store, &actor, invalid), Err(Error::Rejected(cause)) if matches!(*cause, Error::Invalid))
+    let Err(Error::Rejected(cause)) = owner_call(&store, &actor, invalid) else {
+        return Err("the request must be rejected as not committed".into());
+    };
+    assert_eq!(
+        refused_field::<()>(Err(*cause)),
+        (
+            "owner_request.arguments[1].value".into(),
+            FieldReason::WrongType
+        )
     );
     let mut local = request.clone();
     local
@@ -699,10 +706,13 @@ fn owner_request_accepts_the_full_action_token_range() -> TestResult {
         };
         let before = store.usage()?;
         if length == 65 {
-            assert!(matches!(
-                owner_call(&store, &operator(), request),
-                Err(Error::Invalid)
-            ));
+            assert_eq!(
+                refused_field(owner_call(&store, &operator(), request)),
+                (
+                    "owner_request.change".into(),
+                    FieldReason::TooLong { bytes: 64 }
+                )
+            );
             assert_eq!(store.usage()?, before);
         } else {
             let saved = owner_call(&store, &operator(), request.clone())?;

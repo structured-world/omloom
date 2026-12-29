@@ -1,0 +1,26 @@
+export default {
+  region: 'Hypervisor observation',
+  title: 'Read from Proxmox VE',
+  observe: 'Observe',
+  observing: 'Observing…',
+  endpoint: 'API endpoint',
+  credentials: 'Optional one-time credentials',
+  authentication: 'Authentication',
+  methods: { none: 'No credentials', login: 'Login and password', token: 'API token' },
+  username: 'Login including realm',
+  password: 'Password',
+  tokenId: 'Token ID',
+  tokenSecret: 'Token secret',
+  credentialsHint:
+    'Used for this read only, then cleared. Credentials are not saved with inventory.',
+  review: 'Review observed values',
+  version: 'Proxmox VE {version}',
+  node: 'Node',
+  noNodes: 'No nodes were returned by this account.',
+  useName: 'Use node name: {name}',
+  limit: 'Choose up to 16 addresses for this resource.',
+  vlan: 'VLAN {tag}',
+  hint: 'Use selected values as accepted inventory. This does not assert live health or merge a physical server.',
+  use: 'Use selected values',
+  unreviewable: 'The observer returned no reviewable result'
+};

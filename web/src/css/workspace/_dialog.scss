@@ -1,0 +1,7 @@
+.q-dialog__inner--minimized > .form-dialog {
+  width: 650px;
+  max-width: calc(100vw - 32px);
+  max-height: 88vh;
+  border-radius: 22px;
+}
+.form-dialog { color: var(--ink); }

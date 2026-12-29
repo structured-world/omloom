@@ -1,0 +1,11 @@
+/* The renderer appends its canvas here, so scoped component styles cannot reach it. */
+.scene-stage { position:relative;height:480px;isolation:isolate;background:#f3f7f5; }
+.scene-stage canvas { display:block;width:100%;height:100%;touch-action:none; }
+/* Desktop keeps the checkbox target in place for pointer and keyboard access. */
+@media (min-width:1101px) and (hover:hover) and (pointer:fine) {
+  .inventory .q-table .q-checkbox { opacity:0; }
+  .inventory .q-table :is(tr:hover, tr:focus-within) .q-checkbox,.selecting .q-table .q-checkbox { opacity:1; }
+}
+@media (max-width:700px) {
+  .scene-stage { height:360px; }
+}

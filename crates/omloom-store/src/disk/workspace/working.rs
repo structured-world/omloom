@@ -358,7 +358,7 @@ impl Tx<'_> {
             revision: 1,
             authority_id: self.workspace_authority()?,
         };
-        self.save_typed_relation(&relation, None, &context.actor, now)?;
+        self.save_created_placement(&relation, &context.actor, now)?;
         self.initialize_responsibility(child, &relation)?;
         Ok(())
     }

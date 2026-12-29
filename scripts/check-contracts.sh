@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 yarn generate
 git diff --exit-code -- web/src/generated
 yarn typecheck
+yarn lint
 yarn build
 yarn build:app
 cargo fmt --all -- --check

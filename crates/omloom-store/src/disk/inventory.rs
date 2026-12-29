@@ -4,10 +4,16 @@ use prost::Message;
 #[derive(Clone, Copy)]
 enum RelationEdit<'a> {
     Ordinary,
+    /// Placement of a resource created in this transaction that owns nothing yet,
+    /// so it cannot close a cycle. Its physical parent, if any, is its first.
+    Created,
     Record,
     Rebound,
     RetainingEnd(&'a str),
-    Physical { plan: &'a str, actual: bool },
+    Physical {
+        plan: &'a str,
+        actual: bool,
+    },
 }
 
 pub(super) fn prefix_fact_matches(fact: &Properties, prefix: &Properties) -> Result<()> {
@@ -835,6 +841,16 @@ impl Tx<'_> {
     ) -> Result<u64> {
         self.save_relation_inner(relation, expected, actor, now, RelationEdit::Ordinary)
     }
+    /// Places a resource created in this transaction before anything is placed in
+    /// it: under its first physical parent, or on the host that runs it.
+    pub(super) fn save_created_placement(
+        &mut self,
+        relation: &wire::Relation,
+        actor: &str,
+        now: u64,
+    ) -> Result<u64> {
+        self.save_relation_inner(relation, None, actor, now, RelationEdit::Created)
+    }
     pub(super) fn save_rebound_relation(
         &mut self,
         relation: &wire::Relation,
@@ -885,9 +901,10 @@ impl Tx<'_> {
         edit: RelationEdit<'_>,
     ) -> Result<u64> {
         let (detached, retained_end) = match edit {
-            RelationEdit::Ordinary | RelationEdit::Record | RelationEdit::Physical { .. } => {
-                (false, None)
-            }
+            RelationEdit::Ordinary
+            | RelationEdit::Created
+            | RelationEdit::Record
+            | RelationEdit::Physical { .. } => (false, None),
             RelationEdit::Rebound => (true, None),
             RelationEdit::RetainingEnd(end) => (true, Some(end)),
         };
@@ -1004,8 +1021,10 @@ impl Tx<'_> {
                     return Err(Error::Conflict);
                 }
             }
-            self.check_physical_parent(child, parent, &key)?;
-        } else if kind == wire::RelationKind::RunsOn {
+            if !matches!(edit, RelationEdit::Created) {
+                self.check_physical_parent(child, parent, &key)?;
+            }
+        } else if kind == wire::RelationKind::RunsOn && !matches!(edit, RelationEdit::Created) {
             self.check_placement_cycle(from, to, Some(&key))?;
         }
         if kind == wire::RelationKind::InstalledIn && to_kind == wire::AssetKind::PhysicalPosition {
