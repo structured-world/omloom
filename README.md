@@ -15,11 +15,11 @@ yarn install --immutable
 yarn dev
 ```
 
-`yarn dev` (also `yarn start`) generates the clients, builds the interface and
-starts the local development server. Open the printed localhost URL. Inventory
-persists in `var/development`; Ctrl+C stops the server. This uses the explicit
-test operator, not production authentication. Restart the command after source
-changes; live reload is not enabled. See [launch options](docs/inventory.md#run).
+`yarn dev` starts the local inventory host and the interface with live reload at
+`http://127.0.0.1:9000`. `yarn start` builds the interface and serves it from the
+host alone. Inventory persists in `var/development`; Ctrl+C stops either command.
+Both use the explicit test operator, not production authentication.
+See [launch options](docs/inventory.md#run).
 
 See [contract development and verification](docs/contracts.md) for Rust,
 TypeScript and browser checks. Documentation checks: `scripts/check-docs.sh`

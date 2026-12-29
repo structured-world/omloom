@@ -41,6 +41,8 @@ export default defineConfig(() => ({
   },
   devServer: {
     open: false,
+    // The proxy acts as the test operator, so other machines must not reach it.
+    host: '127.0.0.1',
     port: 9000,
     // The host answers only requests that name its own address.
     proxy: {
