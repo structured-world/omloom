@@ -29,8 +29,8 @@ fn domain_dns_validation_covers_write_bulk_and_csv() -> TestResult {
     let revision = store.asset(AssetRef::try_from(&domain)?)?.revision;
     for invalid in ["bad domain", "-bad.test", "192.0.2.1", "a..test"] {
         let before = store.usage()?;
-        assert!(matches!(
-            request(
+        assert_eq!(
+            refused_field(request(
                 &store,
                 &actor,
                 Command::Write(api::Write {
@@ -40,11 +40,12 @@ fn domain_dns_validation_covers_write_bulk_and_csv() -> TestResult {
                     changes: vec![text_field("dns_name", invalid)],
                     ..Default::default()
                 })
-            ),
-            Err(Error::Invalid)
-        ));
-        assert!(matches!(
-            request(
+            )),
+            ("write.changes[0].value".into(), FieldReason::InvalidDnsName),
+            "{invalid}"
+        );
+        assert_eq!(
+            refused_field(request(
                 &store,
                 &actor,
                 Command::Bulk(api::Bulk {
@@ -53,9 +54,10 @@ fn domain_dns_validation_covers_write_bulk_and_csv() -> TestResult {
                     changes: vec![text_field("dns_name", invalid)],
                     ..Default::default()
                 })
-            ),
-            Err(Error::Invalid)
-        ));
+            )),
+            ("bulk.changes[0].value".into(), FieldReason::InvalidDnsName),
+            "{invalid}"
+        );
         assert_eq!(store.usage()?, before);
     }
     request(
@@ -155,17 +157,24 @@ fn typed_contacts_share_value_permissions_and_survive_reopen() -> TestResult {
             }),
         )
     };
-    for (kind, value) in [
-        (L::Email, "bad email"),
-        (L::Phone, "+123"),
-        (L::Domain, "bad domain"),
-        (L::Web, "javascript:alert(1)"),
+    for (kind, value, reason) in [
+        (L::Email, "bad email", FieldReason::InvalidEmail),
+        (L::Phone, "+123", FieldReason::InvalidPhone),
+        (L::Domain, "bad domain", FieldReason::InvalidDnsName),
+        (
+            L::Web,
+            "javascript:alert(1)",
+            FieldReason::InvalidWebAddress,
+        ),
     ] {
         let before = store.usage()?;
         let mut change = assignment.clone();
         change.contact_kind = kind as i32;
         change.contact = Some(value.into());
-        assert!(matches!(apply(&actor, change), Err(Error::Invalid)));
+        assert_eq!(
+            refused_field(apply(&actor, change)),
+            ("responsibility.changes[0].contact".into(), reason)
+        );
         assert_eq!(store.usage()?, before);
     }
     apply(&actor, assignment.clone())?;
@@ -249,16 +258,30 @@ fn typed_account_values_preserve_provider_identity_and_field_authority() -> Test
             }),
         )
     };
-    for (kind, value) in [
-        (L::Email, "not email"),
-        (L::Domain, "bad domain"),
-        (L::Phone, "+442079460018"),
+    for (kind, value, path, reason) in [
+        (L::Email, "not email", "sender", FieldReason::InvalidEmail),
+        (
+            L::Domain,
+            "bad domain",
+            "sender",
+            FieldReason::InvalidDnsName,
+        ),
+        // A telephone number cannot send mail, so its kind is the mistake.
+        (
+            L::Phone,
+            "+442079460018",
+            "sender_kind",
+            FieldReason::UnknownChoice,
+        ),
     ] {
         let before = store.usage()?;
         let mut invalid = metadata.clone();
         invalid.sender = Some(value.into());
         invalid.sender_kind = kind as i32;
-        assert!(matches!(save(&actor, invalid), Err(Error::Invalid)));
+        assert_eq!(
+            refused_field(save(&actor, invalid)),
+            (format!("external_account.metadata.{path}"), reason)
+        );
         assert_eq!(store.usage()?, before);
     }
     save(&actor, metadata.clone())?;

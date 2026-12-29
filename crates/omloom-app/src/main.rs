@@ -25,14 +25,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--query-memory-mib" => query_memory_mib = value.parse()?,
             _ => {
                 return Err(
-                    "Usage: omloom-dev --data PATH --ui PATH --fixture NAME [--port PORT] [--grants PATH] [--query-memory-mib MIB]".into(),
+                    "Usage: omloom-dev --data PATH --fixture NAME [--ui PATH] [--port PORT] [--grants PATH] [--query-memory-mib MIB]".into(),
                 );
             }
         }
     }
     let data = data.ok_or("--data is required")?;
-    let ui = ui.ok_or("--ui is required")?;
-    if !ui.join("index.html").is_file() {
+    if let Some(ui) = &ui
+        && !ui.join("index.html").is_file()
+    {
         return Err("Build the inventory UI before starting this host".into());
     }
     let mut context = fixture(
@@ -56,10 +57,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let application = Application::new(store, context);
     let (stop, shutdown) = tokio::sync::watch::channel(false);
+    let revisions = tokio::spawn(application.clone().follow_revisions(shutdown.clone()));
     let maintenance = tokio::spawn(application.clone().maintain(shutdown));
     let signal_stop = stop.clone();
     let port = listener.local_addr()?.port();
-    let result = axum::serve(listener, router(application, &ui, port))
+    let result = axum::serve(listener, router(application, ui.as_deref(), port))
         .with_graceful_shutdown(async move {
             if let Err(error) = tokio::signal::ctrl_c().await {
                 eprintln!("Shutdown signal failed: {error}");
@@ -68,6 +70,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .await;
     stop.send_replace(true);
+    revisions.await?;
     maintenance.await?;
     result?;
     Ok(())

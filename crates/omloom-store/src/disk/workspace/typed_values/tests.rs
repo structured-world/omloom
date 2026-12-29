@@ -24,14 +24,27 @@ fn typed_locators_validate_syntax_without_normalizing_identity() {
         (K::Domain, "co.uk", "example.com.."),
         (K::Domain, "example.com.", "192.0.2.1"),
     ] {
-        assert!(locator(kind as i32, valid).is_ok(), "{kind:?}: {valid}");
         assert!(
-            matches!(locator(kind as i32, invalid), Err(Error::Invalid)),
-            "{kind:?}: {invalid}"
+            locator("contact", kind as i32, valid).is_ok(),
+            "{kind:?}: {valid}"
         );
+        let reason = match kind {
+            K::Email => FieldReason::InvalidEmail,
+            K::Phone => FieldReason::InvalidPhone,
+            K::Web => FieldReason::InvalidWebAddress,
+            _ => FieldReason::InvalidDnsName,
+        };
+        let Err(Error::InvalidField(violation)) = locator("contact", kind as i32, invalid) else {
+            panic!("{kind:?}: {invalid}");
+        };
+        assert_eq!(violation.path, "contact");
+        assert_eq!(violation.reason, reason, "{invalid}");
     }
-    assert!(locator(K::Unspecified as i32, "Ask the account owner").is_ok());
-    assert!(locator(999, "anything").is_err());
+    assert!(locator("contact", K::Unspecified as i32, "Ask the account owner").is_ok());
+    assert!(matches!(
+        locator("contact", 999, "anything"),
+        Err(Error::Invalid)
+    ));
 }
 
 // Existing format-12 databases and backups acquire optional discriminator

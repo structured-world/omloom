@@ -5,7 +5,25 @@ import "omloom/v1/contracts.proto";
 // The same typed application surface is used by the development browser and
 // future authenticated hosts. Requests never carry an actor or effective grant.
 service Workspace {
-  rpc Call(Request) returns (Reply);
+  // Runs one command. Some commands change the inventory without a retry key, so
+  // a repeated call is not safe in general.
+  rpc Call(Request) returns (Reply) {
+    option idempotency_level = IDEMPOTENCY_UNKNOWN;
+  }
+  // Reports the current inventory revision, then every later one, and repeats
+  // the last at a fixed interval so a silent connection can be recognized.
+  // A new revision is a reason to read again; each read is authorized on its own.
+  rpc Watch(WatchRequest) returns (stream InventoryRevision) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
+
+// Opens the revision stream for the caller's own session. There is nothing to
+// select: the stream names no object, so it takes no scope.
+message WatchRequest {}
+message InventoryRevision {
+  // The revision that inventory reads return and that changes are checked against.
+  uint64 revision = 1;
 }
 
 enum View {
@@ -719,6 +737,9 @@ message Detail {
   repeated HostIdentityObservation identity = 13;
   // Present for a requested power input projection, in the same read snapshot.
   optional PowerInputChoices power_inputs = 14;
+  // Application revision of the snapshot this reply was read from, comparable
+  // with Page.revision. A reader that shows both requests the older one again.
+  uint64 revision = 15;
 }
 
 message AddressObservation {

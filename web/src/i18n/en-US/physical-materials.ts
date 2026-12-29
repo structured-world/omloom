@@ -1,0 +1,63 @@
+export default {
+  title: 'Required materials and receiving ({count} lines)',
+  hint: 'Requested quantities stay in this plan. They create no inventory, stock promise, order or payment. Select an existing actual resource or record a received device; receipt does not install it.',
+  saveHint: 'Requirement edits and existing-card selections need Save installation plan. Recorded new-device receipts are already saved.',
+  add: 'Add material requirement',
+  allocated: '{kind} · {allocated} allocated of {quantity} requested',
+  unit: 'Unit {number}: {name}',
+  nameUnavailable: 'Resource name unavailable',
+  basisTitle: 'Receipt or reuse basis',
+  edit: 'Edit requirement {number}',
+  remove: 'Remove requirement {number}',
+  place: 'Place a unit from requirement {number}',
+  receive: 'Receive or reuse a unit for requirement {number}',
+  previous: 'Previous materials',
+  next: 'Next materials',
+  placing: {
+    title: 'Place requested material',
+    unit: 'Unit to place',
+    submit: 'Select requested unit for placement',
+    close: 'Close requested placement'
+  },
+  editor: {
+    title: 'Material requirement editor',
+    name: 'Material requirement name',
+    quantity: 'Required quantity',
+    kind: 'Required resource kind',
+    equipment: 'Specify equipment with sources',
+    field: 'Specification field',
+    physical: 'Reuse an explicit physical specification',
+    copy: 'Use selected resource as specification',
+    copied: 'Specification basis: {basis}. Occupancy and source completeness were not copied.',
+    removePhysical: 'Remove physical specification',
+    submit: 'Apply material requirement',
+    close: 'Close requirement editor'
+  },
+  receiving: {
+    title: 'Material receiving',
+    unit: 'Requested unit number',
+    wider: 'Search permitted inventory outside this selection',
+    create: 'Create received device',
+    submit: 'Record actual material allocation',
+    close: 'Close receiving'
+  },
+  errors: {
+    changed: 'This requirement changed. Your input is retained. Close and reopen it to review the current requirement before applying.',
+    gone: 'This requirement no longer exists. Your input is retained.',
+    whole: 'Enter a whole positive count.',
+    range: 'Enter a count between 1 and {max}.',
+    name: 'Name the material requirement.',
+    basis: 'State the receipt or reuse basis.',
+    specification: 'Complete or remove the selected specification.',
+    sourceKind: 'The source resource must have the requested material kind.',
+    unavailable: 'Physical specification unavailable.',
+    allocated: 'The quantity cannot exclude an allocated unit.',
+    placed: 'Remove the affected planned placement before reducing its requested quantity.',
+    lines: 'One plan supports at most 64 material lines.',
+    allocations: 'One plan supports at most 64 real allocations.',
+    resource: 'Choose the actual adopted resource.',
+    resourceKind: 'The actual resource must have the requested material kind.',
+    requirement: 'Choose a current material requirement.',
+    unitPlaced: 'This requested unit already has a planned placement.'
+  }
+};

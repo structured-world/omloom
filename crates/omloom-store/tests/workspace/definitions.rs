@@ -241,9 +241,10 @@ fn date_fields_reject_signed_components_without_writes() -> TestResult {
                 ..Default::default()
             }),
         );
-        assert!(
-            matches!(result, Err(Error::Invalid)),
-            "accepted noncanonical date {date}: {result:?}"
+        assert_eq!(
+            refused_field(result),
+            ("write.changes[0].value".into(), FieldReason::InvalidDate),
+            "noncanonical date {date}"
         );
         assert_eq!(store.usage()?, before);
     }

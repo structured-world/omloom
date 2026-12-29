@@ -1,0 +1,65 @@
+:root {
+  font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 14px;
+  font-synthesis: none;
+}
+
+body {
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+h1, h2, h3, h4, h5, p {
+  margin-top: 0;
+}
+
+h1 {
+  font-size: 36px;
+  letter-spacing: -1.1px;
+  line-height: 1.2;
+  margin: 0;
+  font-weight: 650;
+}
+
+h2 {
+  font-size: 21px;
+  line-height: 1.5;
+  letter-spacing: normal;
+  margin-bottom: 8px;
+  font-weight: 650;
+}
+
+h3 {
+  font-size: 15px;
+  line-height: 1.5;
+  letter-spacing: normal;
+  font-weight: 650;
+}
+
+h4, h5 {
+  font-size: 14px;
+  line-height: 1.5;
+  letter-spacing: normal;
+  margin-bottom: 8px;
+  font-weight: 650;
+}
+
+/* Links inside text; Quasar colours the ones it draws as buttons and list items. */
+:where(a:not(.q-btn, .q-item)) {
+  color: var(--accent-ink);
+}
+
+.text-break {
+  overflow-wrap: anywhere;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 11px;
+  color: #5d716b;
+}
+
+[role=alert]:not(.q-banner) {
+  color: #9b3442;
+}

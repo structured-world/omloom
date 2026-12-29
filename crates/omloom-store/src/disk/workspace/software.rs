@@ -145,66 +145,83 @@ pub(super) fn known_field(name: &str) -> bool {
 }
 
 pub(super) fn validate_field(kind: i32, field: &wire::Field) -> Result<()> {
+    let refused = |reason| Error::field(&field.name, reason);
     let kind = K::try_from(kind).map_err(|_| Error::Invalid)?;
     if !fields(kind).contains(&field.name.as_str()) {
-        return Err(Error::Invalid);
+        return Err(refused(FieldReason::NotApplicable));
     }
     let value = match field.value.as_ref() {
         Some(field::Value::Clear(EXPLICIT_CLEAR)) => return Ok(()),
         Some(field::Value::Text(value)) => value,
-        _ => return Err(Error::Invalid),
+        None => return Err(refused(FieldReason::Required)),
+        _ => return Err(refused(FieldReason::WrongType)),
     };
     let max = match field.name.as_str() {
         "compose_files" => 2048,
         "runtime_object_id" | "runtime_lifetime" => 256,
         _ => 512,
     };
-    if value.is_empty()
-        || value.len() > max
-        || value
-            .chars()
-            .any(|c| c.is_control() && !(field.name == "compose_files" && c == '\n'))
-    {
-        return Err(Error::Invalid);
+    if value.is_empty() {
+        return Err(refused(FieldReason::Required));
     }
-    let valid = match field.name.as_str() {
-        "installation_kind" => {
-            matches!(wire::InstallationKind::from_str_name(value), Some(v) if v != wire::InstallationKind::Unspecified)
-        }
-        "workload_kind" => matches!(
-            wire::WorkloadKind::from_str_name(value),
-            Some(wire::WorkloadKind::Standalone | wire::WorkloadKind::Compose)
+    if value.len() > max {
+        return Err(refused(FieldReason::TooLong { bytes: max }));
+    }
+    if value
+        .chars()
+        .any(|c| c.is_control() && !(field.name == "compose_files" && c == '\n'))
+    {
+        return Err(refused(FieldReason::ControlCharacters));
+    }
+    let (valid, reason) = match field.name.as_str() {
+        "installation_kind" => (
+            matches!(wire::InstallationKind::from_str_name(value), Some(v) if v != wire::InstallationKind::Unspecified),
+            FieldReason::UnknownChoice,
         ),
-        "lifecycle" => {
-            matches!(wire::AssetLifecycle::from_str_name(value), Some(v) if v != wire::AssetLifecycle::Unspecified)
+        "workload_kind" => (
+            matches!(
+                wire::WorkloadKind::from_str_name(value),
+                Some(wire::WorkloadKind::Standalone | wire::WorkloadKind::Compose)
+            ),
+            FieldReason::UnknownChoice,
+        ),
+        "lifecycle" => (
+            matches!(wire::AssetLifecycle::from_str_name(value), Some(v) if v != wire::AssetLifecycle::Unspecified),
+            FieldReason::UnknownChoice,
+        ),
+        "warranty_until" | "support_until" | "lifecycle_date" => {
+            (super::definitions::date(value), FieldReason::InvalidDate)
         }
-        "warranty_until" | "support_until" | "lifecycle_date" => super::definitions::date(value),
         "compose_files" => {
             let mut seen = [""; 8];
             for (count, path) in value.split('\n').enumerate() {
                 if count == seen.len() || path.trim().is_empty() || path.len() > 256 {
-                    return Err(Error::Invalid);
+                    return Err(refused(FieldReason::InvalidPathList));
                 }
                 for prior in &seen[..count] {
                     if *prior == path {
-                        return Err(Error::Invalid);
+                        return Err(refused(FieldReason::InvalidPathList));
                     }
                 }
                 seen[count] = path;
             }
-            true
+            return Ok(());
         }
         // References describe selected locations, not executable commands or
         // embedded credentials. Omloom does not fetch them or mirror source files.
-        "repository_reference" | "invocation_reference" => {
-            !value.contains('@') && !value.contains('?') && !value.contains('#')
-        }
-        "artifact_digest" | "image_digest" => value.strip_prefix("sha256:").is_some_and(|digest| {
-            digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit())
-        }),
-        _ => true,
+        "repository_reference" | "invocation_reference" => (
+            !value.contains('@') && !value.contains('?') && !value.contains('#'),
+            FieldReason::LocatorWithCredentials,
+        ),
+        "artifact_digest" | "image_digest" => (
+            value.strip_prefix("sha256:").is_some_and(|digest| {
+                digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit())
+            }),
+            FieldReason::InvalidDigest,
+        ),
+        _ => return Ok(()),
     };
-    if valid { Ok(()) } else { Err(Error::Invalid) }
+    if valid { Ok(()) } else { Err(refused(reason)) }
 }
 
 impl Tx<'_> {

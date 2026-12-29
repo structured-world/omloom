@@ -1688,7 +1688,10 @@ impl Store {
                 return Err(Error::Invalid);
             }
             let row = tx.visible_asset(context, target)?;
-            let mut detail = api::Detail::default();
+            let mut detail = api::Detail {
+                revision: basis,
+                ..Default::default()
+            };
             tx.read_network_page(
                 context,
                 target,
@@ -1708,6 +1711,7 @@ impl Store {
         if read.power_inputs {
             let detail = api::Detail {
                 power_inputs: Some(tx.power_inputs(context, target, kind)?),
+                revision: basis,
                 ..Default::default()
             };
             tx.commit()?;
@@ -1743,6 +1747,7 @@ impl Store {
                     revision: number(&row, "revision")?,
                     fields,
                 }),
+                revision: basis,
                 ..Default::default()
             };
             tx.commit()?;
@@ -1852,6 +1857,7 @@ impl Store {
             relations_next,
             network_next: None,
             power_inputs: None,
+            revision: basis,
             identity: if read.relations_cursor.is_none() {
                 tx.host_identity(context, target, asset.kind)?
             } else {
@@ -1935,20 +1941,25 @@ impl Store {
             return Err(Error::Invalid);
         }
         let mut seen = BTreeSet::new();
-        for address in &create.addresses {
-            let ip = address
-                .address
-                .parse::<std::net::IpAddr>()
-                .map_err(|_| Error::Invalid)?;
-            if address.vlan_tag.is_some_and(|n| !(1..=4094).contains(&n))
-                || address.interface_name.as_ref().is_some_and(|n| {
-                    n.is_empty() || n.len() > 160 || n.chars().any(char::is_control)
-                })
-                || !seen.insert((ip, address.vlan_tag, address.interface_name.clone()))
-            {
-                return Err(Error::Invalid);
+        for (index, address) in create.addresses.iter().enumerate() {
+            let refused = |field: &str, reason| {
+                Err(Error::field(format!("addresses[{index}].{field}"), reason))
+            };
+            let Ok(ip) = address.address.parse::<std::net::IpAddr>() else {
+                return refused("address", FieldReason::InvalidAddress);
+            };
+            if address.vlan_tag.is_some_and(|n| !(1..=4094).contains(&n)) {
+                return refused("vlan_tag", network::VLAN_RANGE);
+            }
+            if let Some(name) = &address.interface_name {
+                responsibility::bounded_value("interface_name", name, 160)
+                    .map_err(|error| error.within(format_args!("addresses[{index}]")))?;
+            }
+            if !seen.insert((ip, address.vlan_tag, address.interface_name.as_deref())) {
+                return refused("address", FieldReason::Duplicate);
             }
         }
+        drop(seen);
         let mut tx = self.begin()?;
         let target = tx.context_write(
             context,
@@ -1967,25 +1978,30 @@ impl Store {
             expected: Some(number(&tx.root, "revision")?),
         };
         let mut interfaces = BTreeMap::new();
-        for address in create.addresses {
+        for (index, address) in create.addresses.into_iter().enumerate() {
             let parent = if let Some(name) = &address.interface_name {
                 if let Some(interface) = interfaces.get(name) {
                     *interface
                 } else {
-                    let interface = tx.context_write(
-                        context,
-                        api::Write {
-                            kind: K::Interface as i32,
-                            parent: Some(target_wire(target)),
-                            changes: vec![wire::Field {
-                                name: "name".into(),
-                                value: Some(field::Value::Text(name.clone())),
-                            }],
-                            ..Default::default()
-                        },
-                        &local,
-                        now,
-                    )?;
+                    let interface = tx
+                        .context_write(
+                            context,
+                            api::Write {
+                                kind: K::Interface as i32,
+                                parent: Some(target_wire(target)),
+                                changes: vec![wire::Field {
+                                    name: "name".into(),
+                                    value: Some(field::Value::Text(name.clone())),
+                                }],
+                                ..Default::default()
+                            },
+                            &local,
+                            now,
+                        )
+                        // The interface is derived here; no `changes` entry names it.
+                        .map_err(|error| {
+                            error.relocate(|_| Some(format!("addresses[{index}].interface_name")))
+                        })?;
                     interfaces.insert(name.clone(), interface);
                     interface
                 }
@@ -2014,7 +2030,8 @@ impl Store {
                     ..local.clone()
                 },
                 now,
-            )?;
+            )
+            .map_err(|error| error.within(format_args!("addresses[{index}]")))?;
         }
         Ok(mutation(tx.commit()?, vec![target_wire(target)]))
     }

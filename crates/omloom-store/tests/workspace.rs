@@ -4,12 +4,14 @@ use omloom_contracts::{
     wire::{self, AssetKind as K},
     workspace as api,
 };
-use omloom_store::{Error, Store, workspace::*};
+use omloom_store::{Error, FieldReason, Store, workspace::*};
 use support::*;
 #[path = "workspace/accounts.rs"]
 mod accounts;
 #[path = "workspace/anonymous.rs"]
 mod anonymous;
+#[path = "workspace/concurrent_reads.rs"]
+mod concurrent_reads;
 #[path = "workspace/contexts.rs"]
 mod contexts;
 #[path = "workspace/correction.rs"]
@@ -20,6 +22,8 @@ mod definitions;
 mod equipment;
 #[path = "workspace/exchange.rs"]
 mod exchange;
+#[path = "workspace/field_paths.rs"]
+mod field_paths;
 #[path = "workspace/groups.rs"]
 mod groups;
 #[path = "workspace/host_import.rs"]
@@ -83,6 +87,13 @@ fn call(
         )?
         .result
         .ok_or(Error::Corrupt)
+}
+/// Where a refused value sat in the request, and why it was refused.
+fn refused_field<T: std::fmt::Debug>(result: Result<T, Error>) -> (String, FieldReason) {
+    match result {
+        Err(Error::InvalidField(violation)) => (violation.path, violation.reason),
+        other => panic!("no field was named: {other:?}"),
+    }
 }
 fn create(store: &Store, context: &Context, kind: K, name: &str) -> Result<wire::AssetRef, Error> {
     let api::reply::Result::Mutation(m) = call(

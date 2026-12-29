@@ -47,24 +47,48 @@ fn properties(d: &api::Definition) -> Result<Properties> {
     ]))
 }
 fn validate_definition(d: &api::Definition) -> Result<()> {
-    if d.name.trim().is_empty()
-        || d.name.len() > 100
-        || d.description.len() > 1000
-        || d.kinds.is_empty()
-        || d.kinds.len() > 32
-        || d.choices.len() > 64
-        || d.choices.iter().any(|c| c.is_empty() || c.len() > 160)
-    {
+    if d.name.trim().is_empty() {
+        return Err(Error::field("name", FieldReason::Required));
+    }
+    if d.name.len() > 100 {
+        return Err(Error::field("name", FieldReason::TooLong { bytes: 100 }));
+    }
+    if d.description.len() > 1000 {
+        return Err(Error::field(
+            "description",
+            FieldReason::TooLong { bytes: 1000 },
+        ));
+    }
+    if d.kinds.is_empty() {
+        return Err(Error::field("kinds", FieldReason::Required));
+    }
+    if d.kinds.len() > 32 || d.choices.len() > 64 {
         return Err(Error::Invalid);
     }
-    let kind = api::FieldType::try_from(d.r#type).map_err(|_| Error::Invalid)?;
-    if (kind == api::FieldType::Choice) != !d.choices.is_empty() {
-        return Err(Error::Invalid);
+    let kind = api::FieldType::try_from(d.r#type)
+        .map_err(|_| Error::field("type", FieldReason::UnknownChoice))?;
+    match (kind, d.choices.is_empty()) {
+        (api::FieldType::Choice, true) => {
+            return Err(Error::field("choices", FieldReason::Required));
+        }
+        (api::FieldType::Choice, false) | (_, true) => {}
+        (_, false) => return Err(Error::field("choices", FieldReason::NotApplicable)),
     }
-    if d.choices.iter().collect::<BTreeSet<_>>().len() != d.choices.len()
-        || d.kinds.iter().collect::<BTreeSet<_>>().len() != d.kinds.len()
-    {
-        return Err(Error::Invalid);
+    let mut seen = BTreeSet::new();
+    for (index, choice) in d.choices.iter().enumerate() {
+        let reason = if choice.is_empty() {
+            FieldReason::Required
+        } else if choice.len() > 160 {
+            FieldReason::TooLong { bytes: 160 }
+        } else if !seen.insert(choice) {
+            FieldReason::Duplicate
+        } else {
+            continue;
+        };
+        return Err(Error::field(format!("choices[{index}]"), reason));
+    }
+    if d.kinds.iter().collect::<BTreeSet<_>>().len() != d.kinds.len() {
+        return Err(Error::field("kinds", FieldReason::Duplicate));
     }
     for kind in &d.kinds {
         if wire::AssetKind::try_from(*kind)
@@ -72,7 +96,7 @@ fn validate_definition(d: &api::Definition) -> Result<()> {
             .filter(|k| *k != wire::AssetKind::Unspecified)
             .is_none()
         {
-            return Err(Error::Invalid);
+            return Err(Error::field("kinds", FieldReason::UnknownChoice));
         }
     }
     Ok(())
@@ -109,20 +133,38 @@ pub(super) fn date(s: &str) -> bool {
 }
 pub(super) fn validate_value(d: &api::Definition, value: &wire::Field) -> Result<()> {
     use api::FieldType as T;
-    match value.value.as_ref().ok_or(Error::Invalid)? {
-        field::Value::Clear(EXPLICIT_CLEAR) => Ok(()),
-        field::Value::Text(s) if s.len() <= 2048 => {
-            match T::try_from(d.r#type).map_err(|_| Error::Invalid)? {
-                T::Text => Ok(()),
-                T::Date if date(s) => Ok(()),
-                T::Choice if d.choices.contains(s) => Ok(()),
-                _ => Err(Error::Invalid),
-            }
+    let refused = |reason| Err(Error::field(&value.name, reason));
+    let Some(submitted) = &value.value else {
+        return refused(FieldReason::Required);
+    };
+    match (
+        T::try_from(d.r#type).map_err(|_| Error::Invalid)?,
+        submitted,
+    ) {
+        (_, field::Value::Clear(EXPLICIT_CLEAR))
+        | (T::Integer, field::Value::Integer(_))
+        | (T::Boolean, field::Value::Flag(_)) => Ok(()),
+        (T::Text | T::Date | T::Choice, field::Value::Text(s)) if s.len() > 2048 => {
+            refused(FieldReason::TooLong { bytes: 2048 })
         }
-        field::Value::Integer(_) if d.r#type == T::Integer as i32 => Ok(()),
-        field::Value::Flag(_) if d.r#type == T::Boolean as i32 => Ok(()),
-        _ => Err(Error::Invalid),
+        (T::Text, field::Value::Text(_)) => Ok(()),
+        (T::Date, field::Value::Text(s)) if date(s) => Ok(()),
+        (T::Date, field::Value::Text(_)) => refused(FieldReason::InvalidDate),
+        (T::Choice, field::Value::Text(s)) if d.choices.contains(s) => Ok(()),
+        (T::Choice, field::Value::Text(_)) => refused(FieldReason::UnknownChoice),
+        _ => refused(FieldReason::WrongType),
     }
+}
+/// The refusal when a field holds nothing, or a value of another type.
+fn mistyped(value: &wire::Field) -> Error {
+    Error::field(
+        &value.name,
+        if value.value.is_none() {
+            FieldReason::Required
+        } else {
+            FieldReason::WrongType
+        },
+    )
 }
 fn convert(
     value: &wire::Field,
@@ -314,7 +356,7 @@ impl Store {
                 };
                 match converted {
                     Ok(value) => Some(value),
-                    Err(Error::Invalid) => {
+                    Err(Error::Invalid | Error::InvalidField(_)) => {
                         preview.invalid += 1;
                         if preview.issues.len() < 32 {
                             preview.issues.push(api::MigrationIssue {
@@ -501,6 +543,7 @@ impl Tx<'_> {
         if value.name.len() > 100 {
             return Err(Error::Invalid);
         }
+        let refused = |reason| Err(Error::field(&value.name, reason));
         if omloom_contracts::equipment::FIELDS.contains(&value.name.as_str())
             && (matches!(
                 wire::AssetKind::try_from(kind),
@@ -514,26 +557,31 @@ impl Tx<'_> {
                 wire::AssetKind::try_from(kind),
                 Ok(wire::AssetKind::Device | wire::AssetKind::PhysicalComponent)
             ) {
-                return Err(Error::Invalid);
+                return refused(FieldReason::NotApplicable);
             }
             return match value.value.as_ref() {
                 Some(field::Value::Equipment(v)) => {
                     omloom_contracts::equipment::validate_field(&value.name, v)
-                        .map_err(|_| Error::Invalid)
+                        .or_else(|_| refused(FieldReason::InvalidClaim))
                 }
                 Some(field::Value::Text(s))
                     if !matches!(
                         value.name.as_str(),
                         "drive_bays" | "height" | "width" | "depth" | "weight" | "power_rating"
-                    ) && s.len() <= (if value.name == "model" { 512 } else { 160 })
-                        && !s.trim().is_empty()
-                        && !s.chars().any(char::is_control) =>
+                    ) =>
                 {
-                    Ok(())
+                    let max = if value.name == "model" { 512 } else { 160 };
+                    responsibility::bounded_value(&value.name, s, max)
                 }
-                Some(field::Value::Integer(n)) if *n >= 0 && value.name == "drive_bays" => Ok(()),
+                Some(field::Value::Integer(n)) if value.name == "drive_bays" => {
+                    if *n >= 0 {
+                        Ok(())
+                    } else {
+                        refused(FieldReason::Negative)
+                    }
+                }
                 Some(field::Value::Clear(EXPLICIT_CLEAR)) => Ok(()),
-                _ => Err(Error::Invalid),
+                _ => Err(mistyped(value)),
             };
         }
         if software::known_field(&value.name) {
@@ -542,36 +590,37 @@ impl Tx<'_> {
         match value.name.as_str() {
             "cpu_model" | "logical_cpus" | "visible_memory_bytes" => {
                 if kind != wire::AssetKind::SoftwareInstallation as i32 {
-                    return Err(Error::Invalid);
+                    return refused(FieldReason::NotApplicable);
                 }
                 match (value.name.as_str(), value.value.as_ref()) {
-                    ("cpu_model", Some(field::Value::Text(v)))
-                        if !v.trim().is_empty()
-                            && v.len() <= 512
-                            && !v.chars().any(char::is_control) =>
-                    {
-                        Ok(())
+                    ("cpu_model", Some(field::Value::Text(v))) => {
+                        responsibility::bounded_value(&value.name, v, 512)
                     }
-                    ("logical_cpus" | "visible_memory_bytes", Some(field::Value::Integer(v)))
-                        if *v > 0 =>
-                    {
-                        Ok(())
+                    ("logical_cpus" | "visible_memory_bytes", Some(field::Value::Integer(v))) => {
+                        if *v > 0 {
+                            Ok(())
+                        } else {
+                            refused(FieldReason::NotPositive)
+                        }
                     }
                     (_, Some(field::Value::Clear(EXPLICIT_CLEAR))) => Ok(()),
-                    _ => Err(Error::Invalid),
+                    _ => Err(mistyped(value)),
                 }
             }
             "dns_name" if kind == wire::AssetKind::Domain as i32 => match value.value.as_ref() {
-                Some(field::Value::Text(value)) => typed_values::dns_name(value),
+                Some(field::Value::Text(name)) => typed_values::dns_name(&value.name, name),
                 Some(field::Value::Clear(EXPLICIT_CLEAR)) => Ok(()),
-                _ => Err(Error::Invalid),
+                _ => Err(mistyped(value)),
             },
-            "vlan_tag" => match (wire::AssetKind::try_from(kind), value.value.as_ref()) {
-                (
-                    Ok(wire::AssetKind::AddressReference),
-                    Some(field::Value::Integer(1..=4094) | field::Value::Clear(EXPLICIT_CLEAR)),
-                ) => Ok(()),
-                _ => Err(Error::Invalid),
+            "vlan_tag" if kind != wire::AssetKind::AddressReference as i32 => {
+                refused(FieldReason::NotApplicable)
+            }
+            "vlan_tag" => match value.value.as_ref() {
+                Some(field::Value::Integer(1..=4094) | field::Value::Clear(EXPLICIT_CLEAR)) => {
+                    Ok(())
+                }
+                Some(field::Value::Integer(_)) => refused(network::VLAN_RANGE),
+                _ => Err(mistyped(value)),
             },
             "virtualization_role" => {
                 // Existing on-disk device fields may be explicitly retired, never reassigned.
@@ -581,7 +630,7 @@ impl Tx<'_> {
                     return Ok(());
                 }
                 if kind != wire::AssetKind::SoftwareInstallation as i32 {
-                    return Err(Error::Invalid);
+                    return refused(FieldReason::NotApplicable);
                 }
                 match value.value.as_ref() {
                     Some(field::Value::Text(s))
@@ -596,7 +645,8 @@ impl Tx<'_> {
                         Ok(())
                     }
                     Some(field::Value::Clear(EXPLICIT_CLEAR)) => Ok(()),
-                    _ => Err(Error::Invalid),
+                    Some(field::Value::Text(_)) => refused(FieldReason::UnknownChoice),
+                    _ => Err(mistyped(value)),
                 }
             }
             "serial"
@@ -609,10 +659,10 @@ impl Tx<'_> {
                         | Ok(wire::AssetKind::PhysicalComponent)
                 ) =>
             {
-                Err(Error::Invalid)
+                refused(FieldReason::NotApplicable)
             }
             "name" | "serial" if kind == wire::AssetKind::AddressReference as i32 => {
-                Err(Error::Invalid)
+                refused(FieldReason::NotApplicable)
             }
             "address" | "prefix_length" | "meaning" | "zone" | "binding" | "broadcast"
             | "prefix" | "create_prefix" | "prefix_name"
@@ -626,70 +676,100 @@ impl Tx<'_> {
                         };
                         addresses::knowledge::parse_input(&mut address)
                     }
-                    ("broadcast", Some(field::Value::Text(s)))
-                        if s.parse::<std::net::Ipv4Addr>().is_ok() =>
-                    {
-                        Ok(())
+                    ("broadcast", Some(field::Value::Text(s))) => {
+                        if s.parse::<std::net::Ipv4Addr>().is_ok() {
+                            Ok(())
+                        } else {
+                            refused(FieldReason::InvalidBroadcast)
+                        }
                     }
-                    ("prefix", Some(field::Value::Text(s)))
-                        if network::groups::reference(s).is_ok() =>
-                    {
-                        Ok(())
+                    ("prefix" | "binding", Some(field::Value::Text(s))) => {
+                        if network::groups::reference(s).is_ok() {
+                            Ok(())
+                        } else {
+                            refused(FieldReason::InvalidReference)
+                        }
                     }
                     ("create_prefix", Some(field::Value::Flag(_))) => Ok(()),
-                    ("prefix_name", Some(field::Value::Text(s)))
-                        if s.len() <= 160 && !s.chars().any(char::is_control) =>
-                    {
-                        Ok(())
+                    ("prefix_name", Some(field::Value::Text(s))) => {
+                        if s.is_empty() {
+                            Ok(())
+                        } else if s.len() > 160 {
+                            refused(FieldReason::TooLong { bytes: 160 })
+                        } else if s.chars().any(char::is_control) {
+                            refused(FieldReason::ControlCharacters)
+                        } else {
+                            Ok(())
+                        }
                     }
                     ("prefix_length", Some(field::Value::Integer(0..=128))) => Ok(()),
-                    ("meaning", Some(field::Value::Text(s)))
-                        if api::AddressMeaning::from_str_name(s).is_some() =>
-                    {
-                        Ok(())
+                    ("prefix_length", Some(field::Value::Integer(_))) => {
+                        refused(FieldReason::OutOfRange {
+                            least: 0,
+                            most: 128,
+                        })
                     }
-                    ("zone", Some(field::Value::Text(s)))
-                        if !s.is_empty() && s.len() <= 64 && !s.chars().any(char::is_control) =>
-                    {
-                        Ok(())
+                    ("meaning", Some(field::Value::Text(s))) => {
+                        if api::AddressMeaning::from_str_name(s).is_some() {
+                            Ok(())
+                        } else {
+                            refused(FieldReason::UnknownChoice)
+                        }
                     }
-                    ("binding", Some(field::Value::Text(s)))
-                        if super::network::groups::reference(s).is_ok() =>
-                    {
-                        Ok(())
+                    ("zone", Some(field::Value::Text(s))) => {
+                        if !s.is_empty() && s.len() <= 64 && !s.chars().any(char::is_control) {
+                            Ok(())
+                        } else {
+                            refused(FieldReason::InvalidZone)
+                        }
                     }
                     (
                         "prefix_length" | "zone" | "binding" | "broadcast" | "prefix",
                         Some(field::Value::Clear(EXPLICIT_CLEAR)),
                     ) => Ok(()),
-                    _ => Err(Error::Invalid),
+                    _ => Err(mistyped(value)),
                 }
             }
             "cidr" if kind == wire::AssetKind::Prefix as i32 => match &value.value {
-                Some(field::Value::Text(s))
-                    if s.len() <= 64 && s.parse::<ipnet::IpNet>().is_ok() =>
-                {
-                    Ok(())
+                Some(field::Value::Text(s)) => {
+                    if s.len() <= 64 && s.parse::<ipnet::IpNet>().is_ok() {
+                        Ok(())
+                    } else {
+                        refused(FieldReason::InvalidCidr)
+                    }
                 }
-                _ => Err(Error::Invalid),
+                _ => Err(mistyped(value)),
             },
             "address_space" if kind == wire::AssetKind::Prefix as i32 => match &value.value {
-                Some(field::Value::Text(s)) if network::groups::reference(s).is_ok() => Ok(()),
-                _ => Err(Error::Invalid),
+                Some(field::Value::Text(s)) => {
+                    if network::groups::reference(s).is_ok() {
+                        Ok(())
+                    } else {
+                        refused(FieldReason::InvalidReference)
+                    }
+                }
+                _ => Err(mistyped(value)),
             },
             "name" | "description" | "serial" => match value.value.as_ref() {
-                Some(field::Value::Text(s))
-                    if s.len() <= (if value.name == "name" { 160 } else { 2048 })
-                        && (value.name != "name" || !s.trim().is_empty()) =>
-                {
-                    Ok(())
+                Some(field::Value::Text(s)) => {
+                    let named = value.name == "name";
+                    let max = if named { 160 } else { 2048 };
+                    if named && s.trim().is_empty() {
+                        refused(FieldReason::Required)
+                    } else if s.len() > max {
+                        refused(FieldReason::TooLong { bytes: max })
+                    } else {
+                        Ok(())
+                    }
                 }
-                Some(field::Value::Clear(EXPLICIT_CLEAR))
-                    if value.name != "name" || kind == wire::AssetKind::Prefix as i32 =>
-                {
-                    Ok(())
+                Some(field::Value::Clear(EXPLICIT_CLEAR)) => {
+                    if value.name != "name" || kind == wire::AssetKind::Prefix as i32 {
+                        Ok(())
+                    } else {
+                        refused(FieldReason::Required)
+                    }
                 }
-                _ => Err(Error::Invalid),
+                _ => Err(mistyped(value)),
             },
             _ => {
                 value

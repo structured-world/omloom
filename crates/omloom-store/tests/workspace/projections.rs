@@ -30,8 +30,8 @@ fn provider_names_survive_workspace_projection_and_edits() -> TestResult {
         }),
     )?;
     let before = store.usage()?;
-    assert!(matches!(
-        call(
+    assert_eq!(
+        refused_field(call(
             &store,
             &actor,
             Command::Write(api::Write {
@@ -41,9 +41,12 @@ fn provider_names_survive_workspace_projection_and_edits() -> TestResult {
                 changes: vec![text_field("name", &"x".repeat(161))],
                 ..Default::default()
             })
-        ),
-        Err(Error::Invalid)
-    ));
+        )),
+        (
+            "write.changes[0].value".into(),
+            FieldReason::TooLong { bytes: 160 }
+        )
+    );
     assert_eq!(store.usage()?, before);
     drop(store);
     let store = Store::open(dir.path(), policy())?;

@@ -1,0 +1,37 @@
+export default {
+  title: 'Resolve address in broader scope',
+  fact: 'Known fact: {name}',
+  hint: 'Recording an address did not allocate or assign it. Review a real namespace mapping. Conflicts preserve the original fact.',
+  scopeHint: 'This opens the enclosing permitted inventory to select the canonical allocation.',
+  enter: 'Choose allocation context',
+  widen: 'Choose across permitted inventory',
+  search: 'Find canonical address',
+  find: 'Find allocations',
+  allocation: 'Canonical allocation',
+  none: 'No allocation matches this search.',
+  next: 'Next allocations',
+  prepare: 'Prepare new allocation',
+  reviewRemoval: 'Review removing mapping',
+  review: 'Review address mapping',
+  removalHint:
+    'Remove only the reference mapping. The canonical allocation and its assignments remain unchanged.',
+  prepared: 'New allocation: {name} · {cidr}',
+  selected: 'Canonical allocation: {name}',
+  together: 'The allocation and mapping will commit together or neither will be saved.',
+  interfaceSearch: 'Find assignment interface',
+  findInterfaces: 'Find interfaces',
+  interface: 'Intended assignment',
+  unassigned: 'Without an interface, only the knowledge is mapped and nothing is assigned.',
+  nextInterfaces: 'Next interfaces',
+  priority: 'Intended priority',
+  back: 'Back',
+  apply: 'Apply reviewed mapping',
+  remove: 'Remove reviewed mapping',
+  close: 'Return to resource',
+  errors: {
+    focus: 'Select an enclosing context before resolving the address.',
+    allocations: 'Allocation selection is unavailable.',
+    actions: 'Allocation actions are unavailable.',
+    interfaces: 'Assignment context is unavailable.'
+  }
+};

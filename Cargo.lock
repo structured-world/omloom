@@ -2906,6 +2906,7 @@ dependencies = [
  "axum",
  "bytes",
  "coordinode-embed",
+ "futures-util",
  "omloom-contracts",
  "omloom-store",
  "prost",

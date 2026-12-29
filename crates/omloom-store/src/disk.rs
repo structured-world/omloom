@@ -41,6 +41,7 @@ const PHYSICAL_NUMBERS: &[&str] = &[
 ];
 const MAX_CHILDREN: usize = 2048;
 mod deltas;
+mod field_violation;
 mod inventory;
 mod lifecycle;
 mod operations;
@@ -48,6 +49,7 @@ mod scans;
 #[cfg(test)]
 mod tests;
 pub mod workspace;
+pub use field_violation::{FieldReason, FieldViolation};
 pub use lifecycle::{ActivityEntry, Cleanup};
 pub use scans::ScanState;
 
@@ -60,7 +62,10 @@ pub enum Error {
     Export(Box<coordinode_embed::backup::export::ExportError>),
     Restore(Box<coordinode_embed::backup::restore::RestoreError>),
     Database(Box<DatabaseError>),
+    /// The request is malformed, but no single submitted value is at fault.
     Invalid,
+    /// One submitted value is at fault and its place in the request is known.
+    InvalidField(Box<FieldViolation>),
     HostClassificationRequired,
     Conflict,
     Missing,
@@ -76,7 +81,10 @@ pub enum Error {
 }
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::InvalidField(violation) => write!(f, "{}", violation.reason),
+            other => write!(f, "{other:?}"),
+        }
     }
 }
 impl std::error::Error for Error {}
