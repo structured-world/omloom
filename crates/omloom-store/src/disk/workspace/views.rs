@@ -138,11 +138,13 @@ impl Store {
             tx.audit(&key, &context.actor, "view.removed", view.revision, now)?;
             return Ok(mutation(tx.commit()?, Vec::new()));
         }
-        if view.name.trim().is_empty()
-            || view.name.len() > 100
-            || view.audiences.len() > 16
-            || view.editors.len() > 16
-        {
+        if view.name.trim().is_empty() {
+            return Err(Error::field("name", FieldReason::Required));
+        }
+        if view.name.len() > 100 {
+            return Err(Error::field("name", FieldReason::TooLong { bytes: 100 }));
+        }
+        if view.audiences.len() > 16 || view.editors.len() > 16 {
             return Err(Error::Invalid);
         }
         let query = view.query.as_mut().ok_or(Error::Invalid)?;

@@ -3,15 +3,20 @@ use std::net::IpAddr;
 pub(super) mod knowledge;
 
 fn validate_details(address: IpAddr, mask: Option<i64>, zone: Option<&str>) -> Result<()> {
-    if mask.is_some_and(|n| n < 0 || n > if address.is_ipv4() { 32 } else { 128 })
-        || zone.is_some_and(|s| {
-            s.is_empty()
-                || s.len() > 64
-                || s.chars().any(char::is_control)
-                || !matches!(address,IpAddr::V6(ip) if ip.is_unicast_link_local())
-        })
-    {
-        return Err(Error::Invalid);
+    let most = if address.is_ipv4() { 32 } else { 128 };
+    if mask.is_some_and(|n| n < 0 || n > most) {
+        return Err(Error::field(
+            "prefix_length",
+            FieldReason::OutOfRange { least: 0, most },
+        ));
+    }
+    if zone.is_some_and(|s| {
+        s.is_empty()
+            || s.len() > 64
+            || s.chars().any(char::is_control)
+            || !matches!(address,IpAddr::V6(ip) if ip.is_unicast_link_local())
+    }) {
+        return Err(Error::field("zone", FieldReason::InvalidZone));
     }
     Ok(())
 }
@@ -53,14 +58,25 @@ pub(super) fn from_write(write: api::Write) -> Result<api::Address> {
         match (field.name.as_str(), field.value.as_ref()) {
             ("address", Some(field::Value::Text(s))) => request.address = Some(s.clone()),
             ("prefix_length", Some(field::Value::Integer(n))) => {
-                request.prefix_length = Some(u32::try_from(*n).map_err(|_| Error::Invalid)?)
+                request.prefix_length = Some(u32::try_from(*n).map_err(|_| {
+                    Error::field(
+                        "prefix_length",
+                        FieldReason::OutOfRange {
+                            least: 0,
+                            most: 128,
+                        },
+                    )
+                })?)
             }
             ("prefix_length", Some(field::Value::Clear(EXPLICIT_CLEAR))) => {
                 request.clear_prefix_length = true
             }
             ("meaning", Some(field::Value::Text(s))) => {
-                request.meaning =
-                    Some(api::AddressMeaning::from_str_name(s).ok_or(Error::Invalid)? as i32)
+                request.meaning = Some(
+                    api::AddressMeaning::from_str_name(s)
+                        .ok_or_else(|| Error::field("meaning", FieldReason::UnknownChoice))?
+                        as i32,
+                )
             }
             ("zone", Some(field::Value::Text(s))) => request.zone = Some(s.clone()),
             ("zone", Some(field::Value::Clear(EXPLICIT_CLEAR))) => request.clear_zone = true,
@@ -79,7 +95,7 @@ pub(super) fn from_write(write: api::Write) -> Result<api::Address> {
             ("create_prefix", Some(field::Value::Flag(value))) => request.create_prefix = *value,
             ("prefix_name", Some(field::Value::Text(s))) => request.prefix_name = Some(s.clone()),
             ("address" | "prefix_length" | "meaning" | "zone" | "binding", _) => {
-                return Err(Error::Invalid);
+                return Err(Error::field(field.name, FieldReason::WrongType));
             }
             _ => request.changes.push(field),
         }
@@ -167,7 +183,8 @@ impl Store {
                 return Err(Error::Invalid);
             }
             request.binding = Some(
-                self.workspace_network_in(&mut tx, context, *allocation, working, now, Vec::new())?
+                self.workspace_network_in(&mut tx, context, *allocation, working, now, Vec::new())
+                    .map_err(|error| error.within("allocation"))?
                     .into_iter()
                     .next()
                     .ok_or(Error::Corrupt)?,
@@ -395,13 +412,9 @@ impl Tx<'_> {
             .as_deref()
             .map(str::parse)
             .transpose()
-            .map_err(|_| Error::Invalid)?;
-        if request.prefix_length.is_some_and(|n| n > 128)
-            || request
-                .zone
-                .as_ref()
-                .is_some_and(|s| s.is_empty() || s.len() > 64 || s.chars().any(char::is_control))
-            || (request.clear_binding && request.binding.is_some())
+            .map_err(|_| Error::field("address", FieldReason::InvalidAddress))?;
+        // The mask and zone are checked against the resulting address below.
+        if (request.clear_binding && request.binding.is_some())
             || (request.clear_prefix_length && request.prefix_length.is_some())
             || (request.clear_zone && request.zone.is_some())
         {
@@ -478,7 +491,7 @@ impl Tx<'_> {
             .meaning
             .map(api::AddressMeaning::try_from)
             .transpose()
-            .map_err(|_| Error::Invalid)?
+            .map_err(|_| Error::field("meaning", FieldReason::UnknownChoice))?
             .map(|m| m.as_str_name().to_owned())
             .or_else(|| {
                 old.as_ref()
@@ -504,10 +517,18 @@ impl Tx<'_> {
                     .and_then(Value::as_str)
             })
         };
+        // Retained facts may be hidden from this actor, so only submitted values are named.
+        let refused = || {
+            if request.broadcast.is_some() {
+                Error::field("broadcast", FieldReason::InvalidBroadcast)
+            } else {
+                Error::Invalid
+            }
+        };
         if let Some(broadcast) = broadcast {
-            let value: std::net::Ipv4Addr = broadcast.parse().map_err(|_| Error::Invalid)?;
+            let value: std::net::Ipv4Addr = broadcast.parse().map_err(|_| refused())?;
             if !address.is_ipv4() {
-                return Err(Error::Invalid);
+                return Err(refused());
             }
             data.insert("broadcast".into(), text(value.to_string()));
         }
@@ -532,14 +553,23 @@ impl Tx<'_> {
             address,
             data.get("prefix_length").and_then(Value::as_int),
             data.get("zone").and_then(Value::as_str),
-        )?;
+        )
+        .map_err(|error| {
+            error.relocate(|name| {
+                (match name {
+                    "prefix_length" => request.prefix_length.is_some(),
+                    _ => request.zone.is_some(),
+                })
+                .then(|| name.into())
+            })
+        })?;
         if data.contains_key("broadcast")
             && data
                 .get("prefix_length")
                 .and_then(Value::as_int)
                 .is_none_or(|mask| mask >= 31)
         {
-            return Err(Error::Invalid);
+            return Err(refused());
         }
         let binding = if request.clear_binding {
             None

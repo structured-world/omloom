@@ -4,7 +4,7 @@
 
 use omloom_contracts::{wire::AssetKind, workspace as api};
 use omloom_store::{
-    Budget, CLASSES, Error, Policy, Store,
+    Budget, CLASSES, Error, FieldViolation, Policy, Store,
     workspace::{Context, Fields, Grant, Scope},
 };
 use std::{
@@ -86,10 +86,27 @@ pub fn fixture(name: &str) -> Result<Context, &'static str> {
         authority_revision: 1,
     })
 }
+const ERROR_DOMAIN: &str = "omloom.com";
+const INVALID_INPUT: &str = "INVALID_INPUT";
+const INVALID_INPUT_MESSAGE: &str = "Check the selected types, fields and required values.";
+
 fn status(code: Code, reason: &str, message: &str) -> Status {
     let mut details = ErrorDetails::new();
-    details.set_error_info(reason, "omloom.com", HashMap::new());
+    details.set_error_info(reason, ERROR_DOMAIN, HashMap::new());
     Status::with_error_details(code, message, details)
+}
+/// The same refusal as any invalid input, plus the place of the refused value.
+fn invalid_field(violation: FieldViolation) -> Status {
+    let mut details = ErrorDetails::new();
+    details
+        .set_error_info(INVALID_INPUT, ERROR_DOMAIN, HashMap::new())
+        .set_bad_request(vec![tonic_types::FieldViolation {
+            field: violation.path,
+            description: violation.reason.to_string(),
+            reason: violation.reason.as_str().into(),
+            localized_message: None,
+        }]);
+    Status::with_error_details(Code::InvalidArgument, INVALID_INPUT_MESSAGE, details)
 }
 fn failure(error: Error) -> Status {
     if let Error::Rejected(cause) = error {
@@ -100,17 +117,16 @@ fn failure(error: Error) -> Status {
         );
         return status;
     }
+    if let Error::InvalidField(violation) = error {
+        return invalid_field(*violation);
+    }
     let (code, reason, message) = match error {
         Error::HostClassificationRequired => (
             Code::InvalidArgument,
             "HOST_CLASSIFICATION_REQUIRED",
             "Choose physical device or virtual machine for the new execution host, or match an existing resource.",
         ),
-        Error::Invalid => (
-            Code::InvalidArgument,
-            "INVALID_INPUT",
-            "Check the selected types, fields and required values.",
-        ),
+        Error::Invalid => (Code::InvalidArgument, INVALID_INPUT, INVALID_INPUT_MESSAGE),
         Error::Denied => (
             Code::PermissionDenied,
             "SCOPE_DENIED",

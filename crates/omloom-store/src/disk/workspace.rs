@@ -12,6 +12,7 @@ mod correction;
 mod current_facts;
 mod definitions;
 mod exchange;
+mod field_paths;
 pub(super) mod host_identity;
 mod host_import;
 mod interface_facts;
@@ -262,9 +263,21 @@ impl Store {
         if context.grants.len() > 32 || context.teams.len() > 32 {
             return Err(Error::Invalid);
         }
+        let command = request.command.ok_or(Error::Invalid)?;
+        let paths = field_paths::FieldPaths::of(&command);
+        self.workspace_command(context, command, request.working, now)
+            .map_err(|error| error.relocate(|name| paths.as_ref()?.locate(name)))
+    }
+
+    fn workspace_command(
+        &self,
+        context: &Context,
+        command: api::request::Command,
+        working: Option<api::WorkingContext>,
+        now: u64,
+    ) -> Result<api::Reply> {
         use api::request::Command as C;
-        let working = request.working;
-        match request.command.ok_or(Error::Invalid)? {
+        match command {
             C::Physical(value) => self.workspace_physical(context, value, working.as_ref(), now),
             C::ObserveProxmox(_) => Err(Error::Invalid),
             C::Identity(_) => Ok(reply(api::reply::Result::Identity(api::Identity {

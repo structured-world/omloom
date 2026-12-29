@@ -1094,10 +1094,11 @@ fn broadcast_edit_uses_the_retained_mask() -> TestResult {
             assert_eq!(store.usage()?, before);
             let mut cleared = request.clone();
             cleared.clear_prefix_length = true;
-            assert!(matches!(
-                command_at(&store, C::Address(cleared), base),
-                Err(Error::Invalid)
-            ));
+            // The broadcast was typed in the address text, not in its own field.
+            assert_eq!(
+                refused_field(command_at(&store, C::Address(cleared), base)),
+                ("address.address".into(), FieldReason::InvalidBroadcast)
+            );
             assert_eq!(store.usage()?, before);
             command_at(&store, C::Address(request), base)?;
             let R::Detail(detail) = call(
@@ -1117,11 +1118,17 @@ fn broadcast_edit_uses_the_retained_mask() -> TestResult {
                 Some(&text_field("broadcast", "192.0.2.254"))
             );
         } else {
-            for command in [C::PreviewAddress(request.clone()), C::Address(request)] {
-                assert!(matches!(
-                    command_at(&store, command, base),
-                    Err(Error::Invalid)
-                ));
+            for (command, path) in [
+                (
+                    C::PreviewAddress(request.clone()),
+                    "preview_address.address",
+                ),
+                (C::Address(request), "address.address"),
+            ] {
+                assert_eq!(
+                    refused_field(command_at(&store, command, base)),
+                    (path.into(), FieldReason::InvalidBroadcast)
+                );
                 assert_eq!(store.usage()?, before);
             }
         }
@@ -3355,16 +3362,22 @@ fn unresolved_networks_do_not_merge_by_cidr_or_accept_invalid_broadcast() -> Tes
         previous = saved.targets.get(1).cloned();
     }
     let usage = store.usage()?;
-    for raw in [
-        "192.0.2.3/31 brd 192.0.2.3",
-        "192.0.2.3/32 brd 192.0.2.3",
-        "2001:db8::3/64 brd 192.0.2.255",
-        "192.0.2.3/24 dev en0",
-        "192.0.2.3/33",
-        "192.0.2.3/+24",
+    for (raw, reason) in [
+        ("192.0.2.3/31 brd 192.0.2.3", FieldReason::InvalidBroadcast),
+        ("192.0.2.3/32 brd 192.0.2.3", FieldReason::InvalidBroadcast),
+        (
+            "2001:db8::3/64 brd 192.0.2.255",
+            FieldReason::InvalidBroadcast,
+        ),
+        ("192.0.2.3/24 dev en0", FieldReason::InvalidAddress),
+        (
+            "192.0.2.3/33",
+            FieldReason::OutOfRange { least: 0, most: 32 },
+        ),
+        ("192.0.2.3/+24", FieldReason::InvalidAddress),
     ] {
-        assert!(matches!(
-            command_at(
+        assert_eq!(
+            refused_field(command_at(
                 &store,
                 C::Address(api::Address {
                     address: Some(raw.into()),
@@ -3372,9 +3385,10 @@ fn unresolved_networks_do_not_merge_by_cidr_or_accept_invalid_broadcast() -> Tes
                     ..Default::default()
                 }),
                 revision(&store)?
-            ),
-            Err(Error::Invalid)
-        ));
+            )),
+            ("address.address".into(), reason),
+            "{raw}"
+        );
         assert_eq!(store.usage()?, usage);
     }
     Ok(())

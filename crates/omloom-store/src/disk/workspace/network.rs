@@ -100,6 +100,25 @@ pub(super) fn projection(row: &Properties, columns: &[String]) -> Result<Vec<wir
     Ok(fields)
 }
 
+/// IEEE 802.1Q-2022 table 9-2 reserves VLAN identifiers 0 and 4095.
+pub(super) const VLAN_RANGE: FieldReason = FieldReason::OutOfRange {
+    least: 1,
+    most: 4094,
+};
+/// RFC 9568 section 5.2.3: a virtual router identifier is 1 to 255.
+const VRID_RANGE: FieldReason = FieldReason::OutOfRange {
+    least: 1,
+    most: 255,
+};
+
+fn parse_cidr(value: &str) -> Result<IpNet> {
+    let refused = || Error::field("cidr", FieldReason::InvalidCidr);
+    if value.len() > 64 {
+        return Err(refused());
+    }
+    value.parse().map_err(|_| refused())
+}
+
 impl Store {
     fn workspace_vlan(
         &self,
@@ -123,7 +142,7 @@ impl Store {
             return Err(Error::Invalid);
         }
         let Some(vid @ 1..=4094) = request.vlan_id else {
-            return Err(Error::Invalid);
+            return Err(Error::field("vlan_id", VLAN_RANGE));
         };
         let mut tx = self.begin()?;
         tx.resolve_allocation_parent(context, working, &mut request)?;
@@ -255,10 +274,7 @@ impl Store {
             .as_ref()
             .map(|r| parse_target(Some(r)))
             .transpose()?;
-        if request.cidr.len() > 64 {
-            return Err(Error::Invalid);
-        }
-        let mut network: IpNet = request.cidr.parse().map_err(|_| Error::Invalid)?;
+        let mut network = parse_cidr(&request.cidr)?;
         let family = if network.addr().is_ipv4() { 4u64 } else { 6 };
         if kind == K::Prefix
             && (request.group.is_some()
@@ -314,14 +330,17 @@ impl Store {
             network = network.trunc();
         }
         if link_local(network.addr()) && link.is_none() {
-            return Err(Error::Invalid);
+            return Err(Error::field("link", FieldReason::Required));
         }
         if sharing == api::SharedUse::Vrrp {
-            if kind != K::IpAddress
-                || link.is_none()
-                || (request.group.is_none() && !matches!(request.vrid, Some(1..=255)))
-            {
+            if kind != K::IpAddress {
                 return Err(Error::Invalid);
+            }
+            if link.is_none() {
+                return Err(Error::field("link", FieldReason::Required));
+            }
+            if request.group.is_none() && !matches!(request.vrid, Some(1..=255)) {
+                return Err(Error::field("vrid", VRID_RANGE));
             }
         } else if request.vrid.is_some()
             || (kind == K::Prefix && sharing != api::SharedUse::Exclusive)
@@ -852,12 +871,12 @@ impl Tx<'_> {
                 let block: IpNet = string(&network, "cidr")?
                     .parse()
                     .map_err(|_| Error::Corrupt)?;
-                let proposed: IpNet = request.cidr.parse().map_err(|_| Error::Invalid)?;
+                let proposed = parse_cidr(&request.cidr)?;
                 if !block.contains(&proposed.addr())
                     || ((request.kind == wire::AssetKind::Prefix as i32 || request.next_available)
                         && proposed.prefix_len() < block.prefix_len())
                 {
-                    return Err(Error::Invalid);
+                    return Err(Error::field("cidr", FieldReason::OutsideParent));
                 }
                 (
                     network

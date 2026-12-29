@@ -80,8 +80,8 @@ fn shared_fact_bulk_is_atomic_and_writes_only_changed_fields() -> TestResult {
         ),
         Err(Error::Invalid)
     ));
-    assert!(matches!(
-        store.workspace(
+    assert_eq!(
+        refused_field(store.workspace(
             &actor,
             batch(
                 targets.clone(),
@@ -89,9 +89,9 @@ fn shared_fact_bulk_is_atomic_and_writes_only_changed_fields() -> TestResult {
                 wire::field::Value::Integer(-1)
             ),
             101
-        ),
-        Err(Error::Invalid)
-    ));
+        )),
+        ("bulk.changes[0].value".into(), FieldReason::Negative)
+    );
     assert_eq!(store.usage()?, before);
 
     use std::sync::atomic::{AtomicUsize, Ordering};

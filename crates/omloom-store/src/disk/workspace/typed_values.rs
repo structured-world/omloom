@@ -1,56 +1,54 @@
 //! Explicit syntax validation never proves delivery, registration or account control.
+//! `name` is the field reported when the value is refused.
 use super::*;
 #[cfg(test)]
 mod tests;
 
-pub(super) fn dns_name(value: &str) -> Result<()> {
-    responsibility::bounded_value(value, 254, true)?;
+pub(super) fn dns_name(name: &str, value: &str) -> Result<()> {
+    responsibility::bounded_value(name, value, 254)?;
+    let refused = || Error::field(name, FieldReason::InvalidDnsName);
     // RFC 1034 section 3.1: an absolute name's final dot denotes the root label.
     let dns = value.strip_suffix('.').unwrap_or(value);
-    let ascii = idna::domain_to_ascii_strict(dns).map_err(|_| Error::Invalid)?;
-    let name = ascii.as_str();
-    if name.is_empty() || name.parse::<std::net::IpAddr>().is_ok() {
-        return Err(Error::Invalid);
+    let ascii = idna::domain_to_ascii_strict(dns).map_err(|_| refused())?;
+    let ascii = ascii.as_str();
+    if ascii.is_empty() || ascii.parse::<std::net::IpAddr>().is_ok() {
+        return Err(refused());
     }
     // PSL parsing must not turn DNS syntax into a registration requirement:
     // private zones and public suffix nodes are valid DNS names too.
-    structured_public_domains::lookup(name).ok_or(Error::Invalid)?;
+    structured_public_domains::lookup(ascii).ok_or_else(refused)?;
     Ok(())
 }
-pub(super) fn locator(kind: i32, value: &str) -> Result<()> {
-    responsibility::bounded_value(value, 512, true)?;
-    match api::LocatorKind::try_from(kind).map_err(|_| Error::Invalid)? {
-        api::LocatorKind::Unspecified => Ok(()),
-        api::LocatorKind::Email => {
-            if structured_email_address::is_smtp_mailbox(value) {
-                Ok(())
-            } else {
-                Err(Error::Invalid)
-            }
-        }
-        api::LocatorKind::Phone => {
-            let number = phonenumber::parse(None, value).map_err(|_| Error::Invalid)?;
-            if phonenumber::is_valid(&number)
-                && number.format().mode(phonenumber::Mode::E164).to_string() == value
-            {
-                Ok(())
-            } else {
-                Err(Error::Invalid)
-            }
-        }
-        api::LocatorKind::Web => {
-            let url = url::Url::parse(value).map_err(|_| Error::Invalid)?;
-            if matches!(url.scheme(), "http" | "https")
-                && url.host_str().is_some()
-                && url.username().is_empty()
-                && url.password().is_none()
-            {
-                Ok(())
-            } else {
-                Err(Error::Invalid)
-            }
-        }
-        api::LocatorKind::Domain => dns_name(value),
+pub(super) fn locator(name: &str, kind: i32, value: &str) -> Result<()> {
+    responsibility::bounded_value(name, value, 512)?;
+    let (valid, reason) = match api::LocatorKind::try_from(kind).map_err(|_| Error::Invalid)? {
+        api::LocatorKind::Unspecified => return Ok(()),
+        api::LocatorKind::Domain => return dns_name(name, value),
+        api::LocatorKind::Email => (
+            structured_email_address::is_smtp_mailbox(value),
+            FieldReason::InvalidEmail,
+        ),
+        api::LocatorKind::Phone => (
+            phonenumber::parse(None, value).is_ok_and(|number| {
+                phonenumber::is_valid(&number)
+                    && number.format().mode(phonenumber::Mode::E164).to_string() == value
+            }),
+            FieldReason::InvalidPhone,
+        ),
+        api::LocatorKind::Web => (
+            url::Url::parse(value).is_ok_and(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.host_str().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+            }),
+            FieldReason::InvalidWebAddress,
+        ),
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(Error::field(name, reason))
     }
 }
 
