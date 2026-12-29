@@ -11,6 +11,7 @@ import equipmentField from './equipment-field';
 import exportDialog from './export-dialog';
 import fields from './fields';
 import filterEditor from './filter-editor';
+import hostNetwork from './host-network';
 import identityCandidate from './identity-candidate';
 import importEditor from './import-editor';
 import locatorInput from './locator-input';
@@ -26,11 +27,13 @@ import requirements from './requirements';
 import responsibility from './responsibility';
 import rules from './rules';
 import schemaEditor from './schema-editor';
+import segmentEditor from './segment-editor';
 import segmentPanel from './segment-panel';
 import selectedRequirements from './selected-requirements';
 import selectionEditor from './selection-editor';
 import typedValue from './typed-value';
 import viewEditor from './view-editor';
+import vmPlacement from './vm-placement';
 import workspace from './workspace';
 
 export default {
@@ -47,6 +50,7 @@ export default {
   exportDialog,
   fields,
   filterEditor,
+  hostNetwork,
   identityCandidate,
   importEditor,
   locatorInput,
@@ -62,11 +66,13 @@ export default {
   responsibility,
   rules,
   schemaEditor,
+  segmentEditor,
   segmentPanel,
   selectedRequirements,
   selectionEditor,
   typedValue,
   viewEditor,
+  vmPlacement,
   workspace,
   dialog: {
     close: 'Close dialog'
