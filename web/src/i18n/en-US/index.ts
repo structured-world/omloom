@@ -11,6 +11,7 @@ import importEditor from './import-editor';
 import observeHypervisor from './observe-hypervisor';
 import physicalMaterials from './physical-materials';
 import placement from './placement';
+import powerPaths from './power-paths';
 import requirements from './requirements';
 import segmentPanel from './segment-panel';
 import selectedRequirements from './selected-requirements';
@@ -32,6 +33,7 @@ export default {
   observeHypervisor,
   physicalMaterials,
   placement,
+  powerPaths,
   requirements,
   segmentPanel,
   selectedRequirements,

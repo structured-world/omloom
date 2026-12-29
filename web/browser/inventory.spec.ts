@@ -1650,11 +1650,11 @@ test('recorded power paths use explicit boundaries and expose a visible shared U
           await facts.getByRole('button',{name:'Save physical facts',exact:true}).click();
           await expect(page.locator('.notice .q-banner__content')).toHaveText('Physical facts saved.');
         }
-        const panel=page.locator('details.power-paths');
+        const panel=page.getByRole('group',{name:'Recorded power paths',exact:true});
         await panel.getByText('Compare recorded power paths',{exact:true}).click();
         await expect(panel.getByRole('region',{name:'Input feed 1',exact:true})).toContainText(feeds[1].name);
         await panel.getByRole('button',{name:'Change input A',exact:true}).click();
-        async function choose(scope,name){await scope.getByRole('combobox').fill(name);await page.getByRole('option',{name:`Use power: ${name}`,exact:true}).click();}
+        async function choose(scope,name){await search(scope.getByRole('combobox'),name);await page.getByRole('option',{name:`Use power: ${name}`,exact:true}).click();}
         for(let i=0;i<feeds.length;i++)await choose(panel.getByRole('region',{name:`Input feed ${i+1}`,exact:true}),feeds[i].name);
         const boundary=panel.getByRole('region',{name:'Terminal power boundaries',exact:true});
         await panel.getByText('Where the check ends',{exact:true}).click();

@@ -1,25 +1,46 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
+import type { QExpansionItem } from 'quasar';
 import { call, model, AssetKind as K, key, input, requestMessage, isAccessFailure, type AssetRef } from './api';
 import PlacementSearch from './PlacementSearch.vue';
 import { present } from '@/services/present';
 
 const props = defineProps<{ target: AssetRef; working: model.WorkingContext; anchor?: model.Item; plan?: boolean; restore?: model.EvaluateRequirements | undefined }>();
 const emit = defineEmits<{ configure: [query: model.EvaluateRequirements]; remember: [query?: model.EvaluateRequirements]; inspect: [target: AssetRef, correct: boolean] }>();
+const { t } = useI18n();
+
 const R = model.RequirementReason;
 const S = model.RequirementState;
 const eligible = [K.POWER_FEED, K.PORT, K.DEVICE, K.PHYSICAL_COMPONENT];
+const LETTERS = ['A', 'B'] as const;
+const MAX_BOUNDARIES = 8;
+const REASONS: Partial<Record<model.RequirementReason, string>> = {
+  [R.MISSING]: 'missing',
+  [R.SCOPE_MISMATCH]: 'scopeMismatch',
+  [R.CYCLE]: 'cycle',
+  [R.RESTRICTED]: 'restricted',
+  [R.UNSUPPORTED]: 'unsupported',
+  [R.INCOMPLETE]: 'incomplete',
+  [R.MISMATCH]: 'mismatch',
+  [R.MATCH]: 'match'
+};
+const button = { rounded: true, noCaps: true, color: 'primary' };
+
 type Resource = model.PowerPathResource;
-const sources = ref<(Resource | undefined)[]>([undefined, undefined]);
-const boundaries = ref<Resource[]>([]);
+const restored = props.restore?.nodes[0]?.expression;
+const restoredPaths = restored?.oneofKind === 'powerPaths' ? restored.powerPaths : undefined;
+const sources = ref<(Resource | undefined)[]>(restoredPaths?.sources.map(target => ({ target })) ?? [undefined, undefined]);
+const boundaries = ref<Resource[]>(restoredPaths?.boundaries.map(target => ({ target })) ?? []);
 const choices = ref<Resource[]>([]);
 const candidate = ref<Resource>();
-const busy = ref(false), choosing = ref(false), error = ref('');
+const busy = ref(false); const choosing = ref(false); const error = ref('');
 const choicesError = ref('');
 const result = ref<model.RequirementEvaluation>();
-const panel = ref<HTMLDetailsElement>();
+const opened = ref(!!restoredPaths);
+const boundariesOpened = ref(false);
 const heading = ref<HTMLElement>();
-const boundaryPanel = ref<HTMLDetailsElement>();
+const boundaryPanel = ref<QExpansionItem>();
 const evidence = computed(() => result.value?.results[0]);
 const shared = computed(() => evidence.value?.state === S.FAILED ? evidence.value.target : undefined);
 const duplicateInput = computed(() => !!sources.value[0]?.target && key(sources.value[0]?.target) === key(sources.value[1]?.target));
@@ -28,21 +49,28 @@ let choicesRequest: AbortController | undefined;
 let initialized = false;
 
 function name(resource?: Resource) {
-  return resource?.name || (resource?.target ? `Resource ${resource.target.assetId.slice(-8)}` : 'Unknown input');
+  return resource?.name || (resource?.target ? t('powerPaths.resource', { id: resource.target.assetId.slice(-8) }) : t('powerPaths.unknownInput'));
 }
 function fromItem(item?: model.Item): Resource | undefined {
   return item?.target ? present({ target: item.target, name: input(item.fields.find(field => field.name === 'name')) || undefined }) : undefined;
 }
+function isShared(resource: Resource) { return !!shared.value && key(resource.target) === key(shared.value); }
 function changed() {
-  active?.abort(); active = undefined;
-  busy.value = false; result.value = undefined; error.value = '';
+  active?.abort();
+  active = undefined;
+  busy.value = false;
+  result.value = undefined;
+  error.value = '';
   emit('remember');
 }
 function source(index: number, item?: Resource) { sources.value[index] = item; changed(); }
-function boundary() {
-  if (!candidate.value?.target || boundaries.value.some(item => key(item.target) === key(candidate.value?.target))) return;
-  boundaries.value.push(candidate.value); changed();
+function addBoundary() {
+  const added = candidate.value;
+  if (!added?.target || boundaries.value.some(item => key(item.target) === key(added.target))) return;
+  boundaries.value.push(added);
+  changed();
 }
+function removeBoundary(index: number) { boundaries.value.splice(index, 1); changed(); }
 function currentQuery() {
   return model.EvaluateRequirements.create({ anchor: props.target, root: 0, nodes: [{ expression: { oneofKind: 'powerPaths', powerPaths: { sources: sources.value.map(item => item!.target!), boundaries: boundaries.value.map(item => item.target!) } } }] });
 }
@@ -58,31 +86,41 @@ function restoreLabels(paths: model.PowerPathWitness[]) {
 function forgetLabels() {
   for (const selected of [...sources.value, ...boundaries.value]) if (selected) delete selected.name;
   choices.value = [];
-  choicesRequest?.abort(); choicesRequest = undefined; choosing.value = false; initialized = false;
+  choicesRequest?.abort();
+  choicesRequest = undefined;
+  choosing.value = false;
+  initialized = false;
 }
 async function check(restoreFocus = false) {
-  active?.abort(); result.value = undefined; error.value = '';
+  active?.abort();
+  result.value = undefined;
+  error.value = '';
   if (!sources.value.every(item => item?.target)) return;
   const query = currentQuery();
   if (props.plan) { emit('configure', query); return; }
-  const request = new AbortController(); active = request; busy.value = true;
+  const request = new AbortController();
+  active = request;
+  busy.value = true;
   emit('remember', query);
   try {
     const response = await call({ oneofKind: 'evaluateRequirements', evaluateRequirements: query }, model.WorkingContext.create(present({ ...props.working, expected: undefined })), request.signal);
     if (active !== request || request.signal.aborted) return;
-    if (response.oneofKind !== 'requirementEvaluation') throw Error('Power path result unavailable.');
-    if (props.working.expected !== undefined && response.requirementEvaluation.revision < props.working.expected) throw Error('Inventory changed. Check the recorded paths again.');
+    if (response.oneofKind !== 'requirementEvaluation') throw Error(t('powerPaths.errors.result'));
+    if (props.working.expected !== undefined && response.requirementEvaluation.revision < props.working.expected) throw Error(t('powerPaths.errors.changed'));
     result.value = response.requirementEvaluation;
     if (evidence.value?.reason === R.RESTRICTED) forgetLabels();
     restoreLabels(evidence.value?.powerPaths ?? []);
-    if (restoreFocus) { await nextTick(); if (active === request) heading.value?.focus(); }
-  } catch (failure) {
-    if (active === request) {
-      if (isAccessFailure(failure)) forgetLabels();
-      error.value = requestMessage(failure);
+    if (restoreFocus) {
+      await nextTick();
+      if (active === request) heading.value?.focus();
     }
+  } catch (failure) {
+    if (active !== request) return;
+    if (isAccessFailure(failure)) forgetLabels();
+    error.value = requestMessage(failure);
+  } finally {
+    if (active === request) { active = undefined; busy.value = false; }
   }
-  finally { if (active === request) { active = undefined; busy.value = false; } }
 }
 async function initialize() {
   if (initialized || choicesRequest || props.plan) return;
@@ -92,94 +130,137 @@ async function initialize() {
     if (!sources.value[0]) sources.value[0] = fromItem(props.anchor);
     return;
   }
-  const request = new AbortController(); choicesRequest = request; choosing.value = true;
+  const request = new AbortController();
+  choicesRequest = request;
+  choosing.value = true;
   try {
     const reply = await call({ oneofKind: 'read', read: model.Read.create({ target: props.target, powerInputs: true }) }, model.WorkingContext.create(present({ ...props.working, expected: undefined })), request.signal);
     if (choicesRequest !== request || request.signal.aborted) return;
-    if (reply.oneofKind !== 'detail' || !reply.detail.powerInputs) throw Error('Recorded input choices unavailable.');
+    if (reply.oneofKind !== 'detail' || !reply.detail.powerInputs) throw Error(t('powerPaths.errors.choices'));
     choices.value = reply.detail.powerInputs.inputs;
     initialized = true;
     if (reply.detail.powerInputs.complete && choices.value.length === 2 && !sources.value.some(Boolean)) sources.value = [...choices.value];
-  } catch (failure) { if (choicesRequest === request) choicesError.value = requestMessage(failure); }
-  finally { if (choicesRequest === request) { choicesRequest = undefined; choosing.value = false; } }
+  } catch (failure) {
+    if (choicesRequest === request) choicesError.value = requestMessage(failure);
+  } finally {
+    if (choicesRequest === request) { choicesRequest = undefined; choosing.value = false; }
+  }
 }
 function reset() {
-  active?.abort(); choicesRequest?.abort(); active = undefined; choicesRequest = undefined;
-  sources.value = [undefined, undefined]; boundaries.value = []; choices.value = [];
-  candidate.value = undefined; initialized = false; choosing.value = false; choicesError.value = ''; changed();
-  if (panel.value?.open) void initialize();
+  active?.abort();
+  choicesRequest?.abort();
+  active = undefined;
+  choicesRequest = undefined;
+  sources.value = [undefined, undefined];
+  boundaries.value = [];
+  choices.value = [];
+  candidate.value = undefined;
+  initialized = false;
+  choosing.value = false;
+  choicesError.value = '';
+  changed();
+  if (opened.value) void initialize();
 }
 watch(() => key(props.target) + props.working.roots.map(key).join('|'), reset);
-onBeforeUnmount(() => { active?.abort(); choicesRequest?.abort(); active = undefined; choicesRequest = undefined; });
+watch(opened, shown => { if (shown) void initialize(); });
+// A closed search forgets its text, so what it had found must not stay ready to add.
+watch([opened, boundariesOpened], () => { candidate.value = undefined; });
+onBeforeUnmount(() => {
+  active?.abort();
+  choicesRequest?.abort();
+  active = undefined;
+  choicesRequest = undefined;
+});
 onMounted(() => {
-  const expression = props.restore?.nodes[0]?.expression;
-  if (expression?.oneofKind !== 'powerPaths') return;
-  sources.value = expression.powerPaths.sources.map(target => ({ target }));
-  boundaries.value = expression.powerPaths.boundaries.map(target => ({ target }));
-  if (panel.value) panel.value.open = true;
+  if (!restoredPaths) return;
   void initialize();
   void check(true);
 });
 const explanation = computed(() => {
-  switch (evidence.value?.reason) {
-    case R.MISSING: return 'The recorded upstream source list is incomplete. Correct the missing facts and check again.';
-    case R.SCOPE_MISMATCH: return 'A terminal boundary is missing or cuts a recorded upstream dependency.';
-    case R.CYCLE: return 'A recorded supply dependency returns to an earlier node. Separation cannot be established.';
-    case R.RESTRICTED: return 'Some required evidence is unavailable in this access context.';
-    case R.UNSUPPORTED: return 'The recorded path contains an unsupported resource kind.';
-    case R.INCOMPLETE: return 'The bounded comparison could not evaluate all required branches. Narrow the question.';
-    case R.MISMATCH: return duplicateInput.value ? 'The same exact input was selected twice.' : 'Both inputs reach the same recorded dependency.';
-    case R.MATCH: return 'All required recorded branches were evaluated within the selected terminal boundaries.';
-    default: return 'The available evidence does not establish separation.';
-  }
+  const reason = evidence.value?.reason;
+  if (reason === R.MISMATCH && duplicateInput.value) return t('powerPaths.reasons.sameInput');
+  return t(`powerPaths.reasons.${(reason !== undefined && REASONS[reason]) || 'other'}`);
 });
-const sharedName = computed(() => name(evidence.value?.powerPaths.flatMap(path => path.nodes).find(node => key(node.target) === key(shared.value))));
+const conclusion = computed(() => {
+  if (result.value?.state === S.SATISFIED) return t('powerPaths.result.separate');
+  if (!shared.value) return t('powerPaths.result.open');
+  return t('powerPaths.result.shared', { name: name(evidence.value?.powerPaths.flatMap(path => path.nodes).find(isShared)) });
+});
 function inspect(target: AssetRef | undefined, correct = false) { if (target) emit('inspect', target, correct); }
 function chooseBoundaries() {
-  if (!boundaryPanel.value) return;
-  boundaryPanel.value.open = true;
-  boundaryPanel.value.querySelector('summary')?.focus();
+  boundariesOpened.value = true;
+  (boundaryPanel.value?.$el as HTMLElement | undefined)?.querySelector<HTMLElement>('.q-item')?.focus();
 }
 </script>
+
 <template>
-  <details ref="panel" class="power-paths" aria-label="Recorded power paths" @toggle="panel?.open && initialize()">
-    <summary>{{ plan ? 'Configure a power path postcondition' : 'Compare recorded power paths' }}</summary>
-    <p>Compare recorded upstream dependencies of two inputs. A known shared dependency needs no terminal boundary. This check does not certify live supply, surviving capacity or electrical safety.</p>
-    <fieldset :disabled="busy || choosing">
-      <legend>Selected power paths</legend>
-      <section v-for="(selected, i) in sources" :key="i" :aria-label="`Input feed ${i+1}`">
-        <h4>Input {{ i === 0 ? 'A' : 'B' }}</h4>
-        <template v-if="selected"><p>{{ name(selected) }}</p><button type="button" @click="source(i)">Change input {{ i === 0 ? 'A' : 'B' }}</button></template>
-        <template v-else>
-          <div v-if="choices.length" class="actions"><button v-for="choice in choices" :key="key(choice.target)" type="button" @click="source(i, choice)">{{ name(choice) }}</button></div>
-          <PlacementSearch kind="power" :allowed-kinds="eligible" :roots="working.roots" @select="source(i, fromItem($event))" />
-        </template>
-      </section>
-      <section aria-label="Terminal power boundaries"><details ref="boundaryPanel">
-        <summary>Where the check ends</summary>
-        <p>To establish separation, select the terminal sources and record complete upstream paths.</p>
-        <PlacementSearch kind="power" :allowed-kinds="eligible" :roots="working.roots" @select="candidate = fromItem($event)" />
-        <button type="button" :disabled="!candidate || boundaries.length === 8" @click="boundary">Add terminal boundary</button>
-        <ul><li v-for="(entry,i) in boundaries" :key="key(entry.target)">{{ name(entry) }} <button type="button" @click="boundaries.splice(i,1);changed()">Remove boundary</button></li></ul>
-      </details></section>
-      <button type="button" :disabled="busy || sources.some(item => !item?.target)" @click="check()">{{ plan ? 'Use power path postcondition' : 'Check power path separation' }}</button>
-    </fieldset>
-    <p v-if="choicesError" role="alert">{{ choicesError }}</p>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <section v-if="result" aria-label="Power path result" aria-live="polite">
-      <h4 ref="heading" tabindex="-1">{{ result.state === S.SATISFIED ? 'Recorded paths are separate up to these boundaries' : shared ? `Both inputs depend on ${sharedName}` : 'Power path separation is not established' }}</h4>
-      <p>{{ explanation }} · Inventory revision {{ result.revision.toString() }}</p>
-      <div v-if="evidence?.powerPaths.length" class="power-witnesses">
-        <section v-for="path in evidence.powerPaths" :key="path.source" :aria-label="`Input ${path.source === 0 ? 'A' : 'B'} path`">
-          <h5>Input {{ path.source === 0 ? 'A' : 'B' }}</h5>
-          <ol><li v-for="node in path.nodes" :key="key(node.target)"><button type="button" :class="{ 'shared-dependency': shared && key(node.target) === key(shared) }" @click="inspect(node.target)">{{ name(node) }}<small v-if="shared && key(node.target) === key(shared)">Shared dependency</small></button></li>
-          <li v-if="result.state === S.UNKNOWN">Further evidence is unknown</li></ol>
+  <q-card flat bordered role="group" class="power-paths q-my-md" :aria-label="$t('powerPaths.region')">
+    <q-expansion-item v-model="opened" :label="$t(plan ? 'powerPaths.configure' : 'powerPaths.compare')">
+      <div v-if="opened" class="q-pa-md q-gutter-y-md">
+        <p>{{ $t('powerPaths.hint') }}</p>
+        <section v-for="(letter, i) in LETTERS" :key="letter" class="q-gutter-y-sm" :aria-label="$t('powerPaths.feed', { number: i + 1 })">
+          <h4 class="q-mb-none">{{ $t('powerPaths.input', { letter }) }}</h4>
+          <div v-if="sources[i]" class="row items-center q-gutter-x-sm">
+            <span class="col text-break">{{ name(sources[i]) }}</span>
+            <q-btn v-bind="button" flat :disable="busy || choosing" :label="$t('powerPaths.changeInput', { letter })" @click="source(i)" />
+          </div>
+          <template v-else>
+            <div v-if="choices.length" class="row q-gutter-sm">
+              <q-btn v-for="choice in choices" :key="key(choice.target)" v-bind="button" outline :disable="busy || choosing" :label="name(choice)" @click="source(i, choice)" />
+            </div>
+            <q-skeleton v-else-if="choosing" type="QBtn" />
+            <PlacementSearch kind="power" :allowed-kinds="eligible" :roots="working.roots" :disable="busy || choosing" @select="source(i, fromItem($event))" />
+          </template>
+        </section>
+        <section :aria-label="$t('powerPaths.boundaries.region')">
+          <q-expansion-item ref="boundaryPanel" v-model="boundariesOpened" header-class="q-px-none" :label="$t('powerPaths.boundaries.title')">
+            <div v-if="boundariesOpened" class="q-gutter-y-sm">
+              <p>{{ $t('powerPaths.boundaries.hint') }}</p>
+              <PlacementSearch kind="power" :allowed-kinds="eligible" :roots="working.roots" :disable="busy || choosing" @select="candidate = fromItem($event)" />
+              <q-btn v-bind="button" outline :disable="busy || choosing || !candidate || boundaries.length >= MAX_BOUNDARIES" :label="$t('powerPaths.boundaries.add')" @click="addBoundary" />
+              <q-list v-if="boundaries.length" separator>
+                <q-item v-for="(entry, i) in boundaries" :key="key(entry.target)" class="q-px-none">
+                  <q-item-section class="text-break">{{ name(entry) }}</q-item-section>
+                  <q-item-section side>
+                    <q-btn flat dense no-caps color="negative" :disable="busy || choosing" :label="$t('powerPaths.boundaries.remove')" @click="removeBoundary(i)" />
+                  </q-item-section>
+                </q-item>
+              </q-list>
+            </div>
+          </q-expansion-item>
+        </section>
+        <q-btn v-bind="button" unelevated :disable="busy || choosing || sources.some(item => !item?.target)" :label="$t(plan ? 'powerPaths.use' : 'powerPaths.check')" @click="check()" />
+        <q-banner v-if="choicesError" role="alert" rounded class="bg-negative text-white">{{ choicesError }}</q-banner>
+        <q-banner v-if="error" role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner>
+        <section v-if="result" class="q-gutter-y-md" :aria-label="$t('powerPaths.result.region')" aria-live="polite">
+          <h4 ref="heading" tabindex="-1" class="q-mb-none text-break">{{ conclusion }}</h4>
+          <p>{{ $t('powerPaths.result.explained', { explanation, revision: result.revision.toString() }) }}</p>
+          <div v-if="evidence?.powerPaths.length" class="row q-col-gutter-md">
+            <section v-for="path in evidence.powerPaths" :key="path.source" class="col-12 col-sm-6" :aria-label="$t('powerPaths.result.path', { letter: LETTERS[path.source] })">
+              <div class="text-weight-medium">{{ $t('powerPaths.input', { letter: LETTERS[path.source] }) }}</div>
+              <q-list separator>
+                <q-item v-for="node in path.nodes" :key="key(node.target)" class="q-px-none">
+                  <q-item-section>
+                    <q-btn no-caps align="left" color="primary" :flat="!isShared(node)" :outline="isShared(node)" @click="inspect(node.target)">
+                      <span class="column items-start text-left text-break">
+                        <span>{{ name(node) }}</span>
+                        <small v-if="isShared(node)">{{ $t('powerPaths.result.sharedDependency') }}</small>
+                      </span>
+                    </q-btn>
+                  </q-item-section>
+                </q-item>
+                <q-item v-if="result.state === S.UNKNOWN" class="q-px-none">
+                  <q-item-section>{{ $t('powerPaths.result.unknown') }}</q-item-section>
+                </q-item>
+              </q-list>
+            </section>
+          </div>
+          <p v-if="evidence?.powerPaths.length && result.state === S.SATISFIED">{{ $t('powerPaths.result.representative') }}</p>
+          <q-btn v-if="evidence?.reason === R.SCOPE_MISMATCH" v-bind="button" outline :label="$t('powerPaths.boundaries.choose')" @click="chooseBoundaries" />
+          <q-btn v-if="evidence?.target && evidence.fieldWritable && evidence.reason === R.MISSING" v-bind="button" outline :label="$t('powerPaths.result.correct')" @click="inspect(evidence.target, true)" />
+          <p class="text-grey-8">{{ $t('powerPaths.result.transient') }}</p>
         </section>
       </div>
-      <p v-if="evidence?.powerPaths.length && result.state === S.SATISFIED">Representative paths. The check evaluated all required branches.</p>
-      <button v-if="evidence?.reason === R.SCOPE_MISMATCH" type="button" @click="chooseBoundaries">Choose terminal boundaries</button>
-      <button v-if="evidence?.target && evidence.fieldWritable && evidence.reason === R.MISSING" type="button" @click="inspect(evidence.target, true)">Correct recorded facts</button>
-      <p>This transient assessment grants no authority and confirms no live connectivity.</p>
-    </section>
-  </details>
+    </q-expansion-item>
+  </q-card>
 </template>
