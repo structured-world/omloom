@@ -13,8 +13,8 @@ async function setup(page, url, width = 1440) {
   await expect(page.getByRole('region', { name: 'Resource details', exact: true }).getByText(target.assetId, { exact: true })).toBeVisible();
   const panel = page.locator('.requirements-panel');
   await panel.getByText('Check recorded requirements', { exact: true }).click();
-  await panel.getByRole('combobox', { name: 'Required fact', exact: true }).selectOption('drive_bays');
-  await panel.getByRole('combobox', { name: 'Required comparison', exact: true }).selectOption(String(m.RequirementComparison.MINIMUM));
+  await choose(panel.getByRole('combobox', { name: 'Required fact', exact: true }), 'drive bays');
+  await choose(panel.getByRole('combobox', { name: 'Required comparison', exact: true }), 'At least');
   await panel.getByRole('textbox', { name: 'Required value (count)', exact: true }).fill('10');
   await panel.getByRole('button', { name: 'Check requirement', exact: true }).click();
   await expect(panel.getByRole('heading', { name: 'Requirement not established', exact: true })).toBeVisible();
@@ -48,8 +48,8 @@ for (const [width,moveFocus] of [[1440,false],[390,false],[1440,true]]) test(`cl
     await root.click();
     const panel = page.locator('.requirements-panel');
     await panel.getByText('Check recorded requirements',{exact:true}).click();
-    await panel.getByRole('combobox',{name:'Required fact',exact:true}).selectOption('drive_bays');
-    await panel.getByRole('combobox',{name:'Required comparison',exact:true}).selectOption(String(m.RequirementComparison.MINIMUM));
+    await choose(panel.getByRole('combobox',{name:'Required fact',exact:true}),'drive bays');
+    await choose(panel.getByRole('combobox',{name:'Required comparison',exact:true}),'At least');
     await panel.getByRole('textbox',{name:'Required value (count)',exact:true}).fill('10');
     await panel.getByRole('button',{name:'Check requirement',exact:true}).click();
     await panel.getByRole('button',{name:'Clarify this fact',exact:true}).click();
@@ -122,7 +122,7 @@ test('a quick neighborhood reopen restores the question after the fresh detail r
     const answer=panel.getByRole('heading',{name:'Requirement not established'});
     await card.click();
     await panel.getByText('Check recorded requirements',{exact:true}).click();
-    await panel.getByRole('combobox',{name:'Required fact'}).selectOption('drive_bays');
+    await choose(panel.getByRole('combobox',{name:'Required fact'}),'drive bays');
     await panel.getByRole('textbox',{name:'Required value (count)'}).fill('10');
     await panel.getByRole('button',{name:'Check requirement',exact:true}).click();
     await expect(answer).toBeVisible();
@@ -169,14 +169,14 @@ test('editing another device does not clear the checked neighborhood question', 
     const value=panel.getByRole('textbox',{name:'Required value (count)',exact:true});
     await first.click();
     await panel.getByText('Check recorded requirements',{exact:true}).click();
-    await field.selectOption('drive_bays');
+    await choose(field,'drive bays');
     await value.fill('10');
     await panel.getByRole('button',{name:'Check requirement',exact:true}).click();
     await expect(panel.getByRole('heading',{name:'Requirement not established'})).toBeVisible();
     await close.click();
     await graph.getByRole('button',{name:'Second device, device',exact:true}).click();
     await panel.getByText('Check recorded requirements',{exact:true}).click();
-    await field.selectOption('drive_bays');
+    await choose(field,'drive bays');
     await value.fill('20');
     await close.click();
     await first.click();
@@ -217,7 +217,7 @@ for (const width of [1440, 390]) test(`one fact returns to its unchanged questio
     const failed = panel.getByRole('heading', { name: 'Requirement not satisfied', exact: true });
     await expect(failed).toBeVisible(); await expect(failed).toBeFocused();
     await expect(panel.getByRole('textbox', { name: 'Required value (count)', exact: true })).toHaveValue('10');
-    await expect(panel.getByRole('combobox', { name: 'Required comparison', exact: true })).toHaveValue(String(m.RequirementComparison.MINIMUM));
+    await expect(panel.getByRole('combobox', { name: 'Required comparison', exact: true })).toHaveValue('At least');
     expect(writes).toHaveLength(1); expect(writes[0].changes.map(f => f.name)).toEqual(['drive_bays']);
     expect(reads.map(r => r.acceptedField)).toEqual(['drive_bays']);
     const item = (await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item;
@@ -414,7 +414,7 @@ test('an untouched unknown text fact stays unknown instead of becoming empty tex
     const old = (await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item;
     await rpc({ oneofKind: 'write', write: m.Write.create({ target, expected: old.revision, kind: m.AssetKind.DEVICE, changes: [{ name: 'description', value: { oneofKind: 'clear', clear: 0 } }] }) });
     await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-    await panel.getByRole('combobox', { name: 'Required fact', exact: true }).selectOption('description');
+    await choose(panel.getByRole('combobox', { name: 'Required fact', exact: true }), 'description');
     await panel.getByRole('textbox', { name: 'Required value', exact: true }).fill('Expected description');
     await panel.getByRole('button', { name: 'Check requirement', exact: true }).click();
     await expect(panel.getByRole('heading', { name: 'Requirement not established', exact: true })).toBeVisible();
@@ -464,7 +464,7 @@ test('an obsolete answer cannot finish or replace a newer question', async ({ pa
       await expect.poll(() => page.evaluate(() => window.heldFactReplies.length)).toBe(1);
       await page.getByRole('button', { name: 'Refresh', exact: true }).click();
       await expect(panel.getByRole('button', { name: 'Check requirement', exact: true })).toBeEnabled();
-      await panel.getByRole('combobox', { name: 'Required comparison', exact: true }).selectOption(String(m.RequirementComparison.MAXIMUM));
+      await choose(panel.getByRole('combobox', { name: 'Required comparison', exact: true }), 'At most');
       await panel.getByRole('textbox', { name: 'Required value (count)', exact: true }).fill('12');
       await panel.getByRole('button', { name: 'Check requirement', exact: true }).click();
       await expect.poll(() => page.evaluate(() => window.heldFactReplies.length)).toBe(2);
@@ -764,8 +764,8 @@ for (const paginated of [false, true]) test(`saving rechecks after detail refres
       await page.getByRole('button', { name: 'Next local resources', exact: true }).click();
       await expect(page).toHaveURL(/localCursor=/);
       await expect(page.getByRole('button', { name: 'port-25', exact: true })).toBeVisible();
-      await panel.getByRole('combobox', { name: 'Required fact', exact: true }).selectOption('drive_bays');
-      await panel.getByRole('combobox', { name: 'Required comparison', exact: true }).selectOption(String(m.RequirementComparison.MINIMUM));
+      await choose(panel.getByRole('combobox', { name: 'Required fact', exact: true }), 'drive bays');
+      await choose(panel.getByRole('combobox', { name: 'Required comparison', exact: true }), 'At least');
       await panel.getByRole('textbox', { name: 'Required value (count)', exact: true }).fill('10');
       await panel.getByRole('button', { name: 'Check requirement', exact: true }).click();
     }

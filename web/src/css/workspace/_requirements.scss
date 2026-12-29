@@ -1,8 +1,4 @@
 @use 'tokens' as t;
-.requirements-panel {
-  margin-block: t.$space * 4; min-width: 0;
-  li { overflow-wrap: anywhere; }
-}
 
 .owner-request-editor {
   dd, p, li { overflow-wrap: anywhere; }
@@ -22,10 +18,6 @@
   }
 }
 
-.requirement-question {
-  fieldset { display: grid; gap: t.$space * 3; border: 0; padding: t.$space * 3 0; }
-  input, select { width: 100%; max-width: 100%; box-sizing: border-box; }
-}
 .selected-requirements {
   padding: t.$space * 4;
   min-width: 0;
@@ -45,7 +37,6 @@
   }
   .fact-review-editor { border-top: 1px solid var(--line); padding-top: t.$space * 4; }
   @media (min-width: 900px) {
-    .requirement-question fieldset { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .fact-review-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: t.$space * 3; }
     .fact-review-row h4, .fact-review-row > button, .fact-review-row > p { grid-column: 1 / -1; justify-self: start; }
     .fact-conditions { margin: 0; }

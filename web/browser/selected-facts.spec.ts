@@ -20,8 +20,8 @@ async function setup(page, url, width, count = 10) {
   return { ...client, targets, dialog };
 }
 async function question(dialog, m, field = 'drive_bays', value = '10') {
-  await dialog.getByRole('combobox', { name: 'Required fact', exact: true }).selectOption(field);
-  if (field === 'drive_bays') await dialog.getByRole('combobox', { name: 'Required comparison', exact: true }).selectOption(String(m.RequirementComparison.MINIMUM));
+  await choose(dialog.getByRole('combobox', { name: 'Required fact', exact: true }), field.replaceAll('_', ' '));
+  if (field === 'drive_bays') await choose(dialog.getByRole('combobox', { name: 'Required comparison', exact: true }), 'At least');
   await dialog.getByRole('textbox', { name: field === 'drive_bays' ? 'Required value (count)' : 'Required value', exact: true }).fill(value);
   await dialog.getByRole('button', { name: 'Check requirement', exact: true }).click();
   await expect(dialog.getByText('Checking selected facts…', { exact: true })).toBeHidden();
@@ -512,7 +512,7 @@ test('a restricted observed fact hides accepted evidence and drops its draft', a
       await route.fulfill({ response, body: Buffer.concat([frame, body.subarray(5 + length)]) });
     });
     await dialog.getByRole('button', { name: 'Add another condition', exact: true }).click();
-    await dialog.getByRole('combobox', { name: 'Evidence layer' }).selectOption(String(m.RequirementLayer.OBSERVED));
+    await choose(dialog.getByRole('combobox', { name: 'Evidence layer' }), 'Dated observations');
     await question(dialog, m);
     await expect(dialog.getByRole('heading', { name: 'Unavailable device fact', exact: true })).toHaveCount(2);
     await expect(dialog.getByRole('region', { name: 'Selected fact editor', includeHidden: true })).toHaveCount(0);

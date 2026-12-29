@@ -1813,7 +1813,7 @@ test('space reuse follows reviewed removal prerequisites on desktop and phone',a
         await planner.getByRole('button',{name:'Check physical requirements',exact:true}).click();
         await expect(planner.getByRole('status')).toHaveText('Physical result unknown: conflict. Nothing was saved or reserved.');
         const second=planner.getByRole('region',{name:'Step 2 controls',exact:true});
-        await second.getByRole('combobox',{name:'Preceding step',exact:true}).selectOption('0');
+        await choose(second.getByRole('combobox',{name:'Preceding step',exact:true}),/^1 · /);
         await second.getByRole('button',{name:'Add prerequisite',exact:true}).click();
         await planner.getByRole('button',{name:'Check physical requirements',exact:true}).click();
         await expect(planner.getByRole('status')).toHaveText('Declared physical constraints satisfied. Nothing was saved or reserved.');
@@ -2370,23 +2370,23 @@ test('plan checkpoints gate successive installation on desktop and phone',async(
         }
         const first=planner.getByRole('region',{name:'Step 1 controls',exact:true});
         await first.getByText('Configure a postcondition',{exact:true}).click();
-        await first.getByRole('combobox',{name:'Required fact',exact:true}).selectOption('description',{timeout:5000});
+        await choose(first.getByRole('combobox',{name:'Required fact',exact:true}),'description');
         await first.getByLabel('Required value',{exact:true}).fill('Ready for next step');
         await first.getByRole('button',{name:'Use this postcondition',exact:true}).click();
         const second=planner.getByRole('region',{name:'Step 2 controls',exact:true});
-        await second.getByRole('combobox',{name:'Preceding step',exact:true}).selectOption('0',{timeout:5000});
-        await second.getByRole('combobox',{name:'Continue when',exact:true}).selectOption(String(m.PlanTrigger.SATISFIED),{timeout:5000});
+        await choose(second.getByRole('combobox',{name:'Preceding step',exact:true}),/^1 · /);
+        await choose(second.getByRole('combobox',{name:'Continue when',exact:true}),'Postcondition satisfied');
         await second.getByRole('button',{name:'Add prerequisite',exact:true}).click();
         // A dependent condition cannot be removed, but reported-only prerequisites do not lock it.
         const removeCheck=first.getByRole('button',{name:'Remove postcondition',exact:true});
         await expect(removeCheck).toBeDisabled();
         await expect(first).toContainText('Change dependent prerequisites before removing this postcondition.');
-        for(const when of [m.PlanTrigger.REPORTED,m.PlanTrigger.FAILED,m.PlanTrigger.SATISFIED]){
+        for(const when of ['Work reported','Postcondition failed','Postcondition satisfied']){
           await second.getByRole('button',{name:'Remove prerequisite',exact:true}).click();
           await expect(removeCheck).toBeEnabled();
-          await second.getByRole('combobox',{name:'Continue when',exact:true}).selectOption(String(when));
+          await choose(second.getByRole('combobox',{name:'Continue when',exact:true}),when);
           await second.getByRole('button',{name:'Add prerequisite',exact:true}).click();
-          if(when===m.PlanTrigger.REPORTED)await expect(removeCheck).toBeEnabled();
+          if(when==='Work reported')await expect(removeCheck).toBeEnabled();
           else await expect(removeCheck).toBeDisabled();
         }
         await planner.getByRole('button',{name:'Save installation plan',exact:true}).click();
@@ -2434,8 +2434,8 @@ test('requirements explain current and incomplete equipment on desktop and phone
         const beforeRequirementRevision=await revision();
         await page.reload();
         await page.getByText('Check recorded requirements',{exact:true}).click();
-        await page.getByRole('combobox',{name:'Required fact',exact:true}).selectOption('drive_bays',{timeout:5000});
-        await page.getByRole('combobox',{name:'Required comparison',exact:true}).selectOption(String(m.RequirementComparison.MINIMUM),{timeout:5000});
+        await choose(page.getByRole('combobox',{name:'Required fact',exact:true}),'drive bays');
+        await choose(page.getByRole('combobox',{name:'Required comparison',exact:true}),'At least');
         await page.getByRole('textbox',{name:'Required value (count)',exact:true}).fill('12',{timeout:5000});
         await page.getByRole('button',{name:'Check requirement',exact:true}).click();
         const result=page.getByRole('region',{name:'Requirement result'});
@@ -2444,19 +2444,27 @@ test('requirements explain current and incomplete equipment on desktop and phone
         await expect(result).toBeHidden();
         await page.getByRole('button',{name:'Check requirement',exact:true}).click();
         await expect(result.getByRole('heading',{name:'Requirement not satisfied',exact:true})).toBeVisible();
-        await page.getByRole('combobox',{name:'Evidence layer',exact:true}).selectOption(String(m.RequirementLayer.OBSERVED),{timeout:5000});
+        await choose(page.getByRole('combobox',{name:'Evidence layer',exact:true}),'Dated observations');
         await page.getByRole('button',{name:'Check requirement',exact:true}).click();
         await expect(result.getByRole('heading',{name:'Requirement not established',exact:true})).toBeVisible();
-        await page.getByRole('combobox',{name:'Evidence layer',exact:true}).selectOption(String(m.RequirementLayer.ACCEPTED));
-        await page.getByRole('combobox',{name:'Required fact',exact:true}).selectOption('model');
+        await choose(page.getByRole('combobox',{name:'Evidence layer',exact:true}),'Accepted configuration');
+        await choose(page.getByRole('combobox',{name:'Required fact',exact:true}),'model');
         await page.getByRole('textbox',{name:'Required value',exact:true}).fill('Model A');
         await page.getByRole('button',{name:'Check requirement',exact:true}).click();
         await expect(result.getByRole('heading',{name:'Requirement not established',exact:true})).toBeVisible();
         await expect(result.getByText('incomplete',{exact:true})).toBeVisible();
-        await page.getByRole('combobox',{name:'Required fact',exact:true}).selectOption('width');
+        await choose(page.getByRole('combobox',{name:'Required fact',exact:true}),'width');
         await expect(page.getByRole('button',{name:'Check requirement',exact:true})).toBeDisabled();
-        await page.getByRole('combobox',{name:'Required comparison',exact:true}).selectOption(String(m.RequirementComparison.MAXIMUM));
-        await page.getByRole('textbox',{name:'Required value (mm)',exact:true}).fill('450');
+        await choose(page.getByRole('combobox',{name:'Required comparison',exact:true}),'At most');
+        // A malformed measurement is explained at its own field and asks nothing.
+        const measurement=page.getByRole('textbox',{name:'Required value (mm)',exact:true});
+        const malformed=page.locator('.requirement-question').getByText('Enter a nonnegative measurement with at most six decimal places.',{exact:true});
+        await measurement.fill('wide');
+        await page.getByRole('button',{name:'Check requirement',exact:true}).click();
+        await expect(malformed).toBeVisible();
+        await expect(result).toBeHidden();
+        await measurement.fill('450');
+        await expect(malformed).toBeHidden();
         await page.getByRole('button',{name:'Check requirement',exact:true}).click();
         await expect(result.getByRole('heading',{name:'Recorded evidence matches',exact:true})).toBeVisible();
         if(width===390)await page.screenshot({path:'test-results/requirements-phone.png',fullPage:true});
@@ -2475,8 +2483,8 @@ test('requirements explain current and incomplete equipment on desktop and phone
         await expect(dialog).toBeHidden();
         const beforeAccountRevision=await revision();
         await page.getByText('Check recorded requirements',{exact:true}).click();
-        await page.getByRole('combobox',{name:'Required fact',exact:true}).selectOption('delegation');
-        await page.getByRole('combobox',{name:'Required value',exact:true}).selectOption('ACCOUNT_DELEGATION_SCOPED');
+        await choose(page.getByRole('combobox',{name:'Required fact',exact:true}),'delegation');
+        await choose(page.getByRole('combobox',{name:'Required value',exact:true}),'Scoped delegation');
         await page.getByRole('button',{name:'Check requirement',exact:true}).click();
         await expect(result.getByRole('heading',{name:'Requirement not satisfied',exact:true})).toBeVisible();
         await expect(result.getByText('owner action required',{exact:true})).toBeVisible();

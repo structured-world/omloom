@@ -53,6 +53,7 @@ import AddressBinding from '@/components/AddressBinding.vue';
 import SelectionEditor from '@/components/SelectionEditor.vue';
 import ExportDialog from '@/components/ExportDialog.vue';
 import { downloadCsv } from '@/components/csv-download';
+import { focusedControl } from '@/services/focused-control';
 import { present } from '@/services/present';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
 import { call, model, label, display, resourceName as resourceTitle, identityName as identityTitle, key, kinds, AssetKind as K, RelationKind, text, isAccessFailure, requestMessage, type AssetRef, type Relation } from '@/components/api';
@@ -621,15 +622,15 @@ async function filters(predicates: model.Predicate[],responsibility?:model.Respo
 }
 function openFromTopology(target: AssetRef) {
   // The neighborhood restores focus to its selected card after revalidation.
-  return open(target, route.query, route.query, neighborhoodRoot.value ? null : document.activeElement);
+  return open(target, route.query, route.query, neighborhoodRoot.value ? null : undefined);
 }
-async function open(target: AssetRef | undefined, selection: LocationQuery = route.query, parent: LocationQuery = selection, opener: Element | null = document.activeElement) {
+async function open(target: AssetRef | undefined, selection: LocationQuery = route.query, parent: LocationQuery = selection, opener: HTMLElement | null = focusedControl() ?? null) {
   if (!target) return;
   // The inspected selection can outlive its route while the list reloads.
   const fromDetail = typeof parent.asset === 'string' && typeof parent.incarnation === 'string';
   if (fromDetail && parent.asset === target.assetId && parent.incarnation === target.incarnation && key(detail.value?.item?.target) === key(target)) { detailHeading.value?.focus({ preventScroll: true }); return; }
   loading.value = true;
-  if (!fromDetail) { returnQuery = { ...parent }; listScroll = window.scrollY; listQuery = loadedQuery; listSelection = { members: [...members.value], revision: selectionRevision.value }; listFocus = opener instanceof HTMLElement ? opener : undefined; }
+  if (!fromDetail) { returnQuery = { ...parent }; listScroll = window.scrollY; listQuery = loadedQuery; listSelection = { members: [...members.value], revision: selectionRevision.value }; listFocus = opener ?? undefined; }
   const trail = selection.trail === undefined ? [] : Array.isArray(selection.trail) ? selection.trail.map(String) : [String(selection.trail)];
   if (fromDetail && (parent.asset !== target.assetId || parent.incarnation !== target.incarnation)) trail.push(JSON.stringify({ ...parent, trail: undefined }));
   await router.push({ path: '/', query: { ...selection, origin: selection.asset ? selection.origin : JSON.stringify({...parent,origin:undefined}), localSearch: undefined, localKind: undefined, localFilter: undefined, localCursor: undefined, trail: trail.length ? trail : undefined, asset: target.assetId, incarnation: target.incarnation } });

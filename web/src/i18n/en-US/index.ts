@@ -8,6 +8,7 @@ import identityCandidate from './identity-candidate';
 import observeHypervisor from './observe-hypervisor';
 import physicalMaterials from './physical-materials';
 import placement from './placement';
+import requirements from './requirements';
 import selectionEditor from './selection-editor';
 import workspace from './workspace';
 
@@ -22,6 +23,7 @@ export default {
   observeHypervisor,
   physicalMaterials,
   placement,
+  requirements,
   selectionEditor,
   workspace,
   dialog: {

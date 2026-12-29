@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount, onUnmounted, useId, watch } from 'vue';
 import { useQuasar } from 'quasar';
+import { focusedControl } from '@/services/focused-control';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
 
 withDefaults(defineProps<{ title: string; dismissible?: boolean }>(), { dismissible: true });
@@ -20,8 +21,7 @@ watch(
   }
 );
 
-// A pointer leaves the focus on an unnamed part inside a button; the button itself takes it back.
-const opener = document.activeElement?.closest('[tabindex]:not([tabindex^="-"])') ?? document.activeElement;
+const opener = focusedControl();
 onMounted(() => {
   inventory.openForms++;
 });
@@ -30,7 +30,7 @@ onBeforeUnmount(() => {
 });
 onUnmounted(() => {
   // QDialog returns the focus when it hides; the owner removes it while it is shown.
-  if (document.activeElement === document.body && opener instanceof HTMLElement) opener.focus();
+  if (document.activeElement === document.body) opener?.focus();
 });
 </script>
 
