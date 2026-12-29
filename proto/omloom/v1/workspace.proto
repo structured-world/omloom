@@ -942,7 +942,8 @@ message ObserveProxmox {
   // User-selected HTTPS API origin, optionally ending in /api2/json. Credentials
   // are sent only to this origin; redirects are never followed.
   string endpoint = 1;
-  // Explicit Proxmox account including its realm, used only for ticket login.
+  // User-typed Proxmox account, used only for ticket login. A name without
+  // "@realm" belongs to the "pam" realm, as in the Proxmox login form.
   string username = 2;
   // Transient password for this request only; never inventory, logs or retained state.
   string password = 3;

@@ -2135,7 +2135,8 @@ export interface ObserveProxmox {
      */
     endpoint: string;
     /**
-     * Explicit Proxmox account including its realm, used only for ticket login.
+     * User-typed Proxmox account, used only for ticket login. A name without
+     * "@realm" belongs to the "pam" realm, as in the Proxmox login form.
      *
      * @generated from protobuf field: string username = 2
      */

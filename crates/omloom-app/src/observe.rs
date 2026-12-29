@@ -140,7 +140,7 @@ async fn decode<T: DeserializeOwned>(mut response: reqwest::Response) -> Result<
             401 => error(
                 Code::Unauthenticated,
                 "PROVIDER_AUTH",
-                "Proxmox requires valid credentials, including the account realm.",
+                "Proxmox requires valid credentials. An account outside the PAM realm needs its realm in the name, such as user@pve.",
             ),
             403 => error(
                 Code::PermissionDenied,
@@ -294,11 +294,16 @@ async fn inner(request: api::ObserveProxmox) -> Result<api::ObservationPreview, 
         header.set_sensitive(true);
         connection.authorization = Some((AUTHORIZATION, header));
     } else if login {
+        // Proxmox refuses a name without a realm; its own login form preselects PAM.
+        let mut username = request.username;
+        if !username.contains('@') {
+            username.push_str("@pam");
+        }
         let response = connection
             .client
             .post(path(&connection.base, &["access", "ticket"])?)
             .form(&[
-                ("username", request.username.as_str()),
+                ("username", username.as_str()),
                 ("password", request.password.as_str()),
             ])
             .send()

@@ -145,7 +145,8 @@ function addressLabel(address: model.InitialAddress) {
               outlined
               dense
               :label="$t('observeHypervisor.username')"
-              placeholder="user@pve"
+              placeholder="root"
+              :hint="$t('observeHypervisor.usernameHint', { pam: '@pam', pve: '@pve' })"
               autocomplete="off"
               maxlength="1024"
               :disable="busy"

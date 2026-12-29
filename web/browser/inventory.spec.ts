@@ -9187,7 +9187,7 @@ test('Enter in observation credentials never saves the resource on desktop and p
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
       for (const [method, field] of [
-        ['login', 'Login including realm'],
+        ['login', 'User name'],
         ['login', 'Password'],
         ['token', 'Token ID'],
         ['token', 'Token secret'],
@@ -9208,12 +9208,10 @@ test('Enter in observation credentials never saves the resource on desktop and p
             method === 'login' ? 'Login and password' : 'API token',
           );
           const labels =
-            method === 'login'
-              ? ['Login including realm', 'Password']
-              : ['Token ID', 'Token secret'];
+            method === 'login' ? ['User name', 'Password'] : ['Token ID', 'Token secret'];
           await dialog
             .getByLabel(labels[0], { exact: true })
-            .fill(method === 'login' ? 'test@pve' : 'test@pve!reader');
+            .fill(method === 'login' ? 'root' : 'test@pve!reader');
           await dialog.getByLabel(labels[1], { exact: true }).fill('test-secret');
           await dialog.getByLabel(field, { exact: true }).press('Enter');
           await expect(
