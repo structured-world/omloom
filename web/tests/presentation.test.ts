@@ -88,7 +88,8 @@ test('interface address presentation retains unknown enum numbers without crashi
   assert.match(output, /unknown \(77\)/);
   assert.match(output, /unknown \(88\)/);
   const known = await render({ value: { coverage: { source: 'fixture', observedAt: 100n, complete: true }, observations: [{ value: { address: '192.0.2.10', stability: 1, state: 2 }, observedAt: 100n }] } });
-  assert.match(known.replaceAll(/<!--.*?-->/g, ''), />stable · deprecated · Observed <time datetime="1970-01-01T00:00:00\.100Z">/);
+  // The renderer marks every slot of the message as a fragment.
+  assert.ok(known.includes('<!--[-->stable<!--]--> · <!--[-->deprecated<!--]--> · Observed <!--[--><time datetime="1970-01-01T00:00:00.100Z">'), known);
 });
 
 test('endpoint presentation handles unknown enums and keeps wildcard semantics', async () => {
