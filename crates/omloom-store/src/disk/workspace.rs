@@ -243,6 +243,20 @@ fn hot_field(field: &wire::Field, data: &mut Properties) {
         }
     }
 }
+/// Each lost attempt needs another commit within one read, so a few are enough
+/// for any inventory that is not written without a pause.
+const FIRST_READ_ATTEMPTS: usize = 8;
+
+/// A read that continues no earlier page and therefore depends on no revision.
+fn starts_read(command: &api::request::Command) -> bool {
+    use api::request::Command as C;
+    match command {
+        C::Query(query) | C::QueryPresence(query) => query.cursor.is_none(),
+        C::NetworkNeighborhood(query) => query.cursor.is_none(),
+        C::Read(read) => read.relations_cursor.is_none() && read.network_cursor.is_none(),
+        _ => false,
+    }
+}
 fn binary<'a>(p: &'a Properties, key: &str) -> Result<&'a [u8]> {
     match p.get(key) {
         Some(Value::Binary(bytes)) => Ok(bytes),
@@ -265,8 +279,30 @@ impl Store {
         }
         let command = request.command.ok_or(Error::Invalid)?;
         let paths = field_paths::FieldPaths::of(&command);
-        self.workspace_command(context, command, request.working, now)
-            .map_err(|error| error.relocate(|name| paths.as_ref()?.locate(name)))
+        let outcome = if starts_read(&command) {
+            self.first_read(context, &command, request.working.as_ref(), now)
+        } else {
+            self.workspace_command(context, command, request.working, now)
+        };
+        outcome.map_err(|error| error.relocate(|name| paths.as_ref()?.locate(name)))
+    }
+
+    /// A commit that lands during a read makes its result inconsistent. This request
+    /// holds nothing that could expire, so the newer revision is read instead.
+    fn first_read(
+        &self,
+        context: &Context,
+        command: &api::request::Command,
+        working: Option<&api::WorkingContext>,
+        now: u64,
+    ) -> Result<api::Reply> {
+        for _ in 1..FIRST_READ_ATTEMPTS {
+            match self.workspace_command(context, command.clone(), working.cloned(), now) {
+                Err(Error::Expired) => {}
+                outcome => return outcome,
+            }
+        }
+        self.workspace_command(context, command.clone(), working.cloned(), now)
     }
 
     fn workspace_command(
