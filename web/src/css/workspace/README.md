@@ -1,16 +1,18 @@
 # Workspace theme
 
-`theme.scss` is the application stylesheet entry point. `tokens` defines the
-4 px spacing scale and control dimensions. `base` and `workspace` own structural
-layout; `controls` owns button and input appearance across navigation, inspectors
-and dialogs. Components retain domain-specific geometry and layout.
+Quasar supplies the components, the page layout and the spacing classes.
+`../quasar.variables.scss` sets its colours and button font; change the theme
+there first. `theme.scss` is the entry point for what Quasar does not cover:
+`tokens` defines the 4 px spacing scale and control dimensions, `base` and
+`workspace` own the page frame, and `controls` aligns Quasar buttons with the
+native controls that remain. Components retain domain-specific geometry.
 
-Buttons have one 44 px minimum height, pill radius, typography and state model.
-Use the ordinary button for secondary actions, `primary` for the committing or
-main action, and `danger` for destructive intent. `aria-pressed` and the active
-navigation state identify selection. Resource names and sort headings are inline
-actions; close/add icons have a square target using the same control height.
-Labels may wrap rather than truncate an action's meaning.
+Buttons have one 44 px minimum height, pill radius and typography. Use
+`unelevated color="primary"` for the committing or main action, `outline` for
+secondary actions, `flat` for inline ones and `color="negative"` for destructive
+intent. `aria-pressed` and the active navigation state identify selection.
+Resource names and sort headings are inline actions; round icon buttons need an
+accessible label. Labels may wrap rather than truncate an action's meaning.
 
 The theme supplies hover, pressed, focus-visible and disabled states. Disabled
 controls stay legible. Do not encode unknown inventory knowledge by fading

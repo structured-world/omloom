@@ -59,7 +59,8 @@ for (const width of [1440, 390]) test(`record container recreation and recover l
     const next = page.getByRole('dialog', { name: 'Record new instance' });
     await next.getByLabel('Name', { exact: true }).fill('Replica');
     await next.getByRole('button', { name: 'Record and next' }).click();
-    await expect(next.getByRole('status')).toContainText('Ready for the next instance');
+    // The dialog may also report that this record changed the inventory behind it.
+    await expect(next.getByRole('status').filter({ hasText: 'Ready for the next instance' })).toBeVisible();
     await expect(next.getByLabel('Name', { exact: true })).toHaveValue('');
     await expect(next.getByLabel('Runtime object ID (optional)')).toHaveValue('');
     await expect(next.getByText('Docker runtime', { exact: true })).toBeVisible();

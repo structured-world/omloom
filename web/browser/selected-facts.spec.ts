@@ -12,7 +12,7 @@ async function setup(page, url, width, count = 10) {
   const targets = (await rpc({ oneofKind: 'import', import: m.Import.create({ preview: preview.id }) })).mutation.targets;
   await page.setViewportSize({ width, height: 900 });
   await page.goto(url + '/#/?view=2');
-  await expect(page.getByRole('checkbox', { name: 'Select Review 01', exact: true, includeHidden: true })).toBeAttached();
+  await expect(page.getByRole('button', { name: 'Review 01', exact: true })).toBeVisible();
   if (width === 390) await page.getByRole('button', { name: 'Select', exact: true }).click();
   await page.getByRole('checkbox', { name: width === 390 ? 'Select phone page' : 'Select visible page', exact: true }).check();
   await page.getByRole('button', { name: 'Check selected devices', exact: true }).click();

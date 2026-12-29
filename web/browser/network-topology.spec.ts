@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { choose, openOptions } from './choose.ts';
 import { withFieldHost } from './field-host.ts';
 import { workspaceClient } from './workspace-client.ts';
 
@@ -159,7 +160,7 @@ for (const width of [1440, 390]) test(`known topology supports inspect, arrange 
     await expect(node).toHaveCSS('left', `${parseInt(left) + 16}px`);
     await page.getByRole('button', { name: 'Table', exact: true }).click();
     await expect(graph).toHaveCount(0);
-    await expect(page.getByRole('table').getByRole('button', { name: '192.0.2.9', exact: true })).toBeVisible();
+    await expect(page.getByRole(width === 390 ? 'listitem' : 'table').getByRole('button', { name: '192.0.2.9', exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 });
@@ -399,7 +400,7 @@ for (const width of [1440, 390]) test(`network navigator opens a nested device b
     await expect(graph.getByRole('button', { name: 'Peer uplink, interface', exact: true })).toHaveCount(0);
     await expect(graph.getByRole('button', { name: 'Unrelated segment, l2 domain', exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: 'Table', exact: true }).click();
-    await expect(page.getByRole('table').getByRole('button', { name: 'Uplink', exact: true })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Inventory', exact: true }).locator('tbody, .q-item').getByRole('button', { name: 'Uplink', exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 });
@@ -424,7 +425,7 @@ test('saving a resource refreshes its expanded navigator level', async ({ page }
     const detail = page.getByRole('region', { name: 'Resource details' });
     await detail.getByRole('button', { name: 'Edit resource', exact: true }).click();
     const editor = page.getByRole('dialog');
-    await editor.getByLabel('Name change', { exact: true }).selectOption('set');
+    await choose(editor.getByLabel('Name change', { exact: true }), 'Set');
     await editor.getByLabel('Name', { exact: true }).fill('Renamed uplink');
     await editor.getByRole('button', { name: 'Save resource', exact: true }).click();
     await expect(detail.getByRole('heading', { name: 'Renamed uplink', exact: true })).toBeVisible();
@@ -443,11 +444,14 @@ test('inventory refresh reloads site options', async ({ page }) => {
     await createSite('Initial site');
     await page.goto(`${url}/#/?view=1`);
     const picker = page.getByRole('combobox', { name: 'Site', exact: true });
-    await expect(picker.getByRole('option', { name: 'Initial site', exact: true })).toHaveCount(1);
+    const before = await openOptions(picker);
+    await expect(before.getByRole('option', { name: 'Initial site', exact: true })).toHaveCount(1);
+    await expect(before.getByRole('option', { name: 'New site', exact: true })).toHaveCount(0);
+    await page.keyboard.press('Escape');
     await createSite('New site');
-    await expect(picker.getByRole('option', { name: 'New site', exact: true })).toHaveCount(0);
-    await page.getByRole('button', { name: '↻ Refresh', exact: true }).click();
-    await expect(picker.getByRole('option', { name: 'New site' })).toHaveCount(1);
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    const after = await openOptions(picker);
+    await expect(after.getByRole('option', { name: 'New site', exact: true })).toHaveCount(1);
   });
 });
 
@@ -688,7 +692,8 @@ test('a late site-picker failure leaves the topology usable', async ({ page }) =
     }
     await expect(node).toBeVisible();
     await page.getByRole('button', { name: 'Retry sites' }).click();
-    await expect(page.getByRole('combobox', { name: 'Site', exact: true }).getByRole('option', { name: 'Edge site' })).toHaveCount(1);
+    const sites = await openOptions(page.getByRole('combobox', { name: 'Site', exact: true }));
+    await expect(sites.getByRole('option', { name: 'Edge site', exact: true })).toHaveCount(1);
     await expect(node).toBeVisible();
   });
 });
@@ -750,7 +755,8 @@ test('site and project intersect and obsolete scope requests cannot restore node
     const projectPicker = page.getByRole('combobox', { name: 'Project / selection', exact: true });
     const northNode = graph.getByRole('button', { name: 'North uplink, interface', exact: true });
     const southNode = graph.getByRole('button', { name: 'South uplink, interface', exact: true });
-    await projectPicker.selectOption(project.id);
+    await choose(projectPicker, 'North project');
+    await expect(page).toHaveURL(new RegExp(`project=${project.id}`));
     await expect(northNode).toBeVisible();
     await northNode.click();
     await page.getByRole('button', { name: 'Explore recorded connections' }).click();
@@ -759,7 +765,8 @@ test('site and project intersect and obsolete scope requests cannot restore node
     await expect(externalDetail.getByRole('heading', { name: 'External segment', exact: true })).toBeVisible();
     await externalDetail.getByRole('button', { name: 'Close resource details' }).click();
     await expect(graph.getByRole('button', { name: 'Open External segment in its context' })).toBeVisible();
-    await expect(projectPicker).toHaveValue(project.id);
+    await expect(projectPicker).toHaveValue('North project');
+    await expect(page).toHaveURL(new RegExp(`project=${project.id}`));
     await graph.getByRole('button', { name: 'Return to network' }).click();
     await expect(northNode).toBeVisible();
 
@@ -780,9 +787,9 @@ test('site and project intersect and obsolete scope requests cannot restore node
     });
     const waitForSouth = page.waitForRequest(isSouth);
     try {
-      await site.selectOption({ label: 'South site' });
+      await choose(site, 'South site');
       await waitForSouth;
-      await site.selectOption({ label: 'All permitted locations' });
+      await choose(site, 'All permitted locations');
       await expect(northNode).toBeVisible();
     } finally {
       release();
@@ -790,7 +797,7 @@ test('site and project intersect and obsolete scope requests cannot restore node
     await page.unrouteAll({ behavior: 'wait' });
     await expect(northNode).toBeVisible();
     await expect(southNode).toHaveCount(0);
-    await site.selectOption({ label: 'South site' });
+    await choose(site, 'South site');
     await expect(page.getByRole('heading', { name: 'No resources match this selection' })).toBeVisible();
     await expect(southNode).toHaveCount(0);
     const recovery=page.getByRole('region',{name:'Recover empty network selection'});
@@ -810,7 +817,7 @@ test('site and project intersect and obsolete scope requests cannot restore node
     await page.getByRole('button',{name:'Table',exact:true}).click();
     await expect(recovery).toBeVisible();
     await recovery.getByRole('button',{name:/Remove project/}).click();
-    await expect(page.getByRole('table').getByRole('button',{name:'South uplink',exact:true})).toBeVisible();
+    await expect(page.getByRole('listitem').getByRole('button',{name:'South uplink',exact:true})).toBeVisible();
     await page.getByRole('button',{name:'Topology',exact:true}).click();
     await expect(southNode).toBeVisible();
     await expect(northNode).toHaveCount(0);
@@ -871,7 +878,7 @@ test('a neighborhood survives a refused inventory page', async ({ page }) => {
     const { m, rpc } = await workspaceClient(url);
     const [root] = (await rpc({ oneofKind: 'address', address: m.Address.create({ address: '192.0.2.9/24', createPrefix: true }) })).mutation.targets;
     await page.goto(`${url}/#/?view=1&cursor=expired&networkRoot=${root.assetId}&networkRootInc=${root.incarnation}`);
-    await expect(page.locator('p.error').first()).toBeVisible();
+    await expect(page.getByRole('alert').first()).toBeVisible();
     await expect(page.locator('.network-topology-node')).toHaveCount(2);
     const prefix = page.getByRole('button', {name:'192.0.2.0/24, prefix', exact:true});
     await expect(prefix).toBeVisible();
@@ -913,7 +920,7 @@ for (const failure of ['denied','unavailable']) test(`a ${failure} retained card
       frame.writeUInt32BE(bytes.length,1);frame.set(bytes,5);
       await route.continue({postData:frame});
     });
-    await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    await page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true}).click();
     await expect(peer).toHaveCount(0);
     await expect(root).toBeVisible();
     await expect(graph.locator('p.hint').filter({hasText:failure==='denied'?'This request is unavailable or outside your current permissions.':/503|unavailable|Temporary service failure/i})).toBeVisible();
@@ -973,7 +980,7 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
       }
       await route.continue();
     });
-    await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    await page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true}).click();
     if(retry==='slow branch'){
       try{
         await rootPending;
@@ -1027,7 +1034,7 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
       await graph.getByRole('button',{name:'Expand',exact:true}).click();
       await expect(peer).toBeVisible();
       await create(m.AssetKind.PORT,'Later port',host);
-      await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+      await page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true}).click();
       await expect(graph.getByRole('button',{name:'Later port, port',exact:true})).toBeVisible();
       await expect(peer).toBeVisible();
       await expect(secondPeer).toHaveCount(0);
@@ -1068,7 +1075,7 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
     }
     if(retry==='idle revision'){
       await create(m.AssetKind.DEVICE,'Change after interrupted replay');
-      await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+      await page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true}).click();
     }
     if(retry==='unavailable'){
       await page.route('**/omloom.workspace.v1.Workspace/Call',async route=>{
@@ -1128,7 +1135,7 @@ for(const retry of ['normal','unavailable','new revision','idle revision','root 
         await refresh.click();
         await ready;
         await create(m.AssetKind.DEVICE,'Change during replay');
-        const inventory=page.locator('.topbar').getByRole('button',{name:/Refresh/});
+        const inventory=page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true});
         await inventory.click();
         await expect(inventory).toBeEnabled();
       }finally{
@@ -1156,7 +1163,7 @@ test('a refresh keeps a highlighted link until the completed scene omits it', as
     const peer=graph.getByRole('button',{name:'Linked interface, interface',exact:true});
     const highlighted=graph.locator('svg path.highlighted');
     const removed=graph.getByText('This link is no longer shown in this view.');
-    const inventory=page.locator('.topbar').getByRole('button',{name:/Refresh/});
+    const inventory=page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true});
     await graph.getByRole('combobox',{name:'Expansion subject'}).selectOption({label:'Linked port'});
     await graph.getByRole('button',{name:'Expand',exact:true}).click();
     await expect(peer).toBeVisible();
@@ -1221,7 +1228,7 @@ test('a pinned expansion root survives a failed refresh of its connections', asy
       failed=true;
       await route.fulfill({status:503,body:'Temporary service failure'});
     });
-    await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    await page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true}).click();
     await expect(graph.locator('p.hint').filter({hasText:/unavailable/i})).toBeVisible();
     await expect(pinned).toBeVisible();
     expect(await pinned.evaluate(node=>[node.style.left,node.style.top])).toEqual(position);
@@ -1270,7 +1277,7 @@ test('a full scene keeps the position of a card that moves to a later page', asy
       peers=next;
       await create(m.AssetKind.DEVICE,'Inventory change');
       current=await revision();
-      await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+      await page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true}).click();
     };
     await refresh(['Moved peer',...range.slice(0,126)]);
     await expect(moved).toBeVisible();
@@ -1557,7 +1564,7 @@ test('a pinned card keeps its place when the root fills the scene', async ({page
     peers=range;
     await create(m.AssetKind.DEVICE,'Inventory change');
     current=await revision();
-    await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    await page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true}).click();
     await expect(graph.locator('p.hint').filter({hasText:/Neighborhood limit reached/})).toBeVisible();
     await expect(pinned).toBeVisible();
     await expect(nodes).toHaveCount(128);
@@ -1591,7 +1598,7 @@ test('loading more connections keeps an unavailable branch for the next refresh'
       if(command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.root?.assetId===port.assetId)return route.fulfill({status:503,body:'Temporary service failure'});
       await route.continue();
     });
-    await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    await page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true}).click();
     await expect(graph.locator('p.hint').filter({hasText:/unavailable/i})).toBeVisible();
     await expect(nodes).toHaveCount(26);
     await subject.selectOption({label:'Continued host'});
@@ -1688,7 +1695,7 @@ test('a refused card is not read again while another branch is unavailable', asy
       await route.continue({postData:frame});
     });
     const loading=graph.getByText('Loading recorded connections…');
-    await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    await page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true}).click();
     await expect(refusedCard).toHaveCount(0);
     await expect(selectedCard).toBeVisible();
     await expect(loading).toHaveCount(0);
@@ -1789,7 +1796,7 @@ for(const mode of ['retained','selected','expanded','pinned'])test(`scene growth
     await create(m.AssetKind.INTERFACE,'Growth second',ports[6]);
     if(mode==='expanded')await create(m.AssetKind.INTERFACE,'Growth third',ports[6]);
     if(mode==='selected'||mode==='expanded')await page.getByRole('button',{name:'Close resource details'}).click();
-    else await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    else await page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true}).click();
     await expect(graph.locator('p.hint').filter({hasText:/Neighborhood limit reached/})).toBeVisible();
     await expect(graph.getByRole('button',{name:'Growing host, device',exact:true})).toBeVisible();
     await expect(graph.getByRole('button',{name:'Growth first, interface',exact:true})).toBeVisible();
@@ -1818,7 +1825,7 @@ test('a failed root continuation keeps its freshly authorized first page', async
       if(command.oneofKind==='networkNeighborhood'&&command.networkNeighborhood.cursor)return route.fulfill({status:503,body:'Temporary service failure'});
       await route.continue();
     });
-    await page.locator('.topbar').getByRole('button',{name:/Refresh/}).click();
+    await page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true}).click();
     await expect(graph.locator('p.hint').filter({hasText:/unavailable/i})).toBeVisible();
     await expect(root).toBeVisible();
     await expect(graph.locator('.network-topology-node')).toHaveCount(26);

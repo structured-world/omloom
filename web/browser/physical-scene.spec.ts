@@ -106,7 +106,7 @@ test('phone selection has an explicit mode and releases its column when cancelle
   await withFieldHost(async url=>{
     const {m,rpc}=await workspaceClient(url);await rpc({oneofKind:'write',write:m.Write.create({kind:m.AssetKind.DEVICE,changes:[{name:'name',value:{oneofKind:'text',text:'Selectable server'}}]})});
     await page.setViewportSize({width:390,height:844});await page.goto(url);
-    const checkbox=page.locator('tbody input[type=checkbox]').first();await expect(checkbox).toBeHidden();
+    const checkbox=page.getByRole('checkbox',{name:'Select Selectable server',exact:true});await expect(checkbox).toBeHidden();
     await page.getByRole('button',{name:'Select',exact:true}).click();await expect(checkbox).toBeVisible();await checkbox.check();
     await expect(page.getByText('1 selected',{exact:true})).toBeVisible();
     await page.getByRole('button',{name:'Cancel selection',exact:true}).click();await expect(checkbox).toBeHidden();

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onScopeDispose, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { AssetKind as K, call, identityName, key, label, type AssetRef, type model } from './api';
 import { present } from '@/services/present';
 
@@ -8,6 +9,7 @@ const emit = defineEmits<{ select: [item: model.Item]; inspect: [target: AssetRe
 const containers = new Set([K.SITE, K.LOCATION, K.RACK, K.DEVICE, K.VIRTUAL_MACHINE, K.SOFTWARE_INSTALLATION,
   K.SERVICE, K.WORKLOAD, K.CONTAINER, K.INTERFACE, K.PORT, K.PHYSICAL_COMPONENT, K.PHYSICAL_POSITION,
   K.ADDRESS_SPACE, K.PREFIX, K.L2_DOMAIN, K.SOFTWARE_PRODUCT]);
+const { t } = useI18n();
 const items = ref<model.Item[]>([]);
 const next = ref<string>();
 const cursor = ref<string>();
@@ -26,7 +28,7 @@ async function load(position?: string) {
   try {
     const result = await call({ oneofKind: 'query', query: present({ ...props.query, cursor: position }) }, undefined, controller.signal);
     if (controller.signal.aborted) return;
-    if (result.oneofKind !== 'page') throw Error('The resource level is unavailable.');
+    if (result.oneofKind !== 'page') throw Error(t('workspace.tree.unavailable'));
     items.value = result.page.items.filter(item => item.target && !props.ancestors.includes(key(item.target)));
     next.value = result.page.next;
     cursor.value = position;
@@ -52,25 +54,34 @@ watch(() => props.refresh, () => void load(), { immediate: true });
 </script>
 
 <template>
-  <p v-if="loading" role="status">Loading resources…</p>
-  <p v-else-if="error" role="alert">{{ error }} <button @click="load()">Reload level</button></p>
-  <p v-else-if="!items.length && !next" class="hint">No resources at this level.</p>
-  <ul v-if="!error && items.length">
+  <p v-if="loading" role="status">{{ $t('workspace.tree.loading') }}</p>
+  <p v-else-if="error" role="alert">
+    {{ error }}
+    <q-btn flat rounded no-caps color="primary" :label="$t('workspace.tree.reload')" @click="load()" />
+  </p>
+  <p v-else-if="!items.length && !next" class="hint">{{ $t('workspace.tree.empty') }}</p>
+  <!-- QTree keeps every loaded node; a level here is one page that the server may replace. -->
+  <q-list v-if="!error && items.length" tag="ul" class="network-tree">
     <li v-for="item in items" :key="key(item.target)">
-      <button v-if="containers.has(item.kind) && ancestors.length < 12"
-        :aria-label="`${expanded.has(key(item.target)) ? 'Collapse' : 'Expand'} ${identityName(item)}`"
-        :aria-expanded="expanded.has(key(item.target))"
-        @click="toggle(key(item.target))">{{ expanded.has(key(item.target)) ? '−' : '+' }}</button>
-      <button :aria-current="key(item.target) === key(selected) ? 'true' : undefined"
-        @click="select(item)">{{ identityName(item) }}</button>
-      <small>{{ label(item.kind) }}</small>
-      <NetworkTree v-if="expanded.has(key(item.target))" :key="key(item.target)"
-        :query="present({ ...query, focus: item.target })" :refresh="refresh" :selected="selected" :ancestors="[...ancestors, key(item.target)]"
+      <div class="row items-center no-wrap">
+        <q-btn
+          v-if="containers.has(item.kind) && ancestors.length < 12" flat round
+          :icon="expanded.has(key(item.target)) ? 'o_remove' : 'o_add'"
+          :aria-label="$t(expanded.has(key(item.target)) ? 'workspace.tree.collapse' : 'workspace.tree.expand', { name: identityName(item) })"
+          :aria-expanded="expanded.has(key(item.target))" @click="toggle(key(item.target))" />
+        <q-btn
+          flat rounded no-caps align="left" class="text-break" :label="identityName(item)"
+          :aria-current="key(item.target) === key(selected) ? 'true' : undefined" @click="select(item)" />
+        <small>{{ label(item.kind) }}</small>
+      </div>
+      <NetworkTree
+        v-if="expanded.has(key(item.target))" :key="key(item.target)" :query="present({ ...query, focus: item.target })"
+        :refresh="refresh" :selected="selected" :ancestors="[...ancestors, key(item.target)]"
         @select="emit('select', $event)" @inspect="emit('inspect', $event)" />
     </li>
-  </ul>
-  <div v-if="!error && (cursor || next)" class="actions">
-    <button v-if="cursor" :disabled="loading" @click="load()">First resources</button>
-    <button v-if="next" :disabled="loading" @click="load(next)">More resources</button>
+  </q-list>
+  <div v-if="!error && (cursor || next)">
+    <q-btn v-if="cursor" flat rounded no-caps color="primary" :disable="loading" :label="$t('workspace.tree.first')" @click="load()" />
+    <q-btn v-if="next" flat rounded no-caps color="primary" :disable="loading" :label="$t('workspace.tree.more')" @click="load(next)" />
   </div>
 </template>

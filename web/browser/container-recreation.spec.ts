@@ -247,7 +247,7 @@ test('inventory refresh rechecks discovery at the same revision',async({page})=>
     await expect.poll(()=>availability).toBeGreaterThan(0);
     const previousIndicators=indicators;
     const previousAvailability=availability;
-    await page.getByRole('button',{name:'↻ Refresh',exact:true}).click();
+    await page.getByRole('button',{name:'Refresh',exact:true}).click();
     await expect.poll(()=>indicators).toBeGreaterThan(previousIndicators);
     await expect.poll(()=>availability).toBeGreaterThan(previousAvailability);
   });
@@ -381,7 +381,7 @@ test('a replaced discovery page cannot confirm its older selection',async({page}
       }else await route.continue();
     };
     await page.route('**/omloom.workspace.v1.Workspace/Call',hold);
-    await page.getByRole('button',{name:'↻ Refresh'}).click();
+    await page.getByRole('button',{name:'Refresh',exact:true}).click();
     await requested;
     await badge.click();
     release();
@@ -405,7 +405,7 @@ test('retry a discovery read and return to the first proposal page',async({page}
       else await route.continue();
     });
     await page.goto(`${url}/#/?asset=${workload.assetId}&incarnation=${workload.incarnation}`);
-    await expect(page.getByRole('button',{name:'↻ Refresh'})).toBeEnabled();
+    await expect(page.getByRole('button',{name:'Refresh',exact:true})).toBeEnabled();
     const retry=page.getByRole('button',{name:'Retry discovery review',exact:true});
     await expect(retry).toBeEnabled();
     unavailable=false;

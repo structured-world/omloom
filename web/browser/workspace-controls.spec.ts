@@ -65,6 +65,13 @@ for(const width of [390,1440])test(`search controls retain their individual focu
     for(const control of [input,button]){
       await expect(control).toBeFocused();
       const outline=await control.evaluate(element=>{
+        // A text field marks the focus on its frame, which lies inside its edge.
+        const frame=element.closest('.q-field')?.querySelector('.q-field__control');
+        if(frame){
+          const ring=getComputedStyle(frame,'::after');
+          return {visible:element.matches(':focus-visible')&&ring.borderStyle==='solid'&&parseFloat(ring.borderWidth)>=2,
+            outerEdge:-Math.min(...[ring.top,ring.right,ring.bottom,ring.left].map(parseFloat))};
+        }
         const style=getComputedStyle(element);
         return {visible:element.matches(':focus-visible')&&style.outlineStyle!=='none'&&parseFloat(style.outlineWidth)>0,
           outerEdge:parseFloat(style.outlineOffset)+parseFloat(style.outlineWidth)};

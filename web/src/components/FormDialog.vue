@@ -20,7 +20,8 @@ watch(
   }
 );
 
-const opener = document.activeElement;
+// A pointer leaves the focus on an unnamed part inside a button; the button itself takes it back.
+const opener = document.activeElement?.closest('[tabindex]:not([tabindex^="-"])') ?? document.activeElement;
 onMounted(() => {
   inventory.openForms++;
 });

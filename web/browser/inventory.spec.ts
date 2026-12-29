@@ -1133,7 +1133,7 @@ test('site facts qualify ordinary replacement on desktop and phone',async({brows
         await facts.getByText('Capacity and mounting facts',{exact:true}).click();
         await facts.getByLabel('Mounting specification',{exact:true}).fill('floor-standing');
         await facts.getByRole('button',{name:'Save physical facts',exact:true}).click();
-        await expect(page.locator('.notice[role="status"]')).toHaveText('Physical facts saved.×');
+        await expect(page.locator('.notice .q-banner__content')).toHaveText('Physical facts saved.');
         await page.getByText('Plan installation from enclosing scope',{exact:true}).click();
         const planner=page.locator('.physical-planner');
         await planner.getByRole('combobox',{name:'Known predecessor or moving part',exact:true}).selectOption({label:`Old site chassis ${width}`});
@@ -1478,7 +1478,7 @@ test('material quantities stay plan-local and partial receiving survives reload 
         const updatedVolume={x:extent(800000n),y:extent(3000000n),z:extent(1000000n)};
         await rpc({oneofKind:'physical',physical:m.Physical.create({action:{oneofKind:'define',define:{definition:m.PhysicalDefinition.create({target:{assetId:enclosure.asset_id,incarnation:enclosure.incarnation},basis:'Updated enclosure survey',volume:updatedVolume,occupancyCoverage:updatedVolume})}}})});
         if(width<600){await page.getByText('Usable enclosure space and physical constraints',{exact:true}).click();await page.locator('.physical-facts').getByLabel('Measurement or specification source',{exact:true}).fill('Survey reviewed on phone');await page.locator('.physical-facts').getByRole('button',{name:'Save physical facts',exact:true}).click();}
-        else await page.getByRole('button',{name:'↻ Refresh',exact:true}).click();
+        else await page.getByRole('button',{name:'Refresh',exact:true}).click();
         await expect(planner.getByRole('group',{name:'Rack physical placement',exact:true})).toHaveAttribute('viewBox','0 0 800 3000',{timeout:2000});
         await expect(planner.getByLabel('Installation plan name',{exact:true})).toHaveValue(`Receiving plan ${width}`);
         await expect(planner.locator('rect.proposed')).toHaveCount(1);
@@ -1641,7 +1641,7 @@ test('recorded power paths use explicit boundaries and expose a visible shared U
           await facts.getByText('Recorded power sources',{exact:true}).click();
           await facts.getByLabel('All upstream power dependencies of this resource are recorded',{exact:true}).check();
           await facts.getByRole('button',{name:'Save physical facts',exact:true}).click();
-          await expect(page.locator('p.notice[role="status"]')).toHaveText('Physical facts saved.×');
+          await expect(page.locator('.notice .q-banner__content')).toHaveText('Physical facts saved.');
         }
         const panel=page.locator('details.power-paths');
         await panel.getByText('Compare recorded power paths',{exact:true}).click();
@@ -1691,9 +1691,9 @@ test('recorded power paths use explicit boundaries and expose a visible shared U
         await correction.getByLabel('All upstream power dependencies of this resource are recorded',{exact:true}).check();
         // A prior physical save leaves the same notice visible across detail navigation.
         await page.getByRole('button',{name:'Dismiss notice',exact:true}).click();
-        await expect(page.locator('p.notice[role="status"]')).toBeHidden();
+        await expect(page.locator('.notice[role="status"]')).toBeHidden();
         await correction.getByRole('button',{name:'Save physical facts',exact:true}).click();
-        await expect(page.locator('p.notice[role="status"]')).toHaveText('Physical facts saved.×');
+        await expect(page.locator('.notice .q-banner__content')).toHaveText('Physical facts saved.');
         await page.getByRole('button',{name:'Close resource details',exact:true}).click();
         await expect(result.locator('p').first()).toHaveText(/^A terminal boundary is missing or cuts a recorded upstream dependency\. · Inventory revision [1-9]\d*$/);
         await expect(result.getByRole('heading',{name:'Power path separation is not established',exact:true})).toBeFocused();
@@ -1947,7 +1947,7 @@ test('named cable ends preserve definitions on desktop and phone',async({browser
         await facts.getByRole('textbox',{name:'Measurement or specification source',exact:true}).fill('Vendor-confirmed inseparable assembly');
         await facts.getByRole('combobox',{name:'Assembly construction',exact:true}).selectOption({label:'AOC, inseparable end modules'});
         await facts.getByRole('button',{name:'Save physical facts',exact:true}).click();
-        await expect(page.locator('.notice[role="status"]')).toHaveText('Physical facts saved.×');
+        await expect(page.locator('.notice .q-banner__content')).toHaveText('Physical facts saved.');
         const panel=page.getByRole('region',{name:'Cable ends',exact:true});
         await panel.getByRole('button',{name:'Inspect named cable ends',exact:true}).click();
         for(const key of ['A','B']){
@@ -2214,7 +2214,7 @@ test('physical dimensions save and reload on desktop and phone',async({browser})
         await page.getByRole('checkbox',{name:'Current occupancy is completely recorded in this region',exact:true}).check();
         await page.getByRole('button',{name:'Copy entered usable region',exact:true}).click();
         await page.getByRole('button',{name:'Save physical facts',exact:true}).click();
-        await expect(page.getByRole('status').filter({has:page.getByRole('button',{name:'Dismiss notice',exact:true})})).toHaveText('Physical facts saved.×');
+        await expect(page.locator('.notice .q-banner__content')).toHaveText('Physical facts saved.');
         await page.reload();
         await page.getByText('Usable enclosure space and physical constraints',{exact:true}).click();
         await expect(page.getByRole('textbox',{name:'Width (mm)',exact:true})).toHaveValue('482.6');
@@ -2238,7 +2238,7 @@ test('physical dimensions save and reload on desktop and phone',async({browser})
           await page.getByRole('textbox',{name:`${face} clearance (mm)`,exact:true}).fill(face==='After Z'?'1.125':'0');
         }
         await page.getByRole('button',{name:'Save physical facts',exact:true}).click();
-        await expect(page.getByRole('status').filter({has:page.getByRole('button',{name:'Dismiss notice',exact:true})})).toHaveText('Physical facts saved.×');
+        await expect(page.locator('.notice .q-banner__content')).toHaveText('Physical facts saved.');
         await page.reload();
         await page.getByText('Usable enclosure space and physical constraints',{exact:true}).click();
         await page.getByText('Equipment service and connector clearance',{exact:true}).click();
@@ -2628,8 +2628,11 @@ test('typed DNS and contact values validate on desktop and phone', async ({ page
       await choose(dialog.getByLabel('DNS name change',{exact:true}),'Set');
       await dialog.getByLabel('DNS name',{exact:true}).fill('bad domain');
       await dialog.getByRole('button',{name:'Save resource',exact:true}).click();
-      await expect(dialog.getByRole('alert')).toBeVisible();
+      // The server names the refused field; the form shows its answer there and stays open.
+      await expect(dialog.locator('.q-field',{has:page.getByLabel('DNS name',{exact:true})}).getByRole('alert')).toHaveText('Enter a valid DNS name.');
+      await expect(dialog.getByLabel('DNS name',{exact:true})).toHaveValue('bad domain');
       await dialog.getByLabel('DNS name',{exact:true}).fill('münchen.de');
+      await expect(dialog.getByText('Enter a valid DNS name.')).toHaveCount(0);
       await dialog.getByRole('button',{name:'Save resource',exact:true}).click();await expect(dialog).toBeHidden();
       await expect(page.getByRole('region',{name:'Resource details'}).getByText('münchen.de',{exact:true})).toBeVisible();
       await page.getByRole('button',{name:'Edit claimed owner',exact:true}).click();dialog=page.getByRole('dialog');
@@ -4042,7 +4045,7 @@ test('workload detail opens while the enclosing list is still loading', async ({
     await page.goto(`${server.url}/#/?view=4&asset=${target.assetId}&incarnation=${target.incarnation}`);
     await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name: 'Selected workload', exact: true })).toBeVisible();
     release();
-    await expect(page.getByRole('button', { name: '↻ Refresh', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled();
     await expect(page.getByRole('region', { name: 'Resource details' }).getByRole('heading', { name: 'Selected workload', exact: true })).toBeVisible();
   } finally { release(); await page.unrouteAll({ behavior: 'wait' }); await server.stop(); await rm(dir, { recursive: true, force: true }); }
 });
@@ -4110,7 +4113,7 @@ test('reload selection discards malformed saved navigation', async ({ page }) =>
     query.append('trail', JSON.stringify({ search: 'previous', cursor: 'expired', origin: '{' }));
     await page.goto(`${server.url}/#/?${query}`);
     await expect(page.getByRole('heading', { name: 'Start with the infrastructure you know', exact: true })).toBeVisible();
-    const refresh = page.getByRole('button', { name: '↻ Refresh', exact: true });
+    const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
     await expect(refresh).toBeEnabled();
     let queries = 0;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
@@ -4500,15 +4503,15 @@ test('local network evidence keeps service ownership, coverage and phone navigat
       await page.goto(`${server.url}/#/?view=2`);
       await expect(page.getByRole('button',{name:'Observed host',exact:true})).toBeVisible();
       await expect(page.getByRole('button',{name:'Other host',exact:true})).toBeVisible();
-      await expect(page.locator('tbody')).not.toContainText('Direct physical port');
-      await expect(page.locator('tbody')).not.toContainText('Installed board');
-      await expect(page.locator('tbody')).not.toContainText('Nested physical port');
+      await expect(page.getByRole('region',{name:'Inventory',exact:true})).not.toContainText('Direct physical port');
+      await expect(page.getByRole('region',{name:'Inventory',exact:true})).not.toContainText('Installed board');
+      await expect(page.getByRole('region',{name:'Inventory',exact:true})).not.toContainText('Nested physical port');
       await page.getByRole('button',{name:'Observed host',exact:true}).click();
       await page.getByRole('button',{name:'Use as scope',exact:true}).click();
-      await expect(page.locator('tbody')).toContainText('Direct physical port');
-      await expect(page.locator('tbody')).toContainText('Installed board');
-      await expect(page.locator('tbody')).not.toContainText('Nested physical port');
-      await expect(page.locator('tbody')).not.toContainText('Other host');
+      await expect(page.getByRole('region',{name:'Inventory',exact:true})).toContainText('Direct physical port');
+      await expect(page.getByRole('region',{name:'Inventory',exact:true})).toContainText('Installed board');
+      await expect(page.getByRole('region',{name:'Inventory',exact:true})).not.toContainText('Nested physical port');
+      await expect(page.getByRole('region',{name:'Inventory',exact:true})).not.toContainText('Other host');
       const requested = await rpc({oneofKind:'query',query:m.Query.create({view:m.View.HARDWARE,levelOnly:true,roots:[device],limit:25,includeContext:true})});
       expect(requested.page.total).toBe(2n);
       expect(requested.page.contexts.every(c=>c.addresses.length===0)).toBe(true);
@@ -4519,7 +4522,7 @@ test('local network evidence keeps service ownership, coverage and phone navigat
     await rpc({oneofKind:'interfaceAddresses',interfaceAddresses:m.InterfaceAddresses.create({interface:osInterface,source:'Fixture collector',observedAt:1000n,complete:true,addresses:[{address:'192.0.2.99',stability:m.AddressStability.STABLE,state:m.AddressState.PREFERRED}]})},osInterface);
     await page.goto(`${server.url}/#/?view=1&search=unaddressed`);
     await page.getByRole('button', { name: 'Table', exact: true }).click();
-    const unaddressed=page.locator('tbody tr').filter({has:page.getByRole('button',{name:'unaddressed sibling',exact:true})});
+    const unaddressed=page.getByRole('region',{name:'Inventory',exact:true}).locator('tbody tr, .q-item').filter({has:page.getByRole('button',{name:'unaddressed sibling',exact:true})});
     await expect(unaddressed).toContainText('Address not known');
     await expect(unaddressed).not.toContainText('192.0.2.99');
     await expect(unaddressed).not.toContainText('Host address');
@@ -4565,7 +4568,7 @@ test('local network evidence keeps service ownership, coverage and phone navigat
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await page.goto(`${server.url}/#/?view=4&search=Plain%20listener`);
-      const listenerRow=page.locator('tbody tr').filter({has:page.getByRole('button',{name:'Plain listener',exact:true})});
+      const listenerRow=page.getByRole('region',{name:'Inventory',exact:true}).locator('tbody tr, .q-item').filter({has:page.getByRole('button',{name:'Plain listener',exact:true})});
       await expect(listenerRow).toContainText('192.0.2.60:8080/tcp');
       await expect(listenerRow).toContainText('Observed host / Observed OS');
       await page.goto(address);
@@ -4605,7 +4608,7 @@ test('phone creates local components and returns through the original context', 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(server.url);
     const vm = await create(page, 'Guest under review', 'VIRTUAL_MACHINE');
-    await page.getByLabel('Resource perspective', { exact: true }).selectOption({ label: 'Network' }, { timeout: 5000 });
+    await choose(page.getByRole('combobox', { name: 'Resource perspective', exact: true }), 'Network');
     await expect(page.getByRole('button', { name: 'Allocate IP / prefix', exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: '+ Create resource', exact: true }).click();
     const dialog = page.getByRole('dialog');
@@ -4841,7 +4844,7 @@ test('assigned allocations identify interfaces and services on desktop and phone
       await page.setViewportSize({width,height:900});
       for (const name of ['Assigned service','Assigned interface']) {
         await page.goto(`${server.url}/#/?view=0&search=${encodeURIComponent(name)}`);
-        const row=page.getByRole('row').filter({has:page.getByRole('button',{name,exact:true})});
+        const row=page.getByRole('region',{name:'Inventory',exact:true}).locator('tbody tr, .q-item').filter({has:page.getByRole('button',{name,exact:true})});
         await expect(row).toContainText('192.0.2.51');
         await expect(row).not.toContainText('203.0.113.44');
         await page.getByRole('button',{name,exact:true}).click();
@@ -5183,7 +5186,7 @@ test('dense containers paginate and restore the enclosing view on desktop and ph
       const firstRelations=await details.locator(':scope > ul').innerText();
       await details.getByRole('button',{name:'Next relationships',exact:true}).click();
       await expect.poll(()=>details.locator(':scope > ul').innerText()).not.toBe(firstRelations);
-      if(width<700) await page.getByLabel('Resource perspective',{exact:true}).selectOption('4');
+      if(width<700) await choose(page.getByRole('combobox',{name:'Resource perspective',exact:true}),'Software & services');
       else await page.getByRole('navigation',{name:'Views',exact:true}).getByRole('button',{name:'Software & services',exact:true}).click();
       await details.getByRole('button',{name:'Close resource details',exact:true}).click();
       await expect(page.getByRole('heading',{name:'Hardware',exact:true})).toBeVisible();
@@ -5215,6 +5218,7 @@ test('phone inventory opens a dedicated detail and returns to the same search', 
     for (const name of ['Field node A', 'Field node B', 'Field node C', 'Field node D']) await create(page, name);
     await page.getByRole('button', { name: 'Close resource details', exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByRole('button', { name: 'More', exact: true })).toBeVisible();
     // Navigation and actions use one control template, even across the two
     // layout containers. A page-specific override must not change their shape.
     const controls = [
@@ -5235,10 +5239,10 @@ test('phone inventory opens a dedicated detail and returns to the same search', 
     await expect(page.getByRole('button', { name: 'Refresh inventory', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('button', { name: 'More', exact: true })).toHaveAttribute('aria-expanded', 'false');
-    expect((await page.locator('tbody tr').first().boundingBox()).y).toBeLessThan(560);
+    expect((await page.getByRole('region', { name: 'Inventory', exact: true }).getByRole('listitem').first().boundingBox()).y).toBeLessThan(560);
     await page.getByLabel('Search inventory').fill('Field');
     await page.getByRole('button', { name: 'Search', exact: true }).click();
-    await expect(page.locator('tbody input[type=checkbox]').first()).toBeHidden();
+    await expect(page.getByRole('checkbox', { name: 'Select Field router', exact: true })).toBeHidden();
     await page.getByRole('button',{name:'Select',exact:true}).click();
     await page.getByRole('checkbox', { name: 'Select Field router', exact: true }).check();
     await page.getByRole('button', { name: 'Field router', exact: true }).scrollIntoViewIfNeeded();
@@ -5257,14 +5261,16 @@ test('phone inventory opens a dedicated detail and returns to the same search', 
     await expect(dialog).toBeHidden();
     await expect(page.getByRole('region', { name: 'Resource details' })).toContainText('Checked on site');
     // Changing representation inside a detail must not replace its return destination.
-    await page.getByLabel('Resource perspective', { exact: true }).selectOption('4');
+    await choose(page.getByRole('combobox', { name: 'Resource perspective', exact: true }), 'Software & services');
     await page.getByRole('button', { name: 'Back to inventory', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
     await expect(page.getByLabel('Search inventory')).toHaveValue('Field');
-    await expect.poll(() => page.evaluate(() => scrollY)).toBe(listPosition);
+    // The edit made the selection stale, which shortens its panel; a list left at its end returns to the new end.
+    await expect.poll(() => page.evaluate(position => scrollY - Math.min(position, document.documentElement.scrollHeight - innerHeight), listPosition)).toBe(0);
+    await expect(page.getByRole('button', { name: 'Field router', exact: true })).toBeInViewport();
     await expect(page.getByRole('checkbox', { name: 'Select Field router', exact: true })).toBeChecked();
     await expect(page.getByRole('button', { name: 'Field router', exact: true })).toBeVisible();
-    await page.getByLabel('Sort resources', { exact: true }).selectOption('name:desc');
+    await choose(page.getByRole('combobox', { name: 'Sort resources', exact: true }), 'Name Z–A');
     await page.getByLabel('Select phone page', { exact: true }).check();
     await expect(page.getByText('5 selected', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Clear selection', exact: true }).click();

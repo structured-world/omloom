@@ -349,7 +349,8 @@ for (const scenario of ['same draft', 'different draft', 'distinct pending keys'
         return;
       }
       await editor.getByRole('button', { name: 'Save request', exact: true }).click();
-      await expect(editor.getByRole('status')).toContainText('Request saved');
+      // The dialog may also report that the other tab changed the inventory.
+      await expect(editor.getByRole('status').filter({ hasText: 'Request saved' })).toBeVisible();
       expect((await rpc({ oneofKind: 'externalAccount', externalAccount: m.ExternalAccount.create({ target: account }) })).externalAccount.requests).toHaveLength(1);
     } finally { release(); await page.unrouteAll({ behavior: 'wait' }); await second.close(); }
   });

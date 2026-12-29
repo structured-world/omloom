@@ -1,19 +1,8 @@
 @use 'tokens' as t;
 
-.network-selectors {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: t.$space * 3;
-  padding: t.$space * 3;
-  border-bottom: 1px solid var(--line);
-}
-.network-selectors label { display: grid; min-width: 0; gap: t.$space; }
-.network-selectors select { max-width: 100%; }
-.network-selectors .representation-controls { margin: 0 0 0 auto; }
-.network-navigator { padding: t.$space * 3; border-bottom: 1px solid var(--line); }
-.network-navigator summary { cursor: pointer; }
-.network-navigator nav { margin-top: t.$space * 2; max-height: 45vh; overflow: auto; }
+.network-selectors, .network-navigator { border-bottom: 1px solid var(--line); }
+.network-choice { min-width: 220px; }
+.network-navigator { padding: t.$space * 3; max-height: 45vh; overflow: auto; }
 .network-navigator ul { list-style: none; margin: 0; padding-inline-start: t.$space * 3; }
 .network-navigator li { margin-block: t.$space; }
 .network-navigator small { margin-inline: t.$space; color: var(--ink-soft); }
@@ -36,6 +25,8 @@
   padding: t.$space * 4;
   gap: t.$space * 3;
 }
+/* The caption wraps beside its tools, so the drawing starts higher. */
+.network-topology-tools > :first-child:not(.actions) { flex: 1 1 280px; }
 .network-topology-tools h2 { margin: 0; }
 .network-topology-tools p { color: var(--ink-soft); margin-block: t.$space 0; }
 .network-topology > .hint { margin-inline: t.$space * 4; }
@@ -80,8 +71,3 @@
 .network-topology-node strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .network-topology-node small { color: var(--ink-soft); }
 .network-topology-stage.arranging .network-topology-node { touch-action: none; cursor: grab; }
-
-@media (max-width: 700px) {
-  .network-selectors label { flex: 1 1 100%; }
-  .network-selectors .representation-controls { margin-left: 0; }
-}

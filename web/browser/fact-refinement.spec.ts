@@ -84,7 +84,7 @@ for (const [width,moveFocus] of [[1440,false],[390,false],[1440,true]]) test(`cl
       try{
         await close.click();
         await expect(graph.getByText('Loading recorded connections…')).toBeVisible();
-        await expect(page.locator('.topbar button')).toBeEnabled();
+        await expect(page.getByRole('banner').getByRole('button',{name:'Refresh',exact:true})).toBeEnabled();
         await search.fill('New search');
       }finally{
         release();
@@ -413,7 +413,7 @@ test('an untouched unknown text fact stays unknown instead of becoming empty tex
     const { m, rpc, target, panel } = await setup(page, url);
     const old = (await rpc({ oneofKind: 'read', read: m.Read.create({ target }) })).detail.item;
     await rpc({ oneofKind: 'write', write: m.Write.create({ target, expected: old.revision, kind: m.AssetKind.DEVICE, changes: [{ name: 'description', value: { oneofKind: 'clear', clear: 0 } }] }) });
-    await page.getByRole('button', { name: '↻ Refresh', exact: true }).click();
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
     await panel.getByRole('combobox', { name: 'Required fact', exact: true }).selectOption('description');
     await panel.getByRole('textbox', { name: 'Required value', exact: true }).fill('Expected description');
     await panel.getByRole('button', { name: 'Check requirement', exact: true }).click();
@@ -462,7 +462,7 @@ test('an obsolete answer cannot finish or replace a newer question', async ({ pa
     try {
       await panel.getByRole('button', { name: 'Check requirement', exact: true }).click();
       await expect.poll(() => page.evaluate(() => window.heldFactReplies.length)).toBe(1);
-      await page.getByRole('button', { name: '↻ Refresh', exact: true }).click();
+      await page.getByRole('button', { name: 'Refresh', exact: true }).click();
       await expect(panel.getByRole('button', { name: 'Check requirement', exact: true })).toBeEnabled();
       await panel.getByRole('combobox', { name: 'Required comparison', exact: true }).selectOption(String(m.RequirementComparison.MAXIMUM));
       await panel.getByRole('textbox', { name: 'Required value (count)', exact: true }).fill('12');
@@ -619,7 +619,7 @@ test('a transient card reread does not discard the question after a confirmed sa
     await expect(panel.getByRole('textbox', { name: 'Required value (count)', exact: true })).toHaveValue('10');
     await expect(page.getByText('Showing the previous resource read. Refresh before relying on these details.', { exact: true })).toBeVisible();
     failRead = false;
-    await page.getByRole('button', { name: '↻ Refresh', exact: true }).click();
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
     await expect(panel.getByRole('textbox', { name: 'Required value (count)', exact: true })).toHaveValue('10');
     await panel.getByRole('button', { name: 'Retry check', exact: true }).click();
     await expect(panel.getByRole('heading', { name: 'Requirement not satisfied', exact: true })).toBeVisible();
@@ -695,7 +695,7 @@ test('a resource refresh invalidates the answer without changing the accepted re
       return route.continue();
     });
     try {
-      await page.getByRole('button', { name: '↻ Refresh', exact: true }).click();
+      await page.getByRole('button', { name: 'Refresh', exact: true }).click();
       await expect(panel.getByRole('region', { name: 'Requirement result' })).toHaveCount(0);
       await expect(panel.getByRole('button', { name: 'Retry check', exact: true })).toBeDisabled();
       release();
@@ -745,7 +745,7 @@ test('a ready resource can recheck while its enclosing list is still loading', a
       return route.continue();
     });
     try {
-      await page.getByRole('button', { name: '↻ Refresh', exact: true }).click(); await held;
+      await page.getByRole('button', { name: 'Refresh', exact: true }).click(); await held;
       await expect(panel.getByRole('region', { name: 'Requirement result' })).toHaveCount(0);
       await expect(panel.getByRole('button', { name: 'Retry check', exact: true })).toBeEnabled();
       await panel.getByRole('button', { name: 'Retry check', exact: true }).click();
@@ -795,8 +795,10 @@ for (const paginated of [false, true]) test(`saving rechecks after detail refres
       expect(evaluations).toBe(1); expect(writes).toBe(1);
       await expect(panel.getByRole('textbox', { name: 'Required value (count)', exact: true })).toHaveValue('10');
       await expect(page).not.toHaveURL(/localCursor=/);
-      // The workspace toolbar is hidden while the phone displays the resource card.
-      await expect(page.getByRole('button', { name: '↻ Refresh', exact: true, includeHidden: true })).toBeDisabled();
+      // The held list is still loading. A phone shows the resource card without the page toolbar.
+      const refresh = page.getByRole('banner').getByRole('button', { name: 'Refresh', exact: true });
+      if (paginated) await expect(refresh).toHaveCount(0);
+      else await expect(refresh).toBeDisabled();
     } finally { releaseDetail(); releaseList(); await page.unrouteAll({ behavior: 'wait' }); }
   });
 });

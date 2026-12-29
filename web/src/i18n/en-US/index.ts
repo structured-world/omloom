@@ -4,6 +4,7 @@ import commonFact from './common-fact';
 import equipmentField from './equipment-field';
 import observeHypervisor from './observe-hypervisor';
 import placement from './placement';
+import workspace from './workspace';
 
 export default {
   addressPrefix,
@@ -12,6 +13,7 @@ export default {
   equipmentField,
   observeHypervisor,
   placement,
+  workspace,
   dialog: {
     close: 'Close dialog'
   },
