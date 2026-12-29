@@ -1,192 +1,227 @@
 <script setup lang="ts">
-import { ref, watch, onMounted } from 'vue';
-import { call, model, requestMessage, AssetKind, type AssetRef } from './api';
-import { millimetres, micrometres, nonnegativeMicrometres, signedMicrometres } from './physical-units';
+import { nextTick, onMounted, reactive, ref, watch, type ComponentPublicInstance } from 'vue';
+import { useI18n } from 'vue-i18n';
+import type { QInput } from 'quasar';
+import { call, model, AssetKind as K, type AssetRef } from './api';
+import { parseChannels } from './channel-list';
 import MatingEditor from './MatingEditor.vue';
-import {railGrid} from './rack-grid';
-import {present} from '@/services/present';
-const props = defineProps<{target: AssetRef; kind:AssetKind; working: model.WorkingContext; reveal?: boolean}>();
-const emit = defineEmits<{saved: [];equipment:[]}>();
+import { millimetres, micrometres, nonnegativeMicrometres, signedMicrometres } from './physical-units';
+import { railGrid } from './rack-grid';
+import { useExclusive } from '@/composables/use-exclusive';
+import { usePhysicalRules } from '@/composables/use-physical-rules';
+import { useRules, type NumberInput } from '@/composables/use-rules';
+import { present } from '@/services/present';
+
+const props = defineProps<{ target: AssetRef; kind: K; working: model.WorkingContext; reveal?: boolean }>();
+const emit = defineEmits<{ saved: []; equipment: [] }>();
+const { t } = useI18n();
+const { required, chosen, within } = useRules();
+const measured = usePhysicalRules();
+const { busy, error, exclusively } = useExclusive();
+
+const MAX_UINT32 = 0xffffffff;
+const AXES = ['x', 'y', 'z'] as const;
+const FACES = ['beforeXUm', 'afterXUm', 'beforeYUm', 'afterYUm', 'beforeZUm', 'afterZUm'] as const;
+const QUANTITIES = ['maxMassG', 'demandMw', 'capacityMw', 'coolingMw', 'coolingCapacityMw'] as const;
+type Axis = typeof AXES[number];
+const { PhysicalComponentKind: Component, PhysicalAssemblyKind: Assembly, PhysicalRackDirection: Direction } = model;
+
+const control = { outlined: true, dense: true, lazyRules: true };
+const selection = { ...control, emitValue: true, mapOptions: true };
+const secondary = { outline: true, rounded: true, noCaps: true, color: 'primary' };
+const componentOptions = Object.values(Component).filter(kind => typeof kind === 'number').map(value => ({ value, label: t(`physical.components.${Component[value]}`) }));
+const assemblyOptions = Object.values(Assembly).filter(kind => typeof kind === 'number').map(value => ({ value, label: t(`physical.assemblies.${Assembly[value]}`) }));
+const directionOptions = [Direction.TOP_DOWN, Direction.BOTTOM_UP].map(value => ({ value, label: t(`physicalFacts.grid.directions.${Direction[value]}`) }));
+
+const equipment = [K.DEVICE, K.PHYSICAL_COMPONENT].includes(props.kind);
+const powered = equipment || [K.PORT, K.POWER_FEED].includes(props.kind);
+
+const opened = ref(false);
+const panel = ref<ComponentPublicInstance>();
+const sections = reactive({ power: false, grid: false, occupancy: false, capacity: false, clearance: false });
 const current = ref<model.PhysicalDefinition>();
 const revision = ref<bigint>();
-const busy = ref(false);
-const error = ref('');
-const opened = ref(false);
-const panel = ref<HTMLDetailsElement>();
-function revealPanel() {
-  if (props.reveal && panel.value) {
-    panel.value.open = true;
-    panel.value.querySelector('summary')?.focus();
-    void load();
+const form = ref(formOf());
+
+function formOf(known?: model.PhysicalDefinition) {
+  const length = (axis: Axis) => { const extent = known?.volume?.[axis]; return extent ? millimetres(extent.lengthUm) : ''; };
+  const margin = (face: typeof FACES[number]) => known?.clearance ? millimetres(known.clearance[face]) : '';
+  const quantity = (name: typeof QUANTITIES[number]) => known?.[name]?.toString() ?? '';
+  const grid = known?.rackGrid;
+  return {
+    basis: known?.basis ?? '',
+    componentKind: known?.componentKind ?? Component.UNSPECIFIED,
+    assemblyKind: known?.assemblyKind ?? Assembly.UNSPECIFIED,
+    powerSourcesComplete: known?.powerSourcesComplete ?? false,
+    mounting: known?.mounting ?? '',
+    channels: known?.channels.join(', ') ?? '',
+    mating: known?.mating && model.PhysicalMating.clone(known.mating),
+    quantities: { maxMassG: quantity('maxMassG'), demandMw: quantity('demandMw'), capacityMw: quantity('capacityMw'), coolingMw: quantity('coolingMw'), coolingCapacityMw: quantity('coolingCapacityMw') },
+    volume: { known: !!known?.volume, x: length('x'), y: length('y'), z: length('z') },
+    grid: { known: !!grid, top: grid ? millimetres(grid.topUm) : '', count: (grid?.unitCount ?? '') as NumberInput, first: (grid?.firstUnit ?? '') as NumberInput, direction: grid?.direction ?? null },
+    occupancy: { known: !!known?.occupancyCoverage, ...regionOf(known?.occupancyCoverage) },
+    clearance: { known: !!known?.clearance, beforeXUm: margin('beforeXUm'), afterXUm: margin('afterXUm'), beforeYUm: margin('beforeYUm'), afterYUm: margin('afterYUm'), beforeZUm: margin('beforeZUm'), afterZUm: margin('afterZUm') }
+  };
+}
+function regionOf(volume?: model.PhysicalVolume) {
+  const extent = (axis: Axis) => {
+    const known = volume?.[axis];
+    return { start: known ? millimetres(known.startUm) : '', length: known ? millimetres(known.lengthUm) : '' };
+  };
+  return { x: extent('x'), y: extent('y'), z: extent('z') };
+}
+
+function enteredVolume() {
+  const extent = (axis: Axis) => ({ startUm: current.value?.volume?.[axis]?.startUm ?? 0n, lengthUm: micrometres(form.value.volume[axis]) });
+  return { x: extent('x'), y: extent('y'), z: extent('z') };
+}
+function enteredOccupancy() {
+  const extent = (axis: Axis) => ({ startUm: signedMicrometres(form.value.occupancy[axis].start), lengthUm: micrometres(form.value.occupancy[axis].length) });
+  return { x: extent('x'), y: extent('y'), z: extent('z') };
+}
+function enteredClearance() {
+  const margin = (face: typeof FACES[number]) => nonnegativeMicrometres(form.value.clearance[face]);
+  return { beforeXUm: margin('beforeXUm'), afterXUm: margin('afterXUm'), beforeYUm: margin('beforeYUm'), afterYUm: margin('afterYUm'), beforeZUm: margin('beforeZUm'), afterZUm: margin('afterZUm') };
+}
+function enteredGrid() {
+  const { top, count, first, direction } = form.value.grid;
+  const grid = model.PhysicalRackGrid.create({ topUm: signedMicrometres(top), unitCount: Number(count), firstUnit: Number(first), direction: direction ?? Direction.UNSPECIFIED });
+  // Numbers that are valid alone may still leave the coordinate or numbering range together.
+  railGrid(grid);
+  return grid;
+}
+function copyRegion() {
+  error.value = '';
+  try {
+    Object.assign(form.value.occupancy, regionOf(enteredVolume()));
+  } catch {
+    error.value = t('physicalFacts.errors.region');
   }
 }
-onMounted(revealPanel);
-watch(() => props.reveal, revealPanel);
-const basis = ref('');
-const width = ref('');
-const height = ref('');
-const depth = ref('');
-const known = ref(false);
-const maxMass=ref(''),demand=ref(''),capacity=ref(''),cooling=ref(''),coolingCapacity=ref(''),mounting=ref('');
-const componentKind=ref(model.PhysicalComponentKind.UNSPECIFIED);
-const assemblyKind=ref(model.PhysicalAssemblyKind.UNSPECIFIED);
-const channels=ref('');
-const mating=ref<model.PhysicalMating>();
-const clearanceKnown=ref(false);
-const occupancyKnown=ref(false);
-const powerSourcesComplete=ref(false);
-const gridKnown=ref(false),gridTop=ref(''),gridCount=ref(''),gridFirst=ref('');
-const gridDirection=ref(model.PhysicalRackDirection.UNSPECIFIED);
-const axes=['x','y','z'] as const;
-const survey=ref({x:{start:'',length:''},y:{start:'',length:''},z:{start:'',length:''}});
-function surveyInputs(value:model.PhysicalVolume|undefined){for(const axis of axes){const extent=value?.[axis];survey.value[axis]={start:extent===undefined?'':millimetres(extent.startUm),length:extent===undefined?'':millimetres(extent.lengthUm)};}}
-function enteredVolume(){
-  if(!known.value)return undefined;
-  const extent=(length:string,previous?:model.PhysicalExtent):model.PhysicalExtent=>({startUm:previous===undefined?0n:previous.startUm,lengthUm:micrometres(length)});
-  return model.PhysicalVolume.create({x:extent(width.value,current.value?.volume?.x),y:extent(height.value,current.value?.volume?.y),z:extent(depth.value,current.value?.volume?.z)});
+
+async function request(action: model.Physical['action'], refusal: string) {
+  const reply = await call({ oneofKind: 'physical', physical: { action } }, present({ ...props.working, expected: revision.value ?? props.working.expected }));
+  if (reply.oneofKind !== 'physical') throw Error(refusal);
+  revision.value = reply.physical.revision;
+  current.value = reply.physical.definitions[0];
 }
-function copySurvey(){try{const value=enteredVolume();if(value===undefined)throw Error('Enter the known usable region first.');surveyInputs(value);}catch(e){error.value=requestMessage(e);}}
-const margins=ref<Record<keyof model.PhysicalClearance,string>>({beforeXUm:'',afterXUm:'',beforeYUm:'',afterYUm:'',beforeZUm:'',afterZUm:''});
-const faces:{key:keyof model.PhysicalClearance;label:string}[]=[
-  {key:'beforeXUm',label:'Before X'},{key:'afterXUm',label:'After X'},
-  {key:'beforeYUm',label:'Before Y'},{key:'afterYUm',label:'After Y'},
-  {key:'beforeZUm',label:'Before Z'},{key:'afterZUm',label:'After Z'},
-];
-const componentKinds=Object.values(model.PhysicalComponentKind).filter((v):v is number=>typeof v==='number');
-async function load() {
-  if (opened.value || busy.value) return;
-  busy.value = true; error.value = '';
-  try {
-    const response = await call({oneofKind:'physical',physical:model.Physical.create({action:{oneofKind:'read',read:{enclosure:props.target,occupants:false}}})},props.working);
-    if (response.oneofKind !== 'physical') throw Error('Physical facts are unavailable.');
-    revision.value = response.physical.revision;
-    current.value = response.physical.definitions[0];
-    assemblyKind.value=current.value?.assemblyKind??model.PhysicalAssemblyKind.UNSPECIFIED;
-    channels.value=current.value?.channels.join(', ')??'';
-    powerSourcesComplete.value=current.value?.powerSourcesComplete===true;
-    const grid=current.value?.rackGrid;
-    gridKnown.value=grid!==undefined;
-    gridTop.value=grid===undefined?'':millimetres(grid.topUm);
-    gridCount.value=grid===undefined?'':String(grid.unitCount);
-    gridFirst.value=grid===undefined?'':String(grid.firstUnit);
-    gridDirection.value=grid===undefined?model.PhysicalRackDirection.UNSPECIFIED:grid.direction;
-    mating.value=current.value?.mating===undefined?undefined:model.PhysicalMating.clone(current.value.mating);
-    clearanceKnown.value=current.value?.clearance!==undefined;
-    occupancyKnown.value=current.value?.occupancyCoverage!==undefined;
-    surveyInputs(current.value?.occupancyCoverage);
-    for(const face of faces)margins.value[face.key]=current.value?.clearance===undefined?'':millimetres(current.value.clearance[face.key]);
-    basis.value = current.value?.basis ?? '';
-    const number=(value:bigint|undefined)=>value===undefined?'':value.toString();
-    maxMass.value=number(current.value?.maxMassG);
-    demand.value=number(current.value?.demandMw);capacity.value=number(current.value?.capacityMw);
-    cooling.value=number(current.value?.coolingMw);coolingCapacity.value=number(current.value?.coolingCapacityMw);
-    mounting.value=current.value?.mounting??'';
-    componentKind.value=current.value===undefined?model.PhysicalComponentKind.UNSPECIFIED:current.value.componentKind;
-    const v = current.value?.volume;
-    known.value = v !== undefined;
-    if (v?.x && v.y && v.z) {
-      width.value = millimetres(v.x.lengthUm);
-      height.value = millimetres(v.y.lengthUm);
-      depth.value = millimetres(v.z.lengthUm);
-    }
-    opened.value = true;
-  } catch (e) { error.value = requestMessage(e); }
-  finally { busy.value = false; }
+function load() {
+  return exclusively(async () => {
+    await request({ oneofKind: 'read', read: { enclosure: props.target, occupants: false } }, t('physicalFacts.errors.unavailable'));
+    form.value = formOf(current.value);
+  });
 }
-async function save() {
-  if (busy.value || revision.value === undefined) return;
-  busy.value = true; error.value = '';
-  try {
-    const volume = enteredVolume();
-    const quantity=(value:string)=>{
-      if(value==='')return undefined;
-      if(!/^(0|[1-9][0-9]{0,18})$/.test(value))throw Error('Enter a nonnegative integer or leave the quantity unknown.');
-      const parsed=BigInt(value);if(parsed>9223372036854775807n)throw Error('The physical quantity exceeds the supported range.');
-      return parsed;
-    };
-    const definition = model.PhysicalDefinition.create(present({...current.value,target:props.target,basis:basis.value,volume,componentKind:componentKind.value,maxMassG:quantity(maxMass.value),demandMw:quantity(demand.value),capacityMw:quantity(capacity.value),coolingMw:quantity(cooling.value),coolingCapacityMw:quantity(coolingCapacity.value),mounting:mounting.value===''?undefined:mounting.value,mating:mating.value}));
-    definition.assemblyKind=assemblyKind.value;
-    definition.channels=channels.value.trim()===''?[]:channels.value.split(',').map(value=>{const text=value.trim();if(!/^[1-9][0-9]{0,3}$/.test(text)||Number(text)>4096)throw Error('Use distinct sourced channel numbers from 1 to 4096.');return Number(text);});
-    if(definition.channels.length>64||new Set(definition.channels).size!==definition.channels.length)throw Error('Use at most 64 distinct sourced channels.');
-    definition.powerSourcesComplete=powerSourcesComplete.value;
-    delete definition.rackGrid;
-    if(gridKnown.value){
-      const positive=(value:string)=>{if(!/^[1-9][0-9]{0,9}$/.test(value)||Number(value)>0xffffffff)throw Error('Enter a positive rack number within uint32.');return Number(value);};
-      const grid=model.PhysicalRackGrid.create({topUm:signedMicrometres(gridTop.value),unitCount:positive(gridCount.value),firstUnit:positive(gridFirst.value),direction:gridDirection.value});
-      railGrid(grid);definition.rackGrid=grid;
-    }
-    if(clearanceKnown.value)definition.clearance=model.PhysicalClearance.create(Object.fromEntries(faces.map(face=>[face.key,nonnegativeMicrometres(margins.value[face.key])])));
-    else delete definition.clearance;
-    if(occupancyKnown.value)definition.occupancyCoverage=model.PhysicalVolume.create(Object.fromEntries(axes.map(axis=>[axis,{startUm:signedMicrometres(survey.value[axis].start),lengthUm:micrometres(survey.value[axis].length)}])));
-    else delete definition.occupancyCoverage;
-    const response = await call({oneofKind:'physical',physical:model.Physical.create({action:{oneofKind:'define',define:{definition}}})},{...props.working,expected:revision.value});
-    if (response.oneofKind !== 'physical') throw Error('Physical facts were not saved.');
-    current.value = response.physical.definitions[0];
-    revision.value = response.physical.revision;
+function save() {
+  return exclusively(async () => {
+    const { basis, componentKind, assemblyKind, powerSourcesComplete, mounting, channels, mating, quantities, volume, grid, occupancy, clearance } = form.value;
+    const quantity = (name: typeof QUANTITIES[number]) => quantities[name] ? BigInt(quantities[name]) : undefined;
+    const definition = model.PhysicalDefinition.create(present({
+      ...current.value, target: props.target, basis, componentKind, assemblyKind, powerSourcesComplete, mating,
+      mounting: mounting || undefined, channels: parseChannels(channels),
+      maxMassG: quantity('maxMassG'), demandMw: quantity('demandMw'), capacityMw: quantity('capacityMw'), coolingMw: quantity('coolingMw'), coolingCapacityMw: quantity('coolingCapacityMw'),
+      volume: volume.known ? enteredVolume() : undefined, rackGrid: grid.known ? enteredGrid() : undefined,
+      occupancyCoverage: occupancy.known ? enteredOccupancy() : undefined, clearance: clearance.known ? enteredClearance() : undefined
+    }));
+    await request({ oneofKind: 'define', define: { definition } }, t('physicalFacts.errors.unsaved'));
     emit('saved');
-  } catch (e) { error.value = requestMessage(e); }
-  finally { busy.value = false; }
+  });
 }
+
+/** An error in a folded section would refuse the form without saying why. */
+async function unfold(refused: unknown) {
+  const field = refused as QInput;
+  const section = (field.$el as HTMLElement).closest<HTMLElement>('[data-section]')?.dataset.section as keyof typeof sections | undefined;
+  if (!section || sections[section]) return;
+  sections[section] = true;
+  await nextTick();
+  field.focus();
+}
+async function revealPanel() {
+  if (!props.reveal) return;
+  opened.value = true;
+  await nextTick();
+  (panel.value?.$el as HTMLElement | undefined)?.querySelector<HTMLElement>('.q-item')?.focus();
+}
+watch(opened, shown => { if (shown && revision.value === undefined) void load(); });
+watch(() => props.reveal, revealPanel);
+onMounted(revealPanel);
 </script>
+
 <template>
-<details ref="panel" class="physical-facts" @toggle="($event.target as HTMLDetailsElement).open && load()">
-<summary>{{kind===AssetKind.POWER_FEED?'Power source coverage':'Usable enclosure space and physical constraints'}}</summary>
-<template v-if="[AssetKind.DEVICE,AssetKind.PHYSICAL_COMPONENT].includes(kind)"><p>Equipment dimensions and mass belong to its equipment facts, including their source and uncertainty. Usable interior space is a separate measurement.</p><button type="button" @click="emit('equipment')">Edit equipment facts</button></template>
-<p v-if="busy" role="status">Loading physical facts…</p>
-<p v-if="error" role="alert">{{error}}</p>
-<form v-if="opened" @submit.prevent="save">
-  <fieldset :disabled="busy">
-    <label>Measurement or specification source<input v-model="basis" required maxlength="512" /></label>
-    <details v-if="[AssetKind.DEVICE,AssetKind.PHYSICAL_COMPONENT,AssetKind.PORT,AssetKind.POWER_FEED].includes(kind)"><summary>Recorded power sources</summary>
-      <p>Record upstream supplies with Powered by relationships. This statement covers the current source list, not live power, electrical safety or capacity after a failure.</p>
-      <label class="check"><input v-model="powerSourcesComplete" type="checkbox"/>All upstream power dependencies of this resource are recorded</label>
-    </details>
-    <template v-if="kind!==AssetKind.POWER_FEED">
-    <label v-if="[AssetKind.DEVICE,AssetKind.PHYSICAL_COMPONENT].includes(kind)">Known physical class<select v-model="componentKind"><option v-for="kind in componentKinds" :key="kind" :value="kind">{{model.PhysicalComponentKind[kind]?.toLowerCase().replaceAll('_',' ')}}</option></select></label>
-    <label class="check"><input v-model="known" type="checkbox" />Usable enclosure dimensions are known</label>
-    <template v-if="known">
-      <label>Width (mm)<input v-model="width" inputmode="decimal" required maxlength="20" /></label>
-      <label>Height (mm)<input v-model="height" inputmode="decimal" required maxlength="20" /></label>
-      <label>Depth (mm)<input v-model="depth" inputmode="decimal" required maxlength="20" /></label>
-    </template>
-    <p v-else>Unknown dimensions cannot establish physical fit.</p>
-    <details v-if="kind===AssetKind.RACK"><summary>Mounting rail grid</summary>
-      <p>The rail grid is independent of cabinet height and occupancy. Record its source above. Unit numbers do not instantiate inventory slots.</p>
-      <label class="check"><input v-model="gridKnown" type="checkbox"/>Rack rail grid and numbering are known</label>
-      <template v-if="gridKnown"><label>Rail grid top Y (mm)<input v-model="gridTop" required inputmode="decimal" maxlength="21"/></label>
-      <label>Rail unit count<input v-model="gridCount" required inputmode="numeric" maxlength="10"/></label>
-      <label>Lowest printed U<input v-model="gridFirst" required inputmode="numeric" maxlength="10"/></label>
-      <label>Rack numbering direction<select v-model="gridDirection"><option :value="model.PhysicalRackDirection.UNSPECIFIED">Choose the sourced direction</option><option :value="model.PhysicalRackDirection.TOP_DOWN">Top to bottom</option><option :value="model.PhysicalRackDirection.BOTTOM_UP">Bottom to top</option></select></label></template>
-    </details>
-    <details v-if="kind!==AssetKind.PORT"><summary>Known current occupancy region</summary>
-      <p>Dimensions and model slots do not prove empty space. Explicitly record the region whose current occupants are all represented in inventory. Other regions remain unqualified; saving this statement moves no equipment and releases no reservation. Include the review source in the source field above.</p>
-      <label class="check"><input v-model="occupancyKnown" type="checkbox"/>Current occupancy is completely recorded in this region</label>
-      <template v-if="occupancyKnown"><button type="button" @click="copySurvey">Copy entered usable region</button>
-      <template v-for="axis in axes" :key="axis"><label>{{axis.toUpperCase()}} occupancy start (mm)<input v-model="survey[axis].start" required inputmode="decimal" maxlength="21"/></label><label>{{axis.toUpperCase()}} occupancy length (mm)<input v-model="survey[axis].length" required inputmode="decimal" maxlength="20"/></label></template></template>
-    </details>
-    <details><summary>Capacity and mounting facts</summary>
-      <p>Empty means unknown. Zero is an explicit sourced value. Dimensions alone do not establish power, cooling or mounting compatibility.</p>
-      <label>Enclosure mass limit (g)<input v-model="maxMass" inputmode="numeric" maxlength="19"/></label>
-      <label>Equipment power demand (mW)<input v-model="demand" inputmode="numeric" maxlength="19"/></label>
-      <label>Enclosure power capacity (mW)<input v-model="capacity" inputmode="numeric" maxlength="19"/></label>
-      <label>Equipment heat load (mW)<input v-model="cooling" inputmode="numeric" maxlength="19"/></label>
-      <label>Enclosure cooling capacity (mW)<input v-model="coolingCapacity" inputmode="numeric" maxlength="19"/></label>
-      <label>Mounting specification<input v-model="mounting" maxlength="128"/></label>
-    </details>
-    <details v-if="[AssetKind.DEVICE,AssetKind.PHYSICAL_COMPONENT].includes(kind)"><summary>Equipment service and connector clearance</summary>
-      <p>Declare all six margins in the enclosing coordinate frame, including explicit zeros. These are selected equipment requirements, not proof of an outside aisle or cable route.</p>
-      <label class="check"><input v-model="clearanceKnown" type="checkbox"/>Required clearance measurements are known</label>
-      <template v-if="clearanceKnown"><label v-for="face in faces" :key="face.key">{{face.label}} clearance (mm)<input v-model="margins[face.key]" inputmode="decimal" required maxlength="20"/></label></template>
-    </details>
-    </template>
-    <button type="submit">Save physical facts</button>
-    <label v-if="kind===AssetKind.CABLE">Assembly construction<select v-model="assemblyKind"><option :value="model.PhysicalAssemblyKind.UNSPECIFIED">Unknown</option><option :value="model.PhysicalAssemblyKind.PASSIVE">Passive cable assembly</option><option :value="model.PhysicalAssemblyKind.DAC">DAC, inseparable end modules</option><option :value="model.PhysicalAssemblyKind.AOC">AOC, inseparable end modules</option></select></label>
-    <MatingEditor v-if="kind===AssetKind.PORT" v-model="mating"/>
-    <label v-if="kind===AssetKind.PORT">Known supplied port channels<input v-model="channels" maxlength="384" placeholder="For example: 1, 2, 3, 4"/></label>
-  </fieldset>
-</form>
-</details>
+  <q-card flat bordered class="physical-facts q-my-md">
+    <q-expansion-item ref="panel" v-model="opened" :label="$t(kind === K.POWER_FEED ? 'physicalFacts.powerTitle' : 'physicalFacts.title')">
+      <div v-if="opened" class="q-pa-md q-gutter-y-md text-break">
+        <template v-if="equipment">
+          <p class="text-grey-8">{{ $t('physicalFacts.equipmentHint') }}</p>
+          <q-btn v-bind="secondary" :label="$t('physicalFacts.equipment')" @click="emit('equipment')" />
+        </template>
+        <q-banner v-if="error" role="alert" rounded class="bg-negative text-white">{{ error }}</q-banner>
+        <q-skeleton v-if="busy && revision === undefined" type="QInput" />
+        <q-form v-if="revision !== undefined" class="q-gutter-y-sm" @submit="save" @validation-error="unfold">
+          <q-input v-model="form.basis" v-bind="control" maxlength="512" :disable="busy" :label="$t('physicalFacts.basis')" :rules="required" />
+          <q-expansion-item v-if="powered" v-model="sections.power" data-section="power" header-class="q-px-none" :label="$t('physicalFacts.power.title')">
+            <div class="q-gutter-y-sm q-pb-md">
+              <p class="text-grey-8">{{ $t('physicalFacts.power.hint') }}</p>
+              <q-checkbox v-model="form.powerSourcesComplete" :disable="busy" :label="$t('physicalFacts.power.complete')" />
+            </div>
+          </q-expansion-item>
+          <template v-if="kind !== K.POWER_FEED">
+            <q-select v-if="equipment" v-model="form.componentKind" v-bind="selection" :disable="busy" :options="componentOptions" :label="$t('physicalFacts.componentKind')" />
+            <q-checkbox v-model="form.volume.known" :disable="busy" :label="$t('physicalFacts.dimensions.known')" />
+            <template v-if="form.volume.known">
+              <q-input v-for="axis in AXES" :key="axis" v-model="form.volume[axis]" v-bind="control" inputmode="decimal" maxlength="20" :disable="busy" :label="$t(`physicalFacts.dimensions.${axis}`)" :rules="measured.length" />
+            </template>
+            <p v-else class="text-grey-8">{{ $t('physicalFacts.dimensions.unknown') }}</p>
+            <q-expansion-item v-if="kind === K.RACK" v-model="sections.grid" data-section="grid" header-class="q-px-none" :label="$t('physicalFacts.grid.title')">
+              <div class="q-gutter-y-sm q-pb-md">
+                <p class="text-grey-8">{{ $t('physicalFacts.grid.hint') }}</p>
+                <q-checkbox v-model="form.grid.known" :disable="busy" :label="$t('physicalFacts.grid.known')" />
+                <template v-if="form.grid.known">
+                  <q-input v-model="form.grid.top" v-bind="control" inputmode="decimal" maxlength="21" :disable="busy" :label="$t('physicalFacts.grid.top')" :rules="measured.coordinate" />
+                  <q-input v-model.number="form.grid.count" v-bind="control" type="number" :disable="busy" :label="$t('physicalFacts.grid.count')" :rules="within(1, MAX_UINT32)" />
+                  <q-input v-model.number="form.grid.first" v-bind="control" type="number" :disable="busy" :label="$t('physicalFacts.grid.first')" :rules="within(1, MAX_UINT32)" />
+                  <q-select v-model="form.grid.direction" v-bind="selection" :disable="busy" :options="directionOptions" :label="$t('physicalFacts.grid.direction')" :rules="chosen" />
+                </template>
+              </div>
+            </q-expansion-item>
+            <q-expansion-item v-if="kind !== K.PORT" v-model="sections.occupancy" data-section="occupancy" header-class="q-px-none" :label="$t('physicalFacts.occupancy.title')">
+              <div class="q-gutter-y-sm q-pb-md">
+                <p class="text-grey-8">{{ $t('physicalFacts.occupancy.hint') }}</p>
+                <q-checkbox v-model="form.occupancy.known" :disable="busy" :label="$t('physicalFacts.occupancy.known')" />
+                <template v-if="form.occupancy.known">
+                  <div><q-btn v-bind="secondary" :disable="busy" :label="$t('physicalFacts.occupancy.copy')" @click="copyRegion" /></div>
+                  <template v-for="axis in AXES" :key="axis">
+                    <q-input v-model="form.occupancy[axis].start" v-bind="control" inputmode="decimal" maxlength="21" :disable="busy" :label="$t('physicalFacts.occupancy.start', { axis: axis.toUpperCase() })" :rules="measured.coordinate" />
+                    <q-input v-model="form.occupancy[axis].length" v-bind="control" inputmode="decimal" maxlength="20" :disable="busy" :label="$t('physicalFacts.occupancy.length', { axis: axis.toUpperCase() })" :rules="measured.length" />
+                  </template>
+                </template>
+              </div>
+            </q-expansion-item>
+            <q-expansion-item v-model="sections.capacity" data-section="capacity" header-class="q-px-none" :label="$t('physicalFacts.capacity.title')">
+              <div class="q-gutter-y-sm q-pb-md">
+                <p class="text-grey-8">{{ $t('physicalFacts.capacity.hint') }}</p>
+                <q-input v-for="name in QUANTITIES" :key="name" v-model="form.quantities[name]" v-bind="control" inputmode="numeric" maxlength="19" :disable="busy" :label="$t(`physicalFacts.capacity.${name}`)" :rules="measured.quantity" />
+                <q-input v-model="form.mounting" v-bind="control" maxlength="128" :disable="busy" :label="$t('physicalFacts.capacity.mounting')" />
+              </div>
+            </q-expansion-item>
+            <q-expansion-item v-if="equipment" v-model="sections.clearance" data-section="clearance" header-class="q-px-none" :label="$t('physicalFacts.clearance.title')">
+              <div class="q-gutter-y-sm q-pb-md">
+                <p class="text-grey-8">{{ $t('physicalFacts.clearance.hint') }}</p>
+                <q-checkbox v-model="form.clearance.known" :disable="busy" :label="$t('physicalFacts.clearance.known')" />
+                <template v-if="form.clearance.known">
+                  <q-input v-for="face in FACES" :key="face" v-model="form.clearance[face]" v-bind="control" inputmode="decimal" maxlength="20" :disable="busy" :label="$t(`physicalFacts.clearance.${face}`)" :rules="measured.margin" />
+                </template>
+              </div>
+            </q-expansion-item>
+          </template>
+          <q-select v-if="kind === K.CABLE" v-model="form.assemblyKind" v-bind="selection" :disable="busy" :options="assemblyOptions" :label="$t('physicalFacts.assembly')" />
+          <template v-if="kind === K.PORT">
+            <MatingEditor v-model="form.mating" :disable="busy" />
+            <q-input v-model="form.channels" v-bind="control" maxlength="384" :disable="busy" :label="$t('physicalFacts.channels')" :placeholder="$t('physical.channelsExample')" :rules="measured.channels" />
+          </template>
+          <q-btn type="submit" unelevated rounded no-caps color="primary" :disable="busy" :label="$t('physicalFacts.save')" />
+        </q-form>
+      </div>
+    </q-expansion-item>
+  </q-card>
 </template>
-<style scoped>
-.physical-facts{margin-block:1rem;min-width:0}.physical-facts fieldset{display:grid;gap:.75rem;border:0;padding:.75rem 0}.physical-facts input:not([type=checkbox]){width:100%;box-sizing:border-box}.physical-facts button{min-height:44px}.check{display:flex;align-items:center;gap:.5rem}
-</style>

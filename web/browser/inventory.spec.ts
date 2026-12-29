@@ -977,14 +977,14 @@ test('component positions return to their previous page on desktop and phone',as
         await page.goto(`${server.url}/#/?asset=${owner.assetId}&incarnation=${owner.incarnation}`);
         await page.getByText('Component positions and bays',{exact:true}).click();
         const positions=page.locator('.physical-positions');
-        await expect(positions.locator('li')).toHaveCount(25);
-        const first=await positions.locator('li').allTextContents();
+        await expect(positions.getByRole('listitem')).toHaveCount(25);
+        const first=await positions.getByRole('listitem').allTextContents();
         await positions.getByRole('button',{name:'Next component positions',exact:true}).click();
-        await expect(positions.locator('li')).toHaveCount(1);
+        await expect(positions.getByRole('listitem')).toHaveCount(1);
         await expect(positions.getByRole('button',{name:'Previous component positions',exact:true})).toBeVisible();
         await positions.getByRole('button',{name:'Previous component positions',exact:true}).click();
-        await expect(positions.locator('li')).toHaveCount(25);
-        expect(await positions.locator('li').allTextContents()).toEqual(first);
+        await expect(positions.getByRole('listitem')).toHaveCount(25);
+        expect(await positions.getByRole('listitem').allTextContents()).toEqual(first);
       }finally{await page.close();}
     }
   }finally{await server.stop();await rm(dir,{recursive:true,force:true});}
@@ -1597,7 +1597,7 @@ test('future material layout reserves space before receiving and installs the se
         await edit.getByLabel('Material requirement name',{exact:true}).fill(`Required future server ${width}`);
         await edit.getByLabel('Required quantity',{exact:true}).fill('2');
         await edit.getByText('Reuse an explicit physical specification',{exact:true}).click();
-        await edit.getByRole('combobox',{name:'Find material',exact:true}).fill(`Actual receiving unit ${width}`);
+        await search(edit.getByRole('combobox',{name:'Find material',exact:true}),`Actual receiving unit ${width}`);
         await page.getByRole('option',{name:`Use material: Actual receiving unit ${width}`,exact:true}).click();
         await edit.getByRole('button',{name:'Use selected resource as specification',exact:true}).click();
         await expect(edit.getByRole('button',{name:'Apply material requirement',exact:true})).toBeEnabled();
@@ -1650,7 +1650,7 @@ test('recorded power paths use explicit boundaries and expose a visible shared U
         const feeds=[];
         for(const side of ['A','B']){
           const name=`Power ${side} ${width}`;const target=reference(await create(page,name,'POWER_FEED'));feeds.push({name,target});
-          const facts=page.locator('details.physical-facts');
+          const facts=page.locator('.physical-facts');
           await facts.getByText('Power source coverage',{exact:true}).click();
           await facts.getByLabel('Measurement or specification source',{exact:true}).fill('Reviewed current supply connections');
           await facts.getByText('Recorded power sources',{exact:true}).click();
@@ -1699,8 +1699,8 @@ test('recorded power paths use explicit boundaries and expose a visible shared U
         await expect(result.getByText('Further evidence is unknown',{exact:true})).toBeVisible();
         await result.getByRole('button',{name:'Correct recorded facts',exact:true}).click();
         await expect(page.getByRole('region',{name:'Resource details',exact:true}).getByRole('heading',{name:unknownName,exact:true})).toBeVisible();
-        const correction=page.locator('details.physical-facts');
-        await expect(correction).toHaveAttribute('open','');
+        const correction=page.locator('.physical-facts');
+        await expect(correction.getByRole('button',{name:'Power source coverage'})).toBeFocused();
         await correction.getByLabel('Measurement or specification source',{exact:true}).fill('Checked the input sources');
         await correction.getByText('Recorded power sources',{exact:true}).click();
         await correction.getByLabel('All upstream power dependencies of this resource are recorded',{exact:true}).check();
@@ -1965,7 +1965,7 @@ test('named cable ends preserve definitions on desktop and phone',async({browser
         await page.getByText('Usable enclosure space and physical constraints',{exact:true}).click();
         const facts=page.locator('.physical-facts');
         await facts.getByRole('textbox',{name:'Measurement or specification source',exact:true}).fill('Vendor-confirmed inseparable assembly');
-        await facts.getByRole('combobox',{name:'Assembly construction',exact:true}).selectOption({label:'AOC, inseparable end modules'});
+        await choose(facts.getByRole('combobox',{name:'Assembly construction',exact:true}),'AOC, inseparable end modules');
         await facts.getByRole('button',{name:'Save physical facts',exact:true}).click();
         await expect(page.locator('.notice .q-banner__content')).toHaveText('Physical facts saved.');
         const panel=page.getByRole('region',{name:'Cable ends',exact:true});
@@ -1980,7 +1980,7 @@ test('named cable ends preserve definitions on desktop and phone',async({browser
           await expect(panel.getByRole('button',{name:`Edit end: End ${key}`,exact:true})).toBeEnabled();
         }
         await page.reload();await panel.getByRole('button',{name:'Inspect named cable ends',exact:true}).click();
-        await expect(panel.locator('li')).toHaveCount(2);
+        await expect(panel.getByRole('listitem')).toHaveCount(2);
         await panel.getByRole('button',{name:'Edit end: End A',exact:true}).click();
         await expect(panel.getByRole('textbox',{name:'Structural end key',exact:true})).toBeDisabled();
         await expect(panel.getByRole('textbox',{name:'Known assembly channels',exact:true})).toHaveValue('1, 2');
@@ -2004,7 +2004,7 @@ test('named cable ends preserve definitions on desktop and phone',async({browser
         await page.unroute('**/omloom.workspace.v1.Workspace/Call',failCommittedRefresh);
         await panel.getByRole('button',{name:'First end page',exact:true}).click();
         await expect(panel.getByRole('button',{name:'Edit end: Rack-facing end',exact:true})).toBeEnabled();
-        await expect(panel.locator('li')).toHaveCount(2);
+        await expect(panel.getByRole('listitem')).toHaveCount(2);
         expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
       }finally{await page.close();}
     }
@@ -2034,15 +2034,23 @@ test('cable wiring reports preserve intent on desktop and phone',async({browser}
         await ends.getByLabel('Contract issuer',{exact:true}).fill('private:manual');
         await ends.getByLabel('Interface contract',{exact:true}).fill('lc-duplex');
         await ends.getByLabel('Contract revision or source',{exact:true}).fill('Operator measured pair 1');
-        // An enum-zero placeholder must be a missing native form value, not a valid mating side.
+        // An undeclared side must be a missing form value, not a valid mating side.
         const side=ends.getByRole('combobox',{name:'Mating side',exact:true});
-        expect(await side.evaluate(select=>select.checkValidity())).toBe(false);
+        const submitted=[];
+        page.on('request',request=>{
+          const bytes=request.url().endsWith('/omloom.workspace.v1.Workspace/Call')?request.postDataBuffer():null;
+          const command=bytes?m.Request.fromBinary(bytes.subarray(5)).command:undefined;
+          if(command?.oneofKind==='physical'&&command.physical.action.oneofKind==='cableEnd')submitted.push(command.physical.action.cableEnd.end);
+        });
+        await expect(side).toHaveValue('');
         await ends.getByRole('button',{name:'Save end definition',exact:true}).click();
-        expect(await side.evaluate(select=>select.validity.valueMissing)).toBe(true);
-        await ends.getByRole('combobox',{name:'Mating side',exact:true}).selectOption({label:'side a'},{timeout:5000});
-        expect(await side.evaluate(select=>select.checkValidity())).toBe(true);
+        await expect(ends.getByRole('alert')).toHaveText('Choose a value.');
+        expect(submitted).toHaveLength(0);
+        await choose(side,'side a');
+        await expect(ends.getByRole('alert')).toHaveCount(0);
         await ends.getByRole('button',{name:'Save end definition',exact:true}).click();
         await expect(ends.getByRole('button',{name:'Edit end: Near end',exact:true})).toBeEnabled();
+        expect(submitted.map(end=>end.mating?.role)).toEqual([m.PhysicalMatingRole.SIDE_A]);
         await page.getByText('Plan installation from enclosing scope',{exact:true}).click();
         const planner=page.locator('.physical-planner');
         await planner.getByLabel('Installation plan name',{exact:true}).fill('Connect fiber');
@@ -2229,7 +2237,14 @@ test('physical dimensions save and reload on desktop and phone',async({browser})
         await page.getByLabel('Rail grid top Y (mm)',{exact:true}).fill('30');
         await page.getByLabel('Rail unit count',{exact:true}).fill('40');
         await page.getByLabel('Lowest printed U',{exact:true}).fill('10');
-        await page.getByRole('combobox',{name:'Rack numbering direction',exact:true}).selectOption({label:'Bottom to top'});
+        // A missing answer in a folded section must be shown, not silently refuse the form.
+        const direction=page.getByRole('combobox',{name:'Rack numbering direction',exact:true});
+        await page.getByText('Mounting rail grid',{exact:true}).click();
+        await expect(direction).toBeHidden();
+        await page.getByRole('button',{name:'Save physical facts',exact:true}).click();
+        await expect(direction).toBeFocused();
+        await expect(page.locator('.physical-facts').getByRole('alert')).toHaveText('Choose a value.');
+        await choose(direction,'Bottom to top');
         await page.getByText('Known current occupancy region',{exact:true}).click();
         await page.getByRole('checkbox',{name:'Current occupancy is completely recorded in this region',exact:true}).check();
         await page.getByRole('button',{name:'Copy entered usable region',exact:true}).click();
@@ -2245,7 +2260,7 @@ test('physical dimensions save and reload on desktop and phone',async({browser})
         await expect(page.getByLabel('Rail grid top Y (mm)',{exact:true})).toHaveValue('30');
         await expect(page.getByLabel('Rail unit count',{exact:true})).toHaveValue('40');
         await expect(page.getByLabel('Lowest printed U',{exact:true})).toHaveValue('10');
-        await expect(page.getByRole('combobox',{name:'Rack numbering direction',exact:true}).getByRole('option',{name:'Bottom to top',exact:true})).toHaveJSProperty('selected',true);
+        await expect(direction).toHaveValue('Bottom to top');
         await page.getByText('Known current occupancy region',{exact:true}).click();
         await expect(page.getByRole('checkbox',{name:'Current occupancy is completely recorded in this region',exact:true})).toBeChecked();
         await expect(page.getByRole('textbox',{name:'Z occupancy length (mm)',exact:true})).toHaveValue('1000.125');

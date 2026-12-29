@@ -14,7 +14,7 @@ function measurement(mm: string,positive:boolean,maximum:bigint): bigint {
   }
   const [integer, fraction] = mm.split('.');
   const value = BigInt(integer!) * 1000n + BigInt((fraction === undefined ? '' : fraction).padEnd(3, '0'));
-  if(value>maximum)throw Error('The measurement exceeds the supported signed 64-bit micrometre range.');
+  if(value>maximum)throw RangeError('The measurement exceeds the supported signed 64-bit micrometre range.');
   if (positive&&value === 0n) throw Error('A measurement must be greater than zero. Leave unknown dimensions unset.');
   return value;
 }

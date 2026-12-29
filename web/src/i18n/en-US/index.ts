@@ -5,6 +5,7 @@ import assetEditor from './asset-editor';
 import availability from './availability';
 import bindingCheck from './binding-check';
 import bulkEditor from './bulk-editor';
+import cableEnds from './cable-ends';
 import commonFact from './common-fact';
 import endpointMappings from './endpoint-mappings';
 import equipmentField from './equipment-field';
@@ -19,7 +20,11 @@ import memberEditor from './member-editor';
 import networkEditor from './network-editor';
 import observeHypervisor from './observe-hypervisor';
 import ownerRequest from './owner-request';
+import physical from './physical';
+import physicalFacts from './physical-facts';
 import physicalMaterials from './physical-materials';
+import physicalOffers from './physical-offers';
+import physicalPositions from './physical-positions';
 import placement from './placement';
 import powerPaths from './power-paths';
 import relationEditor from './relation-editor';
@@ -44,6 +49,7 @@ export default {
   availability,
   bindingCheck,
   bulkEditor,
+  cableEnds,
   commonFact,
   endpointMappings,
   equipmentField,
@@ -58,7 +64,11 @@ export default {
   networkEditor,
   observeHypervisor,
   ownerRequest,
+  physical,
+  physicalFacts,
   physicalMaterials,
+  physicalOffers,
+  physicalPositions,
   placement,
   powerPaths,
   relationEditor,
