@@ -293,7 +293,7 @@ function openDetails(target: AssetRef) {
     </div>
     <template v-if="root">
       <div v-show="!neighborhood.revalidating.value" class="network-topology-tools q-pt-none">
-        <q-select v-model="active" v-bind="selection" class="network-topology-choice" :options="subjectOptions" :display-value="labels.get(active) ?? ''" :label="$t('networkTopology.expansion.subject')" />
+        <q-select v-model="active" v-bind="selection" class="network-topology-choice" :options="subjectOptions" :disable="!subjectOptions.length" :display-value="labels.get(active) ?? ''" :label="$t('networkTopology.expansion.subject')" />
         <q-select v-model="relationKind" v-bind="selection" class="network-topology-choice" :options="relationOptions" :label="$t('networkTopology.expansion.relation')" />
         <q-select v-model="direction" v-bind="selection" class="network-topology-choice" :options="directionOptions" :label="$t('networkTopology.expansion.direction')" />
         <div class="row q-gutter-sm">

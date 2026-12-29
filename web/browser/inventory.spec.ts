@@ -4198,21 +4198,25 @@ test('reload selection discards malformed saved navigation', async ({ page }) =>
     await expect(page.getByRole('heading', { name: 'Start with the infrastructure you know', exact: true })).toBeVisible();
     const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
     await expect(refresh).toBeEnabled();
-    let queries = 0;
+    // A live update may read again by itself, so every read fails until the person retries.
+    let failing = true, retried = 0;
     await page.route('**/omloom.workspace.v1.Workspace/Call', async route => {
-      const request = m.Request.fromBinary(route.request().postDataBuffer().subarray(5));
-      if (request.command.oneofKind === 'query' && ++queries === 1) await route.abort('failed');
-      else await route.continue();
+      const request = m.Request.fromBinary(route.request().postDataBuffer()!.subarray(5));
+      if (request.command.oneofKind !== 'query') return route.continue();
+      if (failing) return route.abort('failed');
+      retried++;
+      await route.continue();
     });
     await refresh.click();
     await expect(page.getByRole('alert')).toBeVisible();
+    failing = false;
     await page.getByRole('button', { name: 'Reload selection', exact: true }).click();
     await expect(page.getByRole('alert')).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Start with the infrastructure you know', exact: true })).toBeVisible();
     const saved = new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
     expect(saved.has('origin')).toBe(false);
     expect(saved.getAll('trail').map(value => JSON.parse(value))).toEqual([{ search: 'previous' }]);
-    expect(queries).toBe(2);
+    expect(retried).toBe(1);
   } finally { await server.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 

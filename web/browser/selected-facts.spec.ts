@@ -689,8 +689,11 @@ test('selected review measures question entry and navigation against individual 
       await route.continue();
     });
     const individualStart = Date.now();
-    for (const target of targets) {
+    for (const [index, target] of targets.entries()) {
       await page.goto(`${url}/#/?view=2&asset=${target.assetId}&incarnation=${target.incarnation}`);
+      // The previous device offers the same section until this one is shown.
+      const name = `Review ${String(index + 1).padStart(2, '0')}`;
+      await expect(page.getByRole('region', { name: 'Resource details', exact: true }).getByRole('heading', { name, exact: true })).toBeVisible();
       const panel = page.locator('.requirements-panel');
       await panel.getByText('Check recorded requirements', { exact: true }).click();
       await question(panel, m);

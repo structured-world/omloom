@@ -171,7 +171,7 @@ function back() {
           </q-input>
           <q-select
             v-model="chosen" v-bind="control" :options="items" :option-label="endpointLabel" :option-value="(item: model.Item) => key(item.target)"
-            :loading="busy" :label="$t('relationEditor.endpoint')" />
+            :loading="busy" :disable="!items.length" :label="$t('relationEditor.endpoint')" />
           <q-btn v-if="next" v-bind="inline" :disable="busy" :label="$t('relationEditor.nextResources')" @click="load(next)" />
         </template>
 
