@@ -21,6 +21,9 @@ import type { RpcOptions } from "@protobuf-ts/runtime-rpc";
  */
 export interface IWorkspaceClient {
     /**
+     * Runs one command. Some commands change the inventory without a retry key, so
+     * a repeated call is not safe in general.
+     *
      * @generated from protobuf rpc: Call
      */
     call(input: Request, options?: RpcOptions): UnaryCall<Request, Reply>;
@@ -46,6 +49,9 @@ export class WorkspaceClient implements IWorkspaceClient, ServiceInfo {
     constructor(private readonly _transport: RpcTransport) {
     }
     /**
+     * Runs one command. Some commands change the inventory without a retry key, so
+     * a repeated call is not safe in general.
+     *
      * @generated from protobuf rpc: Call
      */
     call(input: Request, options?: RpcOptions): UnaryCall<Request, Reply> {

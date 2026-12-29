@@ -11895,5 +11895,5 @@ export const Reply = new Reply$Type();
  */
 export const Workspace = new ServiceType("omloom.workspace.v1.Workspace", [
     { name: "Call", options: {}, I: Request, O: Reply },
-    { name: "Watch", serverStreaming: true, options: {}, I: WatchRequest, O: InventoryRevision }
+    { name: "Watch", idempotency: "NO_SIDE_EFFECTS", serverStreaming: true, options: {}, I: WatchRequest, O: InventoryRevision }
 ]);
