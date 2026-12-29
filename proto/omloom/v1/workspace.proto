@@ -6,6 +6,18 @@ import "omloom/v1/contracts.proto";
 // future authenticated hosts. Requests never carry an actor or effective grant.
 service Workspace {
   rpc Call(Request) returns (Reply);
+  // Reports the current inventory revision, then every later one, and repeats
+  // the last at a fixed interval so a silent connection can be recognized.
+  // A new revision is a reason to read again; each read is authorized on its own.
+  rpc Watch(WatchRequest) returns (stream InventoryRevision);
+}
+
+// Opens the revision stream for the caller's own session. There is nothing to
+// select: the stream names no object, so it takes no scope.
+message WatchRequest {}
+message InventoryRevision {
+  // The revision that inventory reads return and that changes are checked against.
+  uint64 revision = 1;
 }
 
 enum View {

@@ -19,6 +19,7 @@ pub mod codec;
 pub mod fixtures;
 #[cfg(feature = "embedded-sid")]
 pub mod identity;
+mod live;
 mod observe;
 #[cfg(test)]
 mod tests;
@@ -164,6 +165,7 @@ pub struct Application {
     context: Context,
     work: Arc<Semaphore>,
     observations: Arc<Semaphore>,
+    revisions: Arc<live::InventoryRevisions>,
 }
 impl Application {
     pub fn new(store: Store, context: Context) -> Self {
@@ -172,7 +174,12 @@ impl Application {
             context,
             work: Arc::new(Semaphore::new(8)),
             observations: Arc::new(Semaphore::new(2)),
+            revisions: Arc::new(live::InventoryRevisions::new()),
         }
+    }
+    /// Feeds the open revision streams and ends them at shutdown.
+    pub async fn follow_revisions(self, shutdown: tokio::sync::watch::Receiver<bool>) {
+        self.revisions.follow(&self.store, shutdown).await;
     }
     /// One bounded page per interval. Cursors advance only after a successful
     /// transaction; restarting safely rescans rather than losing cleanup work.
@@ -289,6 +296,17 @@ impl transport::workspace_server::Workspace for Application {
         .map_err(failure)?;
         Ok(Response::new(result))
     }
+
+    type WatchStream = std::pin::Pin<
+        Box<dyn futures_util::Stream<Item = Result<api::InventoryRevision, Status>> + Send>,
+    >;
+    async fn watch(
+        &self,
+        _request: Request<api::WatchRequest>,
+    ) -> Result<Response<Self::WatchStream>, Status> {
+        let revisions = self.revisions.open(Arc::clone(&self.store)).await?;
+        Ok(Response::new(Box::pin(revisions)))
+    }
 }
 fn loopback_authority(value: &str, port: u16) -> bool {
     if value.contains('@') {
@@ -319,31 +337,35 @@ fn loopback_request(request: &axum::extract::Request, port: u16) -> bool {
     }
 }
 
-pub fn router(application: Application, ui: &std::path::Path, port: u16) -> axum::Router {
+/// Without `ui` the host serves only the API, for an interface served elsewhere.
+pub fn router(application: Application, ui: Option<&std::path::Path>, port: u16) -> axum::Router {
     let service = transport::workspace_server::WorkspaceServer::new(application)
         .max_decoding_message_size(FRAME_LIMIT)
         .max_encoding_message_size(FRAME_LIMIT);
-    tonic::service::Routes::new(service)
+    let api = tonic::service::Routes::new(service)
         .into_axum_router()
-        .layer(tonic_web::GrpcWebLayer::new())
-        .fallback_service(tower_http::services::ServeDir::new(ui))
-        .layer(tower_http::limit::RequestBodyLimitLayer::new(
-            FRAME_LIMIT + 5,
-        ))
-        .layer(tower_http::set_header::SetResponseHeaderLayer::overriding(
-            axum::http::header::CACHE_CONTROL,
-            axum::http::HeaderValue::from_static("no-store"),
-        ))
-        // A remote website rebinding its DNS must not acquire the local fixture's authority.
-        .layer(axum::middleware::from_fn(
-            move |request: axum::extract::Request, next: axum::middleware::Next| async move {
-                if loopback_request(&request, port) {
-                    next.run(request).await
-                } else {
-                    axum::response::IntoResponse::into_response(
-                        axum::http::StatusCode::MISDIRECTED_REQUEST,
-                    )
-                }
-            },
-        ))
+        .layer(tonic_web::GrpcWebLayer::new());
+    let host = match ui {
+        Some(ui) => api.fallback_service(tower_http::services::ServeDir::new(ui)),
+        None => api,
+    };
+    host.layer(tower_http::limit::RequestBodyLimitLayer::new(
+        FRAME_LIMIT + 5,
+    ))
+    .layer(tower_http::set_header::SetResponseHeaderLayer::overriding(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    ))
+    // A remote website rebinding its DNS must not acquire the local fixture's authority.
+    .layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| async move {
+            if loopback_request(&request, port) {
+                next.run(request).await
+            } else {
+                axum::response::IntoResponse::into_response(
+                    axum::http::StatusCode::MISDIRECTED_REQUEST,
+                )
+            }
+        },
+    ))
 }
