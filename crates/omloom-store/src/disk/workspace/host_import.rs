@@ -497,19 +497,19 @@ impl Tx<'_> {
                         return Err(Error::Denied);
                     }
                     let authority_id = self.workspace_authority()?;
-                    self.save_typed_relation(
-                        &wire::Relation {
-                            relation_id: RelationId::generate().to_string(),
-                            from: Some(target_wire(target)),
-                            to: Some(target_wire(runtime)),
-                            kind: wire::RelationKind::RunsOn as i32,
-                            revision: 1,
-                            authority_id,
-                        },
-                        None,
-                        &context.actor,
-                        now,
-                    )?;
+                    let relation = wire::Relation {
+                        relation_id: RelationId::generate().to_string(),
+                        from: Some(target_wire(target)),
+                        to: Some(target_wire(runtime)),
+                        kind: wire::RelationKind::RunsOn as i32,
+                        revision: 1,
+                        authority_id,
+                    };
+                    if existing.is_none() {
+                        self.save_created_placement(&relation, &context.actor, now)?;
+                    } else {
+                        self.save_typed_relation(&relation, None, &context.actor, now)?;
+                    }
                 }
             }
             let mut addresses = None;
