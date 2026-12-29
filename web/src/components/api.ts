@@ -2,6 +2,7 @@ import { FieldType, EvaluateRequirements, RequirementGroupKind, type Request, ty
 import { AssetKind, NullValue, type Field, type AssetRef, type EquipmentAlternative, type EquipmentAlternatives, type EquipmentClaim, type EquipmentExclusion, type EquipmentReference, type QuantityRange } from '../generated/omloom/v1/contracts';
 import { send as page } from '../services/workspace-client';
 import { i18n } from '../services/i18n';
+import { RefusedInput } from '../services/refused-input';
 import { factName } from './equipment-fields';
 import { softwareChoiceLabel } from './software-fields';
 export * as model from '../generated/omloom/v1/workspace';
@@ -66,10 +67,15 @@ export async function evaluateFieldGroup(fields: FieldRequirement[], working: Wo
     }
   }
 }
-export function requestMessage(error:unknown):string {
-  if(!(error instanceof Error))return t('request.failed');
-  if('code' in error&&error.code==='PERMISSION_DENIED')return t('request.denied');
-  try{return decodeURIComponent(error.message);}catch{return error.message;}
+/** Explains a failure, with every refused value that `isPlaced` does not say is explained elsewhere. */
+export function requestMessage(error: unknown, isPlaced: (name: string) => boolean = () => false): string {
+  if (!(error instanceof Error)) return t('request.failed');
+  if ('code' in error && error.code === 'PERMISSION_DENIED') return t('request.denied');
+  const corrections = error instanceof RefusedInput ? [...error.fields].filter(([name]) => !isPlaced(name)).map(([, description]) => description) : [];
+  return [decoded(error.message), ...corrections].join(' ');
+}
+function decoded(message: string) {
+  try { return decodeURIComponent(message); } catch { return message; }
 }
 export function text(name: string, value: string): Field { return { name, value: { oneofKind: 'text', text: value } }; }
 export function typedField(name: string, type: FieldType, value: string, clear = false): Field {

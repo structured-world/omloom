@@ -366,6 +366,28 @@ test('a shared empty description is an accepted value distinct from explicit cle
   });
 });
 
+test('a refused shared description is explained at the description', async ({ page }) => {
+  // The form counts characters and the server bytes, so accented text can pass only the form.
+  await withFieldHost(async url => {
+    const { dialog } = await setup(page, url, 1440, 2);
+    await question(dialog, 'description', '');
+    await dialog.getByRole('button', { name: 'Apply shared description', exact: true }).click();
+    const shared = dialog.getByRole('region', { name: 'Shared fact' });
+    await choose(shared.getByLabel('Change', { exact: true }), 'Set description');
+    const description = shared.getByRole('textbox');
+    const refusal = shared.locator('.q-field').filter({ has: page.getByRole('textbox') }).getByRole('alert');
+    await description.fill('é'.repeat(1100));
+    await shared.getByRole('button', { name: 'Review shared change' }).click();
+    await shared.getByRole('button', { name: 'Apply to reviewed devices' }).click();
+    await expect(refusal).toHaveText('Shorten this value to at most 2048 UTF-8 bytes.');
+    await description.fill('é'.repeat(1024));
+    await expect(refusal).toHaveCount(0);
+    await shared.getByRole('button', { name: 'Review shared change' }).click();
+    await shared.getByRole('button', { name: 'Apply to reviewed devices' }).click();
+    await expect(shared).toHaveCount(0);
+  });
+});
+
 test('shared assignment enters one value and uses one write for three devices', async ({ page }) => {
   // Compare the same confirmed result through individual and shared editing.
   const measurements: Record<string, Record<'entries' | 'writes' | 'acceptedReads' | 'evaluations' | 'elapsedMs', number>> = {};

@@ -2,7 +2,8 @@
 import { ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import Dialog from './FormDialog.vue';
-import { call, model, requestMessage } from './api';
+import { call, model } from './api';
+import { useFieldErrors } from '@/composables/use-field-errors';
 
 const props = defineProps<{ query: model.Query; identity: model.Identity; existing?: model.SavedView | undefined; layoutBlocked: boolean }>();
 const emit = defineEmits<{ close: []; saved: [viewId: string | undefined, query: model.Query] }>();
@@ -14,6 +15,8 @@ const editors = ref([...(props.existing?.editors ?? [])]);
 /** The person has seen exactly this definition and its audience. */
 const reviewed = ref(false); const busy = ref(false); const error = ref('');
 const required = [(value: string) => !!value || t('viewEditor.nameRequired')];
+const NAME = 'view.name';
+const { fieldErrors, refuse, clear } = useFieldErrors(() => [NAME]);
 
 watch(audiences, selected => { editors.value = editors.value.filter(team => selected.includes(team)); });
 watch([name, audiences, editors], () => { reviewed.value = false; }, { flush: 'sync' });
@@ -28,7 +31,7 @@ async function save(publish: boolean) {
     if (audiences.value.length && !publish) reviewed.value = true;
     else emit('saved', existing?.id, query);
   } catch (e) {
-    error.value = requestMessage(e);
+    error.value = refuse(e);
   } finally {
     busy.value = false;
   }
@@ -40,7 +43,9 @@ async function save(publish: boolean) {
     <q-form @submit="save(reviewed)">
       <q-card-section class="q-gutter-y-md">
         <p class="text-grey-8">{{ $t('viewEditor.hint') }}</p>
-        <q-input v-model="name" outlined dense maxlength="100" :disable="busy" :label="$t('viewEditor.name')" :rules="required" lazy-rules />
+        <q-input
+          v-model="name" outlined dense maxlength="100" :disable="busy" :label="$t('viewEditor.name')" :rules="required" lazy-rules
+          :error="fieldErrors[NAME] ? true : null" :error-message="fieldErrors[NAME]" @update:model-value="clear(NAME)" />
         <div role="group" class="column items-start text-break" :aria-label="$t('viewEditor.audience')">
           <div class="text-weight-medium">{{ $t('viewEditor.audience') }}</div>
           <p v-if="!audiences.length">{{ $t('viewEditor.personal') }}</p>

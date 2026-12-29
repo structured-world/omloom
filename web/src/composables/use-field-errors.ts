@@ -14,14 +14,11 @@ export function useFieldErrors(shown: () => readonly string[]) {
   /** Marks the refused fields and returns the message for the whole form. */
   function refuse(error: unknown): string {
     fieldErrors.value = {};
-    if (!(error instanceof RefusedInput)) return requestMessage(error);
     const names = shown();
-    const message = [requestMessage(error)];
-    for (const [name, description] of error.fields) {
-      if (names.includes(name)) fieldErrors.value[name] = description;
-      else message.push(description);
+    if (error instanceof RefusedInput) {
+      for (const [name, description] of error.fields) if (names.includes(name)) fieldErrors.value[name] = description;
     }
-    return message.join(' ');
+    return requestMessage(error, name => names.includes(name));
   }
   function clear(name: string) {
     delete fieldErrors.value[name];

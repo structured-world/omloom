@@ -4194,6 +4194,27 @@ test('saved view capacity refusal preserves desktop and phone startup', async ({
   } finally { await server.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
+test('a refused view name is explained at the name', async ({ page }) => {
+  // The form counts characters and the server bytes, so an accented name can pass only the form.
+  const dir = await mkdtemp(join(tmpdir(), 'omloom-view-name-'));
+  const server = await host(dir);
+  try {
+    await page.goto(server.url);
+    await page.getByRole('button', { name: 'Save view', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    const name = dialog.getByLabel('Name', { exact: true });
+    const refusal = dialog.locator('.q-field').filter({ has: page.getByLabel('Name', { exact: true }) }).getByRole('alert');
+    await name.fill('é'.repeat(60));
+    await dialog.getByRole('button', { name: 'Save personal view', exact: true }).click();
+    await expect(refusal).toHaveText('Shorten this value to at most 100 UTF-8 bytes.');
+    await expect(name).toHaveValue('é'.repeat(60));
+    await name.fill('é'.repeat(50));
+    await expect(refusal).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Save personal view', exact: true }).click();
+    await expect(dialog).toBeHidden();
+  } finally { await server.stop(); await rm(dir, { recursive: true, force: true }); }
+});
+
 test('definition capacity refusal preserves desktop and phone startup', async ({ page }) => {
   // Individually valid choice sets cannot strand accepted inventory behind oversized metadata.
   const dir = await mkdtemp(join(tmpdir(), 'omloom-schema-budget-'));

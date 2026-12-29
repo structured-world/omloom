@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import { call, display, evaluateFieldGroup, key, model, requestMessage, typedField, type AssetRef, type Field } from './api';
 import { factName } from './equipment-fields';
 import EquipmentField from './EquipmentField.vue';
+import { useFieldErrors } from '@/composables/use-field-errors';
 
 const props = defineProps<{
   field: string;
@@ -26,6 +27,7 @@ const proposed = computed(() => props.field === 'description'
   : valid.value ? equipment.value : undefined);
 const busy = ref(false);
 const error = ref('');
+const { fieldErrors, refuse, clear } = useFieldErrors(() => descriptionMode.value === 'set' ? ['description'] : []);
 const uncertain = ref(false);
 const inaccessible = ref(new Set<string>());
 type ReviewRow = { id: string; before: Field | undefined; source: string | undefined; allowed: boolean };
@@ -40,6 +42,7 @@ onMounted(() => heading.value?.focus());
 function invalidate() {
   preview.value = undefined;
   error.value = '';
+  clear('description');
 }
 function include(id: string, value: boolean) {
   if (value) included.value.add(id);
@@ -110,7 +113,7 @@ async function apply() {
       for (const target of targets) inaccessible.value.add(key(target));
       emit('accessChanged');
     }
-    error.value = uncertain.value ? t('commonFact.errors.unconfirmed') : requestMessage(failure);
+    error.value = uncertain.value ? t('commonFact.errors.unconfirmed') : refuse(failure);
   } finally { setBusy(false); }
 }
 </script>
@@ -133,7 +136,9 @@ async function apply() {
       <div role="group" class="q-gutter-y-sm" :aria-label="$t('commonFact.value')">
         <template v-if="field === 'description'">
           <q-select v-model="descriptionMode" outlined dense emit-value map-options :disable="busy" :label="$t('commonFact.change')" :options="descriptionModes" @update:model-value="invalidate" />
-          <q-input v-if="descriptionMode === 'set'" v-model="description" outlined dense maxlength="2048" :disable="busy" :label="$t('commonFact.description')" @update:model-value="invalidate" />
+          <q-input
+            v-if="descriptionMode === 'set'" v-model="description" outlined dense maxlength="2048" :disable="busy" :label="$t('commonFact.description')"
+            :error="fieldErrors.description ? true : null" :error-message="fieldErrors.description" @update:model-value="invalidate" />
         </template>
         <EquipmentField v-else :name="field" focused allow-clear :disabled="busy" @change="equipment = $event; invalidate()" @valid="valid = $event; invalidate()" />
       </div>
