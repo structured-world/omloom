@@ -50,11 +50,16 @@ interface Step {
   go?: () => void;
 }
 const nameOf = (place: model.OwnerContext) => place.name || label(place.kind);
-/** The description that the place has now, from the words that the person knows it by. */
-function wordsOf({ target, description: full }: model.OwnerContext): Distinction | undefined {
-  if (!full) return undefined;
+/**
+ * The words that the person knows the place by, while they are still true of it: its kind, the
+ * mark of its identity or the part of its description that differs. Otherwise its description.
+ */
+function wordsOf({ target, kind, description }: model.OwnerContext): Distinction | undefined {
   const told = props.words.get(key(target));
-  return told?.full === full ? told : { full, brief: full };
+  if (told && [label(kind), target?.assetId.slice(-8)].includes(told.full))
+    return { full: [told.full, description].filter(Boolean).join(' · '), brief: told.brief };
+  if (!description) return undefined;
+  return told?.full === description ? told : { full: description, brief: description };
 }
 const several = computed(() => props.roots.length > 1);
 const single = computed(() => (props.roots.length === 1 ? props.roots[0] : undefined));

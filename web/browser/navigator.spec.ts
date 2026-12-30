@@ -676,6 +676,90 @@ for (const size of [{ width: 1280, height: 720 }, PHONE]) {
     });
   });
 
+  test(`equal names keep what the tree told them by at ${size.width}px`, async ({ page }) => {
+    // Without it nothing on the opened page says which of the two it is.
+    await withFieldHost(async (url) => {
+      const { m, rpc, create } = workspaceClient(url);
+      const record = async (kind: number, fields: Record<string, string>, parent?: AssetRef) => {
+        const changes = Object.entries(fields).map(([name, text]) => textField(name, text));
+        const write = m.Write.create({ kind, changes, ...(parent && { parent }) });
+        return (await rpc({ oneofKind: 'write', write }, parent)).mutation.targets[0];
+      };
+      const domain = await record(m.AssetKind.L2_DOMAIN, { name: 'Applications' });
+      const space = await create(m.AssetKind.ADDRESS_SPACE, 'Main space');
+      await record(m.AssetKind.PREFIX, { name: 'Applications', cidr: '198.51.100.0/24' }, space);
+      // A description that both share does not tell them apart either.
+      const described = { name: 'Backbone', description: 'Shared by all halls' };
+      await create(m.AssetKind.RACK, 'R07', await record(m.AssetKind.LOCATION, described));
+      await create(m.AssetKind.PORT, 'uplink', await record(m.AssetKind.DEVICE, described));
+      // Of one kind and without descriptions, only the identity is left.
+      const marks: string[] = [];
+      for (const port of ['Gi1/0/1', 'Gi1/0/2']) {
+        const core = await create(m.AssetKind.DEVICE, 'core');
+        await create(m.AssetKind.PORT, port, core);
+        marks.push(core.assetId.slice(-8));
+      }
+
+      await page.setViewportSize(size);
+      await page.goto(url);
+      const place = currentPlace(page);
+      const enter = async (row: string) => {
+        if (size === PHONE) await treeEntry(page).click();
+        await resourceTree(page).getByRole('treeitem', { name: row }).click();
+      };
+      const expectPlace = async (name: string, words: string, all = words) => {
+        await expect(placeName(page)).toHaveText(name);
+        await expect(place.locator('.place-words')).toHaveText(`· ${words}`);
+        await expect(place.locator('.place-words')).toHaveAttribute('title', all);
+      };
+      const shared = (kind: string) => `${kind} · ${described.description}`;
+      await enter('Applications, l2 domain');
+      await expect(details(page)).toBeVisible();
+      await expectPlace('Applications', 'l2 domain');
+      await enter('Applications, prefix');
+      await expect(details(page)).toHaveCount(0);
+      await expectPlace('Applications', 'prefix');
+      await enter('Backbone, location');
+      await expectPlace('Backbone', 'location', shared('location'));
+      await enter('Backbone, device');
+      await expectPlace('Backbone', 'device', shared('device'));
+      await rowsOf(page).getByRole('button', { name: 'uplink', exact: true }).click();
+      await expectPlace('uplink', 'device', shared('device'));
+      for (const mark of marks) {
+        await enter(`core, device, ${mark}`);
+        await expectPlace('core', mark);
+      }
+      await page.goBack();
+      await expectPlace('core', marks[0]);
+      await page.goBack();
+      await expectPlace('uplink', 'device', shared('device'));
+      for (const kind of ['device', 'location']) {
+        await page.goBack();
+        await expectPlace('Backbone', kind, shared(kind));
+      }
+      await page.goBack();
+      await expectPlace('Applications', 'prefix');
+      await page.goBack();
+      await expectPlace('Applications', 'l2 domain');
+      await page.goForward();
+      await expectPlace('Applications', 'prefix');
+
+      // Once the name is the only one of its kind here, a new choice brings no words along.
+      const write = m.Write.create({
+        target: domain,
+        expected: 1n,
+        kind: m.AssetKind.L2_DOMAIN,
+        changes: [textField('name', 'Office')],
+      });
+      await rpc({ oneofKind: 'write', write });
+      if (size === PHONE) await treeEntry(page).click();
+      await expect(treeRow(page, 'Office')).toBeVisible();
+      await resourceTree(page).getByRole('treeitem', { name: 'Applications, prefix' }).click();
+      await expect(placeName(page)).toHaveText('Applications');
+      await expect(place.locator('.place-words')).toHaveCount(0);
+    });
+  });
+
   test(`equal hosts of several selected racks name their rack at ${size.width}px`, async ({
     page,
   }) => {
