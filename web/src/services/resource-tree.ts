@@ -259,7 +259,7 @@ export class ResourceTree<E extends TreeEntry> {
   /**
    * Opens the levels on the way to a resource, named by their keys from the outermost.
    * Names above the top level are passed over. It reads at most one page of each level,
-   * so in a wide one it may end at an ancestor.
+   * so in a wide one it may end at an ancestor. The last row reached becomes active.
    */
   reveal(path: readonly string[], reached: (node: TreeNode<E>) => void) {
     this.goal = { path, reached };
@@ -385,7 +385,11 @@ export class ResourceTree<E extends TreeEntry> {
       level = node.level;
     }
     this.goal = undefined;
-    if (nearest) goal.reached(nearest);
+    if (nearest) {
+      // The view scrolls after this pump has trimmed the off-screen pages.
+      this.active = nearest;
+      goal.reached(nearest);
+    }
     return undefined;
   }
 

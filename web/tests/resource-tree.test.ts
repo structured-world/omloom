@@ -424,6 +424,20 @@ test('the way to a known place opens level by level', async () => {
   assert.deepEqual(text(tree), rows);
 });
 
+// With a full cache, trimming runs before the view can scroll to the revealed port.
+test('a search result off screen stays in the tree until the view can reach it', async () => {
+  const inventory = new Inventory(numbered(30));
+  inventory.fill('edge-0004', ['port']);
+  const tree = open(inventory);
+  await scrolled(tree);
+  tree.show(0, 3);
+  const reached: string[] = [];
+  tree.reveal(['edge-0004', 'port'], (place) => reached.push(place.entry.name));
+  await settled();
+  assert.deepEqual(reached, ['port']);
+  assert.equal(tree.indexOf(node(tree, 'port')), 5);
+});
+
 // Finding the page of a wide level that lists the place would read all pages before it.
 test('the way ends at the last ancestor that the first pages list', async () => {
   const inventory = new Inventory(['R07']);
