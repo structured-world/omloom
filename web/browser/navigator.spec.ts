@@ -11,8 +11,10 @@ import {
   expandRow,
   holdReads,
   openSavedView,
+  placeName,
   resourceTree,
   rowsOf,
+  treeEntry,
   treeRow,
 } from './navigation.ts';
 import { sentRequest, textField, workspaceClient } from './workspace-client.ts';
@@ -274,8 +276,7 @@ for (const size of [DESKTOP, PHONE])
       await expect(rowsOf(page)).toHaveCount(1);
       const address = page.url();
       const phone = size === PHONE;
-      if (phone)
-        await page.getByRole('button', { name: 'Browse the resource tree', exact: true }).click();
+      if (phone) await treeEntry(page).click();
       await expandRow(page, 'R07');
       await expandRow(page, 'edge-07');
       await treeRow(page, 'Gi1/0/24').click();
@@ -367,8 +368,7 @@ for (const size of [{ width: 1280, height: 720 }, PHONE])
         list.getByRole('checkbox', { name: 'Select Gi1/0/24, R08 / edge-07', exact: true }),
       ).toBeVisible();
 
-      if (size === PHONE)
-        await page.getByRole('button', { name: 'Browse the resource tree', exact: true }).click();
+      if (size === PHONE) await treeEntry(page).click();
       await findField(page).fill('Gi1/0/24');
       const port = matches(page).getByRole('treeitem', { name: /R08 \/ edge-07$/ });
       await expect(port).toHaveAccessibleName('Gi1/0/24, port, R08 / edge-07');
@@ -383,6 +383,129 @@ for (const size of [{ width: 1280, height: 720 }, PHONE])
   });
 
 for (const size of [{ width: 1280, height: 720 }, PHONE]) {
+  test(`equal hosts of one rack are told apart by their words at ${size.width}px`, async ({
+    page,
+  }) => {
+    // The descriptions begin alike, so cutting their ends off would make them equal.
+    await withFieldHost(async (url) => {
+      const { m, rpc, create } = workspaceClient(url);
+      const rack = await create(m.AssetKind.RACK, 'R07');
+      const ports: Record<string, string> = {};
+      const shared = 'Access layer of the northern machine hall, second row,';
+      for (const place of ['Upper', 'Lower']) {
+        const { mutation } = await rpc({
+          oneofKind: 'write',
+          write: m.Write.create({
+            kind: m.AssetKind.DEVICE,
+            parent: rack,
+            changes: [
+              textField('name', 'edge-12'),
+              textField('description', `${shared} ${place} switch`),
+            ],
+          }),
+        });
+        const device = mutation.targets[0];
+        ports[place] = (await create(m.AssetKind.PORT, 'Gi1/0/25', device)).assetId;
+      }
+      await page.setViewportSize(size);
+      await page.goto(url);
+      const place = currentPlace(page);
+      const port = rowsOf(page).getByRole('button', { name: 'Gi1/0/25', exact: true });
+      const phone = size === PHONE;
+      for (const [own, other] of [
+        ['Lower', 'Upper'],
+        ['Upper', 'Lower'],
+      ]) {
+        if (phone) await treeEntry(page).click();
+        await findField(page).fill('edge-12');
+        await matches(page)
+          .getByRole('treeitem', { name: new RegExp(`${own} switch`) })
+          .click();
+        const expectTold = async () => {
+          const words = place.getByText(`· …${own} switch`);
+          await expect(words).toBeInViewport({ ratio: 1 });
+          expect(await words.evaluate((it) => it.scrollWidth <= it.clientWidth)).toBe(true);
+          await expect(place).not.toContainText(`${other} switch`);
+        };
+        await expect(placeName(page)).toHaveText('edge-12');
+        await expect(rowsOf(page)).toHaveCount(1);
+        await expectTold();
+        await port.click();
+        await expect(page).toHaveURL(new RegExp(`asset=${ports[own]}`));
+        await expect(details(page)).toBeVisible();
+        await expect(placeName(page)).toHaveText('Gi1/0/25');
+        await expectTold();
+        await page.goBack();
+        await expect(details(page)).toHaveCount(0);
+        await expectTold();
+      }
+
+      // Opened by its address the card has nobody to compare with, and still says more.
+      await page.reload();
+      await expect(place).toContainText(`· ${shared}`);
+      // No separator is left alone on a line above the place that it leads to.
+      const lone = await place.getByRole('listitem').evaluateAll(
+        (items) =>
+          items.filter((item) => {
+            const inside = [...item.children].map((child) => child.getBoundingClientRect().height);
+            return item.getBoundingClientRect().height > Math.max(...inside) + 8;
+          }).length,
+      );
+      expect(lone).toBe(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+        true,
+      );
+
+      await page.goto(`${url}/#/?search=Gi1/0/25`);
+      await expect(rowsOf(page)).toHaveCount(2);
+      const list = page.getByRole('region', { name: 'Inventory', exact: true });
+      await list.getByRole('button', { name: /^Gi1\/0\/25, .*edge-12 · …Lower switch$/ }).click();
+      await expect(page).toHaveURL(new RegExp(`asset=${ports.Lower}`));
+      await expect(place).toContainText('edge-12 · …Lower switch');
+      if (phone) await treeEntry(page).click();
+      await findField(page).fill('Gi1/0/25');
+      await matches(page)
+        .getByRole('treeitem', { name: /edge-12 · …Upper switch$/ })
+        .click();
+      await expect(page).toHaveURL(new RegExp(`asset=${ports.Upper}`));
+    });
+  });
+
+  test(`equal hosts of several selected racks name their rack at ${size.width}px`, async ({
+    page,
+  }) => {
+    // Both racks open into one level, where a tail of an identity would only make one guess.
+    await withFieldHost(async (url) => {
+      const { m, create } = workspaceClient(url);
+      const racks: AssetRef[] = [];
+      let wanted = '';
+      for (const name of ['R07', 'R08']) {
+        const rack = await create(m.AssetKind.RACK, name);
+        racks.push(rack);
+        const device = await create(m.AssetKind.DEVICE, 'edge-07', rack);
+        wanted = (await create(m.AssetKind.PORT, 'Gi1/0/24', device)).assetId;
+      }
+      const scope = racks.map((it) => `scope=${it.assetId}&scopeInc=${it.incarnation}`).join('&');
+      await page.setViewportSize(size);
+      await page.goto(`${url}/#/?${scope}`);
+      // Without a single place the tree has a button of its own beside the roots.
+      await expect(page.getByRole('button', { name: '2 selected roots' })).toBeVisible();
+      if (size === PHONE) await treeEntry(page).click();
+      const host = resourceTree(page).getByRole('treeitem', {
+        name: 'edge-07, device, R08',
+        exact: true,
+      });
+      await expect(host).toContainText('edge-07 · R08');
+      await findField(page).fill('edge-07');
+      await expect(matches(page).getByRole('treeitem')).toHaveCount(2);
+      await findField(page).fill('');
+      await host.getByRole('button').click();
+      await treeRow(page, 'Gi1/0/24').click();
+      await expect(page).toHaveURL(new RegExp(`asset=${wanted}`));
+      await expect(details(page)).toBeVisible();
+    });
+  });
+
   // The rack is only a landmark here: the selection stays at the chosen device.
   test(`a card inside a selected device names the rack at ${size.width}px`, async ({ page }) => {
     await withFieldHost(async (url) => {
@@ -394,7 +517,7 @@ for (const size of [{ width: 1280, height: 720 }, PHONE]) {
       await page.setViewportSize(size);
       await page.goto(`${url}/#/?view=2&scope=${device.assetId}&scopeInc=${device.incarnation}`);
       const place = currentPlace(page);
-      const here = place.locator('[aria-current]');
+      const here = placeName(page);
       const expectRack = async () => {
         await expect(place.getByText('R08', { exact: true })).toBeVisible();
         await expect(place.getByRole('button', { name: 'R08', exact: true })).toHaveCount(0);
@@ -939,6 +1062,95 @@ for (const step of ['its own card', 'a card from its list'])
     });
   });
 
+for (const size of [{ width: 1280, height: 720 }, PHONE])
+  // Only a phone, where the card covers the list, has the first of them.
+  for (const way of [...(size === PHONE ? ['Back to inventory'] : []), 'Close resource details'])
+    test(`"${way}" leaves no closed card behind at ${size.width}px`, async ({ page }) => {
+      // Leaving the card is a step back, so the next one leads out of the device.
+      await withFieldHost(async (url) => {
+        const { m, create } = workspaceClient(url);
+        const rack = await create(m.AssetKind.RACK, 'R08');
+        const device = await create(m.AssetKind.DEVICE, 'edge-07', rack);
+        const port = await create(m.AssetKind.PORT, 'Gi1/0/24', device);
+        await page.setViewportSize(size);
+        await page.goto(url);
+        await expect(rowsOf(page)).toContainText('R08');
+        const start = page.url();
+        if (size === PHONE) await treeEntry(page).click();
+        await expandRow(page, 'R08');
+        await treeRow(page, 'edge-07').click();
+        const opener = rowsOf(page).getByRole('button', { name: 'Gi1/0/24', exact: true });
+        await opener.click();
+        await expect(details(page)).toBeVisible();
+        const card = page.url();
+        await page.getByRole('button', { name: way, exact: true }).click();
+        await expect(details(page)).toHaveCount(0);
+        await expect(opener).toBeFocused();
+        await page.goBack();
+        await expect(rowsOf(page)).toContainText('R08');
+        await expect(details(page)).toHaveCount(0);
+        expect(page.url()).toBe(start);
+
+        // A card opened by its address has no list behind it, and closing it stays here.
+        await page.goto('about:blank');
+        await page.goto(`${url}/#/?asset=${port.assetId}&incarnation=${port.incarnation}`);
+        await expect(details(page)).toBeVisible();
+        await page.getByRole('button', { name: way, exact: true }).click();
+        await expect(details(page)).toHaveCount(0);
+        await expect(rowsOf(page)).toContainText('R08');
+        expect(page.url()).not.toBe(card);
+
+        // Nothing here remembers what opened the card, but the row of it is on the screen.
+        await page.goto('about:blank');
+        await page.goto(card);
+        await expect(details(page)).toBeVisible();
+        const leave = page.getByRole('button', { name: way, exact: true });
+        await leave.focus();
+        await page.keyboard.press('Enter');
+        await expect(details(page)).toHaveCount(0);
+        await expect(opener).toBeFocused();
+
+        // A list without that row is entered at the name of its place.
+        await page.goto('about:blank');
+        await page.goto(
+          `${url}/#/?search=R08&asset=${port.assetId}&incarnation=${port.incarnation}`,
+        );
+        await expect(details(page)).toBeVisible();
+        await leave.focus();
+        await page.keyboard.press('Enter');
+        await expect(details(page)).toHaveCount(0);
+        await expect(rowsOf(page)).toHaveCount(1);
+        await expect(currentPlace(page).locator('[aria-current]')).toBeFocused();
+      });
+    });
+
+test('Back after a click marks the row that the keyboard goes on from', async ({ page }) => {
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    const rack = await create(m.AssetKind.RACK, 'R07');
+    await create(m.AssetKind.DEVICE, 'edge-07', rack);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(url);
+    await expect(treeRow(page, 'R07')).toBeVisible();
+    await findField(page).focus();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await expect(placeName(page)).toHaveText('R07');
+    // One of one is not in the plural.
+    await expect(page.getByText('1 resource', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Open card', exact: true }).click();
+    await expect(details(page)).toBeVisible();
+    await page.goBack();
+    await expect(details(page)).toHaveCount(0);
+    await page.goBack();
+    await expect(resourceTree(page)).toBeFocused();
+    const active = resourceTree(page).locator('.resource-row.active');
+    await expect(active).toHaveAttribute('title', 'R07');
+    await expect(active).toHaveCSS('outline-style', 'solid');
+    await expect(active).not.toHaveAttribute('aria-current');
+  });
+});
+
 test('Back on a phone returns to the button of the tree in which a branch was chosen', async ({
   page,
 }) => {
@@ -947,12 +1159,12 @@ test('Back on a phone returns to the button of the tree in which a branch was ch
     await create(m.AssetKind.DEVICE, 'edge-07', await create(m.AssetKind.RACK, 'R07'));
     await page.setViewportSize(PHONE);
     await page.goto(url);
-    const browse = page.getByRole('button', { name: 'Browse the resource tree', exact: true });
-    const here = currentPlace(page).locator('[aria-current]');
+    const browse = treeEntry(page);
+    const here = placeName(page);
     await browse.click();
     await treeRow(page, 'R07').click();
     await expect(here).toHaveText('R07');
-    await expect(here).toBeFocused();
+    await expect(browse).toBeFocused();
     await page.getByRole('button', { name: 'Open card', exact: true }).click();
     await expect(details(page)).toBeVisible();
     await page.goBack();
@@ -1040,16 +1252,22 @@ test('on a phone the tree is a screen that Back leaves without a trace', async (
     await create(m.AssetKind.DEVICE, 'Server', rack);
     await page.setViewportSize(PHONE);
     await page.goto(url);
-    const browse = page.getByRole('button', { name: 'Browse the resource tree', exact: true });
-    await browse.click();
+    const browse = treeEntry(page);
+    const here = placeName(page);
+    // The words look like one button with the icon, and are.
+    await expect(browse).toHaveAccessibleName(
+      'All permitted infrastructure, browse the resource tree',
+    );
+    expect((await browse.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await here.click();
     await treeRow(page, 'Main site').click();
     await expect(resourceTree(page)).toHaveCount(0);
-    const here = currentPlace(page).locator('[aria-current]');
     await expect(here).toHaveText('Main site');
-    await expect(here).toBeFocused();
+    await expect(browse).toBeFocused();
 
     const address = page.url();
-    await browse.click();
+    await here.click();
+    expect(page.url()).toBe(address);
     await expect(treeRow(page, 'Main site')).toHaveAttribute('aria-current', 'true');
     await page.goBack();
     await expect(resourceTree(page)).toHaveCount(0);
@@ -1115,7 +1333,7 @@ for (const size of [DESKTOP, PHONE])
         await expect(local).toContainText('Only matching: “edge”');
       }
       await page.getByRole('button', { name: 'Show matching contents', exact: true }).click();
-      await expect(currentPlace(page).locator('[aria-current]')).toHaveText('R07');
+      await expect(placeName(page)).toHaveText('R07');
       await expect(rowsOf(page)).toHaveCount(1);
       await expect(rowsOf(page)).toContainText('edge-07');
       await expect(page.getByLabel('Search inventory', { exact: true })).toHaveValue('edge');

@@ -56,6 +56,13 @@ export const resourceTree = (page: Page) =>
 export const currentPlace = (page: Page) =>
   page.getByRole('navigation', { name: 'Current place', exact: true });
 
+/** The name of the place itself, which on a phone is part of a button with an icon. */
+export const placeName = (page: Page) => currentPlace(page).locator('strong');
+
+/** What opens the tree on a phone: the current place, or a button of its own without one. */
+export const treeEntry = (page: Page) =>
+  page.getByRole('button', { name: /browse the resource tree$/i });
+
 /** A row of the tree by the start of what it says: its name, then its kind and distinction. */
 export function treeRow(page: Page, name: string, tree = resourceTree(page)) {
   const start = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

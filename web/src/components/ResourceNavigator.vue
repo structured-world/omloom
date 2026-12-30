@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { useTemplateRef } from 'vue';
 import type { Navigator, ResourceEntry } from '@/composables/use-resource-navigator';
+import type { Distinctions } from '@/composables/use-resource-context';
 import ResourceLevels from './ResourceLevels.vue';
 
 defineProps<{ navigator: Navigator; selected: string; phone: boolean }>();
 const emit = defineEmits<{
-  browse: [entry: ResourceEntry, found: boolean];
-  open: [entry: ResourceEntry, found: boolean];
+  browse: [entry: ResourceEntry, words: Distinctions, found: boolean];
+  open: [entry: ResourceEntry, words: Distinctions, found: boolean];
 }>();
 const levels = useTemplateRef<InstanceType<typeof ResourceLevels>>('levels');
 defineExpose({ focus: () => levels.value?.focus() });
@@ -36,8 +37,8 @@ defineExpose({ focus: () => levels.value?.focus() });
       :selected="selected"
       :phone="phone"
       matches
-      @browse="emit('browse', $event, true)"
-      @open="emit('open', $event, true)"
+      @browse="(entry, words) => emit('browse', entry, words, true)"
+      @open="(entry, words) => emit('open', entry, words, true)"
     />
     <ResourceLevels
       v-else
@@ -48,8 +49,8 @@ defineExpose({ focus: () => levels.value?.focus() });
       :selected="selected"
       :phone="phone"
       :matches="false"
-      @browse="emit('browse', $event, false)"
-      @open="emit('open', $event, false)"
+      @browse="(entry, words) => emit('browse', entry, words, false)"
+      @open="(entry, words) => emit('open', entry, words, false)"
     />
   </nav>
 </template>

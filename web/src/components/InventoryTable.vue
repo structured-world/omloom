@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useResourceContext } from '@/composables/use-resource-context';
+import { ownerDistinctions, useResourceContext } from '@/composables/use-resource-context';
 import InventoryResource from './InventoryResource.vue';
 import {
   AssetKind as K,
@@ -64,10 +64,13 @@ const rows = computed(() => {
     return { id, item, context, name: identityName(item, context?.prefixCidr) };
   });
   const all = [...props.contexts.values()];
+  const distinctions = ownerDistinctions(all);
+  const placeOf = (context: model.ItemContext | undefined) =>
+    contextPath(context, all, distinctions);
   for (const { id, item, context, name } of listed) {
-    const place = contextPath(context, all);
+    const place = placeOf(context);
     const twins = listed.filter((other) => other.id !== id && other.name === name);
-    const apart = twins.every((twin) => contextPath(twin.context, all) !== place);
+    const apart = twins.every((twin) => placeOf(twin.context) !== place);
     let distinction = '';
     if (twins.length) distinction = apart ? place : (item.target?.assetId.slice(-8) ?? '');
     const spoken = distinction ? `${name}, ${distinction}` : name;

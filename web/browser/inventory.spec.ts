@@ -1435,7 +1435,7 @@ for (const width of [1440, 390])
             await page.getByRole('button', { name: 'More', exact: true }).click();
           if (view === m.View.NETWORK)
             await page.getByRole('button', { name: 'Table', exact: true }).click();
-          await expect(page.getByText('1 resources', { exact: true })).toBeVisible();
+          await expect(page.getByText('1 resource', { exact: true })).toBeVisible();
           if (width < 600) await page.getByRole('button', { name: 'Select', exact: true }).click();
           await page.getByRole('checkbox', { name: /^Select 192\.0\.2\.0\/24/ }).check();
           await expect(page.getByText('1 selected', { exact: true })).toBeVisible();

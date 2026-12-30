@@ -20,6 +20,7 @@ import {
   useResourceNavigator,
   type ResourceEntry,
 } from '@/composables/use-resource-navigator';
+import { ownerDistinctions, type Distinctions } from '@/composables/use-resource-context';
 import { useSoftwareFields } from '@/composables/use-software-fields';
 import { useWorkspaceWidth } from '@/composables/use-workspace-width';
 import { useI18n } from 'vue-i18n';
@@ -62,7 +63,7 @@ const NetworkTopology = defineAsyncComponent(loadTopology);
 const spatial = ref(false);
 const selectMode = ref(false);
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
-import type { LocationQuery, LocationQueryValue } from 'vue-router';
+import type { LocationQuery, LocationQueryRaw, LocationQueryValue } from 'vue-router';
 import AssetEditor from '@/components/AssetEditor.vue';
 import SchemaEditor from '@/components/SchemaEditor.vue';
 import ImportEditor from '@/components/ImportEditor.vue';
@@ -611,7 +612,23 @@ const treeScreen = ref(false);
 let treeChoice = false;
 /** The place chosen in the search of the tree, to which the tree opens afterwards. */
 let found = '';
-function chosenInTree({ item, key: id }: ResourceEntry, matched: boolean) {
+/**
+ * The words by which a person has told resources from their namesakes, for the path to
+ * repeat. It shows them only while they still end the description that it has itself.
+ */
+const toldWords = shallowRef<Distinctions>(new Map());
+const MAX_TOLD_WORDS = 256;
+function rememberWords(words: Distinctions) {
+  if (!words.size) return;
+  const known = new Map(toldWords.value);
+  for (const [id, distinction] of words) {
+    known.delete(id);
+    known.set(id, distinction);
+  }
+  toldWords.value = new Map([...known].slice(-MAX_TOLD_WORDS));
+}
+function chosenInTree({ item, key: id }: ResourceEntry, words: Distinctions, matched: boolean) {
+  rememberWords(words);
   found = matched ? id : '';
   treeChoice = treeScreen.value;
   treeScreen.value = false;
@@ -621,11 +638,11 @@ const treePane = ref<InstanceType<typeof ResourceNavigator>>();
 const shownLevels = () => navigator.value?.matches.value ?? navigator.value?.levels;
 /** Addresses left by a choice in the tree, with the row that was chosen there; the latest is last. */
 const leftFromTree = new Map<string, WeakRef<TreeNode<ResourceEntry>> | undefined>();
-async function browseFromTree(entry: ResourceEntry, matched: boolean) {
+async function browseFromTree(entry: ResourceEntry, words: Distinctions, matched: boolean) {
   const stay = !treeScreen.value;
   const address = route.fullPath;
   const row = shownLevels()?.active.value;
-  const item = chosenInTree(entry, matched);
+  const item = chosenInTree(entry, words, matched);
   await chooseBranch(item.target, {
     name: identityTitle(item, entry.context?.prefixCidr),
     stay,
@@ -664,8 +681,8 @@ onUnmounted(
       arrival = { route: to.fullPath, go: () => returnToTree(to.fullPath) };
   }),
 );
-function openFromTree(entry: ResourceEntry, matched: boolean) {
-  return open(chosenInTree(entry, matched).target);
+function openFromTree(entry: ResourceEntry, words: Distinctions, matched: boolean) {
+  return open(chosenInTree(entry, words, matched).target);
 }
 function openTreeScreen() {
   treeChoice = false;
@@ -1511,6 +1528,7 @@ async function open(
     return;
   }
   loading.value = true;
+  rememberWords(ownerDistinctions(page.value.contexts));
   if (!fromDetail) {
     const left: LeftList = {
       query: loadedQuery,
@@ -1572,6 +1590,21 @@ async function openResolvedIdentity() {
     scopeInc: scope.map((root) => root.incarnation),
   });
 }
+/** An address by what it selects, whatever order its parameters were written in. */
+function selectionAt(to: string | { path: string; query: LocationQueryRaw }) {
+  const { path, query } = router.resolve(router.resolve(to).fullPath);
+  return JSON.stringify([path, Object.entries(query).sort(([a], [b]) => (a < b ? -1 : 1))]);
+}
+/**
+ * Returns to where the card was opened. When that is the previous step of the history, this
+ * takes the step back; a new one would make the next Back open the closed card again.
+ */
+async function returnTo(query: LocationQueryRaw) {
+  const to = { path: '/', query };
+  const { back } = router.options.history.state;
+  if (typeof back === 'string' && selectionAt(back) === selectionAt(to)) router.back();
+  else await router.push(to);
+}
 async function closeDetail() {
   chosenAddress = '';
   const trail = parameters('trail');
@@ -1581,42 +1614,47 @@ async function closeDetail() {
       const restored = selectionState(parent);
       if (typeof restored.asset !== 'string' || typeof restored.incarnation !== 'string')
         throw Error(t('workspace.errors.parent'));
-      await router.push({
-        path: '/',
-        query: { ...restored, trail: trail.length ? trail : undefined },
-      });
+      await returnTo({ ...restored, trail: trail.length ? trail : undefined });
     } catch (e) {
       error.value = requestMessage(e);
     }
   } else if (typeof route.query.origin === 'string') {
     try {
-      await router.push({ path: '/', query: selectionState(route.query.origin) });
+      await returnTo(selectionState(route.query.origin));
     } catch (e) {
       error.value = requestMessage(e);
     }
   } else
-    await router.push({
-      path: '/',
-      query: {
-        ...route.query,
-        asset: undefined,
-        incarnation: undefined,
-        trail: undefined,
-        localSearch: undefined,
-        localKind: undefined,
-        localFilter: undefined,
-        localCursor: undefined,
-      },
+    await returnTo({
+      ...route.query,
+      asset: undefined,
+      incarnation: undefined,
+      trail: undefined,
+      localSearch: undefined,
+      localKind: undefined,
+      localFilter: undefined,
+      localCursor: undefined,
     });
 }
 function returnToOpener(left: LeftList) {
   if (!left.opener) return;
-  const row = document.querySelector(`[data-resource="${CSS.escape(left.target)}"]`);
   const former = left.opener.deref();
-  const opener = former?.isConnected
-    ? former
-    : row?.querySelector<HTMLElement>('.resource-link, .resource-action.mono');
+  const opener = former?.isConnected ? former : linkInList(left.target);
   if (opener) opener.focus({ preventScroll: true });
+  else pathBar.value?.focus();
+}
+/** What opens a resource from its row, when the list on the screen has one. */
+function linkInList(target: string) {
+  const row = document.querySelector(`[data-resource="${CSS.escape(target)}"]`);
+  return row?.querySelector<HTMLElement>('.resource-link, .resource-action.mono');
+}
+/** A card opened by its address has no opener; its own row is the nearest place to go on from. */
+function focusAfterCard(target: string) {
+  const { activeElement } = document;
+  // The person is already somewhere else.
+  if (activeElement && activeElement !== document.body) return;
+  const link = linkInList(target);
+  if (link) link.focus();
   else pathBar.value?.focus();
 }
 watch(detail, async (value, previous) => {
@@ -1636,7 +1674,10 @@ watch(detail, async (value, previous) => {
       await nextTick();
       returnToOpener(left);
       window.scrollTo(0, left.scroll);
-    } else window.scrollTo(0, 0);
+    } else {
+      window.scrollTo(0, 0);
+      focusAfterCard(key(previous.item?.target));
+    }
   }
 });
 function selectionState(encoded: string): LocationQuery {
@@ -2165,6 +2206,7 @@ defineExpose({
       :root-paths="rootPaths"
       :descriptions="descriptions"
       :path="place?.path"
+      :words="toldWords"
       :current="place"
       :card="!!place?.card"
       :contents="!!place?.contents"
@@ -2398,7 +2440,12 @@ defineExpose({
         <div class="table-meta row items-center justify-between q-px-md q-py-xs">
           <div class="row items-center">
             <span v-if="listed && !rowsForeign"
-              >{{ $t('workspace.inventory.total', { count: page.total.toString() })
+              >{{
+                $t(
+                  'workspace.inventory.total',
+                  { count: page.total.toString() },
+                  Number(page.total),
+                )
               }}<span v-if="loading" class="shown-late">
                 · {{ $t('workspace.inventory.loading') }}</span
               ></span

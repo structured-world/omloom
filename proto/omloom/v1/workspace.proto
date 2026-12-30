@@ -699,6 +699,12 @@ message OwnerContext {
   omloom.v1.AssetKind kind = 2;
   // Permitted current owner label, empty when no name is accepted; no unrelated owner fields.
   string name = 3;
+  // Permitted accepted description, set by the server only where the name may not be enough:
+  // for an owner that shares its name and holder with another owner on the same page, and in a
+  // ResourcePath for the nearest device or virtual machine, or for the resource itself when
+  // the path has none. Otherwise empty, as when there is none or it is not disclosable.
+  // It is a remark of a person, never evidence of a location.
+  string description = 4;
 }
 message ItemContext {
   // Visible row to which these server-derived hints apply.

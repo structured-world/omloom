@@ -3,11 +3,12 @@ import { choose, openOptions } from './choose.ts';
 import { withFieldHost } from './field-host.ts';
 import type { AssetKind, AssetRef, SavedView } from './messages.ts';
 import {
-  currentPlace,
   expandRow,
   openSavedView,
+  placeName,
   resourceTree,
   savedViewRead,
+  treeEntry,
   treeRow,
 } from './navigation.ts';
 import { sentRequest, textField, textOf, workspaceClient } from './workspace-client.ts';
@@ -494,13 +495,12 @@ for (const width of [1440, 390])
         graph.getByRole('button', { name: 'Uplink, interface', exact: true }),
       ).toBeVisible();
       const showTree = async () => {
-        if (width === 390)
-          await page.getByRole('button', { name: 'Browse the resource tree', exact: true }).click();
+        if (width === 390) await treeEntry(page).click();
         await expect(resourceTree(page)).toBeVisible();
       };
       await showTree();
       await treeRow(page, 'Main site').click();
-      await expect(currentPlace(page).locator('[aria-current]')).toHaveText('Main site');
+      await expect(placeName(page)).toHaveText('Main site');
       await expect(
         graph.getByRole('button', { name: 'Uplink, interface', exact: true }),
       ).toBeVisible();

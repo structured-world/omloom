@@ -1481,6 +1481,16 @@ export interface OwnerContext {
      * @generated from protobuf field: string name = 3
      */
     name: string;
+    /**
+     * Permitted accepted description, set by the server only where the name may not be enough:
+     * for an owner that shares its name and holder with another owner on the same page, and in a
+     * ResourcePath for the nearest device or virtual machine, or for the resource itself when
+     * the path has none. Otherwise empty, as when there is none or it is not disclosable.
+     * It is a remark of a person, never evidence of a location.
+     *
+     * @generated from protobuf field: string description = 4
+     */
+    description: string;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.ItemContext
@@ -9521,7 +9531,8 @@ class OwnerContext$Type extends MessageType<OwnerContext> {
         super("omloom.workspace.v1.OwnerContext", [
             { no: 1, name: "target", kind: "message", T: () => AssetRef },
             { no: 2, name: "kind", kind: "enum", T: () => ["omloom.v1.AssetKind", AssetKind, "ASSET_KIND_"] },
-            { no: 3, name: "name", kind: "scalar", T: 9 /*ScalarType.STRING*/ }
+            { no: 3, name: "name", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 4, name: "description", kind: "scalar", T: 9 /*ScalarType.STRING*/ }
         ]);
     }
 }

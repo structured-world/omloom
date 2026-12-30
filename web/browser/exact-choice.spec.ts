@@ -9,8 +9,10 @@ import {
   currentPlace,
   details,
   holdReads,
+  placeName as here,
   resourceTree,
   rowsOf,
+  treeEntry,
   treeRow,
 } from './navigation.ts';
 import { sentRequest, textField, workspaceClient } from './workspace-client.ts';
@@ -19,9 +21,7 @@ const LAPTOP = { width: 1280, height: 720 };
 const PHONE = { width: 390, height: 844 };
 
 const inventory = (page: Page) => page.getByRole('region', { name: 'Inventory', exact: true });
-const here = (page: Page) => currentPlace(page).locator('[aria-current]');
-const openTree = (page: Page) =>
-  page.getByRole('button', { name: 'Browse the resource tree', exact: true }).click();
+const openTree = (page: Page) => treeEntry(page).click();
 
 /** Two racks that each hold a device of the same name. */
 async function equalDevices(url: string) {
@@ -71,7 +71,7 @@ for (const size of [LAPTOP, PHONE])
       await held.arrived;
       await expect(here(page)).toHaveText('R08');
       await expect(row).toHaveCount(0);
-      await expect(inventory(page)).not.toContainText('1 resources');
+      await expect(inventory(page)).not.toContainText('1 resource');
       await expect(
         inventory(page).getByRole('status').getByText('Loading resources…'),
       ).toBeVisible();
@@ -90,7 +90,7 @@ for (const size of [LAPTOP, PHONE])
       await expect(row).toHaveCount(0);
       held.release();
       await expect(row).toBeVisible();
-      await expect(inventory(page)).toContainText('1 resources');
+      await expect(inventory(page).getByText('1 resource', { exact: true })).toBeVisible();
       await row.focus();
       await page.keyboard.press('Enter');
       await expect(page).toHaveURL(new RegExp(`asset=${second.device.assetId}`));

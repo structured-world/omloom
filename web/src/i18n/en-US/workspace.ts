@@ -142,7 +142,7 @@ export default {
     filter: 'Add filter',
     counted: '{label} ({count})',
     unplaced: 'Unplaced',
-    total: '{count} resources',
+    total: '{count} resource | {count} resources',
     loading: 'Loading…',
     columns: 'Columns',
     saveView: 'Save view',
@@ -257,6 +257,7 @@ export default {
   tree: {
     label: 'Resource tree',
     browse: 'Browse the resource tree',
+    browseFrom: '{place}, browse the resource tree',
     close: 'Back',
     find: 'Find in tree',
     matches: 'Resources found in the tree',

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { QBtn } from 'quasar';
 import { computed, useTemplateRef } from 'vue';
 import { useI18n } from 'vue-i18n';
+import type { Distinction, Distinctions } from '@/composables/use-resource-context';
 import { useWorkspaceWidth } from '@/composables/use-workspace-width';
 import { distinctPart } from '@/services/distinct-text';
 import { key, label, type AssetRef, type model } from './api';
@@ -16,6 +16,8 @@ const props = defineProps<{
   descriptions: ReadonlyMap<string, string>;
   /** Where the open branch or card is; undefined while that is not known. */
   path: model.ResourcePath | undefined;
+  /** What the person has told resources of equal names by, by key. */
+  words: Distinctions;
   /** The open branch or card; undefined at the start of the selection. */
   current: { target: AssetRef; name: string } | undefined;
   card: boolean;
@@ -40,10 +42,18 @@ const { compact } = useWorkspaceWidth();
 interface Step {
   id: string;
   name: string;
+  /** What else tells the place from another one of its name. */
+  words?: Distinction | undefined;
   /** Absent where the person already is, and above the working roots, which a click must not widen. */
   go?: () => void;
 }
 const nameOf = (place: model.OwnerContext) => place.name || label(place.kind);
+/** The description that the place has now, from the words that the person knows it by. */
+function wordsOf({ target, description: full }: model.OwnerContext): Distinction | undefined {
+  if (!full) return undefined;
+  const told = props.words.get(key(target));
+  return told?.full === full ? told : { full, brief: full };
+}
 const several = computed(() => props.roots.length > 1);
 const single = computed(() => (props.roots.length === 1 ? props.roots[0] : undefined));
 
@@ -77,15 +87,16 @@ const steps = computed((): Step[] => {
     result.push({ id: key(single.value), name: singleName.value });
   for (const [index, place] of places.slice(0, -1).entries()) {
     const { target } = place;
-    const step: Step = { id: key(target), name: nameOf(place) };
+    const step: Step = { id: key(target), name: nameOf(place), words: wordsOf(place) };
     if (single.value && index === root) step.go = start;
     else if (target && (!rootKeys.length || (root >= 0 && index >= root)))
       step.go = () => emit('browse', target, nameOf(place));
     result.push(step);
   }
   const last = places.at(-1);
-  if (current) result.push({ id: 'here', name: current.name || (last ? nameOf(last) : '') });
-  else if (last) result.push({ id: 'here', name: nameOf(last) });
+  const words = last && wordsOf(last);
+  if (current) result.push({ id: 'here', name: current.name || (last ? nameOf(last) : ''), words });
+  else if (last) result.push({ id: 'here', name: nameOf(last), words });
   return result;
 });
 /**
@@ -130,7 +141,6 @@ const rootNames = computed(() => {
   });
 });
 const places = useTemplateRef<HTMLElement>('places');
-const treeButton = useTemplateRef<QBtn>('treeButton');
 const bar = useTemplateRef<HTMLElement>('bar');
 defineExpose({
   /** Puts the way to an opened card at the top of the screen, with the card below it. */
@@ -141,15 +151,16 @@ defineExpose({
       places.value?.querySelector<HTMLElement>('[aria-current]') ??
       places.value?.querySelector('button')
     )?.focus(),
-  focusTree: () => (treeButton.value?.$el as HTMLElement | undefined)?.focus(),
+  focusTree: () => bar.value?.querySelector<HTMLElement>('.place-tree')?.focus(),
 });
 </script>
 
 <template>
   <div ref="bar" class="workspace-path row items-center no-wrap q-mb-md">
+    <!-- Several roots have no single place to open the tree from. -->
     <q-btn
-      v-if="navigable"
-      ref="treeButton"
+      v-if="navigable && !steps.length"
+      class="place-tree"
       flat
       round
       color="primary"
@@ -245,14 +256,42 @@ defineExpose({
             :label="step.name"
             @click="step.go()"
           />
-          <strong
-            v-else-if="index === nearest.length - 1"
-            tabindex="-1"
-            aria-current="location"
-            class="text-break"
-            >{{ step.name }}</strong
-          >
+          <template v-else-if="index === nearest.length - 1">
+            <q-btn
+              v-if="navigable"
+              class="place-tree"
+              flat
+              no-caps
+              color="primary"
+              aria-current="location"
+              :aria-label="
+                $t('workspace.tree.browseFrom', {
+                  place: [step.name, step.words?.full].filter(Boolean).join(', '),
+                })
+              "
+              @click="emit('navigate')"
+            >
+              <span class="row no-wrap items-center text-left">
+                <q-icon name="o_account_tree" size="24px" class="q-mr-sm" />
+                <span class="col">
+                  <strong class="text-break">{{ step.name }}</strong>
+                  <small v-if="step.words" class="place-words" :title="step.words.full"
+                    >&nbsp;· {{ step.words.brief }}</small
+                  >
+                </span>
+              </span>
+            </q-btn>
+            <strong v-else tabindex="-1" aria-current="location" class="text-break">{{
+              step.name
+            }}</strong>
+          </template>
           <span v-else class="text-break">{{ step.name }}</span>
+          <small
+            v-if="step.words && !(navigable && index === nearest.length - 1)"
+            class="place-words"
+            :title="step.words.full"
+            >&nbsp;· {{ step.words.brief }}</small
+          >
         </li>
       </ol>
     </nav>

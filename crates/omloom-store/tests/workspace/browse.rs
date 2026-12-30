@@ -375,6 +375,99 @@ fn equal_hosts_carry_the_places_around_them() -> TestResult {
     Ok(())
 }
 
+// Two hosts of one name in one rack differ only in their descriptions. Rows of the hosts
+// carry them where the name repeats, and a path carries that of the host it leads through;
+// a description that may not be read is not mentioned in either.
+#[test]
+fn equal_hosts_of_one_rack_carry_their_descriptions() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let rack = create(&store, &actor, K::Rack, "R07")?;
+    let host = |name: &str, description: &str| -> Result<wire::AssetRef, Error> {
+        let write = api::Write {
+            parent: Some(rack.clone()),
+            kind: K::Device as i32,
+            changes: vec![
+                text_field("name", name),
+                text_field("description", description),
+            ],
+            ..Default::default()
+        };
+        match call(&store, &actor, Command::Write(write))? {
+            Reply::Mutation(created) => Ok(created.targets[0].clone()),
+            _ => Err(Error::Corrupt),
+        }
+    };
+    let mut ports = Vec::new();
+    for (name, description) in [
+        ("edge-12", "Upper switch"),
+        ("edge-12", "Lower switch"),
+        ("edge-13", "The only one of its name"),
+    ] {
+        let owner = host(name, description)?;
+        for port in ["Gi1/0/25", "Gi1/0/26"] {
+            ports.push((owner.clone(), child(&store, &actor, &owner, K::Port, port)?));
+        }
+    }
+    let told = |actor: &Context| -> Result<Vec<String>, Error> {
+        let search = api::Query {
+            search: "Gi1/0".into(),
+            include_context: true,
+            ..query()
+        };
+        let page = browse(&store, actor, search)?;
+        Ok(ports
+            .iter()
+            .map(|(owner, port)| {
+                let context = page
+                    .contexts
+                    .iter()
+                    .find(|context| context.target.as_ref() == Some(port))
+                    .expect("listed port");
+                assert_eq!(context.host_place[0].description, "", "one rack");
+                assert_eq!(context.owners[0].target.as_ref(), Some(owner));
+                context.owners[0].description.clone()
+            })
+            .collect())
+    };
+    let path = |actor: &Context, port: &wire::AssetRef| -> Result<Vec<String>, Error> {
+        let read = api::Read {
+            target: Some(port.clone()),
+            ..Default::default()
+        };
+        let Reply::Detail(card) = call(&store, actor, Command::Read(read))? else {
+            return Err(Error::Corrupt);
+        };
+        let level = api::Query {
+            focus: Some(port.clone()),
+            level_only: true,
+            include_context: true,
+            ..query()
+        };
+        let Reply::Page(list) = call(&store, actor, Command::Query(level))? else {
+            return Err(Error::Corrupt);
+        };
+        assert_eq!(card.path, list.focus_path);
+        let resources = list.focus_path.expect("path").resources;
+        Ok(resources
+            .into_iter()
+            .map(|place| place.description)
+            .collect())
+    };
+    let upper = "Upper switch";
+    let lower = "Lower switch";
+    assert_eq!(told(&actor)?, [upper, upper, lower, lower, "", ""]);
+    assert_eq!(path(&actor, &ports[2].1)?, ["", lower, ""]);
+    assert_eq!(path(&actor, &ports[2].0)?, ["", lower]);
+
+    let mut names_only = operator();
+    names_only.grants[0].read = Fields::Selected(vec!["name".into(), "relations".into()]);
+    assert_eq!(told(&names_only)?, [""; 6]);
+    assert_eq!(path(&names_only, &ports[2].1)?, ["", "", ""]);
+    Ok(())
+}
+
 // An empty resource is known before its level is opened. Neither a filter nor a view makes
 // one of a resource that owns something, and a hidden child does not betray itself.
 #[test]

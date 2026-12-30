@@ -1,17 +1,52 @@
 import { useI18n } from 'vue-i18n';
-import { AssetKind as K, enumLabel, label, model } from '@/components/api';
+import { AssetKind as K, enumLabel, key, label, model } from '@/components/api';
+import { distinctPart } from '@/services/distinct-text';
 import { nearestPlaces } from '@/services/nearest-places';
+
+/** What tells a resource from others of its name: all of it, and the few words that differ. */
+export interface Distinction {
+  full: string;
+  brief: string;
+}
+/** Distinctions by the key of the resource. */
+export type Distinctions = ReadonlyMap<string, Distinction>;
+
+type Context = model.ItemContext | undefined;
+
+/** Describes the owners in `contexts` that share their name with another owner there. */
+export function ownerDistinctions(contexts: readonly Context[]): Distinctions {
+  const owners = new Map<string, model.OwnerContext>();
+  for (const context of contexts)
+    for (const owner of [
+      ...(context?.hostPlace ?? []),
+      ...(context?.owners ?? []),
+      ...(context?.alternativeOwners ?? []),
+    ])
+      if (owner.description) owners.set(key(owner.target), owner);
+  const result = new Map<string, Distinction>();
+  for (const [id, { name, description: full }] of owners) {
+    const others = [...owners]
+      .filter(([other, owner]) => other !== id && owner.name === name)
+      .map(([, owner]) => owner.description);
+    // Equal words would only pretend to tell the owners apart.
+    if (!others.includes(full)) result.set(id, { full, brief: distinctPart(full, others) });
+  }
+  return result;
+}
 
 /** Words for what surrounds a listed resource: its owners, addresses and responsible party. */
 export function useResourceContext() {
   const { t } = useI18n();
 
-  const namesOf = (owners: model.OwnerContext[]) =>
-    owners.map((owner) => owner.name || label(owner.kind));
-
   /** All known places around a resource, from the outermost; several owners are one step. */
-  function placesOf(context: model.ItemContext | undefined): string[] {
+  function placesOf(context: Context, distinctions: Distinctions): string[] {
     if (!context) return [];
+    const namesOf = (owners: model.OwnerContext[]) =>
+      owners.map((owner) => {
+        const name = owner.name || label(owner.kind);
+        const distinction = distinctions.get(key(owner.target));
+        return distinction ? `${name} · ${distinction.brief}` : name;
+      });
     if (context.alternativeOwners.length)
       return [
         t('workspace.resource.ownersShared', {
@@ -25,12 +60,14 @@ export function useResourceContext() {
    * host as it takes to differ from the resources in `others`.
    */
   function contextPath(
-    context: model.ItemContext | undefined,
-    others: readonly (model.ItemContext | undefined)[] = [],
+    context: Context,
+    others: readonly Context[],
+    distinctions: Distinctions,
   ): string {
     const least = context?.alternativeOwners.length ? 1 : (context?.owners.length ?? 0);
     if (!least) return '';
-    return nearestPlaces(placesOf(context), others.map(placesOf), least).join(' / ');
+    const places = (of: Context) => placesOf(of, distinctions);
+    return nearestPlaces(places(context), others.map(places), least).join(' / ');
   }
 
   function ownerCaption(context: model.ItemContext | undefined): string {

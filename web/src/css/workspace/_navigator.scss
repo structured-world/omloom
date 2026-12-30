@@ -27,6 +27,11 @@
     outline: 2px solid var(--accent-ink);
     outline-offset: -2px;
   }
+  /* The keyboard goes on from this row also when a pointer has brought the focus back. */
+  &:focus:not(:focus-visible) .resource-row.active {
+    outline: 1px solid var(--accent-ink);
+    outline-offset: -1px;
+  }
 }
 .resource-row {
   height: var(--row-height);
@@ -67,10 +72,37 @@
     margin: 0;
     padding: 0;
   }
+  /* A step and its separator share a line, so a narrow way never leaves a slash alone. */
+  li {
+    display: flex;
+    align-items: center;
+    max-width: 100%;
+    > * {
+      min-width: 0;
+    }
+  }
   li:not(:first-child)::before {
     content: '/';
+    flex: none;
     margin-inline: t.$space;
     color: var(--ink-soft);
+  }
+  /* A long remark gives way to the names beside it. */
+  .place-words {
+    display: inline-block;
+    flex: none;
+    max-width: 24ch;
+    overflow: hidden;
+    color: var(--ink-soft);
+    text-overflow: ellipsis;
+    vertical-align: bottom;
+    white-space: nowrap;
+  }
+  .place-tree {
+    min-width: 44px;
+    min-height: 44px;
+    max-width: 100%;
+    padding: t.$space t.$space * 2;
   }
   strong:focus-visible {
     outline: 3px solid var(--accent-ink);

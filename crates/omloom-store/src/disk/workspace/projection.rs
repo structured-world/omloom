@@ -443,6 +443,7 @@ impl Tx<'_> {
                 }
             }
         }
+        self.describe_equal_owners(context, &mut shown, &parents)?;
         let mut occupants = self.position_occupants(context, rows)?;
         let owner = |resource: &AssetRef| shown.get(resource).ok_or(Error::Corrupt);
         rows.iter()
@@ -466,12 +467,7 @@ impl Tx<'_> {
                     }
                     let holder = owner(p)?;
                     chain.push(holder.clone());
-                    if [
-                        wire::AssetKind::Device as i32,
-                        wire::AssetKind::VirtualMachine as i32,
-                    ]
-                    .contains(&holder.kind)
-                    {
+                    if is_host(holder.kind) {
                         let mut within = *p;
                         while let Some(place) = parents
                             .get(&within)
@@ -560,8 +556,8 @@ impl Tx<'_> {
                 break;
             }
         }
-        let path = |resource: AssetRef, within: &[AssetRef]| {
-            let mut resources = Vec::new();
+        let path = |resource: AssetRef, within: &[AssetRef]| -> Result<_> {
+            let mut resources: Vec<api::OwnerContext> = Vec::new();
             let mut seen = BTreeSet::new();
             let mut current = Some(resource);
             while let Some(place) = current.filter(|place| seen.insert(*place)) {
@@ -575,13 +571,90 @@ impl Tx<'_> {
             resources.reverse();
             Ok(api::ResourcePath { resources })
         };
-        Ok((
-            roots
-                .iter()
-                .map(|root| path(*root, &[]))
-                .collect::<Result<_>>()?,
-            focus.map(|focus| path(focus, &roots)).transpose()?,
-        ))
+        let mut root_paths = roots
+            .iter()
+            .map(|root| path(*root, &[]))
+            .collect::<Result<Vec<_>>>()?;
+        let mut focus_path = focus.map(|focus| path(focus, &roots)).transpose()?;
+        let mut told: Vec<_> = root_paths
+            .iter_mut()
+            .chain(&mut focus_path)
+            .filter_map(|path| {
+                let places = &mut path.resources;
+                let host = places.iter().rposition(|place| is_host(place.kind));
+                let told = host.or(places.len().checked_sub(1))?;
+                places.get_mut(told)
+            })
+            .collect();
+        let wanted = told
+            .iter()
+            .map(|place| Ok((parse_target(place.target.as_ref())?, place.kind)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let descriptions = self.descriptions(context, &wanted)?;
+        for place in &mut told {
+            let target = parse_target(place.target.as_ref())?;
+            place.description = descriptions.get(&target).cloned().unwrap_or_default();
+        }
+        Ok((root_paths, focus_path))
+    }
+
+    /// Owners that share both their name and their holder with another one get what else a
+    /// person can tell them by. Nothing is read when no name repeats.
+    fn describe_equal_owners(
+        &self,
+        context: &Context,
+        shown: &mut BTreeMap<AssetRef, api::OwnerContext>,
+        parents: &BTreeMap<AssetRef, BTreeSet<AssetRef>>,
+    ) -> Result<()> {
+        let mut alike: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (target, owner) in &*shown {
+            alike
+                .entry((owner.name.as_str(), parents.get(target)))
+                .or_default()
+                .push((*target, owner.kind));
+        }
+        let repeated = alike
+            .into_values()
+            .filter(|owners| owners.len() > 1)
+            .flatten()
+            .collect();
+        for (target, description) in self.descriptions(context, &repeated)? {
+            if let Some(owner) = shown.get_mut(&target) {
+                owner.description = description;
+            }
+        }
+        Ok(())
+    }
+
+    /// Permitted descriptions of resources given with their kinds.
+    fn descriptions(
+        &self,
+        context: &Context,
+        resources: &BTreeMap<AssetRef, i32>,
+    ) -> Result<BTreeMap<AssetRef, String>> {
+        let keys: BTreeMap<_, _> = resources
+            .iter()
+            .filter(|(target, kind)| context.field(**target, **kind, "description", false))
+            .map(|(target, _)| {
+                (
+                    format!("{}/intent/description", asset_key(*target)),
+                    *target,
+                )
+            })
+            .collect();
+        if keys.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let rows = self.query(
+            "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p",
+            params([("keys", Value::Array(keys.keys().map(text).collect()))]),
+        )?;
+        rows.iter()
+            .map(|row| {
+                let target = keys.get(&string(row, "key")?).ok_or(Error::Corrupt)?;
+                Ok((*target, string(row, "vtext")?))
+            })
+            .collect()
     }
 
     /// What the listed physical positions currently hold, read for the whole page at once.
@@ -621,5 +694,15 @@ fn related(resource: AssetRef, row: &Properties) -> Result<api::OwnerContext> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
+        description: String::new(),
     })
+}
+
+/// A machine that holds parts and software of its own.
+fn is_host(kind: i32) -> bool {
+    [
+        wire::AssetKind::Device as i32,
+        wire::AssetKind::VirtualMachine as i32,
+    ]
+    .contains(&kind)
 }
