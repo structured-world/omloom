@@ -205,8 +205,8 @@ impl Tx<'_> {
             let mut values = HashMap::from([("keys".into(), Value::Array(keys))]);
             let owner =
                 assets::browse_clause(context, &mut values, Some(true), &[], &[K::Workload]);
-            let path = assets::ownership_path(false, true);
-            return self.query(&format!("UNWIND $keys AS key MATCH {path} WHERE a.parent='assets' AND a.adoption={} AND {owner} RETURN DISTINCT {{asset:p.asset,incarnation:p.incarnation}} AS p LIMIT {}", wire::Adoption::Adopted as i32, MAX_PAGE+1), Some(values))?
+            let path = assets::ownership_match(false, true, &[]);
+            return self.query(&format!("UNWIND $keys AS key {path} WHERE a.parent='assets' AND a.adoption={} AND {owner} RETURN DISTINCT {{asset:p.asset,incarnation:p.incarnation}} AS p LIMIT {}", wire::Adoption::Adopted as i32, MAX_PAGE+1), Some(values))?
                 .iter().map(target).collect();
         }
         let kinds = [
@@ -251,12 +251,12 @@ impl Tx<'_> {
             for reverse in [false, true] {
                 let mut values = HashMap::new();
                 let owner = assets::browse_clause(context, &mut values, Some(reverse), &[], &kinds);
-                let path = assets::ownership_path(true, reverse);
+                let path = assets::ownership_match(true, reverse, &[]);
                 values.insert(
                     "keys".into(),
                     Value::Array(frontier.iter().map(text).collect()),
                 );
-                let rows=self.query(&format!("UNWIND $keys AS key MATCH {path} WHERE a.parent='assets' AND a.adoption={} AND {owner} RETURN {{key:a.key,asset:a.asset,incarnation:a.incarnation,kind:a.kind}} AS p LIMIT 2049",wire::Adoption::Adopted as i32),Some(values))?;
+                let rows=self.query(&format!("UNWIND $keys AS key {path} WHERE a.parent='assets' AND a.adoption={} AND {owner} RETURN {{key:a.key,asset:a.asset,incarnation:a.incarnation,kind:a.kind}} AS p LIMIT 2049",wire::Adoption::Adopted as i32),Some(values))?;
                 if rows.len() > MAX_CHILDREN {
                     return Err(Error::Limit);
                 }
@@ -1260,9 +1260,9 @@ impl Tx<'_> {
             ("limit".into(), int((MAX_IMPORT + 1) as u64)?),
         ]);
         let owner = assets::browse_clause(context, &mut values, Some(true), &[], &[K::Workload]);
-        let path = assets::ownership_path(selected.is_none(), true);
+        let path = assets::ownership_match(selected.is_none(), true, &[]);
         let rows = self.query(
-            &format!("UNWIND $keys AS key MATCH {path} WHERE p.key=$runtime AND a.parent='assets' AND a.adoption={} AND {owner} RETURN DISTINCT {{asset:a.asset,incarnation:a.incarnation}} AS p LIMIT $limit", wire::Adoption::Adopted as i32),
+            &format!("UNWIND $keys AS key {path} WHERE p.key=$runtime AND a.parent='assets' AND a.adoption={} AND {owner} RETURN DISTINCT {{asset:a.asset,incarnation:a.incarnation}} AS p LIMIT $limit", wire::Adoption::Adopted as i32),
             Some(values),
         )?;
         let workloads = rows.iter().map(target).collect::<Result<BTreeSet<_>>>()?;

@@ -495,6 +495,53 @@ fn a_wide_neighbour_does_not_hide_what_others_own() -> TestResult {
     Ok(())
 }
 
+// More hidden resources than one read holds must not make their owner look empty while a
+// permitted one is among them, wherever it comes up.
+#[test]
+fn hidden_resources_do_not_crowd_out_a_visible_one() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let rack = create(&store, &actor, K::Rack, "R07")?;
+    let wide = child(&store, &actor, &rack, K::Device, "edge-07")?;
+    let mut ports = Vec::new();
+    for index in 0..300 {
+        ports.push(child(
+            &store,
+            &actor,
+            &wide,
+            K::Port,
+            &format!("{index:03}"),
+        )?);
+    }
+    let childless = |port: Option<&wire::AssetRef>| -> Result<bool, Box<dyn std::error::Error>> {
+        let mut restricted = operator();
+        restricted.grants[0].scope = Scope::Targets(
+            [&rack, &wide]
+                .into_iter()
+                .chain(port)
+                .map(AssetRef::try_from)
+                .collect::<Result<_, _>>()?,
+        );
+        let page = browse(
+            &store,
+            &restricted,
+            api::Query {
+                level_only: true,
+                focus: Some(rack.clone()),
+                include_context: true,
+                ..query()
+            },
+        )?;
+        Ok(page.contexts[0].childless)
+    };
+    for port in [&ports[0], &ports[150], &ports[299]] {
+        assert!(!childless(Some(port))?);
+    }
+    assert!(childless(None)?);
+    Ok(())
+}
+
 // A reader of a few resources in an estate with many relations takes the lookup path,
 // which must reach the same answer as reading the relations in sequence.
 #[test]

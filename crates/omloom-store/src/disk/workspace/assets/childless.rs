@@ -1,8 +1,8 @@
 //! Resources that end the hierarchy: those that own nothing the caller may see.
 use super::*;
 
-/// Owned resources read at once. One of them settles its owner, so a full read leaves
-/// fewer owners for the next one, and a wide owner is never read to its end.
+/// Relations read at once. One owned resource settles its owner, so the next read has fewer
+/// owners left, and a wide owner is read to its end only while nothing visible turns up.
 const OWNED_READ: usize = 256;
 
 impl Tx<'_> {
@@ -31,11 +31,20 @@ impl Tx<'_> {
             let mut values = HashMap::new();
             let owned = browse_clause(context, &mut values, Some(reverse), &[], &[]);
             let visible = visible_clause(context, None, &mut values);
-            let statement = format!(
-                "UNWIND $keys AS key MATCH {} WHERE a.parent='assets' AND a.adoption={} AND {visible} AND {owned} RETURN p.key AS key LIMIT {OWNED_READ}",
-                ownership_path(true, reverse),
+            let owned = format!(
+                "a.parent='assets' AND a.adoption={} AND {visible} AND {owned}",
                 wire::Adoption::Adopted as i32
             );
+            let [relations, resources] = ownership_steps(true, reverse, &[]);
+            // The database follows every relation before a final limit applies, so the
+            // relations are limited first.
+            let some = format!(
+                "UNWIND $keys AS key {relations} LIMIT {OWNED_READ} {resources} RETURN p.key AS key, ({owned}) AS owned"
+            );
+            let all = format!(
+                "UNWIND $keys AS key {relations} {resources} WHERE {owned} RETURN p.key AS key, true AS owned LIMIT {OWNED_READ}"
+            );
+            let mut statement = &some;
             loop {
                 let keys: Vec<_> = undecided
                     .iter()
@@ -47,12 +56,19 @@ impl Tx<'_> {
                 }
                 let mut values = values.clone();
                 values.insert("keys".into(), Value::Array(keys));
-                let found = self.raw(&statement, values)?;
-                for row in &found {
-                    undecided.remove(&string(row, "key")?);
+                let read = self.raw(statement, values)?;
+                let before = undecided.len();
+                for row in &read {
+                    if row.get("owned") == Some(&Value::Bool(true)) {
+                        undecided.remove(&string(row, "key")?);
+                    }
                 }
-                if found.len() < OWNED_READ {
+                if read.len() < OWNED_READ {
                     break;
+                }
+                // Only hidden resources came up, and the same relations would come up again.
+                if undecided.len() == before {
+                    statement = &all;
                 }
             }
         }

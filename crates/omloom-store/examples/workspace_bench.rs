@@ -214,12 +214,17 @@ fn level_case(
         }))?;
     }
     let before = store.usage()?;
+    // The request of the navigator in the browser, with everything its rows show.
     let query = |focus: Option<_>, after| {
         Command::Browse(api::Browse {
             query: Some(api::Query {
+                view: api::View::Hardware as i32,
                 limit: 25,
-                columns: vec!["name".into()],
+                columns: vec!["name".into(), "description".into()],
+                sort: "name".into(),
                 level_only: true,
+                include_context: true,
+                omit_host_local: true,
                 focus,
                 ..Default::default()
             }),

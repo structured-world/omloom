@@ -160,21 +160,36 @@ pub(super) fn ownership_clause(
     format!("({})", terms.join(" OR "))
 }
 
-pub(super) fn ownership_path(children: bool, reverse: bool) -> &'static str {
-    match (children, reverse) {
-        (true, false) => {
-            "(p:OmRow {key:key})-[:OmRelationFrom]->(r:OmRow)-[:OmRelationTo]->(a:OmRow)"
-        }
-        (true, true) => {
-            "(p:OmRow {key:key})<-[:OmRelationTo]-(r:OmRow)<-[:OmRelationFrom]-(a:OmRow)"
-        }
-        (false, false) => {
-            "(a:OmRow {key:key})<-[:OmRelationTo]-(r:OmRow)<-[:OmRelationFrom]-(p:OmRow)"
-        }
-        (false, true) => {
-            "(a:OmRow {key:key})-[:OmRelationFrom]->(r:OmRow)-[:OmRelationTo]->(p:OmRow)"
-        }
-    }
+/// Follows the relations of the resource `key` that can express ownership in one direction,
+/// and those of the `other` kinds, to its children or owners. Relations are chosen by kind
+/// before their far ends are read: a rack holds thousands of devices but has one owner.
+fn ownership_steps(children: bool, reverse: bool, other: &[wire::RelationKind]) -> [String; 2] {
+    let (near, far) = if children { ("p", "a") } else { ("a", "p") };
+    let (first, second) = if children == reverse {
+        ("<-[:OmRelationTo]-", "<-[:OmRelationFrom]-")
+    } else {
+        ("-[:OmRelationFrom]->", "-[:OmRelationTo]->")
+    };
+    let kinds: BTreeSet<_> = ownership_groups(Some(reverse), &[], &[])
+        .into_keys()
+        .map(|(relation, _, _)| relation)
+        .chain(other.iter().map(|kind| *kind as i32))
+        .collect();
+    let kinds = Vec::from_iter(kinds);
+    [
+        format!(
+            "MATCH ({near}:OmRow {{key:key}}){first}(r:OmRow) WHERE r.parent='relations' AND r.kind IN {kinds:?} WITH key, {near}, r"
+        ),
+        format!("MATCH (r){second}({far}:OmRow)"),
+    ]
+}
+
+pub(super) fn ownership_match(
+    children: bool,
+    reverse: bool,
+    other: &[wire::RelationKind],
+) -> String {
+    ownership_steps(children, reverse, other).join(" ")
 }
 
 pub(super) fn browse_clause(
@@ -312,8 +327,8 @@ impl Tx<'_> {
                     "keys".into(),
                     Value::Array(frontier.iter().map(text).collect()),
                 );
-                let path = ownership_path(false, reverse);
-                let rows = self.raw(&format!("UNWIND $keys AS key MATCH {path} WHERE {owner} RETURN DISTINCT p.key AS key LIMIT 1025"), values)?;
+                let path = ownership_match(false, reverse, &[]);
+                let rows = self.raw(&format!("UNWIND $keys AS key {path} WHERE {owner} RETURN DISTINCT p.key AS key LIMIT 1025"), values)?;
                 for row in rows {
                     next.insert(string(&row, "key")?);
                 }
@@ -364,8 +379,8 @@ impl Tx<'_> {
                     "keys".into(),
                     Value::Array(frontier.iter().map(text).collect()),
                 );
-                let path = ownership_path(false, reverse);
-                let rows=self.raw(&format!("UNWIND $keys AS key MATCH {path} WHERE {owner} RETURN DISTINCT p.key AS parent, a.key AS child LIMIT 1025"),values)?;
+                let path = ownership_match(false, reverse, &[]);
+                let rows=self.raw(&format!("UNWIND $keys AS key {path} WHERE {owner} RETURN DISTINCT p.key AS parent, a.key AS child LIMIT 1025"),values)?;
                 for row in rows {
                     let parent = string(&row, "parent")?;
                     let child = string(&row, "child")?;

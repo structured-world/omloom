@@ -135,7 +135,9 @@ impl Tx<'_> {
         for reverse in [false, true] {
             let mut values = HashMap::new();
             let owned = assets::ownership_clause(Some(reverse), &[], &[]);
+            let mut other: &[wire::RelationKind] = &[];
             let assigned = if children && reverse {
+                other = &[wire::RelationKind::AssignedTo];
                 format!(
                     "(p.kind={} AND a.kind={} AND r.kind={} AND r.to_asset=p.asset AND r.to_incarnation=p.incarnation AND r.asset=a.asset AND r.incarnation=a.incarnation)",
                     wire::AssetKind::Interface as i32,
@@ -160,9 +162,9 @@ impl Tx<'_> {
                 format!("r.kind<>{}", wire::RelationKind::Carries as i32)
             };
             values.insert("keys".into(), Value::Array(keys.iter().map(text).collect()));
-            let path = assets::ownership_path(children, reverse);
+            let path = assets::ownership_match(children, reverse, other);
             let (root, other) = if children { ("p", "a") } else { ("a", "p") };
-            rows.extend(self.raw(&format!("UNWIND $keys AS key MATCH {path} WHERE p.parent='assets' AND a.parent='assets' AND p.key<>a.key AND p.adoption={} AND a.adoption={} AND {parent_visible} AND {child_visible} AND {name} AND {carrier} AND ({owned} OR {assigned}) RETURN properties({root}) AS a, properties({other}) AS b, properties(r) AS r LIMIT 2049",wire::Adoption::Adopted as i32,wire::Adoption::Adopted as i32),values)?);
+            rows.extend(self.raw(&format!("UNWIND $keys AS key {path} WHERE p.parent='assets' AND a.parent='assets' AND p.key<>a.key AND p.adoption={} AND a.adoption={} AND {parent_visible} AND {child_visible} AND {name} AND {carrier} AND ({owned} OR {assigned}) RETURN properties({root}) AS a, properties({other}) AS b, properties(r) AS r LIMIT 2049",wire::Adoption::Adopted as i32,wire::Adoption::Adopted as i32),values)?);
             if rows.len() > MAX_CONTEXT {
                 return Err(Error::Limit);
             }
