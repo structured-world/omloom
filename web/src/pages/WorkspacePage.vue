@@ -2772,6 +2772,7 @@ defineExpose({
             rowsForeign ? [] : page.items.filter((i) => key(i.target) !== key(detail?.item?.target))
           "
           :pending="rowsForeign"
+          :listed="listed"
           :more="!!page.next && !rowsForeign"
           :conditions="conditions"
           :creatable="!!identity?.writable && actions.creations.length > 0"

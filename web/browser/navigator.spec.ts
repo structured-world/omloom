@@ -1463,6 +1463,35 @@ for (const size of [DESKTOP, PHONE])
     });
   });
 
+test('a failed local list is not an empty filter result on a phone', async ({ page }) => {
+  // The card can arrive even when the separate request for its contents fails.
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    const rack = await create(m.AssetKind.RACK, 'R07');
+    await create(m.AssetKind.DEVICE, 'edge-07', rack);
+    await page.setViewportSize(PHONE);
+    await page.route(CALLS, (route) => {
+      const { command } = sentRequest(route);
+      return command.oneofKind === 'query' && command.query.focus?.assetId === rack.assetId
+        ? route.abort('failed')
+        : route.continue();
+    });
+    await page.goto(
+      `${url}/#/?localSearch=absent&asset=${rack.assetId}&incarnation=${rack.incarnation}`,
+    );
+    const local = page.getByRole('region', { name: 'Local resources', exact: true });
+    const reload = page.getByRole('button', { name: 'Reload selection', exact: true });
+    await expect(reload).toBeVisible();
+    await expect(local).toContainText('Only matching: “absent”');
+    await expect(page.getByRole('progressbar')).toHaveCount(0);
+    expect(await local.innerText()).not.toContain('Nothing here matches.');
+    await page.unroute(CALLS);
+    await reload.click();
+    await expect(local).toContainText('Nothing here matches.');
+    await expect(reload).toHaveCount(0);
+  });
+});
+
 for (const size of [DESKTOP, PHONE])
   test(`a saved selection inside a rack shows its matches again at ${size.width}px`, async ({
     page,

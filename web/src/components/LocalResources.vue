@@ -14,6 +14,8 @@ defineProps<{
   creatable: boolean;
   allocatable: boolean;
   loading: boolean;
+  /** A failed list read leaves the card open without a result. */
+  listed: boolean;
   /** The contents of this resource have not arrived yet. */
   pending: boolean;
   name: (item: model.Item) => string;
@@ -81,7 +83,9 @@ const views = computed(() =>
         <div class="text-break">
           {{ $t('resourceDetails.local.filtered', { conditions: conditions.join(' · ') }) }}
         </div>
-        <div v-if="!items.length && !loading">{{ $t('resourceDetails.local.noMatch') }}</div>
+        <div v-if="listed && !loading && !pending && !items.length">
+          {{ $t('resourceDetails.local.noMatch') }}
+        </div>
         <q-btn
           flat
           dense
