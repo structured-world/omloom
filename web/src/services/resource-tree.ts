@@ -72,6 +72,14 @@ interface Page<E> {
   refused: E | undefined;
 }
 
+/** A place that is being opened level by level. */
+interface Goal<E> {
+  readonly path: readonly string[];
+  /** The path starts at the top level of this tree, so none of its keys may be passed over. */
+  readonly exact: boolean;
+  readonly reached: (node: TreeNode<E>) => void;
+}
+
 export type TreeRow<E> = { readonly id: string; readonly depth: number } & (
   | {
       readonly kind: 'resource';
@@ -118,7 +126,7 @@ export class ResourceTree<E extends TreeEntry> {
   /** Pages in memory and pages whose last read failed, also those of held branches. */
   private readonly loaded = new Set<Page<E>>();
   private readonly failures = new Set<Page<E>>();
-  private goal: { path: readonly string[]; reached: (node: TreeNode<E>) => void } | undefined;
+  private goal: Goal<E> | undefined;
   private revision = 0n;
   private from = 0;
   private to = 0;
@@ -307,7 +315,24 @@ export class ResourceTree<E extends TreeEntry> {
    * so in a wide one it may end at an ancestor. The last row reached becomes active.
    */
   reveal(path: readonly string[], reached: (node: TreeNode<E>) => void) {
-    this.goal = { path, reached };
+    this.head({ path, exact: false, reached });
+  }
+
+  /**
+   * Opens the exact way that `wayTo` gave for a row, and never another row of its resource.
+   * While the page of its first key is not in memory, everything stays as it is.
+   */
+  revealWay(way: readonly string[], reached: (node: TreeNode<E>) => void) {
+    this.head({ path: way, exact: true, reached });
+  }
+
+  /** The person goes on elsewhere, so the levels still to come must not take them back. */
+  abandonReveal() {
+    this.goal = undefined;
+  }
+
+  private head(goal: Goal<E>) {
+    this.goal = goal;
     this.pump();
     this.changed();
   }
@@ -409,18 +434,18 @@ export class ResourceTree<E extends TreeEntry> {
     if (!goal) return undefined;
     let level = this.root;
     let nearest: TreeNode<E> | undefined;
-    for (const key of goal.path) {
+    for (const [at, key] of goal.path.entries()) {
       let node: TreeNode<E> | undefined;
       for (const page of level.pages) node ??= page.nodes?.find((it) => it.entry.key === key);
       if (!node) {
         const first = level.pages[0]!;
         if (!first.nodes && first.failedAt !== this.revision) return first;
-        // The tree can start below the outermost known place.
-        if (!nearest) continue;
+        // The tree can start below the outermost place that the server knows.
+        if (!nearest && !goal.exact) continue;
         break;
       }
       nearest = node;
-      if (key === goal.path.at(-1)) break;
+      if (at === goal.path.length - 1) break;
       if (!node.level) {
         if (node.repeated || !node.entry.expandable) break;
         node.level = this.level(node, level.depth + 1);

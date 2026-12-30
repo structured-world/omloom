@@ -111,11 +111,16 @@ export class LevelView {
   }
 
   /** Opens the way to a resource, named by the keys from its outermost known place. */
-  reveal(way: readonly string[], reached: (node: TreeNode<ResourceEntry>) => void) {
-    this.tree.value.reveal(way, (node) => {
+  reveal(path: readonly string[], reached: (node: TreeNode<ResourceEntry>) => void) {
+    this.tree.value.reveal(path, (node) => {
       this.resume(node);
       reached(node);
     });
+  }
+
+  /** Opens the way to one row of this tree, and never to another row of the same resource. */
+  revealWay(way: readonly string[]) {
+    this.tree.value.revealWay(way, (node) => this.resume(node));
   }
 }
 

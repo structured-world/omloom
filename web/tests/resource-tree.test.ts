@@ -852,6 +852,52 @@ test('closing a branch ends the way that is being opened', async () => {
   assert.deepEqual(text(tree), ['R07']);
 });
 
+// The top level also lists the address itself, so passing over its unread prefix would end there.
+test('an exact way below a page dropped from memory leads to no other row', async () => {
+  const inventory = new Inventory(['a-gateway', ...numbered(60)]);
+  inventory.fill('edge-0010', ['a-gateway']);
+  const tree = open(inventory);
+  await scrolled(tree);
+  tree.show(0, 5);
+  await settled();
+  const way = ['edge-0010', 'a-gateway'];
+  assert.equal(tree.occurrences('a-gateway').length, 1);
+  assert.equal(tree.locate(way), 'hidden');
+  tree.revealWay(way, (place) => assert.fail(`it went to ${tree.wayTo(place).join(' / ')}`));
+  await settled();
+  assert.equal(tree.active, undefined);
+});
+
+// A dependency can lead back to a resource above it, whose inner row has the same key.
+test('an exact way to a repeated resource does not end at its first row', async () => {
+  const inventory = new Inventory(['api']);
+  inventory.fill('api', ['queue']);
+  inventory.fill('queue', ['api']);
+  const tree = open(inventory);
+  tree.show(0, 1);
+  const way = ['api', 'queue', 'api'];
+  const reached: string[][] = [];
+  tree.revealWay(way, (place) => reached.push(tree.wayTo(place)));
+  await settled();
+  assert.deepEqual(reached, [way]);
+});
+
+test('a way that the person has left does not take them back when its level arrives', async () => {
+  const inventory = new Inventory(['R07', 'R08']);
+  inventory.fill('R07', ['core-01']);
+  const tree = open(inventory);
+  tree.show(0, 5);
+  await settled();
+  const answer = inventory.hold();
+  tree.reveal(['R07', 'core-01'], () => assert.fail('the person has gone on elsewhere'));
+  const chosen = node(tree, 'R08');
+  tree.abandonReveal();
+  tree.active = chosen;
+  await answer();
+  assert.equal(tree.active, chosen);
+  assert.deepEqual(text(tree), ['R07', '  core-01', 'R08']);
+});
+
 // Equal names are told apart by comparing neighbours, which can be on different pages.
 test('equal names are found across a page boundary', async () => {
   const inventory = new Inventory(['a', 'b', 'c', 'zulu']);

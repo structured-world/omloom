@@ -1899,6 +1899,182 @@ test('one row of a shared resource is current, the one that was chosen', async (
   });
 });
 
+// The field stays usable while a card is read, so a late answer must not end what is being typed.
+test('a card that opens or closes late leaves the focus in the search of the tree', async ({
+  page,
+}) => {
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    const rack = await create(m.AssetKind.RACK, 'R07');
+    const device = await create(m.AssetKind.DEVICE, 'edge-01', rack);
+    await create(m.AssetKind.DEVICE, 'edge-02', rack);
+    await page.setViewportSize(DESKTOP);
+    await page.goto(`${url}/#/?view=${m.View.HARDWARE}`);
+    await expandRow(page, 'R07');
+    await treeRow(page, 'R07').click();
+    await expect(placeName(page)).toHaveText('R07');
+    await expect(rowsOf(page)).toHaveCount(2);
+    const field = findField(page);
+
+    const card = await holdReads(page, 'read', device);
+    await treeRow(page, 'edge-01').click();
+    await card.arrived;
+    await field.click();
+    await page.keyboard.type('edge');
+    card.release();
+    await expect(details(page).getByRole('heading', { name: 'edge-01', level: 2 })).toBeVisible();
+    await expect(matches(page).getByRole('treeitem')).toHaveCount(2);
+    await expect(field).toBeFocused();
+    await page.keyboard.type('-02');
+    await expect(field).toHaveValue('edge-02');
+    await expect(matches(page).getByRole('treeitem')).toHaveCount(1);
+
+    const list = await holdReads(page, 'query', rack);
+    await page.goBack();
+    await list.arrived;
+    await field.click();
+    await page.keyboard.press('Backspace');
+    list.release();
+    await expect(details(page)).toHaveCount(0);
+    await expect(matches(page).getByRole('treeitem')).toHaveCount(2);
+    await expect(field).toBeFocused();
+    await page.keyboard.type('1');
+    await expect(field).toHaveValue('edge-01');
+  });
+});
+
+// The tree keeps the focus while the keyboard goes from row to row, so the control alone does not
+// tell that the person has gone on. A second click on the same row still waits for its card.
+test('a late card leaves the keyboard on the row of the tree it has gone to', async ({ page }) => {
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    const device = await create(m.AssetKind.DEVICE, 'edge-01');
+    await create(m.AssetKind.DEVICE, 'edge-02');
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(`${url}/#/?view=${m.View.HARDWARE}`);
+    const heading = (name: string) =>
+      details(page).getByRole('heading', { name, exact: true, level: 2 });
+
+    const card = await holdReads(page, 'read', device);
+    await treeRow(page, 'edge-01').click();
+    await card.arrived;
+    await page.keyboard.press('ArrowDown');
+    const active = resourceTree(page).locator('.resource-row.active');
+    await expect(active).toHaveAttribute('title', 'edge-02');
+    card.release();
+    await expect(heading('edge-01')).toBeVisible();
+    await expect(resourceTree(page)).toBeFocused();
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    await page.keyboard.press('Enter');
+    await expect(heading('edge-02')).toBeFocused();
+
+    const again = await holdReads(page, 'read', device);
+    await treeRow(page, 'edge-01').dblclick();
+    await again.arrived;
+    again.release();
+    await expect(heading('edge-01')).toBeFocused();
+  });
+});
+
+// The field waits for a pause in the typing, and searches at once when it loses the focus. The
+// rows that have just received the focus then go away, and must not take the keyboard with them.
+test('the keyboard goes on when the search changes the rows under it', async ({ page }) => {
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    const rack = await create(m.AssetKind.RACK, 'R07');
+    const device = await create(m.AssetKind.DEVICE, 'edge-01');
+    await create(m.AssetKind.DEVICE, 'edge-02');
+    await create(m.AssetKind.DEVICE, 'edge-03');
+    await create(m.AssetKind.DEVICE, 'core-01', rack);
+    await create(m.AssetKind.PORT, 'uplink', device);
+    await page.setViewportSize(DESKTOP);
+    await page.goto(`${url}/#/?view=${m.View.HARDWARE}`);
+    const heading = (name: string) =>
+      details(page).getByRole('heading', { name, exact: true, level: 2 });
+    const field = findField(page);
+    const search = async (text: string) => {
+      await field.click();
+      await page.keyboard.press('ControlOrMeta+a');
+      await page.keyboard.type(text);
+    };
+    await expandRow(page, 'edge-01');
+    await treeRow(page, 'uplink').click();
+    await expect(heading('uplink')).toBeFocused();
+
+    // Its row is neither among the matches nor in the list, so the search itself goes on.
+    await search('edge-02');
+    await page.goBack();
+    await expect(details(page)).toHaveCount(0);
+    await expect(matches(page).getByRole('treeitem')).toHaveCount(1);
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue('edge-02');
+
+    await search('edge-03');
+    await page.keyboard.press('ArrowDown');
+    await expect(matches(page)).toBeFocused();
+    await expect(matches(page).locator('.resource-row.active')).toHaveAttribute('title', 'edge-03');
+    await page.keyboard.press('Enter');
+    await expect(heading('edge-03')).toBeFocused();
+
+    // Tab goes over the button that clears the field.
+    await search('core');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    await expect(matches(page)).toBeFocused();
+    await expect(matches(page).locator('.resource-row.active')).toHaveAttribute('title', 'core-01');
+
+    // Its list has a row of it, the matches of another search have none.
+    await search('edge-02');
+    await page.goBack();
+    await expect(details(page)).toHaveCount(0);
+    await expect(
+      rowsOf(page).filter({ hasText: 'edge-03' }).getByRole('button', { name: 'edge-03' }),
+    ).toBeFocused();
+
+    await field.fill('');
+    await expect(treeRow(page, 'R07')).toBeVisible();
+    await search('edge');
+    await treeRow(page, 'R07').click();
+    await expect(placeName(page)).toHaveText('R07');
+    await expect(matches(page)).toBeFocused();
+
+    await field.fill('');
+    const collapse = treeRow(page, 'edge-01').getByRole('button');
+    await expect(collapse).toBeVisible();
+    await search('edge');
+    await collapse.click();
+    await expect(matches(page).getByRole('treeitem')).toHaveCount(3);
+    await expect(matches(page)).toBeFocused();
+  });
+});
+
+test('a place that the tree is still opening does not take the keyboard back', async ({ page }) => {
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    const device = await create(m.AssetKind.DEVICE, 'edge-01');
+    await create(m.AssetKind.DEVICE, 'edge-02');
+    await create(m.AssetKind.PORT, 'uplink', device);
+    await page.setViewportSize(DESKTOP);
+    await page.goto(`${url}/#/?view=${m.View.HARDWARE}`);
+    await expect(treeRow(page, 'edge-02')).toBeVisible();
+    await findField(page).fill('uplink');
+    await treeRow(page, 'uplink', matches(page)).click();
+    await expect(details(page).getByRole('heading', { name: 'uplink', level: 2 })).toBeFocused();
+
+    // Without the search the tree opens the way to the port that was found.
+    const level = await holdReads(page, 'browse', device);
+    await findField(page).fill('');
+    await level.arrived;
+    await resourceTree(page).focus();
+    await page.keyboard.press('End');
+    const active = resourceTree(page).locator('.resource-row.active');
+    await expect(active).toHaveAttribute('title', 'edge-02');
+    level.release();
+    await expect(treeRow(page, 'uplink')).toBeVisible();
+    await expect(active).toHaveAttribute('title', 'edge-02');
+  });
+});
+
 test('changes appear in the open branches without a refresh', async ({ page }) => {
   await withFieldHost(async (url) => {
     const { m, rpc, create } = workspaceClient(url);

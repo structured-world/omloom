@@ -79,7 +79,7 @@ import SelectionEditor from '@/components/SelectionEditor.vue';
 import ExportDialog from '@/components/ExportDialog.vue';
 import { downloadCsv } from '@/components/csv-download';
 import { focusedControl } from '@/services/focused-control';
-import { giveFocus } from '@/services/given-focus';
+import { giveFocus, watchDeparture } from '@/services/given-focus';
 import { present } from '@/services/present';
 import type { TreeNode } from '@/services/resource-tree';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
@@ -772,10 +772,10 @@ watchEffect(() => {
  * the row reached there is the current one from then on.
  */
 function revealPlace(levels: LevelView | undefined) {
+  if (currentWay.value) return levels?.revealWay(currentWay.value.keys);
   const shown = place.value?.path?.resources.map(({ target }) => key(target));
-  const way = currentWay.value?.keys ?? shown;
-  if (!way) return;
-  levels?.reveal(way, (node) => {
+  if (!shown) return;
+  levels?.reveal(shown, (node) => {
     if (!currentWay.value) keepWayTo(wayOf(node));
   });
 }
@@ -1363,6 +1363,12 @@ function resourceName(item: model.Item | undefined) {
 function identityName(item: model.Item | undefined) {
   return identityTitle(item, rowContexts.value.get(key(item?.target))?.prefixCidr);
 }
+/**
+ * The card last asked for, or none, and whether the person has gone elsewhere since. Its answer
+ * then moves neither their focus nor the page.
+ */
+let asked: { card: string | undefined; departed: () => boolean } | undefined;
+const departed = () => !!asked?.departed();
 let generation = 0;
 let loadedQuery = '';
 let detailRefresh: Promise<void> = Promise.resolve();
@@ -1406,7 +1412,11 @@ async function load({ background = false } = {}) {
     route.query.asset && route.query.incarnation
       ? { assetId: String(route.query.asset), incarnation: String(route.query.incarnation) }
       : undefined;
-  if (!background) detailLoading.value = !!target;
+  if (!background) {
+    detailLoading.value = !!target;
+    // Another list under the same card is no new question about the card.
+    if (asked?.card !== key(target)) asked = { card: key(target), departed: watchDeparture() };
+  }
   /** A form that was opened during this read outweighs its answer. */
   let yielded = false;
   const showDetail = (next: model.Detail) => {
@@ -1439,6 +1449,8 @@ async function load({ background = false } = {}) {
         .catch((e) => {
           if (turn !== generation) return;
           detailLoading.value = false;
+          // A retry asks anew; until then a live answer still minds where the person has gone.
+          if (asked) asked.card = undefined;
           const code = (e as { code?: string }).code;
           const unavailable =
             code === 'PERMISSION_DENIED' || code === 'NOT_FOUND' || code === 'ABORTED';
@@ -1536,6 +1548,7 @@ async function load({ background = false } = {}) {
         refreshSelectionOnLoad = undefined;
       const left = leftList();
       if (!background && !target && topology.value && left && left === leftLists.at(-1)) {
+        treePane.value?.applySearch();
         await nextTick();
         if (turn === generation) returnToOpener(left);
       }
@@ -1782,7 +1795,7 @@ async function closeDetail() {
     });
 }
 function returnToOpener(left: LeftList) {
-  if (!left.opener) return;
+  if (!left.opener || departed()) return;
   markAgain(left.row);
   const former = left.opener.deref();
   if (former?.isConnected) return giveFocus(former, { preventScroll: true });
@@ -1790,7 +1803,8 @@ function returnToOpener(left: LeftList) {
   if (left.row && phone.value) return pathBar.value?.focusTree();
   const link = linkInList(left.target);
   if (link) giveFocus(link, { preventScroll: true });
-  else pathBar.value?.focus();
+  // A search has taken the place of the row in the tree.
+  else if (!left.row || !treePane.value?.focusSearch()) pathBar.value?.focus();
 }
 /** What opens a resource from its row, when the list on the screen has one. */
 function linkInList(target: string) {
@@ -1808,7 +1822,7 @@ function focusAfterCard(target: string) {
 }
 watch(detail, async (value, previous) => {
   await nextTick();
-  if (value && key(value.item?.target) !== key(previous?.item?.target)) {
+  if (value && key(value.item?.target) !== key(previous?.item?.target) && !departed()) {
     giveFocus(detailHeading.value, { preventScroll: true });
     if (window.matchMedia('(max-width: 700px)').matches) window.scrollTo(0, 0);
     // The card is above the list here; its heading alone would leave its place and its way
@@ -1823,10 +1837,13 @@ watch(detail, async (value, previous) => {
         members.value = left.members;
         selectionRevision.value = left.revision;
       }
+      // The rows that opened the card can be about to give way to those of a new search.
+      treePane.value?.applySearch();
       await nextTick();
+      if (departed()) return;
       returnToOpener(left);
       window.scrollTo(0, left.scroll);
-    } else {
+    } else if (!departed()) {
       window.scrollTo(0, 0);
       focusAfterCard(key(previous.item?.target));
     }

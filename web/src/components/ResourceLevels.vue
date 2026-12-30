@@ -230,6 +230,7 @@ const pointed = ref(false);
 function click(action: (node: TreeNode<ResourceEntry>) => void, node: TreeNode<ResourceEntry>) {
   clicked = true;
   pointed.value = byPointer();
+  tree().abandonReveal();
   action(node);
 }
 /**
@@ -237,7 +238,10 @@ function click(action: (node: TreeNode<ResourceEntry>) => void, node: TreeNode<R
  * to the resource just above the failed row; the answer then takes it from nobody.
  */
 function retry(failed = 0) {
-  if (failed > 0) goTo(failed - 1, -1);
+  if (failed > 0) {
+    tree().abandonReveal();
+    goTo(failed - 1, -1);
+  }
   area()?.focus({ preventScroll: true });
   tree().retry();
 }
@@ -280,6 +284,8 @@ function press(event: KeyboardEvent) {
   byKeyboard.value = true;
   pointed.value = clicked = false;
   event.preventDefault();
+  // Only an act of the person: the focus that a tree is given on opening leaves its way alone.
+  tree().abandonReveal();
   action();
 }
 /** The window has lost the focus, not the tree: coming back to it is no step of the keyboard. */
@@ -303,7 +309,11 @@ function blurred() {
 watch(props.view.tree, () => {
   if (!props.view.active.value && area() && document.activeElement === area()) focused();
 });
-defineExpose({ focus: () => area()?.focus() });
+defineExpose({
+  focus: () => area()?.focus(),
+  /** The focus is on the rows, or on a button in one of them. */
+  holdsFocus: () => !!area()?.contains(document.activeElement),
+});
 
 /** One row at most is current. Among matches a resource stands only once. */
 function isCurrent(node: TreeNode<ResourceEntry>) {

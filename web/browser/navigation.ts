@@ -4,19 +4,21 @@ import { sentRequest } from './workspace-client.ts';
 
 export const CALLS = '**/omloom.workspace.v1.Workspace/Call';
 
-/** Holds the reads of one place until released: those of the tree, or those of the list. */
-export async function holdReads(page: Page, reader: 'browse' | 'query', focus: AssetRef) {
+/** Holds the reads of one place until released: those of the tree, of the list or of its card. */
+export async function holdReads(page: Page, reader: 'browse' | 'query' | 'read', focus: AssetRef) {
   const arrived = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const held = async (route: Parameters<Parameters<Page['route']>[1]>[0]) => {
     const { command } = sentRequest(route);
-    const query =
+    const place =
       command.oneofKind === 'browse'
-        ? command.browse.query
+        ? command.browse.query?.focus
         : command.oneofKind === 'query'
-          ? command.query
-          : undefined;
-    if (command.oneofKind === reader && query?.focus?.assetId === focus.assetId) {
+          ? command.query.focus
+          : command.oneofKind === 'read'
+            ? command.read.target
+            : undefined;
+    if (command.oneofKind === reader && place?.assetId === focus.assetId) {
       arrived.resolve();
       await release.promise;
     }
