@@ -222,17 +222,17 @@ test('Back from a nested inspection returns to the row and the marks of each lis
       await named(name).click();
       await expect(details(page).getByRole('heading', { name, exact: true })).toBeVisible();
     };
-    const contents = async (inside: string) => {
-      await page.getByRole('button', { name: 'Show contents', exact: true }).click();
+    const contents = async (holder: string, inside: string) => {
+      await page.getByRole('button', { name: `Contents of ${holder}`, exact: true }).click();
       await expect(details(page)).toHaveCount(0);
       await expect(named(inside)).toBeVisible();
       // Marks belong to the list in which they were set.
       await expect(rowsOf(page).getByRole('checkbox', { checked: true })).toHaveCount(0);
     };
     await inspect('31');
-    await contents('SFP position');
+    await contents('31', 'SFP position');
     await inspect('SFP position');
-    await contents('Optic A');
+    await contents('SFP position', 'Optic A');
     await inspect('Optic A');
 
     await page.goBack();
@@ -489,7 +489,19 @@ for (const size of [{ width: 1280, height: 720 }, PHONE]) {
       await page.setViewportSize(size);
       await page.goto(`${url}/#/?${scope}`);
       // Without a single place the tree has a button of its own beside the roots.
-      await expect(page.getByRole('button', { name: '2 selected roots' })).toBeVisible();
+      // Two short names say more than their number, and the way out of them is next to them.
+      const place = currentPlace(page);
+      const roots = place.getByRole('button', { name: 'Selected scope: R07, R08', exact: true });
+      const clear = place.getByRole('button', { name: 'Clear the selected scope', exact: true });
+      await expect(roots).toContainText('R07, R08');
+      const [named, reset] = [(await roots.boundingBox())!, (await clear.boundingBox())!];
+      expect(reset.x - (named.x + named.width)).toBeLessThan(16);
+      await roots.focus();
+      await page.keyboard.press('Enter');
+      const menu = page.locator('.q-menu');
+      await expect(menu.getByRole('button', { name: /^R0[78]/ })).toHaveCount(2);
+      await page.keyboard.press('Escape');
+      await expect(menu).toHaveCount(0);
       if (size === PHONE) await treeEntry(page).click();
       const host = resourceTree(page).getByRole('treeitem', {
         name: 'edge-07, device, R08',
@@ -503,6 +515,12 @@ for (const size of [{ width: 1280, height: 720 }, PHONE]) {
       await treeRow(page, 'Gi1/0/24').click();
       await expect(page).toHaveURL(new RegExp(`asset=${wanted}`));
       await expect(details(page)).toBeVisible();
+      // The scope stays named inside it, and leaving it shows everything again.
+      await expect(roots).toBeVisible();
+      await page.goBack();
+      await expect(details(page)).toHaveCount(0);
+      await clear.click();
+      await expect(placeName(page)).toHaveText('All permitted infrastructure');
     });
   });
 
@@ -1302,6 +1320,62 @@ test('on a phone the tree is a screen that Back leaves without a trace', async (
 });
 
 for (const size of [DESKTOP, PHONE])
+  test(`a card without contents leads to those of its holder at ${size.width}px`, async ({
+    page,
+  }) => {
+    // The step beside a port must not end in its empty level when its switch was meant.
+    await withFieldHost(async (url) => {
+      const { m, create } = workspaceClient(url);
+      const racks: AssetRef[] = [];
+      for (const name of ['R07', 'R08']) racks.push(await create(m.AssetKind.RACK, name));
+      const device = await create(m.AssetKind.DEVICE, 'edge-12', racks[0]);
+      await create(m.AssetKind.PORT, 'Gi1/0/24', device);
+      const port = await create(m.AssetKind.PORT, 'Gi1/0/25', device);
+      const scope = racks.map((it) => `scope=${it.assetId}&scopeInc=${it.incarnation}`).join('&');
+      const contentsOf = (name: string) =>
+        page.getByRole('button', { name: `Contents of ${name}`, exact: true });
+      await page.setViewportSize(size);
+      await page.goto(`${url}/#/?${scope}`);
+      if (size === PHONE) await treeEntry(page).click();
+      await findField(page).fill('Gi1/0/25');
+      await matches(page).getByRole('treeitem').click();
+      await expect(details(page)).toBeVisible();
+      await expect(contentsOf('Gi1/0/25')).toHaveCount(0);
+      // The name says whose contents these are, so it has to be readable in full.
+      const label = contentsOf('edge-12').locator('.ellipsis');
+      expect(await label.evaluate((it) => it.scrollWidth <= it.clientWidth)).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+        true,
+      );
+      await contentsOf('edge-12').click();
+      await expect(placeName(page)).toHaveText('edge-12');
+      await expect(rowsOf(page)).toHaveCount(2);
+
+      // The port itself can still be entered, to put the first thing into it.
+      await page.goBack();
+      await expect(details(page)).toBeVisible();
+      await page.getByRole('button', { name: 'Other contents', exact: true }).click();
+      await page.locator('.q-menu').getByText('Contents of Gi1/0/25', { exact: true }).click();
+      await expect(placeName(page)).toHaveText('Gi1/0/25');
+      await expect(rowsOf(page)).toHaveCount(0);
+
+      // A rack leads into itself, and a direct address knows as much as a choice in the tree.
+      const card = ({ assetId, incarnation }: AssetRef) =>
+        `${url}/#/?asset=${assetId}&incarnation=${incarnation}`;
+      await page.goto(card(racks[0]));
+      await contentsOf('R07').click();
+      await expect(rowsOf(page)).toHaveCount(1);
+      await page.goto(card(port));
+      await expect(contentsOf('edge-12')).toBeVisible();
+
+      // Once something is in it, the card leads into it.
+      await create(m.AssetKind.INTERFACE, 'Vlan10', port);
+      await expect(contentsOf('Gi1/0/25')).toBeVisible();
+      await expect(contentsOf('edge-12')).toHaveCount(0);
+    });
+  });
+
+for (const size of [DESKTOP, PHONE])
   test(`a saved selection inside a rack shows its matches again at ${size.width}px`, async ({
     page,
   }) => {
@@ -1332,7 +1406,7 @@ for (const size of [DESKTOP, PHONE])
         await page.goBack();
         await expect(local).toContainText('Only matching: “edge”');
       }
-      await page.getByRole('button', { name: 'Show matching contents', exact: true }).click();
+      await page.getByRole('button', { name: 'Matching contents of R07', exact: true }).click();
       await expect(placeName(page)).toHaveText('R07');
       await expect(rowsOf(page)).toHaveCount(1);
       await expect(rowsOf(page)).toContainText('edge-07');

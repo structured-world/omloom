@@ -540,6 +540,7 @@ const place = computed(() => {
     path: pathOf(target),
     card: !!item,
     contents: !!item && isBranch(item.kind),
+    childless: !!item && !!detail.value?.childless,
   };
 });
 /** Paths of the current roots; those of an earlier selection are not shown for them. */
@@ -2210,6 +2211,7 @@ defineExpose({
       :current="place"
       :card="!!place?.card"
       :contents="!!place?.contents"
+      :childless="!!place?.childless"
       :matching="conditions.length > 0"
       :navigable="phone && !!navigator"
       @navigate="openTreeScreen"

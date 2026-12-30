@@ -1976,6 +1976,7 @@ impl Store {
                 Vec::new()
             },
             path: None,
+            childless: false,
         };
         if read.relations_cursor.is_none() {
             let itself = api::Query {
@@ -1983,6 +1984,9 @@ impl Store {
                 ..Default::default()
             };
             detail.path = tx.requested_paths(context, &itself)?.1;
+            detail.childless = !tx
+                .childless(context, std::slice::from_ref(&row), &BTreeSet::new())?
+                .is_empty();
             tx.read_network_page(context, target, asset.kind, working, None, &mut detail)?;
         }
         tx.commit()?;

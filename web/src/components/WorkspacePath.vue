@@ -23,6 +23,8 @@ const props = defineProps<{
   card: boolean;
   /** The current card can be shown as a list of its contents. */
   contents: boolean;
+  /** Nothing that the person may see belongs to the current card. */
+  childless: boolean;
   /** Conditions restrict those contents, as in a saved view. */
   matching: boolean;
   /** The tree is a screen of its own and opens from here. */
@@ -100,6 +102,19 @@ const steps = computed((): Step[] => {
   return result;
 });
 /**
+ * What holds a card without contents of its own: its neighbours are there, while its own
+ * level would be empty. Undefined where a click there would leave the selection.
+ */
+const holder = computed(() => {
+  const step = way.value.places.length > 1 ? steps.value.at(-2) : undefined;
+  return props.childless && step?.go ? { name: step.name, go: step.go } : undefined;
+});
+const ownContents = computed(() =>
+  t(props.matching ? 'workspace.path.matching' : 'workspace.path.contents', {
+    name: steps.value.at(-1)?.name ?? '',
+  }),
+);
+/**
  * The middle of a long way, which a menu keeps in reach. What holds the place and what is
  * around that stay on the screen, since equal hosts differ only there.
  */
@@ -140,6 +155,16 @@ const rootNames = computed(() => {
     return { ...root, caption };
   });
 });
+/**
+ * Both names of a scope of two, where they are known, differ and have room; otherwise only
+ * the number of the roots is certain, and their menu tells which they are.
+ */
+const scopeNames = computed(() => {
+  const names = props.rootPaths.map(({ resources }) => resources.at(-1)?.name ?? '');
+  if (props.roots.length !== 2 || names.length !== 2 || names.includes('')) return '';
+  const text = names.join(', ');
+  return names[0] !== names[1] && text.length <= (compact.value ? 20 : 40) ? text : '';
+});
 const places = useTemplateRef<HTMLElement>('places');
 const bar = useTemplateRef<HTMLElement>('bar');
 defineExpose({
@@ -156,7 +181,7 @@ defineExpose({
 </script>
 
 <template>
-  <div ref="bar" class="workspace-path row items-center no-wrap q-mb-md">
+  <div ref="bar" class="workspace-path row items-center q-mb-md" :class="{ 'no-wrap': !compact }">
     <!-- Several roots have no single place to open the tree from. -->
     <q-btn
       v-if="navigable && !steps.length"
@@ -186,8 +211,12 @@ defineExpose({
             dense
             no-caps
             color="primary"
-            :label="$t('workspace.scope.roots', roots.length)"
-            :toggle-aria-label="$t('workspace.scope.roots', roots.length)"
+            :label="scopeNames || $t('workspace.scope.roots', roots.length)"
+            :toggle-aria-label="
+              scopeNames
+                ? $t('workspace.scope.selected', { name: scopeNames })
+                : $t('workspace.scope.roots', roots.length)
+            "
           >
             <q-list>
               <q-item v-if="current" v-close-popup clickable @click="emit('start')">
@@ -209,6 +238,13 @@ defineExpose({
               </q-item>
             </q-list>
           </q-btn-dropdown>
+          <q-btn
+            flat
+            round
+            icon="o_close"
+            :aria-label="$t('workspace.scope.clear')"
+            @click="emit('clear')"
+          />
         </li>
         <li v-for="step in outer" :key="step.id">
           <q-btn
@@ -305,18 +341,47 @@ defineExpose({
       :label="$t('workspace.path.open')"
       @click="emit('open', openable)"
     />
-    <q-btn
+    <!-- Below the way on a narrow screen: beside it there is no room for the name. -->
+    <div
       v-if="contents"
-      flat
-      rounded
-      no-caps
-      no-wrap
-      color="primary"
-      :label="$t(matching ? 'workspace.path.matching' : 'workspace.path.contents')"
-      @click="emit('contents')"
-    />
+      class="place-contents row no-wrap"
+      :class="{ 'col-12 order-last': compact }"
+    >
+      <q-btn-dropdown
+        v-if="holder"
+        split
+        flat
+        rounded
+        no-caps
+        no-wrap
+        color="primary"
+        :title="$t('workspace.path.contents', { name: holder.name })"
+        :toggle-aria-label="$t('workspace.path.moreContents')"
+        @click="holder.go()"
+      >
+        <template #label>
+          <span class="ellipsis">{{ $t('workspace.path.contents', { name: holder.name }) }}</span>
+        </template>
+        <q-list>
+          <q-item v-close-popup clickable @click="emit('contents')">
+            <q-item-section>{{ ownContents }}</q-item-section>
+          </q-item>
+        </q-list>
+      </q-btn-dropdown>
+      <q-btn
+        v-else
+        flat
+        rounded
+        no-caps
+        no-wrap
+        color="primary"
+        :title="ownContents"
+        @click="emit('contents')"
+        ><span class="ellipsis">{{ ownContents }}</span></q-btn
+      >
+    </div>
     <q-btn
-      v-if="roots.length"
+      v-if="single"
       flat
       round
       icon="o_close"

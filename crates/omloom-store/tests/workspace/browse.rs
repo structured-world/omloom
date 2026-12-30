@@ -550,6 +550,30 @@ fn browsing_names_resources_that_own_nothing() -> TestResult {
             .collect::<Result<_, _>>()?,
     );
     assert_eq!(childless(&restricted, level(Some(&host)))?, ids(&[&used]));
+
+    // A card opened by its address has no level beside it to learn this from.
+    let card = |actor: &Context, target: &wire::AssetRef| -> Result<bool, Error> {
+        let read = api::Read {
+            target: Some(target.clone()),
+            ..Default::default()
+        };
+        match call(&store, actor, Command::Read(read))? {
+            Reply::Detail(detail) => Ok(detail.childless),
+            _ => Err(Error::Corrupt),
+        }
+    };
+    for (target, expected) in [
+        (&rack, false),
+        (&software, false),
+        (&used, false),
+        (&spaces, false),
+        (&empty, true),
+        (&free, true),
+        (&optic, true),
+    ] {
+        assert_eq!(card(&actor, target)?, expected, "{}", target.asset_id);
+    }
+    assert!(card(&restricted, &used)?);
     Ok(())
 }
 

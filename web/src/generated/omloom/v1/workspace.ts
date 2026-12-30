@@ -1728,6 +1728,14 @@ export interface Detail {
      * @generated from protobuf field: optional omloom.workspace.v1.ResourcePath path = 16
      */
     path?: ResourcePath;
+    /**
+     * Set when no permitted resource belongs to this one in any view, with the meaning and the
+     * limits of ItemContext.childless, so that a card leads to the contents of its holder and
+     * not to an empty level. Unset in continuation responses, which say nothing about it.
+     *
+     * @generated from protobuf field: bool childless = 17
+     */
+    childless: boolean;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.AddressObservation
@@ -9597,7 +9605,8 @@ class Detail$Type extends MessageType<Detail> {
             { no: 13, name: "identity", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => HostIdentityObservation },
             { no: 14, name: "power_inputs", kind: "message", T: () => PowerInputChoices },
             { no: 15, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
-            { no: 16, name: "path", kind: "message", T: () => ResourcePath }
+            { no: 16, name: "path", kind: "message", T: () => ResourcePath },
+            { no: 17, name: "childless", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
         ]);
     }
 }

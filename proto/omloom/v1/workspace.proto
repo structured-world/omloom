@@ -805,6 +805,10 @@ message Detail {
   uint64 revision = 15;
   // Where the resource is, in the same snapshot. Absent from continuation responses.
   optional ResourcePath path = 16;
+  // Set when no permitted resource belongs to this one in any view, with the meaning and the
+  // limits of ItemContext.childless, so that a card leads to the contents of its holder and
+  // not to an empty level. Unset in continuation responses, which say nothing about it.
+  bool childless = 17;
 }
 
 message AddressObservation {

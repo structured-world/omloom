@@ -104,6 +104,17 @@
     max-width: 100%;
     padding: t.$space t.$space * 2;
   }
+  /* A long name gives way to the place itself, which stands beside it. */
+  .place-contents {
+    flex: none;
+    &:not(.col-12) {
+      max-width: 50%;
+    }
+    .q-btn,
+    .q-btn-group {
+      min-width: 0;
+    }
+  }
   strong:focus-visible {
     outline: 3px solid var(--accent-ink);
     outline-offset: 3px;

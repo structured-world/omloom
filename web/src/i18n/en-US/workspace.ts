@@ -63,8 +63,9 @@ export default {
     unavailable: 'Unavailable resource',
     open: 'Open card',
     openNamed: 'Open the card of {name}',
-    contents: 'Show contents',
-    matching: 'Show matching contents',
+    contents: 'Contents of {name}',
+    matching: 'Matching contents of {name}',
+    moreContents: 'Other contents',
   },
   categories: {
     label: 'Resource categories',

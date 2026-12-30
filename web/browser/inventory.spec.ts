@@ -3287,9 +3287,9 @@ test('installed parts are paged in desktop and phone physical planners', async (
       });
       try {
         await page.goto(`${server.url}/#/?asset=${rack.assetId}&incarnation=${rack.incarnation}`);
-        await page.getByText('Plan installation from enclosing scope', { exact: true }).click();
+        await toggleSection(page, 'Plan installation from enclosing scope');
         const planner = page.locator('.physical-planner');
-        await planner.getByText('Reported placement coordinates', { exact: true }).click();
+        await toggleSection(page, 'Reported placement coordinates');
         const table = planner.getByRole('region', {
           name: 'Reported coordinate table',
           exact: true,
@@ -3908,11 +3908,11 @@ test('recorded power paths use explicit boundaries and expose a visible shared U
           const target = await create(page, name, 'POWER_FEED');
           feeds.push({ name, target });
           const facts = page.locator('.physical-facts');
-          await facts.getByText('Power source coverage', { exact: true }).click();
+          await toggleSection(page, 'Power source coverage');
           await facts
             .getByLabel('Measurement or specification source', { exact: true })
             .fill('Reviewed current supply connections');
-          await facts.getByText('Recorded power sources', { exact: true }).click();
+          await toggleSection(page, 'Recorded power sources');
           await facts
             .getByLabel('All upstream power dependencies of this resource are recorded', {
               exact: true,
@@ -7260,6 +7260,12 @@ test('reviewed identity correction keeps both boots and reverses on desktop and 
       await page.goto(
         `${server.url}/#/?view=2&asset=${targets[0][0].assetId}&incarnation=${targets[0][0].incarnation}`,
       );
+      // The card of the previous width stays, with the same button, until this one arrives.
+      await expect(
+        page
+          .getByRole('region', { name: 'Resource details', exact: true })
+          .getByRole('heading', { name: `${prefix} left`, exact: true }),
+      ).toBeVisible();
       await page
         .getByRole('button', {
           name: 'Find possible duplicates in enclosing selection',
@@ -12795,7 +12801,11 @@ test('selected roots survive view changes, personal save and reload', async ({ p
     await expect(
       page.getByRole('heading', { name: 'No resources at this level in this view', exact: true }),
     ).toBeVisible();
-    await expect(page.getByRole('button', { name: '2 selected roots', exact: true })).toBeVisible();
+    const scope = page.getByRole('button', {
+      name: 'Selected scope: First scope host, Second scope VM',
+      exact: true,
+    });
+    await expect(scope).toBeVisible();
     await page.getByRole('button', { name: 'Save view', exact: true }).click();
     await page.getByRole('dialog').getByLabel('Name', { exact: true }).fill('Two selected roots');
     await page.getByRole('button', { name: 'Save personal view', exact: true }).click();
@@ -12813,7 +12823,7 @@ test('selected roots survive view changes, personal save and reload', async ({ p
     await expect(
       page.getByRole('heading', { name: 'No resources at this level in this view', exact: true }),
     ).toBeVisible();
-    await expect(page.getByRole('button', { name: '2 selected roots', exact: true })).toBeVisible();
+    await expect(scope).toBeVisible();
     await page
       .getByRole('navigation', { name: 'Views' })
       .getByRole('button', { name: 'Overview', exact: true })
