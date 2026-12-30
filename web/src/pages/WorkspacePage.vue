@@ -236,8 +236,14 @@ onUnmounted(
     returnedMarks = to.fullPath === historyTarget ? leftMarks.get(currentStep) : undefined;
     // A branch and its own card can share a query but have separate selections.
     // Paging within one list keeps the selection across pages.
-    if (from.query.asset !== to.query.asset || from.query.incarnation !== to.query.incarnation)
-      awaitedMarks = returnedMarks;
+    if (from.query.asset !== to.query.asset || from.query.incarnation !== to.query.incarnation) {
+      awaitedMarks = undefined;
+      // These rows are already here. A later response must respect any edits since Back.
+      if (returnedMarks?.query === loadedQuery) {
+        members.value = returnedMarks.members;
+        selectionRevision.value = returnedMarks.revision;
+      }
+    }
   }),
 );
 const powerReview = ref<{ query: model.EvaluateRequirements; roots: string }>();

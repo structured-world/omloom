@@ -349,7 +349,7 @@ async function openMarkedRack(page: Page, url: string) {
   await page.getByRole('button', { name: 'Open card', exact: true }).click();
   await expect(details(page)).toBeVisible();
   await expect(mark('edge-07')).toBeChecked();
-  return { mark, other };
+  return { mark, other, rack };
 }
 
 test('choosing the same rack from its card starts a fresh list', async ({ page }) => {
@@ -379,6 +379,36 @@ test('the rack and its own card restore their marks independently on Back and Fo
     await expect(details(page)).toBeVisible();
     await expect(mark('edge-07')).not.toBeChecked();
     await expect(mark('edge-08')).toBeChecked();
+  });
+});
+
+test('clearing marks during Back survives the delayed rack read', async ({ page }) => {
+  // An explicit clear supersedes the visit's marks, without changing the card's selection.
+  await withFieldHost(async (url) => {
+    const { mark, rack } = await openMarkedRack(page, url);
+    await mark('edge-07').click();
+    await mark('edge-08').click();
+    const held = await holdReads(page, 'query', rack);
+    try {
+      await page.goBack();
+      await held.arrived;
+      await page
+        .getByRole('button', { name: 'Clear selection', exact: true })
+        .click({ timeout: 5000 });
+    } finally {
+      held.release();
+    }
+    await expect(details(page)).toHaveCount(0);
+    await expect(mark('edge-07')).toBeEnabled();
+    await expect(mark('edge-07')).not.toBeChecked({ timeout: 3000 });
+    await expect(mark('edge-08')).not.toBeChecked();
+    await page.goForward();
+    await expect(details(page)).toBeVisible();
+    await expect(mark('edge-08')).toBeChecked();
+    await page.goBack();
+    await expect(details(page)).toHaveCount(0);
+    await expect(mark('edge-07')).not.toBeChecked();
+    await expect(mark('edge-08')).not.toBeChecked();
   });
 });
 
