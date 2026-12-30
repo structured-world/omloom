@@ -17,7 +17,7 @@ import { distinctPart } from '@/services/distinct-text';
 import { nearestPlaces } from '@/services/nearest-places';
 import type { TreeNode, TreeRow } from '@/services/resource-tree';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
-import { identityName, input, label, requestMessage } from './api';
+import { identityName, input, isAccessFailure, label, requestMessage } from './api';
 import { resourceIcon } from './resource-icons';
 
 /** Rows of a tree, or of its search. Another view needs another instance. */
@@ -191,6 +191,15 @@ function toggle(node: TreeNode<ResourceEntry>) {
   if (node.level) tree().collapse(node);
   else tree().expand(node);
 }
+/**
+ * Reads again what has failed. The button goes away, so the focus moves to the tree at once,
+ * to the resource just above the failed row; the answer then takes it from nobody.
+ */
+function retry(failed = 0) {
+  if (failed > 0) goTo(failed - 1, -1);
+  area()?.focus({ preventScroll: true });
+  tree().retry();
+}
 /** The keyboard has moved the mark, so what the row leaves out has to be shown without a pointer. */
 const byKeyboard = ref(false);
 function press(event: KeyboardEvent) {
@@ -288,8 +297,8 @@ function distinctionOf({ entry }: TreeNode<ResourceEntry>, equal: ResourceEntry[
 function rows(from: number, count: number) {
   return tree()
     .rows(from, from + count)
-    .map((row: TreeRow<ResourceEntry>) => {
-      if (row.kind !== 'resource') return { ...row, resource: undefined };
+    .map((row: TreeRow<ResourceEntry>, offset) => {
+      if (row.kind !== 'resource') return { ...row, at: from + offset, resource: undefined };
       const { node } = row;
       const { entry } = node;
       const kind = label(entry.item.kind);
@@ -328,8 +337,10 @@ type Row = ReturnType<typeof rows>[number];
         dense
         no-caps
         color="primary"
-        :label="$t('workspace.tree.reload')"
-        @click="tree().retry()"
+        no-wrap
+        :label="$t('workspace.tree.retry')"
+        :aria-label="$t('workspace.tree.retryAll')"
+        @click="retry()"
       />
     </div>
     <div class="col relative-position">
@@ -425,15 +436,21 @@ type Row = ReturnType<typeof rows>[number];
             }}</span>
             <template v-else-if="row.kind === 'failed'">
               <span class="col ellipsis" role="alert" :title="requestMessage(row.error)">{{
-                requestMessage(row.error)
+                isAccessFailure(row.error) ? requestMessage(row.error) : $t('workspace.tree.failed')
               }}</span>
               <q-btn
                 flat
                 dense
                 no-caps
+                no-wrap
                 color="primary"
-                :label="$t('workspace.tree.reload')"
-                @click="tree().retry()"
+                :label="$t('workspace.tree.retry')"
+                :aria-label="
+                  row.parent
+                    ? $t('workspace.tree.retryOf', { name: nameOf(row.parent.entry) })
+                    : $t('workspace.tree.retryAll')
+                "
+                @click="retry(row.at)"
               />
             </template>
           </div>

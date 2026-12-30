@@ -816,12 +816,150 @@ test('a branch closed during its read stays closed and a failed one can be read 
       return failing && command.oneofKind === 'browse' ? route.abort('failed') : route.continue();
     });
     await expandRow(page, 'Slow rack');
-    const again = resourceTree(page).getByRole('button', { name: 'Reload level', exact: true });
+    const again = resourceTree(page).getByRole('button', { name: /^Retry/ });
     await expect(again).toBeVisible();
     await expect(treeRow(page, 'Other server')).toBeVisible();
     failing = false;
     await again.click();
     await expect(treeRow(page, 'Late server')).toBeVisible();
+  });
+});
+
+test('a failed branch is read again from the keyboard, which stays at its row', async ({
+  page,
+}) => {
+  // The button goes away once the contents arrive and must not take the focus with it.
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    for (const name of ['R07', 'R08']) {
+      const rack = await create(m.AssetKind.RACK, name);
+      await create(m.AssetKind.DEVICE, 'edge-07', rack);
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(url);
+    await expandRow(page, 'R07');
+    await expect(treeRow(page, 'edge-07')).toHaveCount(1);
+    const tree = resourceTree(page);
+    const active = tree.locator('.resource-row.active');
+    const failed = tree.locator('.resource-row', { has: page.getByRole('alert') });
+    const again = failed.getByRole('button');
+    let answer: 'fail' | Promise<void> = 'fail';
+    await page.route(CALLS, async (route) => {
+      if (sentRequest(route).command.oneofKind !== 'browse') return route.continue();
+      if (answer === 'fail') return route.abort('failed');
+      await answer;
+      return route.continue();
+    });
+
+    await findField(page).focus();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('End');
+    await expect(active).toHaveAttribute('title', 'R08');
+    await page.keyboard.press('ArrowRight');
+    await expect(again).toBeVisible();
+    await expect(failed.getByRole('alert')).toHaveText('Couldn’t load contents');
+    await expect(again).toHaveText('Retry');
+    await expect(again).toHaveAccessibleName('Retry loading R08');
+    const lines = await again.evaluate((button) => {
+      const range = document.createRange();
+      range.selectNodeContents(button.querySelector('.q-btn__content .block')!);
+      return new Set([...range.getClientRects()].map(({ top }) => top)).size;
+    });
+    expect(lines).toBe(1);
+
+    await page.keyboard.press('Tab');
+    await expect(again).toBeFocused();
+    answer = Promise.resolve();
+    await page.keyboard.press('Enter');
+    await expect(treeRow(page, 'edge-07')).toHaveCount(2);
+    await expect(tree).toBeFocused();
+    await expect(active).toHaveAttribute('title', 'R08');
+    await page.keyboard.press('ArrowRight');
+    await expect(active).toHaveAttribute('title', 'edge-07');
+    await page.keyboard.press('ArrowLeft');
+    await expect(active).toHaveAttribute('title', 'R08');
+
+    // A person who goes elsewhere during the read stays there.
+    await page.keyboard.press('ArrowLeft');
+    await expect(treeRow(page, 'edge-07')).toHaveCount(1);
+    answer = 'fail';
+    await page.keyboard.press('ArrowRight');
+    await expect(again).toBeVisible();
+    const held = Promise.withResolvers<void>();
+    answer = held.promise;
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await findField(page).focus();
+    held.resolve();
+    await expect(treeRow(page, 'edge-07')).toHaveCount(2);
+    await expect(findField(page)).toBeFocused();
+  });
+});
+
+for (const step of ['its own card', 'a card from its list'])
+  test(`Back through ${step} returns to the branch chosen in the tree`, async ({ page }) => {
+    // Both racks hold a device of the same name, so the name alone would lead to the other one.
+    await withFieldHost(async (url) => {
+      const { m, create } = workspaceClient(url);
+      for (const name of ['R07', 'R08']) {
+        const rack = await create(m.AssetKind.RACK, name);
+        const device = await create(m.AssetKind.DEVICE, 'edge-07', rack);
+        await create(m.AssetKind.PORT, 'Gi1/0/24', device);
+      }
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.goto(url);
+      for (const name of ['R07', 'R08']) await expandRow(page, name);
+      await expect(treeRow(page, 'edge-07')).toHaveCount(2);
+      const tree = resourceTree(page);
+      const active = tree.locator('.resource-row.active');
+      const here = currentPlace(page).locator('[aria-current]');
+      await findField(page).focus();
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('End');
+      await page.keyboard.press('Enter');
+      await expect(here).toHaveText('edge-07');
+
+      const opener =
+        step === 'its own card'
+          ? page.getByRole('button', { name: 'Open card', exact: true })
+          : rowsOf(page).getByRole('button', { name: 'Gi1/0/24', exact: true });
+      await opener.focus();
+      await page.keyboard.press('Enter');
+      await expect(details(page)).toBeVisible();
+      await page.goBack();
+      await expect(details(page)).toHaveCount(0);
+      // The way to its own card is drawn anew, so the name of the place stands for it.
+      await expect(step === 'its own card' ? here : opener).toBeFocused();
+      await page.goBack();
+      await expect(here).toHaveText('All permitted infrastructure');
+      await expect(tree).toBeFocused();
+      await expect(active).toHaveAttribute('title', 'edge-07');
+      await page.keyboard.press('ArrowUp');
+      await expect(active).toHaveAttribute('title', 'R08');
+    });
+  });
+
+test('Back on a phone returns to the button of the tree in which a branch was chosen', async ({
+  page,
+}) => {
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    await create(m.AssetKind.DEVICE, 'edge-07', await create(m.AssetKind.RACK, 'R07'));
+    await page.setViewportSize(PHONE);
+    await page.goto(url);
+    const browse = page.getByRole('button', { name: 'Browse the resource tree', exact: true });
+    const here = currentPlace(page).locator('[aria-current]');
+    await browse.click();
+    await treeRow(page, 'R07').click();
+    await expect(here).toHaveText('R07');
+    await expect(here).toBeFocused();
+    await page.getByRole('button', { name: 'Open card', exact: true }).click();
+    await expect(details(page)).toBeVisible();
+    await page.goBack();
+    await expect(details(page)).toHaveCount(0);
+    await page.goBack();
+    await expect(here).toHaveText('All permitted infrastructure');
+    await expect(browse).toBeFocused();
   });
 });
 

@@ -74,7 +74,12 @@ export type TreeRow<E> = { readonly id: string; readonly depth: number } & (
       readonly siblings: number;
     }
   | { readonly kind: 'waiting' | 'empty' }
-  | { readonly kind: 'failed'; readonly error: unknown }
+  | {
+      readonly kind: 'failed';
+      readonly error: unknown;
+      /** Whose contents could not be read; undefined at the top level. */
+      readonly parent: TreeNode<E> | undefined;
+    }
 );
 
 export interface TreeLimits {
@@ -152,8 +157,8 @@ export class ResourceTree<E extends TreeEntry> {
       }
       const id = `${level.id}:${page.id}:${offset}`;
       if (page.nodes) rows.push({ kind: 'empty', id, depth });
-      else if (page.error !== undefined && offset === 0)
-        rows.push({ kind: 'failed', id, depth, error: page.error });
+      else if (page.failedAt !== undefined && offset === 0)
+        rows.push({ kind: 'failed', id, depth, error: page.error, parent: level.parent });
       else rows.push({ kind: 'waiting', id, depth });
     });
     return rows;
@@ -173,9 +178,11 @@ export class ResourceTree<E extends TreeEntry> {
     this.pump();
   }
 
+  /** Reads the failed pages again; until the answer their rows wait instead of naming the failure. */
   retry() {
     for (const page of this.failures) page.failedAt = undefined;
     this.pump();
+    this.changed();
   }
 
   expand(node: TreeNode<E>) {

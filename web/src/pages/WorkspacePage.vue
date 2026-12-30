@@ -78,6 +78,7 @@ import ExportDialog from '@/components/ExportDialog.vue';
 import { downloadCsv } from '@/components/csv-download';
 import { focusedControl } from '@/services/focused-control';
 import { present } from '@/services/present';
+import type { TreeNode } from '@/services/resource-tree';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
 import { useWorkspaceStore } from '@/stores/workspace';
 import {
@@ -616,14 +617,53 @@ function chosenInTree({ item, key: id }: ResourceEntry, matched: boolean) {
   treeScreen.value = false;
   return item;
 }
-function browseFromTree(entry: ResourceEntry, matched: boolean) {
+const treePane = ref<InstanceType<typeof ResourceNavigator>>();
+const shownLevels = () => navigator.value?.matches.value ?? navigator.value?.levels;
+/** Addresses left by a choice in the tree, with the row that was chosen there; the latest is last. */
+const leftFromTree = new Map<string, WeakRef<TreeNode<ResourceEntry>> | undefined>();
+async function browseFromTree(entry: ResourceEntry, matched: boolean) {
   const stay = !treeScreen.value;
+  const address = route.fullPath;
+  const row = shownLevels()?.active.value;
   const item = chosenInTree(entry, matched);
-  return chooseBranch(item.target, {
+  await chooseBranch(item.target, {
     name: identityTitle(item, entry.context?.prefixCidr),
     stay,
   });
+  if (route.fullPath === address) return;
+  leftFromTree.set(address, row && new WeakRef(row));
+  for (const oldest of leftFromTree.keys()) {
+    if (leftFromTree.size <= MAX_LEFT_LISTS) break;
+    leftFromTree.delete(oldest);
+  }
 }
+/** Continues in the tree where a branch was chosen, unless the person has the focus elsewhere. */
+function returnToTree(address: string) {
+  if (document.activeElement !== document.body) return;
+  if (!treePane.value) {
+    if (phone.value) pathBar.value?.focusTree();
+    else pathBar.value?.focus();
+    return;
+  }
+  const row = leftFromTree.get(address)?.deref();
+  const levels = shownLevels();
+  // The row may have gone with its branch, or belong to a search that is over.
+  if (row && levels?.tree.value.indexOf(row) !== undefined) levels.active.value = row;
+  treePane.value.focus();
+}
+onUnmounted(
+  router.afterEach((to, from, failure) => {
+    if (failure) return;
+    if (to.fullPath !== historyTarget) {
+      // Another way out of this address: its list or its card takes the person back.
+      leftFromTree.delete(from.fullPath);
+      return;
+    }
+    // What had the focus can go away with the former list, so this waits for the next one.
+    if (leftFromTree.has(to.fullPath))
+      arrival = { route: to.fullPath, go: () => returnToTree(to.fullPath) };
+  }),
+);
 function openFromTree(entry: ResourceEntry, matched: boolean) {
   return open(chosenInTree(entry, matched).target);
 }
@@ -2139,6 +2179,7 @@ defineExpose({
     />
     <Teleport v-if="navigator && !phone && navigationOpen" defer to="#workspace-tree">
       <ResourceNavigator
+        ref="treePane"
         :navigator="navigator"
         :selected="key(place?.target)"
         :phone="false"

@@ -9,6 +9,7 @@ const emit = defineEmits<{
   open: [entry: ResourceEntry, found: boolean];
 }>();
 const levels = useTemplateRef<InstanceType<typeof ResourceLevels>>('levels');
+defineExpose({ focus: () => levels.value?.focus() });
 </script>
 
 <template>
