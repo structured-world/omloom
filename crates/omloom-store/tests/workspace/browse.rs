@@ -1,6 +1,7 @@
 //! Uncounted continuation used by the navigator, compared with the counted pages.
 use super::physical::{install_component, position_fixture};
 use super::projections::child;
+use super::software::link;
 use super::*;
 use api::{reply::Result as Reply, request::Command};
 use std::{
@@ -381,7 +382,31 @@ fn a_level_of_several_owners_lists_each_child_once() -> TestResult {
     for index in 0..150 {
         create(&store, &actor, K::Device, &format!("other {index}"))?;
     }
-    compare(13)
+    compare(13)?;
+
+    // A service is contained in its installation and runs on a guest, so the relations of
+    // the two chosen owners name it from both sides.
+    let guest = create(&store, &actor, K::VirtualMachine, "web-1")?;
+    let system = child(&store, &actor, &host, K::SoftwareInstallation, "nginx")?;
+    let service = child(&store, &actor, &system, K::Service, "https")?;
+    link(&store, &service, &guest, wire::RelationKind::RunsOn)?;
+    for limit in [1, 2, 20] {
+        let shared = api::Query {
+            level_only: true,
+            roots: vec![system.clone(), guest.clone()],
+            limit,
+            ..query()
+        };
+        let pages = browse_all(&store, &actor, &shared)?;
+        assert_eq!(browsed_ids(&pages), from_ref(&service.asset_id));
+        assert_eq!(
+            pages.len(),
+            1,
+            "one shared child does not promise another page"
+        );
+        assert_eq!(counted_ids(&store, &actor, &shared)?, browsed_ids(&pages));
+    }
+    Ok(())
 }
 
 // A scope check needs a single visible match, including when a hidden owner makes a
