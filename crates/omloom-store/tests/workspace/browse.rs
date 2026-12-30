@@ -465,6 +465,23 @@ fn equal_hosts_of_one_rack_carry_their_descriptions() -> TestResult {
     names_only.grants[0].read = Fields::Selected(vec!["name".into(), "relations".into()]);
     assert_eq!(told(&names_only)?, [""; 6]);
     assert_eq!(path(&names_only, &ports[2].1)?, ["", "", ""]);
+
+    // Clearing one description leaves its card, its ports and the other host readable.
+    let target = &ports[2].0;
+    let clear = api::Write {
+        target: Some(target.clone()),
+        expected: Some(store.asset(AssetRef::try_from(target)?)?.revision),
+        kind: K::Device as i32,
+        changes: vec![wire::Field {
+            name: "description".into(),
+            value: Some(wire::field::Value::Clear(wire::NullValue::NullValue as i32)),
+        }],
+        ..Default::default()
+    };
+    call(&store, &actor, Command::Write(clear))?;
+    assert_eq!(path(&actor, target)?, ["", ""]);
+    assert_eq!(path(&actor, &ports[2].1)?, ["", "", ""]);
+    assert_eq!(told(&actor)?, [upper, upper, "", "", "", ""]);
     Ok(())
 }
 

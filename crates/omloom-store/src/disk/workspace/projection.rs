@@ -649,12 +649,18 @@ impl Tx<'_> {
             "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p",
             params([("keys", Value::Array(keys.keys().map(text).collect()))]),
         )?;
-        rows.iter()
-            .map(|row| {
-                let target = keys.get(&string(row, "key")?).ok_or(Error::Corrupt)?;
-                Ok((*target, string(row, "vtext")?))
-            })
-            .collect()
+        let mut descriptions = BTreeMap::new();
+        for row in &rows {
+            let target = keys.get(&string(row, "key")?).ok_or(Error::Corrupt)?;
+            match inventory::read_field(row)?.value {
+                Some(wire::field::Value::Text(description)) => {
+                    descriptions.insert(*target, description);
+                }
+                Some(wire::field::Value::Clear(_)) => {}
+                _ => return Err(Error::Corrupt),
+            }
+        }
+        Ok(descriptions)
     }
 
     /// What the listed physical positions currently hold, read for the whole page at once.
