@@ -1730,35 +1730,41 @@ impl Store {
         for hint in &mut contexts {
             hint.prefix_cidr = prefix_cidrs.remove(&parse_target(hint.target.as_ref())?);
         }
-        // Only the table names where its selection is; a level already hangs on its own row.
-        let (root_paths, focus_path) =
-            if query.include_context && exact.is_none() && total.is_some() {
-                tx.requested_paths(context, &query)?
-            } else {
-                Default::default()
-            };
         // Reserve the longest continuation and the Reply envelope once. Each
         // item/context is measured without encoding or copying its field payload.
-        let page = api::Page {
+        let mut page = api::Page {
             total: total.unwrap_or_default(),
             revision,
-            root_paths,
-            focus_path,
             ..Default::default()
         };
-        let mut bytes = page.encoded_len();
         let cursor_bytes = 2 * 20 + 3 + fingerprint.len() + paging::MAX_POSITION_BYTES;
-        bytes += 1 + prost::length_delimiter_len(cursor_bytes) + cursor_bytes;
         let envelope =
             1 + prost::length_delimiter_len(MAX_REPLY_BYTES) + if include_topology { 8 } else { 0 };
+        let row_bytes = |index: usize, item: &api::Item| -> Result<usize> {
+            let mut addition = delimited_bytes(item.encoded_len());
+            if query.include_context {
+                addition +=
+                    delimited_bytes(contexts.get(index).ok_or(Error::Corrupt)?.encoded_len());
+            }
+            Ok(addition)
+        };
+        // A table path must fit even on an empty page and leave room to advance
+        // on a nonempty one. A navigator level already hangs on its own row.
+        if query.include_context && exact.is_none() && total.is_some() {
+            let first = items
+                .first()
+                .map(|item| row_bytes(0, item))
+                .transpose()?
+                .unwrap_or(0);
+            let budget = MAX_REPLY_BYTES
+                .checked_sub(envelope + page.encoded_len() + delimited_bytes(cursor_bytes) + first)
+                .ok_or(Error::Limit)?;
+            (page.root_paths, page.focus_path) = tx.requested_paths(context, &query, budget)?;
+        }
+        let mut bytes = page.encoded_len() + delimited_bytes(cursor_bytes);
         let mut emitted = 0;
         for (index, item) in items.iter().enumerate() {
-            let size = item.encoded_len();
-            let mut addition = 1 + prost::length_delimiter_len(size) + size;
-            if query.include_context {
-                let size = contexts.get(index).ok_or(Error::Corrupt)?.encoded_len();
-                addition += 1 + prost::length_delimiter_len(size) + size;
-            }
+            let addition = row_bytes(index, item)?;
             if bytes + addition > MAX_REPLY_BYTES - envelope {
                 break;
             }
@@ -1999,7 +2005,7 @@ impl Store {
                 focus: read.target.clone(),
                 ..Default::default()
             };
-            detail.path = tx.requested_paths(context, &itself)?.1;
+            detail.path = tx.requested_paths(context, &itself, MAX_REPLY_BYTES)?.1;
             detail.childless = !tx
                 .childless(context, std::slice::from_ref(&row), &BTreeSet::new())?
                 .is_empty();

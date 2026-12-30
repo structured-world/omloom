@@ -75,6 +75,81 @@ fn a_page_names_the_way_to_its_focus_and_roots() -> TestResult {
     Ok(())
 }
 
+// Shared ancestors are encoded once per root. Even the empty page must fit the transport,
+// and adding children must leave room for an item and its continuation.
+#[test]
+fn deep_root_paths_fit_empty_and_nonempty_pages() -> TestResult {
+    use prost::Message;
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let name = "n".repeat(160);
+    let mut parent = create(&store, &actor, K::Site, &name)?;
+    for _ in 0..14 {
+        parent = child(&store, &actor, &parent, K::Location, &name)?;
+    }
+    let description = "d".repeat(2048);
+    let mut roots = Vec::new();
+    for _ in 0..MAX_BULK {
+        let write = api::Write {
+            parent: Some(parent.clone()),
+            kind: K::Device as i32,
+            changes: vec![
+                text_field("name", &name),
+                text_field("description", &description),
+            ],
+            ..Default::default()
+        };
+        let Reply::Mutation(created) = call(&store, &actor, Command::Write(write))? else {
+            return Err(Error::Corrupt.into());
+        };
+        roots.push(created.targets[0].clone());
+    }
+    let mut selection = located(&roots.iter().collect::<Vec<_>>(), None);
+    selection.limit = 1;
+    let check = |page: api::Page| {
+        assert_eq!(page.root_paths.len(), roots.len());
+        for (path, target) in page.root_paths.iter().zip(&roots) {
+            let last = path.resources.last().expect("root");
+            assert_eq!(last.target.as_ref(), Some(target));
+            assert_eq!(last.name, name);
+            assert_eq!(last.description, description);
+            assert_eq!(
+                path.resources.iter().rev().nth(1).unwrap().target.as_ref(),
+                Some(&parent)
+            );
+        }
+        let reply = api::Reply {
+            result: Some(Reply::Page(page)),
+        };
+        assert!(
+            reply.encoded_len() <= MAX_REPLY_BYTES,
+            "{} bytes",
+            reply.encoded_len()
+        );
+    };
+    let empty = page(&store, &actor, selection.clone())?;
+    assert_eq!(empty.total, 0);
+    check(empty);
+    for (index, root) in roots.iter().take(2).enumerate() {
+        child(&store, &actor, root, K::Port, &format!("port-{index}"))?;
+    }
+    let before = store.usage()?;
+    let first = page(&store, &actor, selection.clone())?;
+    assert_eq!(first.total, 2);
+    assert_eq!(first.items.len(), 1);
+    selection.cursor = Some(first.next.clone().expect("next page"));
+    let first_target = first.items[0].target.clone();
+    check(first);
+    let last = page(&store, &actor, selection)?;
+    assert_eq!(last.items.len(), 1);
+    assert_ne!(last.items[0].target, first_target);
+    assert!(last.next.is_none());
+    check(last);
+    assert_eq!(before, store.usage()?);
+    Ok(())
+}
+
 // Ports of two switches share a label, so an opened port must name its own switch exactly.
 #[test]
 fn an_opened_resource_names_its_own_owner() -> TestResult {

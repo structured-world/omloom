@@ -507,6 +507,7 @@ impl Tx<'_> {
         &self,
         context: &Context,
         query: &api::Query,
+        budget: usize,
     ) -> Result<(Vec<api::ResourcePath>, Option<api::ResourcePath>)> {
         /// More nested places than any real site has; deeper ones start in the middle.
         const MAX_DEPTH: usize = 16;
@@ -556,45 +557,89 @@ impl Tx<'_> {
                 break;
             }
         }
-        let path = |resource: AssetRef, within: &[AssetRef]| -> Result<_> {
-            let mut resources: Vec<api::OwnerContext> = Vec::new();
-            let mut seen = BTreeSet::new();
+        // Keep references nearest first. A shared location costs wire space once
+        // per occurrence, but its label need only be copied if it fits.
+        let mut paths = Vec::with_capacity(roots.len() + usize::from(focus.is_some()));
+        let mut wanted = BTreeMap::new();
+        for (index, &resource) in roots.iter().chain(&focus).enumerate() {
+            let is_focus = index == roots.len();
+            let mut places = Vec::new();
+            let mut host = None;
             let mut current = Some(resource);
-            while let Some(place) = current.filter(|place| seen.insert(*place)) {
-                resources.push(nodes.get(&place).ok_or(Error::Denied)?.clone());
+            while let Some(place) = current {
+                if places.len() == MAX_DEPTH || places.contains(&place) {
+                    break;
+                }
+                let node = nodes.get(&place).ok_or(Error::Denied)?;
+                if host.is_none() && is_host(node.kind) {
+                    host = Some(place);
+                }
+                places.push(place);
+                if is_focus && roots.contains(&place) {
+                    break;
+                }
                 // Several owners share this place, so no single one of them contains it.
                 current = parents
                     .get(&place)
-                    .filter(|owners| owners.len() == 1 && !within.contains(&place))
+                    .filter(|owners| owners.len() == 1)
                     .and_then(|owners| owners.first().copied());
             }
-            resources.reverse();
-            Ok(api::ResourcePath { resources })
-        };
-        let mut root_paths = roots
-            .iter()
-            .map(|root| path(*root, &[]))
-            .collect::<Result<Vec<_>>>()?;
-        let mut focus_path = focus.map(|focus| path(focus, &roots)).transpose()?;
-        let mut told: Vec<_> = root_paths
-            .iter_mut()
-            .chain(&mut focus_path)
-            .filter_map(|path| {
-                let places = &mut path.resources;
-                let host = places.iter().rposition(|place| is_host(place.kind));
-                let told = host.or(places.len().checked_sub(1))?;
-                places.get_mut(told)
-            })
-            .collect();
-        let wanted = told
-            .iter()
-            .map(|place| Ok((parse_target(place.target.as_ref())?, place.kind)))
-            .collect::<Result<BTreeMap<_, _>>>()?;
-        let descriptions = self.descriptions(context, &wanted)?;
-        for place in &mut told {
-            let target = parse_target(place.target.as_ref())?;
-            place.description = descriptions.get(&target).cloned().unwrap_or_default();
+            let described = host.unwrap_or(resource);
+            wanted.insert(described, nodes[&described].kind);
+            paths.push((places, described));
         }
+        let descriptions = self.descriptions(context, &wanted)?;
+        // Charge the exact increment of each depth across all paths. Preserve
+        // every target before including any parent, regardless of request order.
+        let mut costs = [0; MAX_DEPTH];
+        for (places, described) in &paths {
+            let mut body = 0;
+            let mut previous = 0;
+            for (depth, place) in places.iter().enumerate() {
+                let mut len = nodes[place].encoded_len();
+                if place == described
+                    && let Some(value) = descriptions.get(place)
+                    && !value.is_empty()
+                {
+                    len += delimited_bytes(value.len());
+                }
+                body += delimited_bytes(len);
+                let size = delimited_bytes(body);
+                costs[depth] += size - previous;
+                previous = size;
+            }
+        }
+        let mut remaining = budget;
+        let mut depth = 0;
+        for cost in costs {
+            if cost == 0 || cost > remaining {
+                break;
+            }
+            remaining -= cost;
+            depth += 1;
+        }
+        if depth == 0 {
+            return Err(Error::Limit);
+        }
+        let mut root_paths = Vec::with_capacity(paths.len());
+        for (places, described) in paths {
+            let mut resources = Vec::with_capacity(depth.min(places.len()));
+            for place in places.iter().take(depth).rev() {
+                let mut node = nodes[place].clone();
+                if *place == described
+                    && let Some(value) = descriptions.get(place)
+                {
+                    node.description.clone_from(value);
+                }
+                resources.push(node);
+            }
+            root_paths.push(api::ResourcePath { resources });
+        }
+        let focus_path = if focus.is_some() {
+            root_paths.pop()
+        } else {
+            None
+        };
         Ok((root_paths, focus_path))
     }
 

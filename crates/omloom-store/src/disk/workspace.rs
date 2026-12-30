@@ -42,6 +42,11 @@ pub const MAX_FIELDS: usize = 32;
 pub const MAX_DEFINITIONS: usize = 128;
 const EXPLICIT_CLEAR: i32 = wire::NullValue::NullValue as i32;
 
+/// Wire size of a string or message whose protobuf field tag occupies one byte.
+fn delimited_bytes(len: usize) -> usize {
+    1 + prost::length_delimiter_len(len) + len
+}
+
 pub(super) fn upgrade_asset_names(store: &Store) -> Result<()> {
     let mut after = String::new();
     loop {
