@@ -69,6 +69,9 @@ and reads again. It never sends an interrupted change a second time. One host
 serves 64 watching pages; beyond that a page still works and **Refresh** reads the
 current inventory.
 
+The host works on eight requests at a time and refuses more before starting them.
+The page repeats a refused request for a few seconds, then reports the busy host.
+
 ### Partly identified equipment
 
 Create or edit a device and open **Equipment knowledge**. Manufacturer, family,
@@ -420,9 +423,29 @@ view retains the selected root. Details, filters, columns and selection are
 addressable through the URL. Unplaced selects the absence of accepted physical
 placement, not absence of observations or a claim of available capacity.
 
+The left pane shows the inventory as a tree. The arrow beside a row opens that
+level only and changes nothing else on the page. The name of a container shows its
+contents in the list; its own card is a separate action. The name of a resource
+without contents opens its card. The pane can be hidden and resized; on a phone it
+opens as a full screen, where Back returns without a choice.
+
+The tree reads rows near the screen, so a level of any size opens at once. It says
+that more rows follow without claiming a total. Resources with equal names show the
+nearest place that tells them apart, and a hidden owner is never named.
+
+**Find** in the pane looks for a resource anywhere in the permitted selection.
+Clearing it restores the opened branches and the position. It leaves the list
+alone, while **Search inventory** above the list filters the list itself. The path
+above the list names the current place and leads back to the levels above it, up to
+the selected scope.
+
+In the tree, the arrow keys, Home, End, Page Up and Page Down move the marked row
+through what has been read, and more is read as it nears the end. Enter opens the
+marked row; if it was scrolled out of sight, Enter first brings it back.
+
 Ordinary browsing shows one ownership level. Hardware shows containers such as
-hosts instead of flattening their ports into the same list. Select a host as
-scope to browse its direct components; components of a nested device remain
+hosts instead of flattening their ports into the same list. Choose a host in the
+tree to browse its direct components; components of a nested device remain
 inside that device. Counts and pagination use this server-side selection.
 Search and explicit field filters can query the selected scope more broadly.
 IPAM selection uses its namespace and address-range semantics independently
@@ -444,8 +467,7 @@ When no resources match, remove a single restriction while retaining the other
 filters, or explicitly check which relaxed selections contain readable resources.
 Undo restores the previous selection.
 
-Open **Resource navigator** to browse entities by ownership. Expanding a row
-fetches that level and leaves other branches open. Selecting a container scopes
+The same tree serves the network view. Choosing a container scopes
 both the diagram and the table to its network branch, including nested resources,
 while retaining the site and project filters. Selecting a segment opens its
 details and paged L2 participants, including VMs whose interface is still unknown.

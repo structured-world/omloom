@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { choose } from './choose.ts';
 import { withFieldHost } from './field-host.ts';
 import type { AssetRef, PhysicalComponentKind } from './messages.ts';
+import { treeRow } from './navigation.ts';
 import { reportedRevision } from './reported-revision.ts';
 import { sentRequest, textField, textOf, workspaceClient } from './workspace-client.ts';
 
@@ -915,7 +916,13 @@ for (const width of [1440, 390]) {
       await add('Second foreign host');
       await expect(dialog.getByText(CHANGED, { exact: true })).toBeVisible();
       await expect(dialog.getByLabel('Name', { exact: true })).toHaveValue('Unfinished host');
-      await expect(page.getByText('Second foreign host', { exact: true })).toHaveCount(0);
+      // The tree beside the page keeps following the inventory; it holds no input.
+      if (width > 700) await expect(treeRow(page, 'Second foreign host')).toBeVisible();
+      await expect(
+        page
+          .getByRole('region', { name: 'Inventory', exact: true })
+          .getByText('Second foreign host', { exact: true }),
+      ).toHaveCount(0);
       await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
       await expect(
         page.getByRole('button', { name: 'Second foreign host', exact: true }),

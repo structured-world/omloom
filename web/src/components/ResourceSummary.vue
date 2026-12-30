@@ -27,7 +27,7 @@ const fieldName = (id: string) =>
     <q-btn
       v-bind="secondary"
       icon="o_arrow_back"
-      :label="$t(nested ? 'resourceDetails.backToParent' : 'resourceDetails.backToInventory')"
+      :label="$t(nested ? 'resourceDetails.back' : 'resourceDetails.backToInventory')"
       @click="emit('close')"
     />
   </div>

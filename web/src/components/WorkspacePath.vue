@@ -1,0 +1,246 @@
+<script setup lang="ts">
+import type { QBtn } from 'quasar';
+import { computed, useTemplateRef } from 'vue';
+import { useI18n } from 'vue-i18n';
+import { useWorkspaceWidth } from '@/composables/use-workspace-width';
+import { key, label, type AssetRef, type model } from './api';
+
+/** Where the shown list or card is, and the way back to each level above it. */
+const props = defineProps<{
+  /** The working roots; none means the whole permitted inventory. */
+  roots: AssetRef[];
+  /** Where each root is, in the same order; empty until the list has arrived. */
+  rootPaths: model.ResourcePath[];
+  /** Where the open branch or card is; undefined while that is not known. */
+  path: model.ResourcePath | undefined;
+  /** The open branch or card; undefined at the start of the selection. */
+  current: { target: AssetRef; name: string } | undefined;
+  card: boolean;
+  /** The current card can be shown as a list of its contents. */
+  contents: boolean;
+  /** Conditions restrict those contents, as in a saved view. */
+  matching: boolean;
+  /** The tree is a screen of its own and opens from here. */
+  navigable: boolean;
+}>();
+const emit = defineEmits<{
+  navigate: [];
+  start: [];
+  browse: [target: AssetRef, name: string];
+  open: [target: AssetRef];
+  contents: [];
+  clear: [];
+}>();
+const { t } = useI18n();
+const { compact } = useWorkspaceWidth();
+
+interface Step {
+  id: string;
+  name: string;
+  /** Absent where the person already is, and above the working roots, which a click must not widen. */
+  go?: () => void;
+}
+const nameOf = (place: model.OwnerContext) => place.name || label(place.kind);
+const several = computed(() => props.roots.length > 1);
+const single = computed(() => (props.roots.length === 1 ? props.roots[0] : undefined));
+
+const steps = computed((): Step[] => {
+  const { current } = props;
+  const own = (current ? props.path : single.value && props.rootPaths[0])?.resources ?? [];
+  // The path of a card starts at its working root. What is around the root tells it from an
+  // equal one, and stays a plain name, since a click there would leave the selection.
+  const around = props.rootPaths.find(
+    ({ resources }) => key(resources.at(-1)?.target) === key(own[0]?.target),
+  );
+  const places = around ? [...around.resources, ...own.slice(1)] : own;
+  const rootKeys = props.roots.map(key);
+  const root = places.findIndex((place) => rootKeys.includes(key(place.target)));
+  const start = () => emit('start');
+  const result: Step[] = [];
+  if (!props.roots.length)
+    result.push({ id: 'all', name: t('workspace.scope.all'), ...(current && { go: start }) });
+  else if (single.value && root < 0) {
+    const last = props.rootPaths[0]?.resources.at(-1);
+    const name = last ? nameOf(last) : t('workspace.path.unavailable');
+    result.push({ id: key(single.value), name, ...(current && { go: start }) });
+  }
+  for (const [index, place] of places.slice(0, -1).entries()) {
+    const { target } = place;
+    const step: Step = { id: key(target), name: nameOf(place) };
+    if (single.value && index === root) step.go = start;
+    else if (target && (!rootKeys.length || (root >= 0 && index >= root)))
+      step.go = () => emit('browse', target, nameOf(place));
+    result.push(step);
+  }
+  const last = places.at(-1);
+  if (current) result.push({ id: 'here', name: current.name || (last ? nameOf(last) : '') });
+  else if (last) result.push({ id: 'here', name: nameOf(last) });
+  return result;
+});
+/**
+ * The middle of a long way, which a menu keeps in reach. What holds the place and what is
+ * around that stay on the screen, since equal hosts differ only there.
+ */
+const folded = computed(() => {
+  const most = compact.value ? 4 : 6;
+  return steps.value.length > most ? steps.value.slice(1, -3) : [];
+});
+const outer = computed(() => (folded.value.length ? steps.value.slice(0, 1) : []));
+const nearest = computed(() => (folded.value.length ? steps.value.slice(-3) : steps.value));
+const openable = computed(() => (props.card ? undefined : (props.current?.target ?? single.value)));
+const rootNames = computed(() =>
+  props.rootPaths.map(({ resources }, index) => {
+    const last = resources.at(-1);
+    return {
+      id: index,
+      target: last?.target,
+      name: last ? nameOf(last) : t('workspace.path.unavailable'),
+      place: resources.slice(0, -1).map(nameOf).join(' / '),
+    };
+  }),
+);
+const places = useTemplateRef<HTMLElement>('places');
+const treeButton = useTemplateRef<QBtn>('treeButton');
+const bar = useTemplateRef<HTMLElement>('bar');
+defineExpose({
+  /** Puts the way to an opened card at the top of the screen, with the card below it. */
+  bringToTop: () => bar.value?.scrollIntoView({ block: 'start' }),
+  /** The name of what is shown, for a person who has just chosen it. */
+  focus: () =>
+    (
+      places.value?.querySelector<HTMLElement>('[aria-current]') ??
+      places.value?.querySelector('button')
+    )?.focus(),
+  focusTree: () => (treeButton.value?.$el as HTMLElement | undefined)?.focus(),
+});
+</script>
+
+<template>
+  <div ref="bar" class="workspace-path row items-center no-wrap q-mb-md">
+    <q-btn
+      v-if="navigable"
+      ref="treeButton"
+      flat
+      round
+      color="primary"
+      icon="o_account_tree"
+      :aria-label="$t('workspace.tree.browse')"
+      @click="emit('navigate')"
+    />
+    <nav class="col" :aria-label="$t('workspace.path.label')">
+      <ol ref="places" class="row items-center">
+        <li v-if="several">
+          <q-btn-dropdown
+            flat
+            dense
+            no-caps
+            color="primary"
+            :label="$t('workspace.scope.roots', roots.length)"
+            :toggle-aria-label="$t('workspace.scope.roots', roots.length)"
+          >
+            <q-list>
+              <q-item v-if="current" v-close-popup clickable @click="emit('start')">
+                <q-item-section>{{ $t('workspace.path.allRoots') }}</q-item-section>
+              </q-item>
+              <q-item
+                v-for="root in rootNames"
+                :key="root.id"
+                v-close-popup
+                :clickable="!!root.target"
+                @click="root.target && emit('open', root.target)"
+              >
+                <q-item-section>
+                  <q-item-label>{{ root.name }}</q-item-label>
+                  <q-item-label v-if="root.place" caption>{{ root.place }}</q-item-label>
+                </q-item-section>
+              </q-item>
+            </q-list>
+          </q-btn-dropdown>
+        </li>
+        <li v-for="step in outer" :key="step.id">
+          <q-btn
+            v-if="step.go"
+            flat
+            dense
+            no-caps
+            color="primary"
+            :label="step.name"
+            @click="step.go()"
+          />
+          <span v-else>{{ step.name }}</span>
+        </li>
+        <li v-if="folded.length">
+          <q-btn
+            flat
+            dense
+            no-caps
+            color="primary"
+            label="…"
+            :aria-label="$t('workspace.path.more')"
+          >
+            <q-menu>
+              <q-list>
+                <q-item
+                  v-for="step in folded"
+                  :key="step.id"
+                  v-close-popup
+                  :clickable="!!step.go"
+                  @click="step.go?.()"
+                  ><q-item-section>{{ step.name }}</q-item-section></q-item
+                >
+              </q-list>
+            </q-menu>
+          </q-btn>
+        </li>
+        <li v-for="(step, index) in nearest" :key="step.id">
+          <q-btn
+            v-if="step.go"
+            flat
+            dense
+            no-caps
+            color="primary"
+            class="text-break"
+            :label="step.name"
+            @click="step.go()"
+          />
+          <strong
+            v-else-if="index === nearest.length - 1"
+            tabindex="-1"
+            aria-current="location"
+            class="text-break"
+            >{{ step.name }}</strong
+          >
+          <span v-else class="text-break">{{ step.name }}</span>
+        </li>
+      </ol>
+    </nav>
+    <q-btn
+      v-if="openable"
+      flat
+      rounded
+      no-caps
+      no-wrap
+      color="primary"
+      :label="$t('workspace.path.open')"
+      @click="emit('open', openable)"
+    />
+    <q-btn
+      v-if="contents"
+      flat
+      rounded
+      no-caps
+      no-wrap
+      color="primary"
+      :label="$t(matching ? 'workspace.path.matching' : 'workspace.path.contents')"
+      @click="emit('contents')"
+    />
+    <q-btn
+      v-if="roots.length"
+      flat
+      round
+      icon="o_close"
+      :aria-label="$t('workspace.scope.clear')"
+      @click="emit('clear')"
+    />
+  </div>
+</template>

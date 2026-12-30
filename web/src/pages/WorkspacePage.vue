@@ -6,7 +6,8 @@ import LocalResources from '@/components/LocalResources.vue';
 import ResourceEvidence from '@/components/ResourceEvidence.vue';
 import ResourceRelations from '@/components/ResourceRelations.vue';
 import ResourceSummary from '@/components/ResourceSummary.vue';
-import NetworkTree from '@/components/NetworkTree.vue';
+import ResourceNavigator from '@/components/ResourceNavigator.vue';
+import WorkspacePath from '@/components/WorkspacePath.vue';
 import HostImportEditor from '@/components/HostImportEditor.vue';
 import CategoryNav from '@/components/CategoryNav.vue';
 import InventoryTable from '@/components/InventoryTable.vue';
@@ -14,6 +15,11 @@ import NetworkSelectors from '@/components/NetworkSelectors.vue';
 import SelectedResources from '@/components/SelectedResources.vue';
 import WorkspaceActions from '@/components/WorkspaceActions.vue';
 import { workspaceViews } from '@/components/workspace-views';
+import {
+  isBranch,
+  useResourceNavigator,
+  type ResourceEntry,
+} from '@/composables/use-resource-navigator';
 import { useSoftwareFields } from '@/composables/use-software-fields';
 import { useWorkspaceWidth } from '@/composables/use-workspace-width';
 import { useI18n } from 'vue-i18n';
@@ -55,7 +61,7 @@ const loadTopology = () => import('@/components/NetworkTopology.vue');
 const NetworkTopology = defineAsyncComponent(loadTopology);
 const spatial = ref(false);
 const selectMode = ref(false);
-import { useRoute, useRouter } from 'vue-router';
+import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
 import type { LocationQuery } from 'vue-router';
 import AssetEditor from '@/components/AssetEditor.vue';
 import SchemaEditor from '@/components/SchemaEditor.vue';
@@ -93,9 +99,9 @@ import {
 const router = useRouter();
 const route = useRoute();
 const { t } = useI18n();
-const { phone } = useWorkspaceWidth();
+const { phone, compact } = useWorkspaceWidth();
 const workspace = useWorkspaceStore();
-const { identity, definitions, views, loading } = storeToRefs(workspace);
+const { identity, definitions, views, loading, navigationOpen } = storeToRefs(workspace);
 const ownerRequestContext = ref<{ account?: AssetRef; target?: AssetRef }>();
 const recordingContainer = ref<model.Item>();
 const recordedContainer = ref<{ workload: AssetRef; instance: AssetRef }>();
@@ -173,6 +179,8 @@ const columnOptions = computed(() => {
 let listScroll = 0;
 let listQuery = '';
 let listFocus: HTMLElement | undefined;
+/** Finds the row again when a refresh has drawn it anew. */
+let listTarget = '';
 let listSelection: { members: SelectedMember[]; revision?: bigint | undefined } = { members: [] };
 let returnQuery: LocationQuery | undefined;
 const powerReview = ref<{ query: model.EvaluateRequirements; roots: string }>();
@@ -383,13 +391,10 @@ const neighborhoodRoot = computed((): AssetRef | undefined => {
     ? { assetId: networkRoot, incarnation: networkRootInc }
     : undefined;
 });
-const navigatorOpen = ref(false);
-const navigatorRefresh = ref(0);
+/** The resource whose contents are listed. */
 const branch = computed((): AssetRef | undefined => {
   const { branch, branchInc } = route.query;
-  return routeView.value === model.View.NETWORK &&
-    typeof branch === 'string' &&
-    typeof branchInc === 'string'
+  return typeof branch === 'string' && typeof branchInc === 'string'
     ? { assetId: branch, incarnation: branchInc }
     : undefined;
 });
@@ -466,41 +471,172 @@ async function openNetworkBoundary(target: AssetRef) {
     delete selection[field];
   await open(target, selection, route.query);
 }
-const treeQuery = computed(() =>
-  model.Query.create(
+const unknownSite = computed(() => route.query.unknownSite === '1');
+/** The tree follows the scope and the view, never the filters of the list beside it. */
+const navigator = useResourceNavigator(() => {
+  const view = routeView.value;
+  if (![model.View.OVERVIEW, model.View.NETWORK, model.View.HARDWARE].includes(view))
+    return undefined;
+  return model.Query.create(
     present({
-      view: model.View.OVERVIEW,
+      // Addresses are found through the places that hold them.
+      view: view === model.View.NETWORK ? model.View.OVERVIEW : view,
       roots: roots(),
       levelOnly: true,
-      columns: ['name'],
+      columns: ['name', 'description'],
       sort: 'name',
       limit: 25,
+      includeContext: true,
       omitHostLocal: true,
       network:
         sites.value.length || unknownSite.value
           ? model.NetworkSelection.create({ sites: sites.value, unplaced: unknownSite.value })
           : undefined,
     }),
-  ),
-);
-const treeScope = computed(() => JSON.stringify(model.Query.toJson(treeQuery.value)));
-const selectedBranch = ref<model.Item>();
-const branchItem = computed(() =>
-  key(selectedBranch.value?.target) === key(branch.value) ? selectedBranch.value : undefined,
-);
-function chooseBranch(item?: model.Item) {
-  selectedBranch.value = item;
+  );
+});
+/** The name under which a branch was chosen, until its own place has been read. */
+const chosenBranch = shallowRef<{ id: string; name: string }>();
+const pathOf = (target: AssetRef) =>
+  [page.value.focusPath, detail.value?.path].find(
+    (path) => key(path?.resources.at(-1)?.target) === key(target),
+  );
+function nameInPath(target: AssetRef) {
+  const last = pathOf(target)?.resources.at(-1);
+  if (last) return last.name || label(last.kind);
+  return chosenBranch.value?.id === key(target) ? chosenBranch.value.name : '';
+}
+/** The open card, or the resource whose contents are listed. */
+const place = computed(() => {
+  const item = detail.value?.item;
+  const target = item?.target ?? branch.value;
+  if (!target) return undefined;
+  const waiting = loading.value ? '…' : t('workspace.path.unavailable');
+  return {
+    target,
+    name: item
+      ? detailName.value || nameInPath(target) || label(item.kind)
+      : nameInPath(target) || waiting,
+    path: pathOf(target),
+    card: !!item,
+    contents: !!item && isBranch(item.kind),
+  };
+});
+/** Paths of the current roots; those of an earlier selection are not shown for them. */
+const rootPaths = computed(() => {
+  const { rootPaths } = page.value;
+  const current = query.value.roots;
+  const fits = rootPaths.every(({ resources }, index) => {
+    const last = resources.at(-1);
+    return !last || key(last.target) === key(current[index]);
+  });
+  return fits && rootPaths.length === current.length ? rootPaths : [];
+});
+/** An empty list still has the resource itself to offer. */
+const emptyOwner = computed(() => {
+  if (place.value) return place.value;
+  const last = rootPaths.value.length === 1 ? rootPaths.value[0]?.resources.at(-1) : undefined;
+  return last?.target && { target: last.target, name: last.name || label(last.kind) };
+});
+const pathBar = ref<InstanceType<typeof WorkspacePath>>();
+const results = ref<HTMLElement>();
+/** Where a person goes on after a chosen selection has arrived. */
+let arrival: { route: string; go: () => void } | undefined;
+async function goThen(values: Parameters<typeof change>[0], go: () => void) {
+  // Set first: the read starts as soon as the address changes.
+  arrival = { route: '', go };
+  const next = arrival;
+  await change(values);
+  next.route = route.fullPath;
+}
+function turnPage(cursor?: string) {
+  return goThen({ cursor }, () => {
+    results.value?.focus({ preventScroll: true });
+    results.value?.scrollIntoView({ block: 'start' });
+  });
+}
+function chooseBranch(target?: AssetRef, { name = '', stay = false, selection = {} } = {}) {
+  chosenBranch.value = target && { id: key(target), name };
   returnQuery = undefined;
-  return change({
-    branch: item?.target?.assetId,
-    branchInc: item?.target?.incarnation,
+  const values = {
+    ...selection,
+    branch: target?.assetId,
+    branchInc: target?.incarnation,
     asset: undefined,
     incarnation: undefined,
     trail: undefined,
     origin: undefined,
+    localSearch: undefined,
+    localKind: undefined,
+    localFilter: undefined,
+    localCursor: undefined,
+    // Placed resources only: this filter would hide everything in the branch.
+    ...(target && { unplaced: undefined }),
+  };
+  return stay ? change(values) : goThen(values, () => pathBar.value?.focus());
+}
+/** Lists what the open card holds, under the conditions that its own list has now. */
+function showContents() {
+  const item = detail.value?.item;
+  return chooseBranch(item?.target, {
+    name: detailName.value,
+    selection: {
+      search: query.value.search || undefined,
+      kind: query.value.kinds.length ? query.value.kinds.map(String) : undefined,
+      filter: typeof route.query.localFilter === 'string' ? route.query.localFilter : undefined,
+    },
   });
 }
-const unknownSite = computed(() => route.query.unknownSite === '1');
+/** On a phone the tree takes the whole screen. */
+const treeScreen = ref(false);
+let treeChoice = false;
+/** The place chosen in the search of the tree, to which the tree opens afterwards. */
+let found = '';
+function chosenInTree({ item, key: id }: ResourceEntry, matched: boolean) {
+  found = matched ? id : '';
+  treeChoice = treeScreen.value;
+  treeScreen.value = false;
+  return item;
+}
+function browseFromTree(entry: ResourceEntry, matched: boolean) {
+  const stay = !treeScreen.value;
+  const item = chosenInTree(entry, matched);
+  return chooseBranch(item.target, {
+    name: identityTitle(item, entry.context?.prefixCidr),
+    stay,
+  });
+}
+function openFromTree(entry: ResourceEntry, matched: boolean) {
+  return open(chosenInTree(entry, matched).target);
+}
+function openTreeScreen() {
+  treeChoice = false;
+  // An earlier choice that arrives now must not take the focus from the tree.
+  arrival = undefined;
+  treeScreen.value = true;
+  const path = place.value?.path;
+  if (path && !navigator.value?.matches.value) navigator.value?.levels.reveal(path.resources);
+}
+/** Without a choice the focus goes back to the button that opened the tree. */
+function treeScreenClosed() {
+  if (!treeChoice) pathBar.value?.focusTree();
+}
+watch([navigator, () => navigator.value?.matches.value], ([tree, matches], [former, before]) => {
+  if (tree !== former || matches || !before) return;
+  const current = place.value;
+  if (found && current?.path && found === key(current.target))
+    tree?.levels.reveal(current.path.resources);
+  found = '';
+});
+watch(phone, () => {
+  treeScreen.value = false;
+});
+// Back on a phone leaves the tree, not the selection behind it.
+onBeforeRouteUpdate((to) => {
+  if (!treeScreen.value || to.fullPath !== historyTarget) return true;
+  treeScreen.value = false;
+  return false;
+});
 const MAX_LAYOUT_PINS = 64;
 const savedPins = shallowRef<model.NetworkPin[]>([]);
 const movedPins = ref(new Map<string, model.NetworkPin>());
@@ -716,7 +852,7 @@ const scopeRestrictions = computed(() => {
   if (branch.value)
     result.push({
       id: 'branch',
-      name: resourceName(branchItem.value) || t('workspace.recovery.branch'),
+      name: nameInPath(branch.value) || t('workspace.recovery.branch'),
     });
   return result;
 });
@@ -873,6 +1009,20 @@ function parseResponsibility(): model.ResponsibilityFilter | undefined {
     return model.ResponsibilityFilter.create();
   }
 }
+const conditionText = ({ field, value }: model.Predicate) =>
+  `${definitions.value.find((d) => d.id === field)?.name ?? field} = ${display(value)}`;
+const responsibilityText = ({ facet, issuer, subject }: model.ResponsibilityFilter) =>
+  `${model.ResponsibilityFacet[facet]?.toLowerCase().replaceAll('_', ' ')}: ${issuer} / ${subject}`;
+/** Everything that narrows the list, for a place that shows the list without its filters. */
+const conditions = computed(() => {
+  const { search, kinds, predicates, responsibility } = query.value;
+  return [
+    ...(search.trim() ? [`“${search.trim()}”`] : []),
+    ...kinds.map((kind) => label(kind)),
+    ...predicates.map(conditionText),
+    ...(responsibility ? [responsibilityText(responsibility)] : []),
+  ];
+});
 const activeView = computed(() => views.value.find((v) => v.id === route.query.saved));
 const viewName = computed(() => workspaceViews.find(({ view }) => view === shown.value.view)?.name);
 const currentTitle = computed(() =>
@@ -1108,6 +1258,11 @@ async function load({ background = false } = {}) {
       detail.value = undefined;
       networkCursor.value = undefined;
     }
+    if (!background && arrival) {
+      const { route: awaited, go } = arrival;
+      arrival = undefined;
+      if (awaited === route.fullPath) void nextTick(go);
+    }
     const prepared = await call(
       { oneofKind: 'prepare', prepare: model.Prepare.create({ view: query.value.view }) },
       working.value,
@@ -1142,7 +1297,7 @@ async function load({ background = false } = {}) {
         refreshSelectionOnLoad = undefined;
       if (!background && !target && topology.value && signature === listQuery && listFocus) {
         await nextTick();
-        if (turn === generation && listFocus?.isConnected) listFocus.focus({ preventScroll: true });
+        if (turn === generation) returnToOpener();
       }
     }
   }
@@ -1208,6 +1363,7 @@ async function nextRelations() {
     error.value = requestMessage(e);
   }
 }
+const searchInventory = () => change({ search: search.value || undefined });
 async function change(values: Record<string, string | string[] | undefined>) {
   if ('scope' in values && !('project' in values)) values.project = undefined;
   if ('scope' in values || 'site' in values || 'unknownSite' in values) {
@@ -1281,6 +1437,7 @@ async function open(
     listQuery = loadedQuery;
     listSelection = { members: [...members.value], revision: selectionRevision.value };
     listFocus = opener ?? undefined;
+    listTarget = key(target);
   }
   const trail =
     selection.trail === undefined
@@ -1368,20 +1525,30 @@ async function closeDetail() {
       },
     });
 }
+function returnToOpener() {
+  if (!listFocus) return;
+  const row = document.querySelector(`[data-resource="${CSS.escape(listTarget)}"]`);
+  const opener = listFocus.isConnected
+    ? listFocus
+    : row?.querySelector<HTMLElement>('.resource-link, .resource-action.mono');
+  if (opener) opener.focus({ preventScroll: true });
+  else pathBar.value?.focus();
+}
 watch(detail, async (value, previous) => {
   await nextTick();
   if (value && key(value.item?.target) !== key(previous?.item?.target)) {
     detailHeading.value?.focus({ preventScroll: true });
     if (window.matchMedia('(max-width: 700px)').matches) window.scrollTo(0, 0);
-    else if (window.matchMedia('(max-width: 1349px)').matches)
-      detailHeading.value?.scrollIntoView({ block: 'start' });
+    // The card is above the list here; its heading alone would leave its place and its way
+    // out above the screen.
+    else if (window.matchMedia('(max-width: 1349px)').matches) pathBar.value?.bringToTop();
   }
   if (!value && previous && !error.value) {
     if (loadedQuery === listQuery) {
       members.value = listSelection.members;
       selectionRevision.value = listSelection.revision;
       await nextTick();
-      if (listFocus?.isConnected) listFocus.focus({ preventScroll: true });
+      returnToOpener();
       window.scrollTo(0, listScroll);
     } else window.scrollTo(0, 0);
   }
@@ -1501,7 +1668,6 @@ function refreshInventory() {
 }
 function refreshNetworkNavigation() {
   if (query.value.view !== model.View.NETWORK) return;
-  navigatorRefresh.value++;
   siteCursor.value = undefined;
   siteNext.value = undefined;
   void loadSites();
@@ -1832,7 +1998,11 @@ watch(
 );
 watch(
   () => route.fullPath,
-  () => load(),
+  () => {
+    // A failed start left no session, without which the page could only be looked at.
+    if (opened.value && !identity.value) void begin();
+    else void load();
+  },
 );
 watch(
   () => query.value.view === model.View.NETWORK,
@@ -1849,7 +2019,7 @@ onUnmounted(() => {
   siteRequest?.abort();
   loading.value = false;
 });
-onMounted(async () => {
+async function begin() {
   const turn = generation;
   try {
     await workspace.readSession();
@@ -1861,7 +2031,8 @@ onMounted(async () => {
   } finally {
     opened.value = true;
   }
-});
+}
+onMounted(begin);
 defineExpose({
   selectView: (view: model.View) => change({ view: String(view), kind: undefined }),
   saveView: () => {
@@ -1885,7 +2056,8 @@ defineExpose({
       @open="openTargetInOwnScope"
     />
     <div class="workspace-head row items-center justify-between q-col-gutter-sm">
-      <div :class="{ col: !phone }">
+      <!-- As wide as its text: actions that no longer fit beside it go to the next line. -->
+      <div>
         <h1 :class="{ 'text-subtitle1': detailOnly }">{{ currentTitle }}</h1>
         <p v-if="viewName && $q.screen.width >= 1440" class="workspace-description">
           {{ $t(`workspace.views.${viewName}.description`) }}
@@ -1901,39 +2073,59 @@ defineExpose({
         />
       </div>
     </div>
-    <div v-if="!detailOnly" class="scopebar row items-center q-px-md q-mb-md">
-      <span class="scope-label">{{ $t('workspace.scope.label') }}</span>
-      <template v-if="detail?.item">
-        <strong class="text-break">{{
-          detailName || detail.item.target?.assetId.slice(-8)
-        }}</strong>
+    <WorkspacePath
+      ref="pathBar"
+      :roots="query.roots"
+      :root-paths="rootPaths"
+      :path="place?.path"
+      :current="place"
+      :card="!!place?.card"
+      :contents="!!place?.contents"
+      :matching="conditions.length > 0"
+      :navigable="phone && !!navigator"
+      @navigate="openTreeScreen"
+      @start="chooseBranch()"
+      @browse="(target, name) => chooseBranch(target, { name })"
+      @open="open"
+      @contents="showContents"
+      @clear="change({ scope: undefined, scopeInc: undefined })"
+    />
+    <Teleport v-if="navigator && !phone && navigationOpen" defer to="#workspace-tree">
+      <ResourceNavigator
+        :navigator="navigator"
+        :selected="key(place?.target)"
+        :phone="false"
+        @browse="browseFromTree"
+        @open="openFromTree"
+      />
+    </Teleport>
+    <!-- The dialog cannot know whether the person has chosen something, so the page moves the focus. -->
+    <q-dialog
+      v-model="treeScreen"
+      maximized
+      no-refocus
+      :transition-duration="0"
+      @hide="treeScreenClosed"
+    >
+      <q-card class="column no-wrap">
         <q-btn
           flat
-          rounded
           no-caps
-          color="primary"
-          :label="$t('workspace.scope.enclosing')"
-          @click="closeDetail"
+          align="left"
+          icon="o_arrow_back"
+          :label="$t('workspace.tree.close')"
+          @click="treeScreen = false"
         />
-      </template>
-      <q-btn
-        v-else-if="query.roots.length"
-        flat
-        rounded
-        no-caps
-        color="primary"
-        icon-right="o_close"
-        :label="$t('workspace.scope.roots', query.roots.length)"
-        @click="change({ scope: undefined, scopeInc: undefined })"
-        ><q-tooltip>{{ $t('workspace.scope.clear') }}</q-tooltip></q-btn
-      >
-      <span v-else>{{ $t('workspace.scope.all') }}</span>
-      <template v-if="$q.screen.width > 1100"
-        ><q-space /><small>{{
-          $t(detail?.item ? 'workspace.scope.detailHint' : 'workspace.scope.hint')
-        }}</small></template
-      >
-    </div>
+        <ResourceNavigator
+          v-if="navigator"
+          :navigator="navigator"
+          :selected="key(place?.target)"
+          phone
+          @browse="browseFromTree"
+          @open="openFromTree"
+        />
+      </q-card>
+    </q-dialog>
     <CategoryNav
       v-if="!detailOnly"
       :inert="viewLeaving"
@@ -2027,30 +2219,30 @@ defineExpose({
       >
         <div
           class="inventory-toolbar row items-center q-col-gutter-sm"
-          :class="phone ? 'q-pa-sm' : 'q-pa-md'"
+          :class="compact ? 'q-pa-sm' : 'q-pa-md'"
         >
           <div class="col-12 col-sm">
-            <q-form
-              class="row no-wrap items-center"
-              @submit="change({ search: search || undefined })"
-            >
+            <!-- The field cancels the default action of a click inside it, so its button cannot submit the form. -->
+            <q-form @submit="searchInventory">
               <q-input
                 v-model="search"
-                class="col"
                 outlined
                 dense
                 maxlength="256"
                 :label="$t('workspace.inventory.search')"
-              />
-              <q-btn
-                type="submit"
-                flat
-                rounded
-                no-caps
-                color="primary"
-                class="q-ml-sm"
-                :label="$t('workspace.inventory.submitSearch')"
-              />
+              >
+                <template #append>
+                  <q-btn
+                    flat
+                    round
+                    dense
+                    color="primary"
+                    icon="o_search"
+                    :aria-label="$t('workspace.inventory.submitSearch')"
+                    @click="searchInventory"
+                  />
+                </template>
+              </q-input>
             </q-form>
           </div>
           <div class="row items-center q-gutter-x-sm">
@@ -2117,19 +2309,6 @@ defineExpose({
         />
         <div class="table-meta row items-center justify-between q-px-md q-py-xs">
           <div class="row items-center">
-            <q-btn
-              v-if="shown.view === model.View.NETWORK"
-              flat
-              rounded
-              no-caps
-              color="primary"
-              class="q-mr-sm"
-              padding="sm"
-              icon="o_account_tree"
-              :aria-expanded="navigatorOpen"
-              :label="$t('workspace.network.navigator')"
-              @click="navigatorOpen = !navigatorOpen"
-            />
             <span
               >{{ $t('workspace.inventory.total', { count: page.total.toString() })
               }}<span v-if="loading" class="shown-late">
@@ -2180,264 +2359,210 @@ defineExpose({
             />
           </div>
         </div>
-        <div
-          class="inventory-content"
-          :class="{ 'network-with-navigator': shown.view === model.View.NETWORK && navigatorOpen }"
-        >
-          <nav
-            v-if="shown.view === model.View.NETWORK && navigatorOpen"
-            class="network-navigator"
-            :aria-label="$t('workspace.network.resources')"
+        <div ref="results" class="inventory-results" tabindex="-1">
+          <div v-if="query.predicates.length || query.responsibility" class="q-px-md">
+            <q-chip
+              v-for="(p, index) in query.predicates"
+              :key="index"
+              removable
+              :remove-aria-label="$t('workspace.inventory.removeFilter', { number: index + 1 })"
+              @remove="
+                filters(
+                  query.predicates.filter((_, i) => i !== index),
+                  query.responsibility,
+                )
+              "
+              >{{ conditionText(p) }}</q-chip
+            >
+            <q-chip
+              v-if="query.responsibility"
+              removable
+              :remove-aria-label="$t('workspace.inventory.removeResponsibility')"
+              @remove="filters(query.predicates)"
+              >{{ responsibilityText(query.responsibility) }}</q-chip
+            >
+          </div>
+          <section
+            v-if="
+              shown.view === model.View.NETWORK &&
+              !shown.opened &&
+              listed &&
+              !error &&
+              page.total === 0n &&
+              shown.restricted
+            "
+            class="q-pa-md"
+            :aria-label="$t('workspace.recovery.label')"
           >
+            <h3>{{ $t('workspace.recovery.title') }}</h3>
+            <p>{{ $t('workspace.recovery.hint') }}</p>
+            <q-list separator>
+              <q-item v-for="restriction in scopeRestrictions" :key="restriction.id">
+                <q-item-section class="items-start text-break">
+                  <q-btn
+                    outline
+                    rounded
+                    no-caps
+                    color="primary"
+                    :disable="scopeBusy || loading"
+                    :label="
+                      $t('workspace.recovery.remove', {
+                        kind: restriction.id,
+                        name: restriction.name,
+                      })
+                    "
+                    @click="relaxScope(restriction.id)"
+                  />
+                  <q-item-label caption>{{
+                    $t('workspace.recovery.keep', { names: remainingScope(restriction.id) })
+                  }}</q-item-label>
+                  <q-item-label v-if="scopeProbe.has(restriction.id)" caption role="status">{{
+                    scopeProbe.get(restriction.id)
+                  }}</q-item-label>
+                </q-item-section>
+              </q-item>
+            </q-list>
             <q-btn
+              v-if="scopeRestrictions.length > 1"
               flat
               rounded
               no-caps
-              align="left"
-              class="full-width"
-              :aria-current="!query.focus ? 'true' : undefined"
-              :label="$t('workspace.network.everything')"
-              @click="chooseBranch()"
+              color="primary"
+              :disable="scopeBusy || loading"
+              :label="$t('workspace.recovery.check')"
+              @click="checkScopeFilters"
             />
-            <NetworkTree
-              :key="treeScope"
-              :query="treeQuery"
-              :refresh="navigatorRefresh"
-              :selected="query.focus"
-              :ancestors="[]"
-              @select="chooseBranch"
-              @inspect="open"
+          </section>
+          <div v-if="scopeUndo?.applied === route.fullPath" class="q-px-md" role="status">
+            {{ $t('workspace.network.adjusted')
+            }}<q-btn
+              flat
+              rounded
+              no-caps
+              color="primary"
+              :label="$t('workspace.network.undo')"
+              @click="undoScopeRelaxation"
             />
-          </nav>
-          <div class="inventory-results">
-            <div
-              v-if="branch && !route.query.asset"
-              class="row items-center justify-between q-px-md q-py-xs"
-              role="group"
-              :aria-label="$t('workspace.network.branchScope')"
-            >
-              <div class="text-break">
-                <strong>{{ identityName(branchItem) || $t('workspace.network.branch') }}</strong>
-                <small v-if="branchItem"> · {{ label(branchItem.kind) }}</small>
-              </div>
-              <div>
-                <q-btn
-                  flat
-                  rounded
-                  no-caps
-                  color="primary"
-                  :label="$t('workspace.network.inspectBranch')"
-                  @click="open(branch)"
-                />
-                <q-btn
-                  flat
-                  rounded
-                  no-caps
-                  color="primary"
-                  :label="$t('workspace.network.clearBranch')"
-                  @click="chooseBranch()"
-                />
-              </div>
-            </div>
-            <div v-if="query.predicates.length || query.responsibility" class="q-px-md">
-              <q-chip
-                v-for="(p, index) in query.predicates"
-                :key="index"
-                removable
-                :remove-aria-label="$t('workspace.inventory.removeFilter', { number: index + 1 })"
-                @remove="
-                  filters(
-                    query.predicates.filter((_, i) => i !== index),
-                    query.responsibility,
-                  )
-                "
-                >{{ definitions.find((d) => d.id === p.field)?.name ?? p.field }} =
-                {{ display(p.value) }}</q-chip
-              >
-              <q-chip
-                v-if="query.responsibility"
-                removable
-                :remove-aria-label="$t('workspace.inventory.removeResponsibility')"
-                @remove="filters(query.predicates)"
-                >{{
-                  model.ResponsibilityFacet[query.responsibility.facet]
-                    ?.toLowerCase()
-                    .replaceAll('_', ' ')
-                }}: {{ query.responsibility.issuer }} / {{ query.responsibility.subject }}</q-chip
-              >
-            </div>
-            <section
-              v-if="
-                shown.view === model.View.NETWORK &&
-                !shown.opened &&
-                listed &&
-                !error &&
-                page.total === 0n &&
-                shown.restricted
-              "
-              class="q-pa-md"
-              :aria-label="$t('workspace.recovery.label')"
-            >
-              <h3>{{ $t('workspace.recovery.title') }}</h3>
-              <p>{{ $t('workspace.recovery.hint') }}</p>
-              <q-list separator>
-                <q-item v-for="restriction in scopeRestrictions" :key="restriction.id">
-                  <q-item-section class="items-start text-break">
-                    <q-btn
-                      outline
-                      rounded
-                      no-caps
-                      color="primary"
-                      :disable="scopeBusy || loading"
-                      :label="
-                        $t('workspace.recovery.remove', {
-                          kind: restriction.id,
-                          name: restriction.name,
-                        })
-                      "
-                      @click="relaxScope(restriction.id)"
-                    />
-                    <q-item-label caption>{{
-                      $t('workspace.recovery.keep', { names: remainingScope(restriction.id) })
-                    }}</q-item-label>
-                    <q-item-label v-if="scopeProbe.has(restriction.id)" caption role="status">{{
-                      scopeProbe.get(restriction.id)
-                    }}</q-item-label>
-                  </q-item-section>
-                </q-item>
-              </q-list>
-              <q-btn
-                v-if="scopeRestrictions.length > 1"
-                flat
-                rounded
-                no-caps
-                color="primary"
-                :disable="scopeBusy || loading"
-                :label="$t('workspace.recovery.check')"
-                @click="checkScopeFilters"
-              />
-            </section>
-            <div v-if="scopeUndo?.applied === route.fullPath" class="q-px-md" role="status">
-              {{ $t('workspace.network.adjusted')
-              }}<q-btn
-                flat
-                rounded
-                no-caps
-                color="primary"
-                :label="$t('workspace.network.undo')"
-                @click="undoScopeRelaxation"
-              />
-            </div>
-            <KeepAlive
-              ><NetworkTopology
-                v-if="shown.topologyMode || (query.view === model.View.NETWORK && neighborhoodRoot)"
-                v-show="topologyVisible"
-                :page="shown.topologyMode ? topologyPage : page"
-                :table="!shown.topologyMode"
-                :name="resourceName"
-                :pins="pins"
-                :selected="detail?.item?.target"
-                :root="neighborhoodRoot"
-                :scope="neighborhoodScope"
-                :sites="sites"
-                :unplaced="unknownSite"
-                :visible="topologyVisible"
-                :loading="loading"
-                @open="openFromTopology"
-                @boundary="openNetworkBoundary"
-                @close-neighborhood="closeNeighborhood"
-                @show-map="change({ networkTable: undefined })"
-                @pin="pin"
-                @clear="clearPins"
-            /></KeepAlive>
-            <template v-if="!shown.topology">
-              <SelectedResources
-                v-if="selected.length"
-                :members="members"
-                :stale="selectionStale"
-                :loading="loading"
-                :exporting="exportBusy"
-                :column-count="exportColumns.length"
-                :prefix-cidr="
-                  exportPrefixCidr &&
-                  exportColumns.includes('name') &&
-                  !exportColumns.includes('cidr')
-                "
-                :devices="selectedDevices"
-                :comparable="comparable"
-                :segmentable="segmentable"
-                :changeable="!!identity?.writable && allSelectedVisible"
-                @run="(action) => selectionActions[action]()"
-                @remove="
-                  (target) => {
-                    selected = selected.filter((id) => id !== key(target));
-                  }
-                "
-              />
-              <InventoryTable
-                v-model:selected="selected"
-                v-model:selecting="selectMode"
-                :items="page.items"
-                :contexts="rowContexts"
-                :columns="columnLabels"
-                :sort="query.sort"
-                :descending="query.descending"
-                :loading="loading"
-                :pending="!listed && !error"
-                :opened="key(detail?.item?.target)"
-                :grouping="shown.grouping"
-                :recreation="recreationRows"
-                :phone="phone"
-                @open="open"
-                @owner="filterOwner"
-                @recreation="(target) => recreationPanel?.showFor(target)"
-                @sort="sortBy"
-              />
-            </template>
-            <div
-              v-if="!page.items.length && listed && !error && !neighborhoodRoot"
-              class="column items-center text-center q-pa-lg"
-            >
-              <q-icon name="o_grid_view" size="lg" color="primary" />
-              <h2 class="q-mt-sm">{{ $t(`workspace.empty.${shown.empty}`) }}</h2>
-              <p class="text-grey-8">{{ $t(`workspace.empty.${shown.empty}Hint`) }}</p>
-              <q-btn
-                v-if="identity?.writable"
-                unelevated
-                rounded
-                no-caps
-                color="primary"
-                :disable="loading"
-                :label="$t('workspace.empty.create')"
-                @click="create"
-              />
-            </div>
-            <footer class="row items-center justify-between q-pa-md text-grey-8">
-              <span>{{
-                $t('workspace.inventory.revision', { revision: page.revision.toString() })
-              }}</span>
-              <div>
-                <q-btn
-                  v-if="query.cursor"
-                  flat
-                  rounded
-                  no-caps
-                  color="primary"
-                  :label="$t('workspace.inventory.firstPage')"
-                  @click="change({ cursor: undefined })"
-                />
-                <q-btn
-                  flat
-                  rounded
-                  no-caps
-                  color="primary"
-                  :disable="!page.next"
-                  :label="$t('workspace.inventory.nextPage')"
-                  @click="change({ cursor: page.next })"
-                />
-              </div>
-            </footer>
           </div>
+          <KeepAlive
+            ><NetworkTopology
+              v-if="shown.topologyMode || (query.view === model.View.NETWORK && neighborhoodRoot)"
+              v-show="topologyVisible"
+              :page="shown.topologyMode ? topologyPage : page"
+              :table="!shown.topologyMode"
+              :name="resourceName"
+              :pins="pins"
+              :selected="detail?.item?.target"
+              :root="neighborhoodRoot"
+              :scope="neighborhoodScope"
+              :sites="sites"
+              :unplaced="unknownSite"
+              :visible="topologyVisible"
+              :loading="loading"
+              @open="openFromTopology"
+              @boundary="openNetworkBoundary"
+              @close-neighborhood="closeNeighborhood"
+              @show-map="change({ networkTable: undefined })"
+              @pin="pin"
+              @clear="clearPins"
+          /></KeepAlive>
+          <template v-if="!shown.topology">
+            <SelectedResources
+              v-if="selected.length"
+              :members="members"
+              :stale="selectionStale"
+              :loading="loading"
+              :exporting="exportBusy"
+              :column-count="exportColumns.length"
+              :prefix-cidr="
+                exportPrefixCidr &&
+                exportColumns.includes('name') &&
+                !exportColumns.includes('cidr')
+              "
+              :devices="selectedDevices"
+              :comparable="comparable"
+              :segmentable="segmentable"
+              :changeable="!!identity?.writable && allSelectedVisible"
+              @run="(action) => selectionActions[action]()"
+              @remove="
+                (target) => {
+                  selected = selected.filter((id) => id !== key(target));
+                }
+              "
+            />
+            <InventoryTable
+              v-model:selected="selected"
+              v-model:selecting="selectMode"
+              :items="page.items"
+              :contexts="rowContexts"
+              :columns="columnLabels"
+              :sort="query.sort"
+              :descending="query.descending"
+              :loading="loading"
+              :pending="!listed && !error"
+              :opened="key(detail?.item?.target)"
+              :grouping="shown.grouping"
+              :recreation="recreationRows"
+              :phone="phone"
+              @open="open"
+              @owner="filterOwner"
+              @recreation="(target) => recreationPanel?.showFor(target)"
+              @sort="sortBy"
+            />
+          </template>
+          <div
+            v-if="!page.items.length && listed && !error && !neighborhoodRoot"
+            class="column items-center text-center q-pa-lg"
+          >
+            <q-icon name="o_grid_view" size="lg" color="primary" />
+            <h2 class="q-mt-sm">{{ $t(`workspace.empty.${shown.empty}`) }}</h2>
+            <p class="text-grey-8">{{ $t(`workspace.empty.${shown.empty}Hint`) }}</p>
+            <q-btn
+              v-if="!place?.card && emptyOwner"
+              outline
+              rounded
+              no-caps
+              color="primary"
+              class="q-mb-sm"
+              :label="$t('workspace.path.openNamed', { name: emptyOwner.name })"
+              @click="open(emptyOwner.target)"
+            />
+            <q-btn
+              v-if="identity?.writable"
+              unelevated
+              rounded
+              no-caps
+              color="primary"
+              :disable="loading"
+              :label="$t('workspace.empty.create')"
+              @click="create"
+            />
+          </div>
+          <footer class="row items-center justify-between q-pa-md text-grey-8">
+            <span>{{
+              $t('workspace.inventory.revision', { revision: page.revision.toString() })
+            }}</span>
+            <div>
+              <q-btn
+                v-if="query.cursor"
+                flat
+                rounded
+                no-caps
+                color="primary"
+                :label="$t('workspace.inventory.firstPage')"
+                @click="turnPage()"
+              />
+              <q-btn
+                flat
+                rounded
+                no-caps
+                color="primary"
+                :disable="!page.next"
+                :label="$t('workspace.inventory.nextPage')"
+                @click="turnPage(page.next)"
+              />
+            </div>
+          </footer>
         </div>
       </section>
       <section v-if="detail?.item" class="detail" :aria-label="$t('resourceDetails.label')">
@@ -2459,6 +2584,7 @@ defineExpose({
           :view="query.view"
           :items="page.items.filter((i) => key(i.target) !== key(detail?.item?.target))"
           :more="!!page.next"
+          :conditions="conditions"
           :creatable="!!identity?.writable && actions.creations.length > 0"
           :allocatable="
             !!identity?.writable &&
@@ -2468,6 +2594,14 @@ defineExpose({
           :loading="loading"
           :name="resourceName"
           @view="(view) => change({ view: String(view), kind: undefined })"
+          @unfilter="
+            change({
+              search: undefined,
+              kind: undefined,
+              filter: undefined,
+              responsibility: undefined,
+            })
+          "
           @create="create"
           @allocate="allocate"
           @open="open"

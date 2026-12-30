@@ -1,19 +1,36 @@
 import { useI18n } from 'vue-i18n';
 import { AssetKind as K, enumLabel, label, model } from '@/components/api';
+import { nearestPlaces } from '@/services/nearest-places';
 
 /** Words for what surrounds a listed resource: its owners, addresses and responsible party. */
 export function useResourceContext() {
   const { t } = useI18n();
 
-  function contextPath(context: model.ItemContext | undefined): string {
-    const names = (owners: model.OwnerContext[], separator: string) =>
-      owners.map((owner) => owner.name || label(owner.kind)).join(separator);
-    if (context?.alternativeOwners.length) {
-      return t('workspace.resource.ownersShared', {
-        names: names(context.alternativeOwners, ' · '),
-      });
-    }
-    return names(context?.owners ?? [], ' / ');
+  const namesOf = (owners: model.OwnerContext[]) =>
+    owners.map((owner) => owner.name || label(owner.kind));
+
+  /** All known places around a resource, from the outermost; several owners are one step. */
+  function placesOf(context: model.ItemContext | undefined): string[] {
+    if (!context) return [];
+    if (context.alternativeOwners.length)
+      return [
+        t('workspace.resource.ownersShared', {
+          names: namesOf(context.alternativeOwners).join(' · '),
+        }),
+      ];
+    return namesOf([...context.hostPlace, ...context.owners]);
+  }
+  /**
+   * The way from the enclosing host to the resource, with as much of what is around the
+   * host as it takes to differ from the resources in `others`.
+   */
+  function contextPath(
+    context: model.ItemContext | undefined,
+    others: readonly (model.ItemContext | undefined)[] = [],
+  ): string {
+    const least = context?.alternativeOwners.length ? 1 : (context?.owners.length ?? 0);
+    if (!least) return '';
+    return nearestPlaces(placesOf(context), others.map(placesOf), least).join(' / ');
   }
 
   function ownerCaption(context: model.ItemContext | undefined): string {
@@ -44,5 +61,5 @@ export function useResourceContext() {
     return t('workspace.resource.addressUnknown');
   }
 
-  return { contextPath, ownerCaption, addresses };
+  return { placesOf, contextPath, ownerCaption, addresses };
 }

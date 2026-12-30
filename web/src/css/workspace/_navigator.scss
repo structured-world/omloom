@@ -1,0 +1,83 @@
+@use 'tokens' as t;
+
+.saved-views-menu {
+  width: 320px;
+  max-width: 90vw;
+}
+.navigation-edge {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: t.$space * 2;
+  cursor: col-resize;
+  touch-action: none;
+  &:hover,
+  &:focus-visible {
+    background: var(--accent);
+    outline: none;
+  }
+}
+
+/* Rows have one height, so the place of any of them is known without drawing the others. */
+.resource-levels {
+  overflow-x: hidden;
+  &:focus-visible {
+    outline: none;
+  }
+  &:focus-visible .resource-row.active {
+    outline: 2px solid var(--accent-ink);
+    outline-offset: -2px;
+  }
+}
+.resource-row {
+  height: var(--row-height);
+  padding-inline: calc(#{t.$space * 2} + var(--depth) * #{t.$space * 3}) t.$space * 3;
+  color: var(--ink);
+  font-size: t.$control-font;
+  line-height: 16px;
+  small,
+  .resource-row-place {
+    color: var(--ink-soft);
+    font-size: 11px;
+  }
+  &[role='treeitem'] {
+    cursor: pointer;
+  }
+  &[role='treeitem']:hover {
+    background: var(--surface-tint);
+  }
+  &[aria-current='true'] {
+    background: var(--accent-wash);
+    font-weight: 650;
+    box-shadow: inset 3px 0 var(--accent);
+  }
+}
+/* As wide as the button that opens a branch, so names of one level line up. */
+.resource-row .q-btn,
+.resource-row-spacer {
+  flex: none;
+  width: 28px;
+  min-width: 28px;
+}
+
+.workspace-path {
+  gap: t.$space;
+  min-height: t.$control-height;
+  ol {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  li:not(:first-child)::before {
+    content: '/';
+    margin-inline: t.$space;
+    color: var(--ink-soft);
+  }
+  strong:focus-visible {
+    outline: 3px solid var(--accent-ink);
+    outline-offset: 3px;
+  }
+}
+.inventory-results:focus-visible {
+  outline: 3px solid var(--accent-ink);
+  outline-offset: -3px;
+}

@@ -11,9 +11,11 @@ export async function withFieldHost<Result>(
     parent = tmpdir(),
     startup = AbortSignal.timeout(300_000),
     shutdownMs = 60_000,
+    /** An inventory that outlives this host; without it the host starts empty. */
+    kept = undefined as string | undefined,
   } = {},
 ): Promise<Result> {
-  const data = await mkdtemp(join(parent, 'omloom-field-ui-'));
+  const data = kept ?? (await mkdtemp(join(parent, 'omloom-field-ui-')));
   const [program, ...args] = command as [string, ...string[]];
   let host: ChildProcess | undefined;
   try {
@@ -53,7 +55,7 @@ export async function withFieldHost<Result>(
         }
       }
     } finally {
-      await rm(data, { recursive: true, force: true });
+      if (!kept) await rm(data, { recursive: true, force: true });
     }
   }
 }

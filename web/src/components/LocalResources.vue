@@ -9,6 +9,8 @@ defineProps<{
   view: model.View;
   items: model.Item[];
   more: boolean;
+  /** What narrows the items; without any they are everything there is. */
+  conditions: string[];
   creatable: boolean;
   allocatable: boolean;
   loading: boolean;
@@ -16,6 +18,7 @@ defineProps<{
 }>();
 const emit = defineEmits<{
   view: [view: model.View];
+  unfilter: [];
   create: [];
   allocate: [];
   open: [target: AssetRef | undefined];
@@ -70,6 +73,20 @@ const views = computed(() =>
           :disable="loading"
           :label="$t('resourceDetails.local.allocate')"
           @click="emit('allocate')"
+        />
+      </div>
+      <div v-if="conditions.length" role="status">
+        <div class="text-break">
+          {{ $t('resourceDetails.local.filtered', { conditions: conditions.join(' · ') }) }}
+        </div>
+        <div v-if="!items.length && !loading">{{ $t('resourceDetails.local.noMatch') }}</div>
+        <q-btn
+          flat
+          dense
+          no-caps
+          color="primary"
+          :label="$t('resourceDetails.local.unfilter')"
+          @click="emit('unfilter')"
         />
       </div>
       <q-list v-if="items.length" separator>

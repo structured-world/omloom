@@ -11,6 +11,9 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const loading = ref(false);
   /** The opened resource takes the whole phone screen, without the header. */
   const detailOnly = ref(false);
+  /** The column beside the page is open, with room for what the page puts into it. */
+  const navigationOpen = ref(true);
+  const navigationWidth = ref(280);
 
   async function readSession() {
     const [who, fields, saved] = await Promise.all([
@@ -22,7 +25,16 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     if (fields.oneofKind === 'definitions') definitions.value = fields.definitions.items;
     if (saved.oneofKind === 'views') views.value = saved.views.items;
   }
-  return { identity, definitions, views, loading, detailOnly, readSession };
+  return {
+    identity,
+    definitions,
+    views,
+    loading,
+    detailOnly,
+    navigationOpen,
+    navigationWidth,
+    readSession,
+  };
 });
 
 if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useWorkspaceStore, import.meta.hot));

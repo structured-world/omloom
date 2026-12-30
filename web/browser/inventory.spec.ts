@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { choose, openOptions, optionTexts, search } from './choose.ts';
+import { openSavedView, savedViewRead, savedViews } from './navigation.ts';
 import * as m from './messages.ts';
 import type {
   AssetKind,
@@ -8478,7 +8479,7 @@ test('responsibility editing, inherited components and typed import work on desk
       await dialog.getByRole('button', { name: 'Save personal view', exact: true }).click();
       await expect(dialog).toBeHidden();
       await page.getByRole('button', { name: 'Remove responsibility filter', exact: true }).click();
-      await page.getByRole('button', { name: `◦ Owned NIC ${width}`, exact: true }).click();
+      await openSavedView(page, `Owned NIC ${width}`);
       await expect(
         page.getByRole('button', { name: 'Remove responsibility filter', exact: true }),
       ).toBeVisible();
@@ -8559,12 +8560,7 @@ test('personal registrar owner requests retain exact changes without claiming pr
         .click();
       await expect(dialog).toBeHidden();
       await page.getByRole('button', { name: 'Close resource details', exact: true }).click();
-      await expect(
-        page.getByRole('button', { name: `♧ Registrar reference ${width}`, exact: true }),
-      ).toBeVisible();
-      await page
-        .getByRole('button', { name: `♧ Registrar reference ${width}`, exact: true })
-        .click();
+      await openSavedView(page, `Registrar reference ${width}`, '♧');
       await page.getByRole('button', { name: 'Other manual owner action', exact: true }).click();
       dialog = page.getByRole('dialog');
       await choose(
@@ -9756,7 +9752,7 @@ test('VLAN allocated inside an L2 domain remains visible on desktop and phone', 
       ).toBeVisible();
       await page
         .getByRole('button', {
-          name: width === 390 ? 'Back to parent' : 'Enclosing selection',
+          name: width === 390 ? 'Back' : 'Close resource details',
           exact: true,
         })
         .click();
@@ -10781,7 +10777,11 @@ test('local network evidence keeps service ownership, coverage and phone navigat
       categories.getByRole('button', { name: 'Virtual machines', exact: true }),
     ).toHaveAttribute('aria-pressed', 'true');
     await page.goto(`${server.url}/#/?view=4&search=Observed%20tunnel`);
-    await expect(page.getByRole('button', { name: 'Observed tunnel', exact: true })).toHaveCount(2);
+    // Services of one name are told apart by their hosts, for a listener too.
+    for (const owner of ['Observed host / Observed OS', 'Other host / Other OS'])
+      await expect(
+        page.getByRole('button', { name: `Observed tunnel, ${owner}`, exact: true }),
+      ).toBeVisible();
     await expect(
       page.getByRole('button', { name: 'Open owner Observed host / Observed OS', exact: true }),
     ).toBeVisible();
@@ -12423,17 +12423,23 @@ test('team publication previews its audience and saved adjustments reset without
     await expect(dialog).toContainText(
       'Publish the name, selected roots, predicates and columns to operations',
     );
-    await expect(
-      page.getByRole('button', { name: '♧ Hypervisor selection', exact: true }),
-    ).toHaveCount(0);
+    const { rpc } = workspaceClient(server.url);
+    const published = async () =>
+      (await rpc({ oneofKind: 'views', views: {} })).views.items.map((view) => view.name);
+    expect(await published()).not.toContain('Hypervisor selection');
     await dialog.getByRole('button', { name: 'Publish reviewed definition', exact: true }).click();
     await expect(dialog).toBeHidden();
-    await page.getByRole('button', { name: '♧ Hypervisor selection', exact: true }).click();
+    expect(await published()).toContain('Hypervisor selection');
+    await openSavedView(page, 'Hypervisor selection', '♧');
     await page.getByLabel('Search inventory').fill('Team');
     await page.getByRole('button', { name: 'Search', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Team VM', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Reset adjustments', exact: true }).click();
     await expect(page.getByLabel('Search inventory')).toHaveValue('Private');
+    await savedViews(page).click();
+    await expect(
+      page.getByRole('button', { name: '♧ Hypervisor selection', exact: true }),
+    ).toBeVisible();
     await page.getByLabel('Find saved views').fill('missing');
     await expect(
       page.getByRole('button', { name: '♧ Hypervisor selection', exact: true }),
@@ -12457,7 +12463,7 @@ test('team publication previews its audience and saved adjustments reset without
     await server.stop();
     server = await host(dir, 'devops', limited);
     await page.goto(server.url);
-    await page.getByRole('button', { name: '♧ Hypervisor selection', exact: true }).click();
+    await openSavedView(page, 'Hypervisor selection', '♧');
     await expect(page.getByRole('button', { name: 'Private hypervisor', exact: true })).toHaveCount(
       0,
     );
@@ -12507,18 +12513,14 @@ test('real disk inventory supports editing, context, private saves and restart',
     await page.getByRole('dialog').getByLabel('Name', { exact: true }).fill('Network ownership');
     await page.getByRole('button', { name: 'Save personal view', exact: true }).click();
     await expect(page.getByRole('dialog')).toBeHidden();
-    await expect(
-      page.getByRole('button', { name: '◦ Network ownership', exact: true }),
-    ).toBeVisible();
+    await savedViewRead(page, 'Network ownership');
     await server.stop();
     server = await host(dir);
     await page.goto(server.url + new URL(originalUrl).hash);
     await expect(page.getByRole('region', { name: 'Resource details' })).toContainText(
       'Edge primary',
     );
-    await expect(
-      page.getByRole('button', { name: '◦ Network ownership', exact: true }),
-    ).toBeVisible();
+    await savedViewRead(page, 'Network ownership');
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
     await page.screenshot({ path: 'test-results/inventory-mobile.png', fullPage: true });
@@ -12806,7 +12808,7 @@ test('selected roots survive view changes, personal save and reload', async ({ p
     await expect(
       page.getByRole('button', { name: 'Outside selection', exact: true }),
     ).toBeVisible();
-    await page.getByRole('button', { name: '◦ Two selected roots', exact: true }).click();
+    await openSavedView(page, 'Two selected roots');
     await expect(page).toHaveURL(/(?:\?|&)saved=/);
     await page.reload();
     await expect(

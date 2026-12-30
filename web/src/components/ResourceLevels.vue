@@ -1,0 +1,392 @@
+<script setup lang="ts">
+import type { QVirtualScroll } from 'quasar';
+import { computed, nextTick, onMounted, useId, useTemplateRef, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
+import { useResourceContext } from '@/composables/use-resource-context';
+import { isBranch, type LevelView, type ResourceEntry } from '@/composables/use-resource-navigator';
+import { nearestPlaces } from '@/services/nearest-places';
+import type { TreeNode, TreeRow } from '@/services/resource-tree';
+import { useLiveInventoryStore } from '@/stores/live-inventory';
+import { identityName, input, label, requestMessage } from './api';
+import { resourceIcon } from './resource-icons';
+
+/** Rows of a tree, or of its search. Another view needs another instance. */
+const props = defineProps<{
+  view: LevelView;
+  caption: string;
+  /** The resource whose contents or details are open. */
+  selected: string;
+  /** Matches stand apart from the tree, so each says where it is. */
+  matches: boolean;
+  phone: boolean;
+}>();
+const emit = defineEmits<{ browse: [entry: ResourceEntry]; open: [entry: ResourceEntry] }>();
+const { t } = useI18n();
+const { placesOf } = useResourceContext();
+const inventory = useLiveInventoryStore();
+const uid = useId();
+
+/** Deeper rows keep this indentation, so their names stay readable. */
+const DEEPEST_INDENT = 8;
+const rowHeight = computed(() => (props.phone ? 44 : 32) + (props.matches ? 16 : 0));
+/** Not a computed value: the tree stays the same object, so its changes would go unnoticed. */
+const tree = () => props.view.tree.value;
+const list = useTemplateRef<QVirtualScroll>('list');
+const area = () => list.value?.$el as HTMLElement | undefined;
+
+/** The first resource on the screen, which stays in place when rows above it change. */
+let anchor: { node: TreeNode<ResourceEntry>; offset: number } | undefined;
+function look() {
+  const element = area();
+  if (!element) return;
+  const { scrollTop, clientHeight } = element;
+  const first = Math.floor(scrollTop / rowHeight.value);
+  const end = Math.ceil((scrollTop + clientHeight) / rowHeight.value);
+  const { view } = props;
+  view.scrollTop = scrollTop;
+  anchor = undefined;
+  // At the start a person expects to see a new first row.
+  if (scrollTop > 0)
+    for (const [at, row] of tree().rows(first, end).entries())
+      if (row.kind === 'resource') {
+        anchor = { node: row.node, offset: scrollTop - (first + at) * rowHeight.value };
+        break;
+      }
+  tree().show(first, end);
+}
+watch(
+  () => tree().size,
+  () => {
+    const element = area();
+    const at = anchor && tree().indexOf(anchor.node);
+    if (!element || !anchor || at === undefined) return;
+    const top = at * rowHeight.value + anchor.offset;
+    if (Math.abs(top - element.scrollTop) >= 1) element.scrollTop = top;
+  },
+  { flush: 'post' },
+);
+watch(
+  () => inventory.known,
+  (revision) => tree().refresh(revision),
+  { immediate: true },
+);
+watch(
+  () => inventory.connectionLost,
+  (lost) => {
+    if (!lost) tree().retry();
+  },
+);
+onMounted(async () => {
+  await nextTick();
+  const element = area();
+  if (element) element.scrollTop = props.view.scrollTop;
+  look();
+});
+
+/** Scrolls no further than the row needs, and tells whether it had to. */
+function showRow(at: number): boolean {
+  const element = area();
+  if (!element) return false;
+  const { scrollTop, clientHeight } = element;
+  const top = at * rowHeight.value;
+  const lowest = top + rowHeight.value - clientHeight;
+  // A zoomed page keeps a slightly different position than it was given.
+  if (scrollTop - top >= 1) element.scrollTop = top;
+  else if (lowest - scrollTop >= 1) element.scrollTop = lowest;
+  else return false;
+  return true;
+}
+function bringIntoView(node: TreeNode<ResourceEntry>) {
+  const at = tree().indexOf(node);
+  if (at !== undefined) showRow(at);
+}
+watch(
+  () => props.view.active.value,
+  async (node) => {
+    tree().active = node;
+    if (!node) return;
+    // The rows of a branch that has just opened have to be there first.
+    await nextTick();
+    bringIntoView(node);
+  },
+  { immediate: true },
+);
+function activate(node: TreeNode<ResourceEntry>) {
+  const { view } = props;
+  // The same node again is no change to react to, but the wheel may have moved it away.
+  if (view.active.value === node) bringIntoView(node);
+  else view.active.value = node;
+}
+const activeRow = computed(() => {
+  const node = props.view.active.value;
+  const at = node && tree().indexOf(node);
+  if (at === undefined) return undefined;
+  return { at, id: tree().rows(at, at + 1)[0]?.id };
+});
+/** Where the keyboard continues after its row has gone. */
+let lastRow = 0;
+watch(activeRow, (row) => {
+  if (row) lastRow = row.at;
+});
+
+/** Rows that fit on the screen, less one that stays in sight across a page. */
+const pageRows = () => Math.max(1, Math.floor((area()?.clientHeight ?? 0) / rowHeight.value) - 1);
+
+/** Steps to the next resource; a row without one beside the active row is only shown. */
+function goTo(from: number, step: 1 | -1) {
+  for (let at = from; at >= 0 && at < tree().size; at += step) {
+    const [row] = tree().rows(at, at + 1);
+    if (row?.kind === 'resource') return activate(row.node);
+    showRow(at);
+    if (row?.kind === 'waiting') return;
+  }
+}
+/**
+ * Jumps to a row, or to the resource nearest to it on the way back. Where a whole screen
+ * is still unread no resource is active, and the first one to arrive there becomes it.
+ */
+function jumpTo(target: number, back: 1 | -1) {
+  const reach = pageRows();
+  const rows =
+    back > 0
+      ? tree().rows(target, target + reach + 1)
+      : tree()
+          .rows(Math.max(0, target - reach), target + 1)
+          .reverse();
+  const row = rows.find((it) => it.kind === 'resource');
+  if (row) return activate(row.node);
+  if (!rows.length) return;
+  const { view } = props;
+  view.active.value = undefined;
+  lastRow = target;
+  showRow(target);
+}
+function choose(node: TreeNode<ResourceEntry>) {
+  activate(node);
+  // The page returns the focus to where it was when the resource was opened.
+  area()?.focus({ preventScroll: true });
+  const { item, context } = node.entry;
+  if (isBranch(item.kind, context) && !node.repeated) emit('browse', node.entry);
+  else emit('open', node.entry);
+}
+function toggle(node: TreeNode<ResourceEntry>) {
+  activate(node);
+  if (node.level) tree().collapse(node);
+  else tree().expand(node);
+}
+function press(event: KeyboardEvent) {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.target !== area()) return;
+  const node = activeRow.value && props.view.active.value;
+  const at = activeRow.value?.at ?? Math.min(lastRow, tree().size - 1);
+  const page = pageRows();
+  /** Opens only what the person sees marked; a row left behind by the wheel comes back first. */
+  const open = () => {
+    if (node && !showRow(at)) choose(node);
+  };
+  const keys: Record<string, () => void> = {
+    ArrowDown: () => goTo(node ? at + 1 : at, 1),
+    ArrowUp: () => goTo(node ? at - 1 : at, -1),
+    PageDown: () => jumpTo(Math.min(at + page, tree().size - 1), -1),
+    PageUp: () => jumpTo(Math.max(at - page, 0), 1),
+    Home: () => jumpTo(0, 1),
+    End: () => jumpTo(tree().size - 1, -1),
+    ArrowRight: () => {
+      if (!node?.entry.expandable || node.repeated) return;
+      if (node.level) goTo(at + 1, 1);
+      else tree().expand(node);
+    },
+    ArrowLeft: () => {
+      const parent = node && tree().parentOf(node);
+      if (node?.level) tree().collapse(node);
+      else if (parent) activate(parent);
+    },
+    Enter: open,
+    ' ': open,
+  };
+  const action = keys[event.key];
+  if (!action) return;
+  event.preventDefault();
+  action();
+}
+function focused() {
+  if (!activeRow.value) goTo(Math.floor(props.view.scrollTop / rowHeight.value), 1);
+}
+// The focus can arrive before the first rows, which then take it over.
+watch(props.view.tree, () => {
+  if (!props.view.active.value && area() && document.activeElement === area()) focused();
+});
+defineExpose({ focus: () => area()?.focus() });
+
+const nameOf = ({ item, context }: ResourceEntry) => identityName(item, context?.prefixCidr);
+const occupantsOf = ({ context }: ResourceEntry) =>
+  (context?.occupants ?? []).map((occupant) => occupant.name || label(occupant.kind)).join(', ');
+const descriptionOf = ({ item }: ResourceEntry) =>
+  input(item.fields.find((field) => field.name === 'description'));
+const twinsOf = (node: TreeNode<ResourceEntry>) =>
+  tree().alike(node, (other) => nameOf(other) === nameOf(node.entry));
+/** The holder and what is around it, or more when that is the same for an equal name. */
+const placeOf = ({ entry }: TreeNode<ResourceEntry>, twins: ResourceEntry[]) =>
+  nearestPlaces(
+    placesOf(entry.context),
+    twins.map((twin) => placesOf(twin.context)),
+    2,
+  ).join(' / ') || t('workspace.tree.placeUnknown');
+
+/** What tells a resource from others of the same name beside it, and nothing when it is alone. */
+function distinctionOf({ entry }: TreeNode<ResourceEntry>, equal: ResourceEntry[]): string {
+  const place = placesOf(entry.context).join('/');
+  const twins = props.matches
+    ? equal.filter((twin) => placesOf(twin.context).join('/') === place)
+    : equal;
+  if (!twins.length) return '';
+  if (twins.every((twin) => twin.item.kind !== entry.item.kind)) return label(entry.item.kind);
+  const description = descriptionOf(entry);
+  if (description && twins.every((twin) => descriptionOf(twin) !== description)) return description;
+  return entry.item.target?.assetId.slice(-8) ?? '';
+}
+/** The rows with the words they show, prepared once for each. */
+function rows(from: number, count: number) {
+  return tree()
+    .rows(from, from + count)
+    .map((row: TreeRow<ResourceEntry>) => {
+      if (row.kind !== 'resource') return { ...row, resource: undefined };
+      const { node } = row;
+      const { entry } = node;
+      const kind = label(entry.item.kind);
+      const name = nameOf(entry);
+      const occupants = occupantsOf(entry);
+      const twins = twinsOf(node);
+      const distinction = distinctionOf(node, twins);
+      const place = props.matches ? placeOf(node, twins) : '';
+      const resource = {
+        node,
+        name,
+        occupants,
+        distinction,
+        place,
+        icon: resourceIcon(entry.item.kind),
+        openable: entry.expandable && !node.repeated,
+        // The kind is only drawn, so it is said here.
+        spoken: [name, kind, occupants, distinction === kind ? '' : distinction, place]
+          .filter(Boolean)
+          .join(', '),
+      };
+      return { ...row, resource };
+    });
+}
+type Row = ReturnType<typeof rows>[number];
+</script>
+
+<template>
+  <div class="col column no-wrap">
+    <div v-if="tree().failure" class="row items-center no-wrap q-px-sm" role="alert">
+      <span class="col text-break">{{ $t('workspace.tree.outdated') }}</span>
+      <q-btn
+        flat
+        dense
+        no-caps
+        color="primary"
+        :label="$t('workspace.tree.reload')"
+        @click="tree().retry()"
+      />
+    </div>
+    <div class="col relative-position">
+      <!-- One focused element: a row can leave the screen, and the document, while it is active. -->
+      <q-virtual-scroll
+        ref="list"
+        class="resource-levels absolute-full"
+        role="tree"
+        :aria-label="caption"
+        :aria-activedescendant="activeRow?.id && `${uid}${activeRow.id}`"
+        :items-fn="(from: number, count: number) => rows(from, count)"
+        :items-size="tree().size"
+        :virtual-scroll-item-size="rowHeight"
+        :virtual-scroll-slice-ratio-before="0.5"
+        :virtual-scroll-slice-ratio-after="0.5"
+        :style="{ '--row-height': `${rowHeight}px` }"
+        @scroll.passive="look"
+        @keydown="press"
+        @focus="focused"
+      >
+        <template #default="{ item: row }: { item: Row }">
+          <div
+            v-if="row.kind === 'resource' && row.resource"
+            :id="`${uid}${row.id}`"
+            :key="row.id"
+            role="treeitem"
+            class="resource-row row items-center no-wrap"
+            :class="{ active: row.id === activeRow?.id }"
+            :style="{ '--depth': Math.min(row.depth, DEEPEST_INDENT) }"
+            :aria-label="row.resource.spoken"
+            :aria-level="row.depth + 1"
+            :aria-posinset="row.position"
+            :aria-setsize="row.siblings"
+            :aria-expanded="row.resource.openable ? !!row.node.level : undefined"
+            :aria-current="row.node.entry.key === selected ? 'true' : undefined"
+            :title="row.resource.name"
+            @mousedown.prevent
+            @click="choose(row.node)"
+          >
+            <q-btn
+              v-if="row.resource.openable"
+              flat
+              round
+              dense
+              size="sm"
+              tabindex="-1"
+              :ripple="false"
+              :icon="row.node.level ? 'o_expand_more' : 'o_chevron_right'"
+              :aria-label="
+                $t(row.node.level ? 'workspace.tree.collapse' : 'workspace.tree.expand', {
+                  name: row.resource.name,
+                })
+              "
+              @click.stop="toggle(row.node)"
+            />
+            <span v-else-if="!matches" class="resource-row-spacer" />
+            <q-icon :name="row.resource.icon" size="18px" class="q-mr-sm" aria-hidden="true" />
+            <div class="col ellipsis">
+              <span>{{ row.resource.name }}</span>
+              <span v-if="row.resource.occupants"> · {{ row.resource.occupants }}</span>
+              <small v-if="row.resource.distinction"> · {{ row.resource.distinction }}</small>
+              <div v-if="matches" class="resource-row-place ellipsis">{{ row.resource.place }}</div>
+            </div>
+          </div>
+          <div
+            v-else
+            :key="row.id"
+            role="none"
+            class="resource-row row items-center no-wrap"
+            :style="{ '--depth': Math.min(row.depth, DEEPEST_INDENT) }"
+          >
+            <span class="resource-row-spacer" />
+            <q-skeleton
+              v-if="row.kind === 'waiting'"
+              type="text"
+              width="60%"
+              role="img"
+              :aria-label="$t('workspace.tree.loading')"
+            />
+            <span v-else-if="row.kind === 'empty'" class="text-grey-8">{{
+              $t(matches ? 'workspace.tree.noMatch' : 'workspace.tree.empty')
+            }}</span>
+            <template v-else-if="row.kind === 'failed'">
+              <span class="col ellipsis" role="alert" :title="requestMessage(row.error)">{{
+                requestMessage(row.error)
+              }}</span>
+              <q-btn
+                flat
+                dense
+                no-caps
+                color="primary"
+                :label="$t('workspace.tree.reload')"
+                @click="tree().retry()"
+              />
+            </template>
+          </div>
+        </template>
+      </q-virtual-scroll>
+      <q-resize-observer @resize="look" />
+    </div>
+  </div>
+</template>
