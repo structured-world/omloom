@@ -4,6 +4,7 @@ import { choose } from './choose.ts';
 import { withFieldHost } from './field-host.ts';
 import * as m from './messages.ts';
 import type { Field, Physical, PhysicalPlan } from './messages.ts';
+import { toggleSection } from './navigation.ts';
 import {
   type Command,
   sentRequest,
@@ -79,13 +80,9 @@ async function openPlan(
     name: /^(Expand|Collapse) "Plan installation from enclosing scope"$/,
   });
   if ((await fold.getAttribute('aria-expanded')) !== 'true')
-    await page.getByText('Plan installation from enclosing scope', { exact: true }).click();
+    await toggleSection(page, 'Plan installation from enclosing scope');
   await planner.getByRole('button', { name: 'Unpack three nodes · draft', exact: true }).click();
-  await planner
-    .getByText(`Required materials and receiving (${f.plan.materials.length} lines)`, {
-      exact: true,
-    })
-    .click();
+  await toggleSection(page, `Required materials and receiving (${f.plan.materials.length} lines)`);
   await planner
     .getByRole('button', { name: 'Receive or reuse a unit for requirement 1', exact: true })
     .click();

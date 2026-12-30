@@ -1180,6 +1180,35 @@ export interface Page {
      * @generated from protobuf field: optional omloom.workspace.v1.NetworkTopology topology = 6
      */
     topology?: NetworkTopology;
+    /**
+     * Where each requested root is, in request order, present only with the requested context.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.ResourcePath root_paths = 7
+     */
+    rootPaths: ResourcePath[];
+    /**
+     * Where the requested focus is, present only with the requested context. It starts at a
+     * requested root when the way up to one is known and disclosable. Otherwise, and when no
+     * root was requested, it is the part of that way that is available.
+     *
+     * @generated from protobuf field: optional omloom.workspace.v1.ResourcePath focus_path = 8
+     */
+    focusPath?: ResourcePath;
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.ResourcePath
+ */
+export interface ResourcePath {
+    /**
+     * Permitted containment without gaps, down to the resource itself, which is last. The first
+     * place need not be the outermost one: the way ends where nothing further is disclosable,
+     * where several owners share the first listed resource, at a repeated resource or at the
+     * depth limit. Nothing here tells these cases apart. The last name is empty when the
+     * resource has none or its name is not disclosable.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.OwnerContext resources = 1
+     */
+    resources: OwnerContext[];
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.NetworkTopology
@@ -1346,6 +1375,74 @@ export interface NetworkCableEnds {
     more: boolean;
 }
 /**
+ * @generated from protobuf message omloom.workspace.v1.Browse
+ */
+export interface Browse {
+    /**
+     * The authorized selection to read. A cursor and network topology belong to counted
+     * pages and are refused as invalid.
+     *
+     * @generated from protobuf field: omloom.workspace.v1.Query query = 1
+     */
+    query?: Query;
+    /**
+     * Start after this shown resource in the query order, omitted to start at the beginning.
+     * It names no inventory revision, so a place in a wide level survives changes elsewhere.
+     *
+     * @generated from protobuf field: optional omloom.workspace.v1.ShownResource after = 2
+     */
+    after?: ShownResource;
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.ShownResource
+ */
+export interface ShownResource {
+    /**
+     * Identity from an item that this caller has read, checked again for permission.
+     *
+     * @generated from protobuf field: omloom.v1.AssetRef target = 1
+     */
+    target?: AssetRef;
+    /**
+     * That item's revision. A resource that was changed, removed, replaced or hidden since
+     * no longer marks the same place in the order and the read is refused as expired.
+     *
+     * @generated from protobuf field: uint64 revision = 2
+     */
+    revision: bigint;
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.BrowsePage
+ */
+export interface BrowsePage {
+    /**
+     * Visible requested projections in query order under this response's revision.
+     * A page may contain fewer than the requested row limit to fit the reply byte ceiling.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.Item items = 1
+     */
+    items: Item[];
+    /**
+     * Whether the selection continues after the last item. The selection is deliberately
+     * not counted, so its size is unknown rather than zero.
+     *
+     * @generated from protobuf field: bool more = 2
+     */
+    more: boolean;
+    /**
+     * Current application revision used to prepare this page.
+     *
+     * @generated from protobuf field: uint64 revision = 3
+     */
+    revision: bigint;
+    /**
+     * Bounded authorized owner/address hints for this page only, absent unless requested.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.ItemContext contexts = 4
+     */
+    contexts: ItemContext[];
+}
+/**
  * @generated from protobuf message omloom.workspace.v1.QueryPresence
  */
 export interface QueryPresence {
@@ -1384,6 +1481,16 @@ export interface OwnerContext {
      * @generated from protobuf field: string name = 3
      */
     name: string;
+    /**
+     * Permitted accepted description, set by the server only where the name may not be enough:
+     * for an owner that shares its name and holder with another owner on the same page, and in a
+     * ResourcePath for the nearest device or virtual machine, or for the resource itself when
+     * the path has none. Otherwise empty, as when there is none or it is not disclosable.
+     * It is a remark of a person, never evidence of a location.
+     *
+     * @generated from protobuf field: string description = 4
+     */
+    description: string;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.ItemContext
@@ -1396,7 +1503,9 @@ export interface ItemContext {
      */
     target?: AssetRef;
     /**
-     * Authorized containment path from the enclosing host to the immediate owner.
+     * Authorized containment path from the enclosing host, or for the host itself from its
+     * outermost known place, to the immediate owner. It ends at the requested root or focus.
+     * A missing upper part means only that nothing further is disclosable.
      *
      * @generated from protobuf field: repeated omloom.workspace.v1.OwnerContext owners = 2
      */
@@ -1445,6 +1554,32 @@ export interface ItemContext {
      * @generated from protobuf field: bool record_segment = 9
      */
     recordSegment: boolean;
+    /**
+     * Permitted current occupants of a visible physical position, so a slot can be
+     * told apart by what it holds without a request per slot. Empty for other kinds
+     * and whenever no occupant is disclosable, which never proves a vacancy.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.OwnerContext occupants = 10
+     */
+    occupants: OwnerContext[];
+    /**
+     * Set by browsing when no permitted resource belongs to this one in any view, whatever
+     * the query filters, so that a navigator opens its card and not an empty level. It never
+     * proves that nothing hidden belongs here. Unset where contents are not ownership, such
+     * as an address space or a prefix, and in counted pages.
+     *
+     * @generated from protobuf field: bool childless = 11
+     */
+    childless: boolean;
+    /**
+     * Permitted places around the enclosing host that owners starts with, outermost first, so
+     * that equal hosts can be told apart. Empty when owners starts with no host, the host is
+     * the requested root or focus, or nothing further is disclosable. It ends where several
+     * places hold the same resource, and never names a hidden one.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.OwnerContext host_place = 12
+     */
+    hostPlace: OwnerContext[];
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.Read
@@ -1587,6 +1722,20 @@ export interface Detail {
      * @generated from protobuf field: uint64 revision = 15
      */
     revision: bigint;
+    /**
+     * Where the resource is, in the same snapshot. Absent from continuation responses.
+     *
+     * @generated from protobuf field: optional omloom.workspace.v1.ResourcePath path = 16
+     */
+    path?: ResourcePath;
+    /**
+     * Set when no permitted resource belongs to this one in any view, with the meaning and the
+     * limits of ItemContext.childless, so that a card leads to the contents of its holder and
+     * not to an empty level. Unset in continuation responses, which say nothing about it.
+     *
+     * @generated from protobuf field: bool childless = 17
+     */
+    childless: boolean;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.AddressObservation
@@ -7366,6 +7515,15 @@ export interface Request {
          */
         queryPresence: Query;
     } | {
+        oneofKind: "browse";
+        /**
+         * Read the same authorized inventory selection page by page without counting it, for a
+         * navigator whose levels may be wide.
+         *
+         * @generated from protobuf field: omloom.workspace.v1.Browse browse = 47
+         */
+        browse: Browse;
+    } | {
         oneofKind: undefined;
     };
 }
@@ -7634,6 +7792,14 @@ export interface Reply {
          * @generated from protobuf field: omloom.workspace.v1.QueryPresence query_presence = 32
          */
         queryPresence: QueryPresence;
+    } | {
+        oneofKind: "browsePage";
+        /**
+         * One uncounted page of the current filtered selection at one revision.
+         *
+         * @generated from protobuf field: omloom.workspace.v1.BrowsePage browse_page = 33
+         */
+        browsePage: BrowsePage;
     } | {
         oneofKind: undefined;
     };
@@ -9203,7 +9369,9 @@ class Page$Type extends MessageType<Page> {
             { no: 3, name: "total", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
             { no: 4, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
             { no: 5, name: "contexts", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => ItemContext },
-            { no: 6, name: "topology", kind: "message", T: () => NetworkTopology }
+            { no: 6, name: "topology", kind: "message", T: () => NetworkTopology },
+            { no: 7, name: "root_paths", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => ResourcePath },
+            { no: 8, name: "focus_path", kind: "message", T: () => ResourcePath }
         ]);
     }
 }
@@ -9211,6 +9379,18 @@ class Page$Type extends MessageType<Page> {
  * @generated MessageType for protobuf message omloom.workspace.v1.Page
  */
 export const Page = new Page$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class ResourcePath$Type extends MessageType<ResourcePath> {
+    constructor() {
+        super("omloom.workspace.v1.ResourcePath", [
+            { no: 1, name: "resources", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => OwnerContext }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.ResourcePath
+ */
+export const ResourcePath = new ResourcePath$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class NetworkTopology$Type extends MessageType<NetworkTopology> {
     constructor() {
@@ -9300,6 +9480,47 @@ class NetworkCableEnds$Type extends MessageType<NetworkCableEnds> {
  */
 export const NetworkCableEnds = new NetworkCableEnds$Type();
 // @generated message type with reflection information, may provide speed optimized methods
+class Browse$Type extends MessageType<Browse> {
+    constructor() {
+        super("omloom.workspace.v1.Browse", [
+            { no: 1, name: "query", kind: "message", T: () => Query },
+            { no: 2, name: "after", kind: "message", T: () => ShownResource }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.Browse
+ */
+export const Browse = new Browse$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class ShownResource$Type extends MessageType<ShownResource> {
+    constructor() {
+        super("omloom.workspace.v1.ShownResource", [
+            { no: 1, name: "target", kind: "message", T: () => AssetRef },
+            { no: 2, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.ShownResource
+ */
+export const ShownResource = new ShownResource$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class BrowsePage$Type extends MessageType<BrowsePage> {
+    constructor() {
+        super("omloom.workspace.v1.BrowsePage", [
+            { no: 1, name: "items", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => Item },
+            { no: 2, name: "more", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 3, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 4, name: "contexts", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => ItemContext }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.BrowsePage
+ */
+export const BrowsePage = new BrowsePage$Type();
+// @generated message type with reflection information, may provide speed optimized methods
 class QueryPresence$Type extends MessageType<QueryPresence> {
     constructor() {
         super("omloom.workspace.v1.QueryPresence", [
@@ -9318,7 +9539,8 @@ class OwnerContext$Type extends MessageType<OwnerContext> {
         super("omloom.workspace.v1.OwnerContext", [
             { no: 1, name: "target", kind: "message", T: () => AssetRef },
             { no: 2, name: "kind", kind: "enum", T: () => ["omloom.v1.AssetKind", AssetKind, "ASSET_KIND_"] },
-            { no: 3, name: "name", kind: "scalar", T: 9 /*ScalarType.STRING*/ }
+            { no: 3, name: "name", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 4, name: "description", kind: "scalar", T: 9 /*ScalarType.STRING*/ }
         ]);
     }
 }
@@ -9337,7 +9559,10 @@ class ItemContext$Type extends MessageType<ItemContext> {
             { no: 6, name: "endpoints", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => SocketBind },
             { no: 7, name: "responsibility", kind: "message", T: () => EffectiveResponsibility },
             { no: 8, name: "prefix_cidr", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
-            { no: 9, name: "record_segment", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+            { no: 9, name: "record_segment", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 10, name: "occupants", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => OwnerContext },
+            { no: 11, name: "childless", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 12, name: "host_place", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => OwnerContext }
         ]);
     }
 }
@@ -9379,7 +9604,9 @@ class Detail$Type extends MessageType<Detail> {
             { no: 12, name: "network_next", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
             { no: 13, name: "identity", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => HostIdentityObservation },
             { no: 14, name: "power_inputs", kind: "message", T: () => PowerInputChoices },
-            { no: 15, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ }
+            { no: 15, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 16, name: "path", kind: "message", T: () => ResourcePath },
+            { no: 17, name: "childless", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
         ]);
     }
 }
@@ -11848,7 +12075,8 @@ class Request$Type extends MessageType<Request> {
             { no: 43, name: "container_recreations", kind: "message", oneof: "command", T: () => ContainerRecreationQuery },
             { no: 44, name: "dismiss_container_recreation", kind: "message", oneof: "command", T: () => DismissContainerRecreation },
             { no: 45, name: "network_neighborhood", kind: "message", oneof: "command", T: () => NetworkNeighborhoodQuery },
-            { no: 46, name: "query_presence", kind: "message", oneof: "command", T: () => Query }
+            { no: 46, name: "query_presence", kind: "message", oneof: "command", T: () => Query },
+            { no: 47, name: "browse", kind: "message", oneof: "command", T: () => Browse }
         ]);
     }
 }
@@ -11891,7 +12119,8 @@ class Reply$Type extends MessageType<Reply> {
             { no: 29, name: "container_recording_review", kind: "message", oneof: "result", T: () => ContainerRecordingReview },
             { no: 30, name: "container_recreation_page", kind: "message", oneof: "result", T: () => ContainerRecreationPage },
             { no: 31, name: "network_neighborhood", kind: "message", oneof: "result", T: () => NetworkNeighborhood },
-            { no: 32, name: "query_presence", kind: "message", oneof: "result", T: () => QueryPresence }
+            { no: 32, name: "query_presence", kind: "message", oneof: "result", T: () => QueryPresence },
+            { no: 33, name: "browse_page", kind: "message", oneof: "result", T: () => BrowsePage }
         ]);
     }
 }

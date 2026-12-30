@@ -12,6 +12,11 @@ export const useLiveInventoryStore = defineStore('live-inventory', () => {
     () => readRevision.value > 0n && revision.value > readRevision.value,
   );
 
+  /** The newest revision that is known to exist, from a report or from the person's own read. */
+  const known = computed(() =>
+    revision.value > readRevision.value ? revision.value : readRevision.value,
+  );
+
   function received(reported: bigint) {
     connectionLost.value = false;
     revision.value = reported;
@@ -26,6 +31,7 @@ export const useLiveInventoryStore = defineStore('live-inventory', () => {
   return {
     revision,
     changedSinceRead,
+    known,
     connectionLost,
     openForms,
     received,

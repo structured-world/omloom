@@ -16,7 +16,9 @@ const emit = defineEmits<{ close: []; scope: []; edit: []; explore: [] }>();
 
 const secondary = { outline: true, rounded: true, noCaps: true, color: 'primary' };
 const heading = ref<HTMLElement>();
-defineExpose({ heading });
+/** The name together with the button that closes the card. */
+const head = ref<HTMLElement>();
+defineExpose({ heading, head });
 
 const fieldName = (id: string) =>
   props.definitions.find((definition) => definition.id === id)?.name ?? factName(id);
@@ -27,14 +29,16 @@ const fieldName = (id: string) =>
     <q-btn
       v-bind="secondary"
       icon="o_arrow_back"
-      :label="$t(nested ? 'resourceDetails.backToParent' : 'resourceDetails.backToInventory')"
+      :label="$t(nested ? 'resourceDetails.back' : 'resourceDetails.backToInventory')"
       @click="emit('close')"
     />
   </div>
-  <div class="row no-wrap items-start">
+  <div ref="head" class="resource-head row no-wrap items-start">
     <div class="col">
       <div class="text-caption text-grey-8">{{ label(item.kind) }}</div>
-      <h2 ref="heading" tabindex="-1">{{ name || $t('resourceDetails.label') }}</h2>
+      <h2 ref="heading" class="resource-name relative-position" tabindex="-1">
+        {{ name || $t('resourceDetails.label') }}
+      </h2>
     </div>
     <q-btn
       flat

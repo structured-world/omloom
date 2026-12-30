@@ -109,7 +109,7 @@ integers. Browser verification is not installation or application acceptance.
 
 ## Development
 
-Install stable Rust (1.99 or later), protoc 36.2+, Node 24+, Corepack and
+Install the latest stable Rust, protoc 36.2+, Node 26+, Corepack and
 cargo-nextest. Run `corepack enable`, `yarn install --immutable`, then
 `yarn playwright install chromium`.
 The complete verification gate also needs the Docker CLI to render the collector's

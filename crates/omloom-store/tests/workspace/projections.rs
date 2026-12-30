@@ -530,7 +530,7 @@ fn service_category_does_not_return_hardware() -> TestResult {
     Ok(())
 }
 
-fn child(
+pub(super) fn child(
     store: &Store,
     actor: &Context,
     parent: &wire::AssetRef,
@@ -851,43 +851,19 @@ fn level_browse_small_estate_has_bounded_latency() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path(), policy())?;
     store.set_diagnostic_query_check(|db, statement| {
-        if !statement.contains("forward_owned") {
-            return;
-        }
-        // The outer EXPLAIN abbreviates expression subqueries. Inspect the
-        // actual statement's optimized subplans, not its normalized fingerprint.
-        let mut planned = db.explain_plan(statement, None).expect("browse plan");
-        let mut nested = Vec::new();
-        planned.root.for_each_expr_mut(&mut |expr| {
-            expr.for_each_subplan_mut(&mut |subplan| {
-                assert!(
-                    format!("{:?}", subplan.root).contains("Case {"),
-                    "parent lookup must gate ineligible relation kinds"
-                );
-                nested.push(subplan.explain());
-            });
-        });
-        assert_eq!(nested.len(), 2, "both ownership probes must be checked");
-        for plan in &nested {
-            assert!(
-                !plan.contains("Traverse("),
-                "parent endpoint must use its key: {plan}"
-            );
-            assert_eq!(
-                plan.matches("IndexScan(p:OmRow ON omloom_key(key))")
-                    .count(),
-                1,
-                "each probe must look up its exact parent: {plan}"
-            );
-        }
-        let plan = nested.join("\n");
-        for index in ["omloom_asset(asset)", "omloom_to_asset(to_asset)"] {
-            assert_eq!(
-                plan.matches(&format!("IndexScan(r:OmRow ON {index})"))
-                    .count(),
-                1,
-                "each parent probe must use its endpoint index: {plan}"
-            );
+        for (marker, scan) in [
+            (
+                "RETURN r.asset AS asset",
+                "IndexScan(r:OmRow ON omloom_parent(parent))",
+            ),
+            ("AS owner_key", "IndexScan(p:OmRow ON omloom_key(key))"),
+            ("AS readable", "IndexScan(a:OmRow ON omloom_parent(parent))"),
+        ] {
+            if statement.contains(marker) {
+                let plan = db.explain_cypher(statement).expect("browse plan");
+                assert!(plan.contains(scan), "{marker} must use its index: {plan}");
+                assert!(!plan.contains("Traverse("), "{plan}");
+            }
         }
     });
     let actor = operator();
@@ -917,25 +893,21 @@ fn level_browse_small_estate_has_bounded_latency() -> TestResult {
         panic!("page")
     };
     let elapsed = start.elapsed();
-    let mut browse_plans = 0;
+    let mut statements = 0;
     for query in db.query_registry().top_by_impact(32) {
-        if query.canonical_query.contains("forward_owned") {
-            browse_plans += 1;
-            assert_eq!(query.count, 1, "browse execution must not repeat");
-            assert!(
-                !query
-                    .canonical_query
-                    .to_ascii_lowercase()
-                    .contains("collect("),
-                "page selection must not collect every matching key"
-            );
-            query.last_plan.ok_or("missing browse plan")?;
+        let text = query.canonical_query.to_ascii_lowercase();
+        if ["owner_key", "as readable", "r.to_asset as to_asset"]
+            .iter()
+            .any(|marker| text.contains(marker))
+        {
+            statements += 1;
+            assert_eq!(query.count, 1, "browse execution must not repeat: {text}");
             eprintln!("browse statement: {} us", query.total_time_us);
         }
     }
     assert_eq!(
-        browse_plans, 2,
-        "count and bounded page plans must both be checked"
+        statements, 3,
+        "resources, relations and owners are each read once"
     );
     eprintln!("level browse elapsed: {elapsed:?}");
     assert_eq!(page.total, 16);

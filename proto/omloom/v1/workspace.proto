@@ -577,6 +577,20 @@ message Page {
   repeated ItemContext contexts = 5;
   // Current authorized edges between emitted nodes, present only when requested.
   optional NetworkTopology topology = 6;
+  // Where each requested root is, in request order, present only with the requested context.
+  repeated ResourcePath root_paths = 7;
+  // Where the requested focus is, present only with the requested context. It starts at a
+  // requested root when the way up to one is known and disclosable. Otherwise, and when no
+  // root was requested, it is the part of that way that is available.
+  optional ResourcePath focus_path = 8;
+}
+message ResourcePath {
+  // Permitted containment without gaps, down to the resource itself, which is last. The first
+  // place need not be the outermost one: the way ends where nothing further is disclosable,
+  // where several owners share the first listed resource, at a repeated resource or at the
+  // depth limit. Nothing here tells these cases apart. The last name is empty when the
+  // resource has none or its name is not disclosable.
+  repeated OwnerContext resources = 1;
 }
 message NetworkTopology {
   // Permitted typed links, with independent identities for parallel links.
@@ -645,6 +659,33 @@ message NetworkCableEnds {
   // Additional named ends can be inspected through the cable's existing details.
   bool more = 2;
 }
+message Browse {
+  // The authorized selection to read. A cursor and network topology belong to counted
+  // pages and are refused as invalid.
+  Query query = 1;
+  // Start after this shown resource in the query order, omitted to start at the beginning.
+  // It names no inventory revision, so a place in a wide level survives changes elsewhere.
+  optional ShownResource after = 2;
+}
+message ShownResource {
+  // Identity from an item that this caller has read, checked again for permission.
+  omloom.v1.AssetRef target = 1;
+  // That item's revision. A resource that was changed, removed, replaced or hidden since
+  // no longer marks the same place in the order and the read is refused as expired.
+  uint64 revision = 2;
+}
+message BrowsePage {
+  // Visible requested projections in query order under this response's revision.
+  // A page may contain fewer than the requested row limit to fit the reply byte ceiling.
+  repeated Item items = 1;
+  // Whether the selection continues after the last item. The selection is deliberately
+  // not counted, so its size is unknown rather than zero.
+  bool more = 2;
+  // Current application revision used to prepare this page.
+  uint64 revision = 3;
+  // Bounded authorized owner/address hints for this page only, absent unless requested.
+  repeated ItemContext contexts = 4;
+}
 message QueryPresence {
   // Whether at least one currently permitted resource matches the supplied query.
   bool present = 1;
@@ -658,11 +699,19 @@ message OwnerContext {
   omloom.v1.AssetKind kind = 2;
   // Permitted current owner label, empty when no name is accepted; no unrelated owner fields.
   string name = 3;
+  // Permitted accepted description, set by the server only where the name may not be enough:
+  // for an owner that shares its name and holder with another owner on the same page, and in a
+  // ResourcePath for the nearest device or virtual machine, or for the resource itself when
+  // the path has none. Otherwise empty, as when there is none or it is not disclosable.
+  // It is a remark of a person, never evidence of a location.
+  string description = 4;
 }
 message ItemContext {
   // Visible row to which these server-derived hints apply.
   omloom.v1.AssetRef target = 1;
-  // Authorized containment path from the enclosing host to the immediate owner.
+  // Authorized containment path from the enclosing host, or for the host itself from its
+  // outermost known place, to the immediate owner. It ends at the requested root or focus.
+  // A missing upper part means only that nothing further is disclosable.
   repeated OwnerContext owners = 2;
   // Permitted non-local addresses attached to this resource's local interfaces.
   repeated string addresses = 3;
@@ -684,6 +733,20 @@ message ItemContext {
   // false for other kinds. The chosen segment/interface still needs admission.
   // This page-local hint is neither stored nor accepted as a client grant.
   bool record_segment = 9;
+  // Permitted current occupants of a visible physical position, so a slot can be
+  // told apart by what it holds without a request per slot. Empty for other kinds
+  // and whenever no occupant is disclosable, which never proves a vacancy.
+  repeated OwnerContext occupants = 10;
+  // Set by browsing when no permitted resource belongs to this one in any view, whatever
+  // the query filters, so that a navigator opens its card and not an empty level. It never
+  // proves that nothing hidden belongs here. Unset where contents are not ownership, such
+  // as an address space or a prefix, and in counted pages.
+  bool childless = 11;
+  // Permitted places around the enclosing host that owners starts with, outermost first, so
+  // that equal hosts can be told apart. Empty when owners starts with no host, the host is
+  // the requested root or focus, or nothing further is disclosable. It ends where several
+  // places hold the same resource, and never names a hidden one.
+  repeated OwnerContext host_place = 12;
 }
 message Read {
   // User-selected local target; the server rechecks current scope/incarnation.
@@ -740,6 +803,12 @@ message Detail {
   // Application revision of the snapshot this reply was read from, comparable
   // with Page.revision. A reader that shows both requests the older one again.
   uint64 revision = 15;
+  // Where the resource is, in the same snapshot. Absent from continuation responses.
+  optional ResourcePath path = 16;
+  // Set when no permitted resource belongs to this one in any view, with the meaning and the
+  // limits of ItemContext.childless, so that a card leads to the contents of its holder and
+  // not to an empty level. Unset in continuation responses, which say nothing about it.
+  bool childless = 17;
 }
 
 message AddressObservation {
@@ -3030,6 +3099,9 @@ message Request {
     NetworkNeighborhoodQuery network_neighborhood = 45;
     // Test whether the same authorized inventory selection contains any resource.
     Query query_presence = 46;
+    // Read the same authorized inventory selection page by page without counting it, for a
+    // navigator whose levels may be wide.
+    Browse browse = 47;
   }
 }
 message Reply {
@@ -3099,5 +3171,7 @@ message Reply {
     NetworkNeighborhood network_neighborhood = 31;
     // Existence only, without retrieving or counting the matching population.
     QueryPresence query_presence = 32;
+    // One uncounted page of the current filtered selection at one revision.
+    BrowsePage browse_page = 33;
   }
 }

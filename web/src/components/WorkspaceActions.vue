@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { QBtnDropdown } from 'quasar';
-import { computed, nextTick, useTemplateRef } from 'vue';
+import { computed, useTemplateRef } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { useActionMenu } from '@/composables/use-action-menu';
 import { useWorkspaceWidth } from '@/composables/use-workspace-width';
 import type { model } from './api';
 
@@ -48,23 +49,7 @@ const actions = computed(() => {
 });
 const firstEnabled = computed(() => actions.value.find((action) => !action.disable)?.id);
 const menu = useTemplateRef<QBtnDropdown>('menu');
-/**
- * Returns the focus to the button that names the menu. Quasar would return it to
- * the part of the button that a pointer pressed, which has no name and no outline.
- */
-async function returnFocus(event?: Event & { qClickOutside?: boolean }) {
-  // A press elsewhere has already chosen where the focus goes.
-  if (event?.qClickOutside) return;
-  await nextTick();
-  const button: unknown = menu.value?.$el;
-  if (button instanceof HTMLElement) button.focus();
-}
-/** The focus is back before the action runs, so a dialog knows where to return it. */
-async function runFromMenu(action: Action) {
-  menu.value?.hide();
-  await nextTick();
-  emit('run', action);
-}
+const { returnFocus, runFromMenu } = useActionMenu(menu);
 </script>
 
 <template>
@@ -119,7 +104,7 @@ async function runFromMenu(action: Action) {
           :label="action.label"
           :disable="action.disable"
           :aria-pressed="action.pressed"
-          @click="runFromMenu(action.id)"
+          @click="runFromMenu(() => emit('run', action.id))"
         />
       </div>
     </q-btn-dropdown>

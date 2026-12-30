@@ -9,13 +9,20 @@ defineProps<{
   view: model.View;
   items: model.Item[];
   more: boolean;
+  /** What narrows the items; without any they are everything there is. */
+  conditions: string[];
   creatable: boolean;
   allocatable: boolean;
   loading: boolean;
+  /** A failed list read leaves the card open without a result. */
+  listed: boolean;
+  /** The contents of this resource have not arrived yet. */
+  pending: boolean;
   name: (item: model.Item) => string;
 }>();
 const emit = defineEmits<{
   view: [view: model.View];
+  unfilter: [];
   create: [];
   allocate: [];
   open: [target: AssetRef | undefined];
@@ -72,6 +79,23 @@ const views = computed(() =>
           @click="emit('allocate')"
         />
       </div>
+      <div v-if="conditions.length" role="status">
+        <div class="text-break">
+          {{ $t('resourceDetails.local.filtered', { conditions: conditions.join(' · ') }) }}
+        </div>
+        <div v-if="listed && !loading && !pending && !items.length">
+          {{ $t('resourceDetails.local.noMatch') }}
+        </div>
+        <q-btn
+          flat
+          dense
+          no-caps
+          color="primary"
+          :label="$t('resourceDetails.local.unfilter')"
+          @click="emit('unfilter')"
+        />
+      </div>
+      <div v-if="pending" role="status">{{ $t('workspace.tree.loading') }}</div>
       <q-list v-if="items.length" separator>
         <q-item v-for="item in items" :key="key(item.target)" class="q-px-none">
           <q-item-section class="items-start text-break">

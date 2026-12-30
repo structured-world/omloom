@@ -125,7 +125,12 @@ fn write(
     };
     mutation.targets.into_iter().next().ok_or(Error::Corrupt)
 }
-fn link(store: &Store, from: &wire::AssetRef, to: &wire::AssetRef, kind: R) -> Result<(), Error> {
+pub(super) fn link(
+    store: &Store,
+    from: &wire::AssetRef,
+    to: &wire::AssetRef,
+    kind: R,
+) -> Result<(), Error> {
     call(
         store,
         &operator(),

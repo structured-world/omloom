@@ -107,7 +107,9 @@ test('plain preview keeps prepared bytes after inventory changes', async ({ page
     });
     let reruns = 0;
     page.on('request', (request) => {
-      if (request.url().endsWith('/omloom.workspace.v1.Workspace/Call')) reruns++;
+      if (!request.url().endsWith('/omloom.workspace.v1.Workspace/Call')) return;
+      // The tree beside the list reads its open levels again after any change.
+      if (sentRequest(request).command.oneofKind !== 'browse') reruns++;
     });
     await dialog.getByRole('button', { name: 'Preview CSV', exact: true }).click();
     await expect(dialog.getByLabel('CSV preview')).toHaveText(original.trimEnd());

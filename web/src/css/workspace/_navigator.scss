@@ -1,0 +1,129 @@
+@use 'tokens' as t;
+
+.saved-views-menu {
+  width: 320px;
+  max-width: 90vw;
+}
+.navigation-edge {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: t.$space * 2;
+  cursor: col-resize;
+  touch-action: none;
+  &:hover,
+  &:focus-visible {
+    background: var(--accent);
+    outline: none;
+  }
+}
+
+/* Rows have one height, so the place of any of them is known without drawing the others. */
+.resource-levels {
+  overflow-x: hidden;
+  /* The end of the tree, which can be only the end of what is read, does not move the page. */
+  overscroll-behavior: contain;
+  &:focus {
+    outline: none;
+  }
+  /* One frame says where the keyboard is: the marked row, or the tree when that is out of sight. */
+  &.adrift:focus:not(.pointed),
+  &:focus:not(.pointed) .resource-row.active {
+    outline: 2px solid var(--accent-ink);
+    outline-offset: -2px;
+  }
+  /* A row chosen with a pointer reads as such before its contents arrive. */
+  &.pointed:focus .resource-row.active:not([aria-current='true']) {
+    background: var(--surface-tint);
+  }
+}
+.resource-row {
+  height: var(--row-height);
+  padding-inline: calc(#{t.$space * 2} + var(--depth) * #{t.$space * 3}) t.$space * 3;
+  color: var(--ink);
+  font-size: t.$control-font;
+  line-height: 16px;
+  small,
+  .resource-row-place {
+    color: var(--ink-soft);
+    font-size: 11px;
+  }
+  &[role='treeitem'] {
+    cursor: pointer;
+  }
+  &[role='treeitem']:hover {
+    background: var(--surface-tint);
+  }
+  &[aria-current='true'] {
+    background: var(--accent-wash);
+    font-weight: 650;
+    box-shadow: inset 3px 0 var(--accent);
+  }
+}
+/* As wide as the button that opens a branch, so names of one level line up. */
+.resource-row .q-btn--round,
+.resource-row-spacer {
+  flex: none;
+  width: 28px;
+  min-width: 28px;
+}
+
+.workspace-path {
+  gap: t.$space;
+  min-height: t.$control-height;
+  ol {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  /* A step and its separator share a line, so a narrow way never leaves a slash alone. */
+  li {
+    display: flex;
+    align-items: center;
+    max-width: 100%;
+    > * {
+      min-width: 0;
+    }
+  }
+  li:not(:first-child)::before {
+    content: '/';
+    flex: none;
+    margin-inline: t.$space;
+    color: var(--ink-soft);
+  }
+  /* A long remark gives way to the names beside it. */
+  .place-words {
+    display: inline-block;
+    flex: none;
+    max-width: 24ch;
+    overflow: hidden;
+    color: var(--ink-soft);
+    text-overflow: ellipsis;
+    vertical-align: bottom;
+    white-space: nowrap;
+  }
+  .place-tree {
+    min-width: 44px;
+    min-height: 44px;
+    max-width: 100%;
+    padding: t.$space t.$space * 2;
+  }
+  /* A long name gives way to the place itself, which stands beside it. */
+  .place-contents {
+    flex: none;
+    &:not(.col-12) {
+      max-width: 50%;
+    }
+    .q-btn,
+    .q-btn-group {
+      min-width: 0;
+    }
+  }
+  strong:focus-visible {
+    outline: 3px solid var(--accent-ink);
+    outline-offset: 3px;
+  }
+}
+.inventory-results:focus-visible {
+  outline: 3px solid var(--accent-ink);
+  outline-offset: -3px;
+}

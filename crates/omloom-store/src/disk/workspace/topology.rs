@@ -264,9 +264,6 @@ impl Store {
             return Err(Error::Limit);
         }
         tx.commit()?;
-        if self.usage()?.revision != revision {
-            return Err(Error::Expired);
-        }
         Ok(result)
     }
 }
@@ -679,11 +676,11 @@ impl Tx<'_> {
             let keys = queue.split_off(start);
             for reverse in [false, true] {
                 let mut values = HashMap::new();
-                let owned = assets::browse_clause(context, &mut values, Some(reverse), &[]);
-                let path = assets::ownership_path(false, reverse);
+                let owned = assets::browse_clause(context, &mut values, Some(reverse), &[], &[]);
+                let path = assets::ownership_match(false, reverse, &[]);
                 values.insert("keys".into(), Value::Array(keys.iter().map(text).collect()));
                 let rows = self.raw(&format!(
-                    "UNWIND $keys AS key MATCH {path} WHERE {owned} RETURN DISTINCT key AS child,p.key AS parent,p.kind AS kind LIMIT {}", BATCH_EDGES + 1
+                    "UNWIND $keys AS key {path} WHERE {owned} RETURN DISTINCT key AS child,p.key AS parent,p.kind AS kind LIMIT {}", BATCH_EDGES + 1
                 ), values)?;
                 if rows.len() > BATCH_EDGES {
                     return Err(Error::Limit);

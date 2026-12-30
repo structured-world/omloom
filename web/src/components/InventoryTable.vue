@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useResourceContext } from '@/composables/use-resource-context';
+import { ownerDistinctions, useResourceContext } from '@/composables/use-resource-context';
 import InventoryResource from './InventoryResource.vue';
 import {
   AssetKind as K,
@@ -13,6 +13,7 @@ import {
   type model,
 } from './api';
 
+/** Each row carries its exact identity, so the page can return the focus to it. */
 const props = defineProps<{
   items: model.Item[];
   contexts: Map<string, model.ItemContext>;
@@ -47,15 +48,33 @@ type Row = {
   id: string;
   item: model.Item;
   context: model.ItemContext | undefined;
-  name: string;
+  /** Where it is, in as many words as tell it from the others on this page. */
+  place: string;
+  /** Its name for the controls that act on it. */
+  spoken: string;
+  /** What tells it from another of the same name on this page; empty when there is none. */
+  distinction: string;
   heading?: Heading;
 };
 const rows = computed(() => {
   const groups = new Map<string, Row[]>();
-  for (const item of props.items) {
+  const listed = props.items.map((item) => {
     const id = key(item.target);
     const context = props.contexts.get(id);
-    const row: Row = { id, item, context, name: identityName(item, context?.prefixCidr) };
+    return { id, item, context, name: identityName(item, context?.prefixCidr) };
+  });
+  const all = [...props.contexts.values()];
+  const distinctions = ownerDistinctions(all);
+  const placeOf = (context: model.ItemContext | undefined) =>
+    contextPath(context, all, distinctions);
+  for (const { id, item, context, name } of listed) {
+    const place = placeOf(context);
+    const twins = listed.filter((other) => other.id !== id && other.name === name);
+    const apart = twins.every((twin) => placeOf(twin.context) !== place);
+    let distinction = '';
+    if (twins.length) distinction = apart ? place : (item.target?.assetId.slice(-8) ?? '');
+    const spoken = distinction ? `${name}, ${distinction}` : name;
+    const row: Row = { id, item, context, place, spoken, distinction };
     let group = 'local';
     let heading: Heading | undefined;
     if (props.grouping === 'party' && item.kind === K.WORKLOAD) {
@@ -63,7 +82,7 @@ const rows = computed(() => {
       heading = { title: ownerCaption(context), owner: undefined };
       group = party ? `party:${JSON.stringify([party.issuer, party.subject])}` : heading.title;
     } else if (props.grouping !== 'none') {
-      heading = { title: contextPath(context), owner: context?.owners.at(-1)?.target };
+      heading = { title: place, owner: context?.owners.at(-1)?.target };
       group =
         [...(context?.owners ?? []), ...(context?.alternativeOwners ?? [])]
           .map((owner) => key(owner.target))
@@ -188,7 +207,10 @@ function recreationOf(item: model.Item) {
     </q-list>
 
     <q-list v-if="phone" separator>
-      <template v-for="{ id, item, context, name, heading } in rows" :key="id">
+      <template
+        v-for="{ id, item, context, place, spoken, distinction, heading } in rows"
+        :key="id"
+      >
         <q-item v-if="heading" class="context-group">
           <q-item-section class="items-start">
             <q-btn
@@ -207,13 +229,13 @@ function recreationOf(item: model.Item) {
             <q-item-label caption>{{ $t('workspace.table.onPage') }}</q-item-label>
           </q-item-section>
         </q-item>
-        <q-item :active="id === opened">
+        <q-item :active="id === opened" :data-resource="id">
           <q-item-section v-if="choosing" side top>
             <q-checkbox
               v-model="selected"
               :val="id"
               :disable="loading"
-              :aria-label="$t('workspace.table.selectOne', { name })"
+              :aria-label="$t('workspace.table.selectOne', { name: spoken })"
             />
           </q-item-section>
           <q-item-section class="items-start text-break">
@@ -224,6 +246,8 @@ function recreationOf(item: model.Item) {
                 v-if="column.id === 'name'"
                 :item="item"
                 :context="context"
+                :place="place"
+                :distinction="distinction"
                 :recreation="recreationOf(item)"
                 @open="emit('open', item.target)"
                 @owner="emit('owner', $event)"
@@ -299,7 +323,7 @@ function recreationOf(item: model.Item) {
           <q-th class="text-left">{{ $t('workspace.table.identity') }}</q-th>
         </q-tr>
       </template>
-      <template #body="{ row: { id, item, context, name, heading } }">
+      <template #body="{ row: { id, item, context, place, spoken, distinction, heading } }">
         <q-tr v-if="heading" :key="`owner/${id}`" class="context-group">
           <q-td :colspan="columns.length + 3">
             <q-btn
@@ -318,13 +342,13 @@ function recreationOf(item: model.Item) {
             <div class="text-caption">{{ $t('workspace.table.onPage') }}</div>
           </q-td>
         </q-tr>
-        <q-tr :key="id" :class="{ selected: id === opened }">
+        <q-tr :key="id" :class="{ selected: id === opened }" :data-resource="id">
           <q-td auto-width>
             <q-checkbox
               v-model="selected"
               :val="id"
               :disable="loading"
-              :aria-label="$t('workspace.table.selectOne', { name })"
+              :aria-label="$t('workspace.table.selectOne', { name: spoken })"
             />
           </q-td>
           <q-td
@@ -335,6 +359,8 @@ function recreationOf(item: model.Item) {
               v-if="column.id === 'name'"
               :item="item"
               :context="context"
+              :place="place"
+              :distinction="distinction"
               :recreation="recreationOf(item)"
               @open="emit('open', item.target)"
               @owner="emit('owner', $event)"
