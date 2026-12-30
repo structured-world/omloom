@@ -90,6 +90,24 @@ pub(super) fn host_local_clause(row: &str) -> String {
 }
 
 impl Candidate {
+    /// The columns of a resource bound to `a`, given the value it is sorted by and whether
+    /// its relations may be read.
+    pub(super) fn columns(order: &str, readable: &str) -> String {
+        format!(
+            "a.asset AS asset, a.incarnation AS incarnation, a.kind AS kind, {readable} AS readable, {order} AS ordering"
+        )
+    }
+
+    pub(super) fn read(mut row: Properties) -> Result<Self> {
+        Ok(Self {
+            asset: string(&row, "asset")?,
+            incarnation: string(&row, "incarnation")?,
+            kind: kind(&row)?,
+            readable: row.get("readable") == Some(&Value::Bool(true)),
+            ordering: row.remove("ordering").ok_or(Error::Corrupt)?,
+        })
+    }
+
     pub(super) fn target(&self) -> Result<AssetRef> {
         Ok(AssetRef {
             asset: self.asset.parse().map_err(|_| Error::Corrupt)?,
@@ -101,7 +119,11 @@ impl Candidate {
 /// Reading a resource in sequence costs about a fifth of finding it by its key, and a
 /// resource holds at least two inventory rows. So scanning all resources pays off while
 /// the inventory stays within this many rows for each wanted one.
-const SCANNED_ROWS_PER_RESOURCE: u64 = 10;
+pub(super) const SCANNED_ROWS_PER_RESOURCE: u64 = 10;
+
+/// Reading a relation in sequence costs several times less than finding one by its
+/// endpoint, so a scan pays off while it stays within this many relations a candidate.
+pub(super) const SCANNED_PER_CANDIDATE: u64 = 4;
 
 impl Tx<'_> {
     /// The resources listed in `wanted` by their asset that meet the conditions.
@@ -140,21 +162,14 @@ impl Tx<'_> {
         let mut candidates = self
             .raw(
                 &format!(
-                    "{entry} WITH a WHERE {} RETURN a.asset AS asset, a.incarnation AS incarnation, a.kind AS kind, {readable} AS readable, {} AS ordering",
-                    read.conditions, read.order
+                    "{entry} WITH a WHERE {} RETURN {}",
+                    read.conditions,
+                    Candidate::columns(read.order, &readable)
                 ),
                 values,
             )?
             .into_iter()
-            .map(|mut row| {
-                Ok(Candidate {
-                    asset: string(&row, "asset")?,
-                    incarnation: string(&row, "incarnation")?,
-                    kind: kind(&row)?,
-                    readable: row.get("readable") == Some(&Value::Bool(true)),
-                    ordering: row.remove("ordering").ok_or(Error::Corrupt)?,
-                })
-            })
+            .map(Candidate::read)
             .filter(|candidate| {
                 candidate
                     .as_ref()
@@ -203,8 +218,30 @@ impl Tx<'_> {
         .collect()
     }
 
+    /// How many relations `find_relations` would return, counting no further than `enough`.
+    pub(super) fn count_relations(
+        &self,
+        ends: Vec<Value>,
+        from: bool,
+        relations: &BTreeSet<i32>,
+        enough: u64,
+    ) -> Result<u64> {
+        let end = if from { "asset" } else { "to_asset" };
+        let rows = self.raw(
+            &format!(
+                "UNWIND $ends AS end_asset MATCH (r:OmRow {{{end}:end_asset}}) WHERE r.parent='relations' AND r.kind IN {:?} WITH r.kind AS kind LIMIT $limit RETURN count(kind) AS total",
+                Vec::from_iter(relations),
+            ),
+            HashMap::from([
+                ("ends".into(), Value::Array(ends)),
+                ("limit".into(), int(enough)?),
+            ]),
+        )?;
+        number(rows.first().ok_or(Error::Corrupt)?, "total")
+    }
+
     /// Only addresses have a network row to read; other kinds are never host-local.
-    fn drop_host_local(&self, candidates: &mut Vec<Candidate>) -> Result<()> {
+    pub(super) fn drop_host_local(&self, candidates: &mut Vec<Candidate>) -> Result<()> {
         let addresses = [
             wire::AssetKind::IpAddress as i32,
             wire::AssetKind::AddressReference as i32,

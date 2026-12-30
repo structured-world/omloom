@@ -255,7 +255,8 @@ pub(super) fn select_whole(
     Ok(Selection { rows, extent })
 }
 
-/// Merges sorted sources into at most `limit` rows, naming the source of each row.
+/// Merges sorted sources into at most `limit` rows, naming the source of each row. A row
+/// of both, such as a child of two chosen owners, appears once.
 fn merge(
     left: Vec<Properties>,
     right: Vec<Properties>,
@@ -268,18 +269,25 @@ fn merge(
     let mut rows = Vec::with_capacity(capacity);
     let mut origins = Vec::with_capacity(capacity);
     while rows.len() < limit {
+        let mut right_repeats = false;
         let source = match (left.peek(), right.peek()) {
             (Some(left), Some(right)) => {
-                if compare(row_place(left)?, row_place(right)?, descending) == Ordering::Greater {
-                    1
-                } else {
-                    0
+                match compare(row_place(left)?, row_place(right)?, descending) {
+                    Ordering::Less => 0,
+                    Ordering::Greater => 1,
+                    Ordering::Equal => {
+                        right_repeats = true;
+                        0
+                    }
                 }
             }
             (Some(_), None) => 0,
             (None, Some(_)) => 1,
             (None, None) => break,
         };
+        if right_repeats {
+            right.next();
+        }
         let row = if source == 0 {
             left.next()
         } else {
@@ -306,6 +314,100 @@ fn read_page(
     tx.raw(&format!("{base} RETURN DISTINCT a.key AS key, {order} AS ordering ORDER BY ordering {direction}, key ASC SKIP $offset LIMIT $limit"), values)
 }
 
+/// The first portion a level is looked for in. Many resources around it may belong
+/// elsewhere, so a portion of the page's own size would often come out empty.
+const FIRST_PORTION: u64 = 256;
+/// The most rows held at once, however many of them turn out not to belong to the page.
+/// Every portion sorts the selection again, so the ones after the first are large.
+const NEXT_PORTION: u64 = 8192;
+
+/// Which ordered resources belong to the level being read.
+pub(super) enum Level {
+    /// Those without an owner in this view, whose children may be of these kinds.
+    Top(api::View, Vec<wire::AssetKind>),
+    /// The direct children of these owners.
+    Below(owned::Owners),
+}
+
+/// What is settled for a portion of ordered rows at once rather than for every row of
+/// the selection inside its statement.
+pub(super) struct Portions<'a> {
+    pub(super) context: &'a Context,
+    pub(super) omit_host_local: bool,
+    /// Absent when the statement itself selects the level, or when there is none.
+    pub(super) level: Option<Level>,
+}
+
+/// Reads the first `wanted` rows that are not dropped. All portions belong to one
+/// snapshot, so an offset neither repeats nor skips a row.
+fn read_kept(
+    tx: &Tx<'_>,
+    base: &str,
+    order: &str,
+    descending: bool,
+    wanted: u64,
+    mut values: HashMap<String, Value>,
+    portions: &Portions<'_>,
+) -> Result<Vec<Properties>> {
+    let direction = if descending { "DESC" } else { "ASC" };
+    let readable = visible_clause(portions.context, Some("relations"), &mut values);
+    let statement = format!(
+        "{base} RETURN DISTINCT {} ORDER BY ordering {direction}, asset ASC SKIP $offset LIMIT $limit",
+        level::Candidate::columns(order, &readable)
+    );
+    let mut kept = Vec::new();
+    let mut offset = 0;
+    let mut relations = None;
+    let mut portion = if portions.level.is_some() {
+        wanted.max(FIRST_PORTION)
+    } else {
+        wanted
+    };
+    loop {
+        values.insert("offset".into(), int(offset)?);
+        values.insert("limit".into(), int(portion)?);
+        let mut rows = tx
+            .raw(&statement, values.clone())?
+            .into_iter()
+            .map(level::Candidate::read)
+            .collect::<Result<Vec<_>>>()?;
+        let ended = (rows.len() as u64) < portion;
+        // A large portion is settled faster by the relations of the whole inventory, as
+        // long as there are not many more of them than of its rows.
+        if offset > 0 && relations.is_none() && portions.level.is_some() {
+            relations = tx.scan_relations(rows.len() as u64 * level::SCANNED_PER_CANDIDATE)?;
+        }
+        match &portions.level {
+            Some(Level::Top(view, child_kinds)) => tx.drop_owned(
+                portions.context,
+                &mut rows,
+                relations.as_deref(),
+                *view,
+                child_kinds,
+            )?,
+            Some(Level::Below(owners)) => {
+                tx.keep_owned(owners, &mut rows, relations.as_deref())?;
+            }
+            None => {}
+        }
+        if portions.omit_host_local {
+            tx.drop_host_local(&mut rows)?;
+        }
+        let missing = wanted as usize - kept.len();
+        kept.extend(rows.into_iter().take(missing).map(|row| {
+            props([
+                ("key", text(format!("asset/{}", row.asset))),
+                ("ordering", row.ordering),
+            ])
+        }));
+        if ended || kept.len() as u64 == wanted {
+            return Ok(kept);
+        }
+        offset += portion;
+        portion = NEXT_PORTION;
+    }
+}
+
 /// Reads the next rows of bases already restricted to follow the last shown one.
 /// One extra row tells whether anything follows, so nothing is counted.
 pub(super) fn select_following(
@@ -315,14 +417,21 @@ pub(super) fn select_following(
     order: &str,
     descending: bool,
     limit: u32,
+    portions: &Portions<'_>,
 ) -> Result<Selection> {
     let probe = u64::from(limit) + 1;
+    let read = |base, values| {
+        if portions.omit_host_local || portions.level.is_some() {
+            read_kept(tx, base, order, descending, probe, values, portions)
+        } else {
+            read_page(tx, base, order, descending, 0, probe, values)
+        }
+    };
     let mut rows = match bases {
-        [base] => read_page(tx, base, order, descending, 0, probe, values)?,
+        [base] => read(base, values)?,
         [left, right] => {
-            // Prefix sources have disjoint asset kinds, so no row repeats between them.
-            let left = read_page(tx, left, order, descending, 0, probe, values.clone())?;
-            let right = read_page(tx, right, order, descending, 0, probe, values)?;
+            let left = read(left, values.clone())?;
+            let right = read(right, values)?;
             merge(left, right, descending, probe as usize)?.0
         }
         _ => return Err(Error::Corrupt),

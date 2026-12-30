@@ -842,8 +842,8 @@ impl Store {
             None => "MATCH (a:OmRow {parent:'assets'})".to_owned(),
         };
         let mut prefix_membership_entry = false;
-        // Alternative entries whose results cannot overlap, sharing one tail.
-        let mut disjoint_entries = None;
+        // Alternative entries sharing one tail. Those of a counted reading cannot overlap.
+        let mut separate_entries = None;
         let mut owners = Vec::new();
         // A selection read whole that no further condition narrows.
         let mut whole = None;
@@ -865,6 +865,16 @@ impl Store {
                     ]
                     .contains(kind)
                 }));
+        // A page drops owned resources and host-local addresses after it is ordered, unless
+        // a filter first collects its own candidates from the statement.
+        let by_portions = matches!(reading, Reading::Uncounted { .. })
+            && query.responsibility.is_none()
+            && !without_site;
+        let mut portions = paging::Portions {
+            context,
+            omit_host_local: omit_host_local && by_portions,
+            level: None,
+        };
         let mut network_scope = false;
         if view == api::View::Virtualization && query.kinds.is_empty() {
             clauses.push(format!("a.kind<>{}", wire::AssetKind::Cluster as i32));
@@ -977,9 +987,21 @@ impl Store {
                     .collect::<Result<Vec<_>>>()?
             };
             if reading != Reading::Counted {
-                // Filter ownership before the ordered page or existence limit so
-                // neither needs the level's candidate rows in the application.
-                if owners.is_empty() {
+                // Neither a page nor an existence probe needs the whole level in the
+                // application.
+                let below = (by_portions
+                    && !owners.is_empty()
+                    && query.search.trim().is_empty()
+                    && query.predicates.is_empty()
+                    && !query.unplaced)
+                    .then(|| owned::Owners::new(context, &owners, &child_kinds));
+                if owners.is_empty() && by_portions {
+                    portions.level = Some(paging::Level::Top(view, child_kinds));
+                } else if let Some(below) = below
+                    && tx.hold_most(&below)?
+                {
+                    portions.level = Some(paging::Level::Below(below));
+                } else if owners.is_empty() {
                     predicate_joins.push(format!(" WITH a WHERE {}", clauses.join(" AND ")));
                     clauses.clear();
                     predicate_joins.extend(unowned::root_filters(
@@ -989,7 +1011,20 @@ impl Store {
                         &child_kinds,
                     ));
                     clauses.push("a.parent='assets'".into());
+                } else if query.responsibility.is_none() {
+                    let sources = owned::child_sources(context, &mut values, &owners, &child_kinds);
+                    if sources.is_empty() {
+                        // Nothing can be below: start from no key rather than from every
+                        // resource.
+                        let keys = parameter(&mut values, Value::Array(Vec::new()));
+                        entry =
+                            format!("UNWIND {keys} AS level_key MATCH (a:OmRow {{key:level_key}})");
+                    } else {
+                        clauses.push(visible_clause(context, Some("relations"), &mut values));
+                        separate_entries = Some(sources);
+                    }
                 } else {
+                    // A responsibility filter requires a single population.
                     let keys = owners
                         .iter()
                         .map(|(target, _)| text(asset_key(*target)))
@@ -1215,7 +1250,7 @@ impl Store {
                 let want_members = allows(wire::AssetKind::AddressReference);
                 let want_allocations =
                     allows(wire::AssetKind::Prefix) || allows(wire::AssetKind::IpAddress);
-                disjoint_entries = Some(if want_allocations {
+                separate_entries = Some(if want_allocations {
                     if want_members {
                         vec![members, allocations]
                     } else {
@@ -1262,7 +1297,11 @@ impl Store {
             && query.responsibility.is_none()
             && !query.unplaced
             && !without_site;
-        if omit_host_local && (!level_only || reading != Reading::Counted) && !text_only {
+        if omit_host_local
+            && !portions.omit_host_local
+            && (!level_only || reading != Reading::Counted)
+            && !text_only
+        {
             predicate_joins.push(" OPTIONAL MATCH (local_ip:OmRow) WHERE local_ip.key='network/'+a.asset+'/'+a.incarnation".into());
             bindings.push("local_ip".into());
             clauses.push(format!(
@@ -1372,7 +1411,7 @@ impl Store {
                 });
             }
         }
-        if network_scope && disjoint_entries.is_none() {
+        if network_scope && separate_entries.is_none() {
             predicate_joins.push(format!(" WITH {}, 'network/'+a.asset+'/'+a.incarnation AS scope_key OPTIONAL MATCH (ns:OmRow) WHERE ns.key=scope_key",bindings.join(", ")));
             bindings.push("ns".into());
         }
@@ -1518,7 +1557,7 @@ impl Store {
             bindings.join(", "),
             clauses.join(" AND ")
         );
-        let mut bases = match disjoint_entries {
+        let mut bases = match separate_entries {
             Some(entries) => entries
                 .into_iter()
                 .map(|entry| format!("{entry}{tail}"))
@@ -1560,7 +1599,15 @@ impl Store {
         let selected = if let Some(whole) = &whole {
             paging::select_whole(whole, query.descending, limit, position)?
         } else if matches!(reading, Reading::Uncounted { .. }) {
-            paging::select_following(&tx, &bases, values, &sort, query.descending, limit)?
+            paging::select_following(
+                &tx,
+                &bases,
+                values,
+                &sort,
+                query.descending,
+                limit,
+                &portions,
+            )?
         } else {
             paging::select(
                 &tx,

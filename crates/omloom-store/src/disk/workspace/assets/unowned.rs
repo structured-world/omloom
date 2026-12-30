@@ -1,10 +1,6 @@
 //! Resources that start the hierarchy: those without an owner the caller may see.
 use super::{level::*, *};
 
-/// Reading a relation in sequence costs several times less than finding one by its
-/// endpoint, so a scan pays off while it stays within this many relations a candidate.
-const SCANNED_PER_CANDIDATE: u64 = 4;
-
 struct Owner {
     incarnation: String,
     kind: i32,
@@ -12,7 +8,8 @@ struct Owner {
     hypervisor: bool,
 }
 
-/// Select roots inside an existence probe or a page without listing their parents.
+/// Select roots inside a statement that must see no others, such as an existence probe.
+/// It probes the owners of every candidate, so a page drops them by portions instead.
 pub(super) fn root_filters(
     context: &Context,
     values: &mut HashMap<String, Value>,
@@ -66,6 +63,28 @@ impl Tx<'_> {
         child_kinds: &[wire::AssetKind],
     ) -> Result<Vec<Candidate>> {
         let mut candidates = self.candidates(read, entry, read.values.clone(), |_| true)?;
+        let scanned = candidates.iter().filter(|c| c.readable).count() as u64;
+        let relations = self.scan_relations(scanned * SCANNED_PER_CANDIDATE)?;
+        self.drop_owned(
+            read.context,
+            &mut candidates,
+            relations.as_deref(),
+            view,
+            child_kinds,
+        )?;
+        Ok(candidates)
+    }
+
+    /// Drops the candidates that a permitted owner claims. Without `scanned`, which holds
+    /// every relation, only the relations of the candidates are read.
+    pub(super) fn drop_owned(
+        &self,
+        context: &Context,
+        candidates: &mut Vec<Candidate>,
+        scanned: Option<&[Edge]>,
+        view: api::View,
+        child_kinds: &[wire::AssetKind],
+    ) -> Result<()> {
         let mut owned = vec![false; candidates.len()];
         // Resources whose owner may be known, by identity.
         let placeable: HashMap<_, _> = candidates
@@ -74,7 +93,6 @@ impl Tx<'_> {
             .filter(|(_, candidate)| candidate.readable)
             .map(|(index, candidate)| (candidate.asset.as_str(), index))
             .collect();
-        let scanned = self.scan_relations(placeable.len() as u64 * SCANNED_PER_CANDIDATE)?;
         let mut owners = HashMap::new();
         for reverse in [false, true] {
             let groups = ownership_groups(Some(reverse), &[], child_kinds);
@@ -85,7 +103,7 @@ impl Tx<'_> {
                         .any(|children| children.contains(&candidates[index].kind))
             };
             let found;
-            let edges = match &scanned {
+            let edges = match scanned {
                 Some(edges) => edges,
                 None => {
                     let children = placeable
@@ -95,7 +113,7 @@ impl Tx<'_> {
                         .collect();
                     let relations = groups.keys().map(|(relation, _, _)| *relation).collect();
                     found = self.find_relations(children, reverse, &relations)?;
-                    &found
+                    found.as_slice()
                 }
             };
             let edges: Vec<_> = edges
@@ -114,7 +132,7 @@ impl Tx<'_> {
                 })
                 .collect();
             self.load_owners(
-                read.context,
+                context,
                 edges.iter().map(|(_, owner, _)| owner.asset.as_str()),
                 &mut owners,
             )?;
@@ -136,7 +154,7 @@ impl Tx<'_> {
         }
         let mut owned = owned.into_iter();
         candidates.retain(|_| !owned.next().expect("one mark a candidate"));
-        Ok(candidates)
+        Ok(())
     }
 
     /// Adds the named owners; one the caller may not see is kept as absent.

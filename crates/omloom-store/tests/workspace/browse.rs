@@ -6,6 +6,10 @@ use api::{reply::Result as Reply, request::Command};
 use std::{
     collections::{BTreeMap, BTreeSet},
     slice::from_ref,
+    sync::{
+        OnceLock,
+        atomic::{AtomicI64, Ordering},
+    },
 };
 
 fn browse_after(
@@ -215,10 +219,11 @@ fn browsed_levels_follow_permitted_ownership() -> TestResult {
     Ok(())
 }
 
-// The tree needs one extra key to say there is another page. Neither a wide rack
-// nor a top level nor a broad text search may return the whole selection to the store.
+// The tree needs one extra key to say there is another page. Neither a wide rack nor a
+// broad text search may return the whole selection to the store, and a top level reads
+// its resources by portions of a fixed size.
 #[test]
-fn navigator_pages_read_only_the_requested_keys_and_lookahead() -> TestResult {
+fn navigator_pages_read_a_bounded_number_of_keys() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path(), policy())?;
     let actor = operator();
@@ -227,12 +232,29 @@ fn navigator_pages_read_only_the_requested_keys_and_lookahead() -> TestResult {
         create(&store, &actor, K::Rack, &format!("R{index:02}"))?;
         child(&store, &actor, &rack, K::Device, &format!("edge-{index}"))?;
     }
+    // Most resources are in racks that do not matter here, as in any real inventory.
+    let other = create(&store, &actor, K::Rack, "R99")?;
+    for index in 0..80 {
+        child(&store, &actor, &other, K::Device, &format!("host-{index}"))?;
+    }
+    static PORTION: AtomicI64 = AtomicI64::new(0);
+    static WIDE: OnceLock<String> = OnceLock::new();
+    WIDE.set(other.asset_id.clone()).expect("set once");
     let before = store.usage()?;
     store.set_diagnostic_query_inputs_check(|statement, parameters| {
+        // Relations to a wide rack may be counted by the database, never returned.
+        let ends = parameters
+            .filter(|_| statement.contains("{to_asset:end_asset}"))
+            .and_then(|p| p.get("ends"));
+        if let Some(coordinode_core::graph::types::Value::Array(ends)) = ends
+            && matches!(ends.as_slice(), [only] if only.as_str() == WIDE.get().map(String::as_str))
+        {
+            assert!(statement.contains("RETURN count("), "{statement}");
+        }
         assert!(
-            !statement.contains("r.to_asset AS to_asset")
-                && !statement.contains("s.parent AS key, s.field AS field")
-                && !statement.contains("count(DISTINCT a.key)"),
+            !statement.contains("s.parent AS key, s.field AS field")
+                && !statement.contains("count(DISTINCT a.key)")
+                && !statement.contains("local_ip"),
             "unexpected population read: {statement}"
         );
         if statement.contains(" AS ordering") && !statement.contains("a.revision=") {
@@ -240,24 +262,126 @@ fn navigator_pages_read_only_the_requested_keys_and_lookahead() -> TestResult {
             let bound = parameters
                 .and_then(|p| p.get("limit"))
                 .and_then(|v| v.as_int());
-            assert_eq!(bound, Some(3), "{statement}");
+            let expected = PORTION.load(Ordering::Relaxed);
+            assert_eq!(bound, Some(expected), "{statement}");
         }
     });
-    for (focus, search, expected) in [(None, "", 8), (Some(rack), "", 7), (None, "edge", 7)] {
-        let query = api::Query {
-            level_only: search.is_empty(),
-            focus,
-            search: search.into(),
-            limit: 2,
-            ..query()
-        };
-        let pages = browse_all(&store, &actor, &query)?;
-        assert_eq!(browsed_ids(&pages).len(), expected);
-        assert!(pages[0].more);
-        assert!(!pages.last().unwrap().more);
+    // The navigator omits local addresses, without joining a network row to every
+    // resource of the level for it. A rack with most of the inventory is read like the
+    // top level, a small one through its own relations.
+    for omit_host_local in [false, true] {
+        for (focus, search, expected, portion) in [
+            (None, "", 9, 256),
+            (Some(&other), "", 80, 256),
+            (Some(&rack), "", 7, 3),
+            (None, "edge", 7, 3),
+        ] {
+            PORTION.store(portion, Ordering::Relaxed);
+            let query = api::Query {
+                level_only: search.is_empty(),
+                focus: focus.cloned(),
+                search: search.into(),
+                omit_host_local,
+                include_context: true,
+                limit: 2,
+                ..query()
+            };
+            let pages = browse_all(&store, &actor, &query)?;
+            assert_eq!(browsed_ids(&pages).len(), expected);
+            assert!(pages[0].more);
+            assert!(!pages.last().unwrap().more);
+        }
     }
     assert_eq!(before, store.usage()?);
     Ok(())
+}
+
+// Hundreds of placed devices and local addresses sort before, between and after the few
+// resources that start the hierarchy, and loose devices before those of the rack. Whole
+// portions without a resource of the level must neither end it early nor lose or repeat
+// one at their edges.
+#[test]
+fn a_sparse_level_is_found_across_portions() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let rack = create(&store, &actor, K::Rack, "m rack")?;
+    for index in 0..300 {
+        child(&store, &actor, &rack, K::Device, &format!("a{index:03}"))?;
+    }
+    for index in 0..20 {
+        create(&store, &actor, K::Device, &format!("a{index:03} loose"))?;
+        child(&store, &actor, &rack, K::Device, &format!("z{index:03}"))?;
+        for network in ["127.0.0", "192.0.2"] {
+            let address = api::Address {
+                address: Some(format!("{network}.{}", index + 1)),
+                ..Default::default()
+            };
+            call(&store, &actor, Command::Address(address))?;
+        }
+    }
+    // A rack, 20 loose devices and 20 LAN addresses are on top.
+    for (focus, limit, expected) in [(None, 15, 41), (Some(&rack), 100, 320)] {
+        for descending in [false, true] {
+            let query = api::Query {
+                level_only: true,
+                focus: focus.cloned(),
+                omit_host_local: true,
+                descending,
+                limit,
+                ..query()
+            };
+            let ids = browsed_ids(&browse_all(&store, &actor, &query)?);
+            assert_eq!(ids.len(), expected);
+            assert_eq!(ids, counted_ids(&store, &actor, &query)?);
+        }
+    }
+    Ok(())
+}
+
+// Chosen owners can hold each other and the same resources through either direction of a
+// relation. Each belongs to their common level once, on whichever page it falls.
+#[test]
+fn a_level_of_several_owners_lists_each_child_once() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let rack = create(&store, &actor, K::Rack, "R07")?;
+    let host = child(&store, &actor, &rack, K::Device, "edge-07")?;
+    let position = position_fixture(
+        &store,
+        &actor,
+        host.clone(),
+        "slot-1",
+        api::PhysicalComponentKind::LineCard,
+    )?;
+    let card = create(&store, &actor, K::PhysicalComponent, "LC-01")?;
+    install_component(&store, &actor, position.clone(), card.clone())?;
+    for port in 0..5 {
+        child(&store, &actor, &card, K::Port, &format!("card {port}"))?;
+        child(&store, &actor, &host, K::Port, &format!("host {port}"))?;
+    }
+    let level = |limit| api::Query {
+        level_only: true,
+        roots: vec![rack.clone(), host.clone(), position.clone(), card.clone()],
+        limit,
+        ..query()
+    };
+    let compare = |expected: usize| -> TestResult {
+        for limit in [1, 3, 20] {
+            let ids = browsed_ids(&browse_all(&store, &actor, &level(limit))?);
+            assert_eq!(ids.len(), expected);
+            assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), expected);
+            assert_eq!(ids, counted_ids(&store, &actor, &level(limit))?);
+        }
+        Ok(())
+    };
+    compare(13)?;
+    // Among many others these owners are read through their own relations instead.
+    for index in 0..150 {
+        create(&store, &actor, K::Device, &format!("other {index}"))?;
+    }
+    compare(13)
 }
 
 // A scope check needs a single visible match, including when a hidden owner makes a
