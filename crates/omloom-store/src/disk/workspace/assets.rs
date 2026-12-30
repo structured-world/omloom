@@ -147,14 +147,28 @@ pub(super) fn ownership_clause(
 ) -> String {
     let groups = ownership_groups(reverse_only, parent_kinds, child_kinds);
     let mut terms = Vec::new();
-    for ((relation, reverse, parent), children) in groups {
+    // Both endpoints are the same for every rule in one direction. Checking
+    // them inside every alternative repeats four identity comparisons per rule.
+    for reverse in [true, false] {
+        let mut rules = Vec::new();
+        for (&(relation, direction, parent), children) in &groups {
+            if direction == reverse {
+                rules.push(format!(
+                    "WHEN p.kind={parent} AND r.kind={relation} THEN a.kind IN {children:?}"
+                ));
+            }
+        }
+        if rules.is_empty() {
+            continue;
+        }
         let owner = if reverse {
             "r.to_asset=p.asset AND r.to_incarnation=p.incarnation AND r.asset=a.asset AND r.incarnation=a.incarnation"
         } else {
             "r.asset=p.asset AND r.incarnation=p.incarnation AND r.to_asset=a.asset AND r.to_incarnation=a.incarnation"
         };
         terms.push(format!(
-            "(p.kind={parent} AND a.kind IN {children:?} AND r.kind={relation} AND {owner})"
+            "({owner} AND (CASE {} ELSE false END))",
+            rules.join(" ")
         ));
     }
     if terms.is_empty() {
@@ -968,12 +982,13 @@ impl Store {
                 if owners.is_empty() {
                     predicate_joins.push(format!(" WITH a WHERE {}", clauses.join(" AND ")));
                     clauses.clear();
-                    clauses.push(unowned::root_condition(
+                    predicate_joins.extend(unowned::root_filters(
                         context,
                         &mut values,
                         view,
                         &child_kinds,
                     ));
+                    clauses.push("a.parent='assets'".into());
                 } else {
                     let keys = owners
                         .iter()

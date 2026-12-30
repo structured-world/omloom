@@ -13,12 +13,12 @@ struct Owner {
 }
 
 /// Select roots inside an existence probe or a page without listing their parents.
-pub(super) fn root_condition(
+pub(super) fn root_filters(
     context: &Context,
     values: &mut HashMap<String, Value>,
     view: api::View,
     child_kinds: &[wire::AssetKind],
-) -> String {
+) -> Vec<String> {
     let mut grouping = String::new();
     if view == api::View::Virtualization {
         let visible = visible_clause_for(context, Some("virtualization_role"), values, "p");
@@ -33,8 +33,10 @@ pub(super) fn root_condition(
             " AND NOT (a.kind IN [{installation},{guest}] AND p.kind={device}) AND (a.kind<>{guest} OR p.kind<>{installation} OR ({visible} AND p.virtualization_role={role}))"
         ));
     }
-    let mut checks = vec!["a.parent='assets'".to_owned()];
-    for (reverse, endpoint, parent) in [(false, "to_asset", "asset"), (true, "asset", "to_asset")] {
+    // Exclude placed devices first. A rack can own many of them, but cannot
+    // itself belong to another resource through an incoming attachment.
+    let mut checks = Vec::new();
+    for (reverse, endpoint, parent) in [(true, "asset", "to_asset"), (false, "to_asset", "asset")] {
         let groups = ownership_groups(Some(reverse), &[], child_kinds);
         if groups.is_empty() {
             continue;
@@ -45,12 +47,13 @@ pub(super) fn root_condition(
                 .map(|(kind, _, _)| *kind)
                 .collect::<BTreeSet<_>>(),
         );
+        let children = Vec::from_iter(groups.values().flatten().collect::<BTreeSet<_>>());
         let owner = browse_clause(context, values, Some(reverse), &[], child_kinds);
         checks.push(format!(
-            "NOT EXISTS {{ MATCH (r:OmRow {{{endpoint}:a.asset}}), (p:OmRow {{key:CASE WHEN r.parent='relations' AND r.kind IN {kinds:?} THEN 'asset/'+r.{parent} ELSE null END}}) WHERE {owner}{grouping} }}"
+            " WITH a WHERE NOT EXISTS {{ MATCH (r:OmRow {{{endpoint}:CASE WHEN a.kind IN {children:?} THEN a.asset ELSE null END}}), (p:OmRow {{key:CASE WHEN r.parent='relations' AND r.kind IN {kinds:?} THEN 'asset/'+r.{parent} ELSE null END}}) WHERE {owner}{grouping} }}"
         ));
     }
-    checks.join(" AND ")
+    checks
 }
 
 impl Tx<'_> {
