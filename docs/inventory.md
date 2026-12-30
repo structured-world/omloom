@@ -445,6 +445,11 @@ above the list names the current place and leads back to the levels above it, up
 the selected scope. When the known way does not reach that scope, the scope stands
 beside the path instead of being shown as a level of it.
 
+An open card offers **Contents of** the resource it describes. When nothing that you
+may see belongs to that resource, the action leads to the contents of its holder, and
+the resource's own level stays under **Other contents**. This does not say that the
+resource is empty.
+
 Another branch never shows the rows or the count of the former one while its own are
 being read. Back returns to each list on the way with its selected rows, its position
 and the focus on the opened row.
