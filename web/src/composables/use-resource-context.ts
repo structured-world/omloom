@@ -1,5 +1,5 @@
 import { useI18n } from 'vue-i18n';
-import { AssetKind as K, enumLabel, key, label, model } from '@/components/api';
+import { AssetKind as K, enumLabel, key, label, model, type AssetRef } from '@/components/api';
 import { distinctPart } from '@/services/distinct-text';
 import { nearestPlaces } from '@/services/nearest-places';
 
@@ -32,6 +32,19 @@ export function ownerDistinctions(contexts: readonly Context[]): Distinctions {
     if (!others.includes(full)) result.set(id, { full, brief: distinctPart(full, others) });
   }
   return result;
+}
+
+/**
+ * What tells a listed resource from others that are called the same: its place where that
+ * differs from all of `others`, else the end of its identity. Without others nothing.
+ */
+export function apartFrom(
+  target: AssetRef | undefined,
+  place: string,
+  others: readonly string[],
+): string {
+  if (!others.length) return '';
+  return place && !others.includes(place) ? place : (target?.assetId.slice(-8) ?? '');
 }
 
 /** Words for what surrounds a listed resource: its owners, addresses and responsible party. */

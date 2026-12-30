@@ -3,11 +3,17 @@ import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { key, label, type AssetRef, type model } from './api';
 import { workspaceViews } from './workspace-views';
+import {
+  apartFrom,
+  ownerDistinctions,
+  useResourceContext,
+} from '@/composables/use-resource-context';
 
 /** On a phone the contents of the opened resource replace the list beside it. */
-defineProps<{
+const props = defineProps<{
   view: model.View;
   items: model.Item[];
+  contexts: Map<string, model.ItemContext>;
   more: boolean;
   /** What narrows the items; without any they are everything there is. */
   conditions: string[];
@@ -29,6 +35,29 @@ const emit = defineEmits<{
   next: [];
 }>();
 const { t } = useI18n();
+const { contextPath } = useResourceContext();
+
+const rows = computed(() => {
+  const all = [...props.contexts.values()];
+  const distinctions = ownerDistinctions(all);
+  const listed = props.items.map((item) => {
+    const id = key(item.target);
+    const place = contextPath(props.contexts.get(id), all, distinctions);
+    return { id, item, place, title: props.name(item) };
+  });
+  return listed.map(({ id, item, place, title }) => {
+    // Without a title the row shows the identity already.
+    const alike = listed.filter(
+      (other) => title && other.id !== id && other.title === title && other.item.kind === item.kind,
+    );
+    const mark = apartFrom(
+      item.target,
+      place,
+      alike.map((other) => other.place),
+    );
+    return { id, item, title: title || item.target?.assetId.slice(-8), mark };
+  });
+});
 
 const views = computed(() =>
   workspaceViews.map(({ view, name }) => ({
@@ -97,7 +126,7 @@ const views = computed(() =>
       </div>
       <div v-if="pending" role="status">{{ $t('workspace.tree.loading') }}</div>
       <q-list v-if="items.length" separator>
-        <q-item v-for="item in items" :key="key(item.target)" class="q-px-none">
+        <q-item v-for="{ id, item, title, mark } in rows" :key="id" class="q-px-none">
           <q-item-section class="items-start text-break">
             <q-btn
               flat
@@ -105,10 +134,13 @@ const views = computed(() =>
               no-caps
               align="left"
               color="primary"
-              :label="name(item) || item.target?.assetId.slice(-8)"
+              :label="title"
+              :aria-label="mark ? `${title}, ${mark}` : undefined"
               @click="emit('open', item.target)"
             />
-            <q-item-label caption>{{ label(item.kind) }}</q-item-label>
+            <q-item-label caption>{{
+              [label(item.kind), mark].filter(Boolean).join(' · ')
+            }}</q-item-label>
           </q-item-section>
         </q-item>
       </q-list>

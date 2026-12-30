@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { ownerDistinctions, useResourceContext } from '@/composables/use-resource-context';
+import {
+  apartFrom,
+  ownerDistinctions,
+  useResourceContext,
+} from '@/composables/use-resource-context';
 import InventoryResource from './InventoryResource.vue';
 import {
   AssetKind as K,
@@ -9,9 +13,11 @@ import {
   identityName,
   key,
   label,
+  resourceName,
   type AssetRef,
   type model,
 } from './api';
+import { showsPlace } from './resource-place';
 
 /** Each row carries its exact identity, so the page can return the focus to it. */
 const props = defineProps<{
@@ -54,27 +60,45 @@ type Row = {
   spoken: string;
   /** What tells it from another of the same name on this page; empty when there is none. */
   distinction: string;
+  /** The same for the eye, where the row on a phone looks like another; otherwise empty. */
+  mark: string;
   heading?: Heading;
 };
 const rows = computed(() => {
   const groups = new Map<string, Row[]>();
+  const all = [...props.contexts.values()];
+  const distinctions = ownerDistinctions(all);
   const listed = props.items.map((item) => {
     const id = key(item.target);
     const context = props.contexts.get(id);
-    return { id, item, context, name: identityName(item, context?.prefixCidr) };
+    const cidr = context?.prefixCidr;
+    return {
+      id,
+      item,
+      context,
+      place: contextPath(context, all, distinctions),
+      // A record without a name is spoken with its identity, which its title does not show.
+      name: identityName(item, cidr),
+      title: resourceName(item, cidr),
+    };
   });
-  const all = [...props.contexts.values()];
-  const distinctions = ownerDistinctions(all);
-  const placeOf = (context: model.ItemContext | undefined) =>
-    contextPath(context, all, distinctions);
-  for (const { id, item, context, name } of listed) {
-    const place = placeOf(context);
+  const placesOf = (others: typeof listed) => others.map((other) => other.place);
+  for (const { id, item, context, place, name, title } of listed) {
     const twins = listed.filter((other) => other.id !== id && other.name === name);
-    const apart = twins.every((twin) => placeOf(twin.context) !== place);
-    let distinction = '';
-    if (twins.length) distinction = apart ? place : (item.target?.assetId.slice(-8) ?? '');
+    const distinction = apartFrom(item.target, place, placesOf(twins));
     const spoken = distinction ? `${name}, ${distinction}` : name;
-    const row: Row = { id, item, context, place, spoken, distinction };
+    // The kind and the columns are on the screen, so they already tell some rows apart.
+    const alike = listed.filter(
+      (other) =>
+        other.id !== id &&
+        other.title === title &&
+        other.item.kind === item.kind &&
+        props.columns.every(({ id: column }) => value(other.item, column) === value(item, column)),
+    );
+    const words = apartFrom(item.target, place, placesOf(alike));
+    const placeShown = props.grouping === 'owner' || showsPlace(item.kind);
+    const mark = words === place && placeShown ? '' : words;
+    const row: Row = { id, item, context, place, spoken, distinction, mark };
     let group = 'local';
     let heading: Heading | undefined;
     if (props.grouping === 'party' && item.kind === K.WORKLOAD) {
@@ -208,7 +232,7 @@ function recreationOf(item: model.Item) {
 
     <q-list v-if="phone" separator>
       <template
-        v-for="{ id, item, context, place, spoken, distinction, heading } in rows"
+        v-for="{ id, item, context, place, spoken, distinction, mark, heading } in rows"
         :key="id"
       >
         <q-item v-if="heading" class="context-group">
@@ -248,6 +272,7 @@ function recreationOf(item: model.Item) {
                 :context="context"
                 :place="place"
                 :distinction="distinction"
+                :mark="mark"
                 :recreation="recreationOf(item)"
                 @open="emit('open', item.target)"
                 @owner="emit('owner', $event)"

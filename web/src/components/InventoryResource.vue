@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { AssetKind as K, resourceName, type model } from './api';
+import { resourceName, type model } from './api';
+import { isAddressed, isExecuted } from './resource-place';
 import { useResourceContext } from '@/composables/use-resource-context';
 
 const props = defineProps<{
@@ -10,6 +11,8 @@ const props = defineProps<{
   place: string;
   /** What a person who hears the list needs beside the name, when another row has it too. */
   distinction: string;
+  /** What a person who sees the list needs beside the name, when another row looks the same. */
+  mark?: string | undefined;
   /** Whether container changes wait for clarification; undefined offers no check. */
   recreation?: 'changed' | 'unchecked' | undefined;
 }>();
@@ -17,8 +20,8 @@ const emit = defineEmits<{ open: []; owner: [party: model.PartyRef]; recreation:
 const { addresses, ownerCaption } = useResourceContext();
 
 const name = computed(() => resourceName(props.item, props.context?.prefixCidr));
-const addressed = computed(() => [K.SERVICE, K.INTERFACE].includes(props.item.kind));
-const executed = computed(() => [K.WORKLOAD, K.CONTAINER].includes(props.item.kind));
+const addressed = computed(() => isAddressed(props.item.kind));
+const executed = computed(() => isExecuted(props.item.kind));
 const party = computed(() => props.context?.responsibility?.party);
 </script>
 
@@ -56,6 +59,7 @@ const party = computed(() => props.context?.responsibility?.party);
       :title="context?.prefixCidr"
       @click="emit('open')"
     />
+    <small v-if="mark" class="resource-owner">{{ mark }}</small>
     <q-btn
       v-if="recreation"
       flat

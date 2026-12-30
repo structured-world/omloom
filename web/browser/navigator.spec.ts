@@ -2782,6 +2782,137 @@ for (const size of [DESKTOP, PHONE])
     });
   });
 
+test('devices that look alike are told apart in sight before one is chosen on a phone', async ({
+  page,
+}) => {
+  // Only a screen reader was told which is which, so the eye had to guess.
+  await withFieldHost(async (url) => {
+    const { m, rpc, create } = workspaceClient(url);
+    const rack = await create(m.AssetKind.RACK, 'R07');
+    const alike = [
+      await create(m.AssetKind.DEVICE, 'EDGE', rack),
+      await create(m.AssetKind.DEVICE, 'EDGE', rack),
+    ];
+    const lower = await create(m.AssetKind.DEVICE, 'edge', rack);
+    // The rows of these two differ in their descriptions already.
+    const described: AssetRef[] = [];
+    for (const description of ['Upper switch', 'Lower switch']) {
+      const changes = [textField('name', 'core'), textField('description', description)];
+      const write = m.Write.create({ kind: m.AssetKind.DEVICE, parent: rack, changes });
+      described.push((await rpc({ oneofKind: 'write', write }, rack)).mutation.targets[0]);
+    }
+    const endOf = ({ assetId }: AssetRef) => assetId.slice(-8);
+    const row = ({ assetId }: AssetRef) =>
+      page
+        .getByRole('region', { name: 'Inventory', exact: true })
+        .locator(`[data-resource*="${assetId}"]`);
+
+    await page.setViewportSize(PHONE);
+    await page.goto(`${url}/#/?view=${m.View.HARDWARE}`);
+    await rowsOf(page).first().waitFor();
+    await treeEntry(page).click();
+    await treeRow(page, 'R07').click();
+    await expect(placeName(page)).toHaveText('R07');
+    await expect(rowsOf(page)).toHaveCount(5);
+    const expectTold = async () => {
+      for (const target of alike) {
+        const words = row(target).getByText(endOf(target), { exact: true });
+        await expect(words).toHaveCount(1);
+        await words.scrollIntoViewIfNeeded();
+        await expect(words).toBeInViewport({ ratio: 1 });
+      }
+      for (const target of [lower, ...described])
+        await expect(row(target)).not.toContainText(endOf(target));
+    };
+    await expectTold();
+
+    const [first, second] = alike as [AssetRef, AssetRef];
+    await page.getByRole('button', { name: 'Select', exact: true }).click();
+    await expectTold();
+    await row(second).getByRole('checkbox').click();
+    await expect(row(second).getByRole('checkbox')).toBeChecked();
+    await expect(row(first).getByRole('checkbox')).not.toBeChecked();
+    await page.getByRole('button', { name: 'Cancel selection', exact: true }).click();
+
+    const opener = row(second).getByRole('button', { name: `EDGE, ${endOf(second)}`, exact: true });
+    await opener.click();
+    await expect(page).toHaveURL(new RegExp(`asset=${second.assetId}`));
+    await expect(details(page)).toBeVisible();
+    await page.goBack();
+    await expect(details(page)).toHaveCount(0);
+    // After a click the focus can be on a part of the button.
+    await expect(row(second).locator(':focus')).toHaveCount(1);
+    await expectTold();
+
+    // The card of the rack lists the same devices.
+    await page.getByRole('button', { name: 'Open card', exact: true }).click();
+    const local = page.getByRole('region', { name: 'Local resources', exact: true });
+    await expect(local.getByText('device', { exact: true })).toHaveCount(1);
+    for (const target of alike)
+      await expect(local.getByText(`device · ${endOf(target)}`, { exact: true })).toBeVisible();
+    await local.getByRole('button', { name: `EDGE, ${endOf(second)}`, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`asset=${second.assetId}`));
+  });
+});
+
+for (const size of [DESKTOP, PHONE])
+  test(`a device without a known place is not mistaken for its placed twin at ${size.width}px`, async ({
+    page,
+  }) => {
+    // It has no place to be told by, so its name alone would stand for both.
+    await withFieldHost(async (url) => {
+      const { m, create } = workspaceClient(url);
+      const rack = await create(m.AssetKind.RACK, 'R07');
+      const placed = await create(m.AssetKind.DEVICE, 'EDGE', rack);
+      const loose = await create(m.AssetKind.DEVICE, 'EDGE');
+      await page.setViewportSize(size);
+      await page.goto(`${url}/#/?search=EDGE`);
+      await expect(rowsOf(page)).toHaveCount(2);
+      if (size === PHONE) await page.getByRole('button', { name: 'Select', exact: true }).click();
+      const end = loose.assetId.slice(-8);
+      for (const [{ assetId }, words] of [
+        [placed, 'R07'],
+        [loose, end],
+      ] as const) {
+        const row = page
+          .getByRole('region', { name: 'Inventory', exact: true })
+          .locator(`[data-resource*="${assetId}"]`);
+        await expect(row.getByRole('checkbox')).toHaveAccessibleName(`Select EDGE, ${words}`);
+        await expect(
+          row.getByRole('button', { name: `EDGE, ${words}`, exact: true }),
+        ).toBeVisible();
+        if (size === PHONE)
+          await expect(row.getByText(end, { exact: true })).toHaveCount(words === end ? 1 : 0);
+      }
+    });
+  });
+
+test('equal ports inside a rack name their hosts in sight on a phone', async ({ page }) => {
+  // Inside a place the rows have no headings of their owners.
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    const rack = await create(m.AssetKind.RACK, 'R07');
+    const ports: Record<string, AssetRef> = {};
+    for (const host of ['edge-07', 'edge-08']) {
+      const device = await create(m.AssetKind.DEVICE, host, rack);
+      ports[host] = await create(m.AssetKind.PORT, 'Gi1/0/24', device);
+    }
+    await page.setViewportSize(PHONE);
+    const inside = `branch=${rack.assetId}&branchInc=${rack.incarnation}`;
+    await page.goto(`${url}/#/?view=${m.View.NETWORK}&${inside}`);
+    await expect(placeName(page)).toHaveText('R07');
+    await page.getByRole('button', { name: 'Table', exact: true }).click();
+    await expect(rowsOf(page)).toHaveCount(2);
+    for (const [host, { assetId }] of Object.entries(ports)) {
+      const row = page
+        .getByRole('region', { name: 'Inventory', exact: true })
+        .locator(`[data-resource*="${assetId}"]`);
+      await expect(row.getByText(host)).toBeVisible();
+      await expect(row).not.toContainText(assetId.slice(-8));
+    }
+  });
+});
+
 test('another page of the list starts at its first row', async ({ page }) => {
   await withFieldHost(async (url) => {
     const { m, create } = workspaceClient(url);
