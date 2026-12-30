@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import type { Distinction, Distinctions } from '@/composables/use-resource-context';
 import { useWorkspaceWidth } from '@/composables/use-workspace-width';
 import { distinctPart } from '@/services/distinct-text';
+import { giveFocus } from '@/services/given-focus';
 import { key, label, type AssetRef, type model } from './api';
 
 /** Where the shown list or card is, and the way back to each level above it. */
@@ -177,11 +178,11 @@ defineExpose({
   bringToTop: () => bar.value?.scrollIntoView({ block: 'start' }),
   /** The name of what is shown, for a person who has just chosen it. */
   focus: () =>
-    (
+    giveFocus(
       places.value?.querySelector<HTMLElement>('[aria-current]') ??
-      places.value?.querySelector('button')
-    )?.focus(),
-  focusTree: () => bar.value?.querySelector<HTMLElement>('.place-tree')?.focus(),
+        places.value?.querySelector('button'),
+    ),
+  focusTree: () => giveFocus(bar.value?.querySelector<HTMLElement>('.place-tree')),
 });
 </script>
 

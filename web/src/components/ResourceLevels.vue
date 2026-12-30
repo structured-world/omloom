@@ -20,6 +20,7 @@ import {
 } from '@/composables/use-resource-context';
 import { isBranch, type LevelView, type ResourceEntry } from '@/composables/use-resource-navigator';
 import { distinctPart } from '@/services/distinct-text';
+import { byPointer } from '@/services/given-focus';
 import { nearestPlaces } from '@/services/nearest-places';
 import type { TreeNode, TreeRow } from '@/services/resource-tree';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
@@ -220,13 +221,13 @@ function toggle(node: TreeNode<ResourceEntry>) {
   if (node.level) tree().collapse(node);
   else tree().expand(node);
 }
-/**
- * The last choice here was made with a pointer, which shows its place itself. A browser cannot
- * tell: it takes the focus that a script gives after a click for a step of the keyboard.
- */
+/** The last choice here was a click, so Back with a pointer has no place of the keyboard to show. */
+let clicked = false;
+/** The focus came with a pointer, which shows its place itself. */
 const pointed = ref(false);
-function byPointer(action: (node: TreeNode<ResourceEntry>) => void, node: TreeNode<ResourceEntry>) {
-  pointed.value = true;
+function click(action: (node: TreeNode<ResourceEntry>) => void, node: TreeNode<ResourceEntry>) {
+  clicked = true;
+  pointed.value = byPointer();
   action(node);
 }
 /**
@@ -275,7 +276,7 @@ function press(event: KeyboardEvent) {
   const action = keys[event.key];
   if (!action) return;
   byKeyboard.value = true;
-  pointed.value = false;
+  pointed.value = clicked = false;
   event.preventDefault();
   action();
 }
@@ -286,6 +287,7 @@ function focused() {
   windowLeft = false;
   const element = area();
   if (!element) return;
+  pointed.value = clicked && byPointer();
   byKeyboard.value = !pointed.value && element.matches(':focus-visible');
   const node = props.view.active.value;
   if (!node || !activeRow.value) goTo(Math.floor(element.scrollTop / rowHeight.value), 1);
@@ -294,7 +296,6 @@ function focused() {
 function blurred() {
   windowLeft = document.activeElement === area();
   byKeyboard.value = false;
-  if (!windowLeft) pointed.value = false;
 }
 // The focus can arrive before the first rows, which then take it over.
 watch(props.view.tree, () => {
@@ -437,7 +438,7 @@ type Row = ReturnType<typeof rows>[number];
             @vue:mounted="drawn.add(row.id)"
             @vue:unmounted="drawn.delete(row.id)"
             @mousedown.prevent="byKeyboard = false"
-            @click="byPointer(choose, row.node)"
+            @click="click(choose, row.node)"
           >
             <q-btn
               v-if="row.resource.openable"
@@ -453,7 +454,7 @@ type Row = ReturnType<typeof rows>[number];
                   name: row.resource.name,
                 })
               "
-              @click.stop="byPointer(toggle, row.node)"
+              @click.stop="click(toggle, row.node)"
             />
             <span v-else-if="!matches" class="resource-row-spacer" />
             <q-icon :name="row.resource.icon" size="18px" class="q-mr-sm" aria-hidden="true" />

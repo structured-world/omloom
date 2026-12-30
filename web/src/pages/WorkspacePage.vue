@@ -78,6 +78,7 @@ import SelectionEditor from '@/components/SelectionEditor.vue';
 import ExportDialog from '@/components/ExportDialog.vue';
 import { downloadCsv } from '@/components/csv-download';
 import { focusedControl } from '@/services/focused-control';
+import { giveFocus } from '@/services/given-focus';
 import { present } from '@/services/present';
 import type { TreeNode } from '@/services/resource-tree';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
@@ -180,6 +181,7 @@ const columnOptions = computed(() => {
   return options;
 });
 /** A list as it was when a card was opened from it, for a person who comes back to it. */
+type LeftRow = WeakRef<TreeNode<ResourceEntry>> | undefined;
 interface LeftList {
   query: string;
   cursor: LocationQueryValue | LocationQueryValue[] | undefined;
@@ -188,6 +190,8 @@ interface LeftList {
   scroll: number;
   /** Undefined when the list takes care of the focus itself. */
   opener: WeakRef<HTMLElement> | undefined;
+  /** The row of the tree that opened the card; later cards may have moved the mark from it. */
+  row: LeftRow;
   /** Finds the row again when another read has drawn it anew. */
   target: string;
 }
@@ -686,18 +690,28 @@ function chosenInTree({ item, key: id }: ResourceEntry, words: Distinctions, mat
 const treePane = ref<InstanceType<typeof ResourceNavigator>>();
 const shownLevels = () => navigator.value?.matches.value ?? navigator.value?.levels;
 /** Addresses left by a choice in the tree, with the row that was chosen there; the latest is last. */
-const leftFromTree = new Map<string, WeakRef<TreeNode<ResourceEntry>> | undefined>();
+const leftFromTree = new Map<string, LeftRow>();
+function chosenRow(): LeftRow {
+  const row = shownLevels()?.active.value;
+  return row && new WeakRef(row);
+}
+/** The row may have gone with its branch, or belong to a search that is over. */
+function markAgain(left: LeftRow) {
+  const row = left?.deref();
+  const levels = shownLevels();
+  if (row && levels?.tree.value.indexOf(row) !== undefined) levels.active.value = row;
+}
 async function browseFromTree(entry: ResourceEntry, words: Distinctions, matched: boolean) {
   const stay = !treeScreen.value;
   const address = route.fullPath;
-  const row = shownLevels()?.active.value;
+  const row = chosenRow();
   const item = chosenInTree(entry, words, matched);
   await chooseBranch(item.target, {
     name: identityTitle(item, entry.context?.prefixCidr),
     stay,
   });
   if (route.fullPath === address) return;
-  leftFromTree.set(address, row && new WeakRef(row));
+  leftFromTree.set(address, row);
   for (const oldest of leftFromTree.keys()) {
     if (leftFromTree.size <= MAX_LEFT_LISTS) break;
     leftFromTree.delete(oldest);
@@ -711,10 +725,7 @@ function returnToTree(address: string) {
     else pathBar.value?.focus();
     return;
   }
-  const row = leftFromTree.get(address)?.deref();
-  const levels = shownLevels();
-  // The row may have gone with its branch, or belong to a search that is over.
-  if (row && levels?.tree.value.indexOf(row) !== undefined) levels.active.value = row;
+  markAgain(leftFromTree.get(address));
   treePane.value.focus();
 }
 onUnmounted(
@@ -731,7 +742,9 @@ onUnmounted(
   }),
 );
 function openFromTree(entry: ResourceEntry, words: Distinctions, matched: boolean) {
-  return open(chosenInTree(entry, words, matched).target);
+  const row = chosenRow();
+  const { target } = chosenInTree(entry, words, matched);
+  return open(target, route.query, route.query, undefined, row);
 }
 function openTreeScreen() {
   treeChoice = false;
@@ -1569,6 +1582,7 @@ async function open(
   selection: LocationQuery = route.query,
   parent: LocationQuery = selection,
   opener: HTMLElement | null = focusedControl() ?? null,
+  row?: LeftRow,
 ) {
   if (!target) return;
   // The inspected selection can outlive its route while the list reloads.
@@ -1579,7 +1593,7 @@ async function open(
     parent.incarnation === target.incarnation &&
     key(detail.value?.item?.target) === key(target)
   ) {
-    detailHeading.value?.focus({ preventScroll: true });
+    giveFocus(detailHeading.value, { preventScroll: true });
     return;
   }
   loading.value = true;
@@ -1592,6 +1606,7 @@ async function open(
       revision: selectionRevision.value,
       scroll: window.scrollY,
       opener: opener ? new WeakRef(opener) : undefined,
+      row,
       target: key(target),
     };
     const others = leftLists.filter(
@@ -1693,9 +1708,10 @@ async function closeDetail() {
 }
 function returnToOpener(left: LeftList) {
   if (!left.opener) return;
+  markAgain(left.row);
   const former = left.opener.deref();
   const opener = former?.isConnected ? former : linkInList(left.target);
-  if (opener) opener.focus({ preventScroll: true });
+  if (opener) giveFocus(opener, { preventScroll: true });
   else pathBar.value?.focus();
 }
 /** What opens a resource from its row, when the list on the screen has one. */
@@ -1709,13 +1725,13 @@ function focusAfterCard(target: string) {
   // The person is already somewhere else.
   if (activeElement && activeElement !== document.body) return;
   const link = linkInList(target);
-  if (link) link.focus();
+  if (link) giveFocus(link);
   else pathBar.value?.focus();
 }
 watch(detail, async (value, previous) => {
   await nextTick();
   if (value && key(value.item?.target) !== key(previous?.item?.target)) {
-    detailHeading.value?.focus({ preventScroll: true });
+    giveFocus(detailHeading.value, { preventScroll: true });
     if (window.matchMedia('(max-width: 700px)').matches) window.scrollTo(0, 0);
     // The card is above the list here; its heading alone would leave its place and its way
     // out above the screen.

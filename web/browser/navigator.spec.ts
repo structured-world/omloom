@@ -1549,6 +1549,144 @@ test('a pointer draws no frames in the tree and the next key marks one row', asy
   });
 });
 
+for (const touch of [false, true])
+  test.describe(touch ? 'by touch' : 'by mouse', () => {
+    test.use({ hasTouch: touch });
+    // Opening a card and going Back move the focus by a script, which a browser takes for the
+    // keyboard. A name is no field, so it never has a frame, only a small mark for the keyboard.
+    test('a card and Back show the focus to the keyboard alone', async ({ page }) => {
+      await withFieldHost(async (url) => {
+        const { m, create } = workspaceClient(url);
+        for (const name of ['host-01', 'host-02']) await create(m.AssetKind.DEVICE, name);
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await page.goto(url);
+        await expect(treeRow(page, 'host-01')).toBeVisible();
+        // Every drawn frame counts: a flash is over before an assertion could look.
+        await page.evaluate(() => {
+          const seen: string[] = [];
+          Object.assign(window, { seen });
+          const look = () => {
+            const focus = document.activeElement!;
+            const row = document.querySelector('[role=tree]:focus .resource-row.active');
+            const name = focus.tagName === 'H2' ? focus : undefined;
+            for (const [what, element] of Object.entries({ focus, row, name }))
+              if (element && getComputedStyle(element).outlineStyle !== 'none')
+                seen.push(`frame of ${what}`);
+            if (name && getComputedStyle(name, '::before').content !== 'none')
+              seen.push(`mark at ${name.textContent.trim()}`);
+            requestAnimationFrame(look);
+          };
+          look();
+        });
+        /** What has shown the focus since the last call, up to what is drawn now. */
+        const shown = () =>
+          page.evaluate(
+            () =>
+              new Promise<string[]>((done) =>
+                requestAnimationFrame(() =>
+                  requestAnimationFrame(() => {
+                    const { seen } = window as unknown as { seen: string[] };
+                    done([...new Set(seen.splice(0))]);
+                  }),
+                ),
+              ),
+          );
+        const heading = (name: string) =>
+          details(page).getByRole('heading', { name, exact: true, level: 2 });
+        const inTree = (name: string) => treeRow(page, name).getByText(name);
+        const inTable = (name: string) => rowsOf(page).getByRole('button', { name, exact: true });
+        const press = (target: ReturnType<typeof inTree>) =>
+          touch ? target.tap() : target.click();
+
+        await press(inTree('host-01'));
+        await expect(heading('host-01')).toBeFocused();
+        await press(inTree('host-02'));
+        await expect(heading('host-02')).toBeFocused();
+        /** Back through both cards leads to the very row that opened the first of them. */
+        const backToFirst = async () => {
+          await page.goBack();
+          await expect(heading('host-01')).toBeFocused();
+          await expect(treeRow(page, 'host-01')).toHaveAttribute('aria-current', 'true');
+          await expect(treeRow(page, 'host-02')).not.toHaveAttribute('aria-current');
+          await page.goBack();
+          await expect(details(page)).toHaveCount(0);
+          await expect(resourceTree(page)).toBeFocused();
+          await expect(resourceTree(page)).toHaveAttribute(
+            'aria-activedescendant',
+            (await treeRow(page, 'host-01').getAttribute('id'))!,
+          );
+        };
+        await backToFirst();
+        await press(inTable('host-02'));
+        await expect(heading('host-02')).toBeFocused();
+        await page.goBack();
+        await expect(inTable('host-02')).toBeFocused();
+        await press(inTable('host-02'));
+        await expect(heading('host-02')).toBeFocused();
+        expect(await shown()).toEqual([]);
+
+        // The next Tab goes on from the name to a control of the card, which shows its focus.
+        await page.keyboard.press('Tab');
+        await expect(details(page).locator(':focus')).toHaveCSS('outline-style', 'solid');
+        await page.goBack();
+        await expect(inTable('host-02')).toBeFocused();
+        await expect(inTable('host-02')).toHaveCSS('outline-style', 'solid');
+        await shown();
+
+        // The same card opened with the keyboard marks its name, from either list.
+        await page.keyboard.press('Enter');
+        await expect(heading('host-02')).toBeFocused();
+        const fromTable = await shown();
+        expect(fromTable).toContain('mark at host-02');
+        expect(fromTable).not.toContain('frame of name');
+        /** Enters the tree as a person does, from the field above it, and marks one of its ends. */
+        const walk = async (key: 'Home' | 'End', name: string) => {
+          await findField(page).click();
+          await page.keyboard.press('Tab');
+          await expect(resourceTree(page)).toBeFocused();
+          await page.keyboard.press(key);
+          await expect.poll(() => framedIn(page)).toEqual([name]);
+        };
+        await walk('Home', 'host-01');
+        await page.keyboard.press('Enter');
+        await expect(heading('host-01')).toBeFocused();
+        const fromTree = await shown();
+        expect(fromTree).toContain('mark at host-01');
+        expect(fromTree).not.toContain('frame of name');
+        await page.goBack();
+        await expect(heading('host-02')).toBeFocused();
+        await page.goBack();
+        await expect(inTable('host-02')).toBeFocused();
+        await expect(inTable('host-02')).toHaveCSS('outline-style', 'solid');
+
+        // A row of the tree chosen with the keyboard is framed again after Back.
+        await walk('End', 'host-02');
+        await page.keyboard.press('Enter');
+        await expect(heading('host-02')).toBeFocused();
+        await page.goBack();
+        await expect(resourceTree(page)).toBeFocused();
+        await expect.poll(() => framedIn(page)).toEqual(['host-02']);
+        // A pointer after the keyboard shows nothing, and the first key after its Back does.
+        await press(inTree('host-01'));
+        await expect(heading('host-01')).toBeFocused();
+        await shown();
+        await page.goBack();
+        await expect(resourceTree(page)).toBeFocused();
+        expect(await shown()).toEqual([]);
+        await page.keyboard.press('ArrowDown');
+        await expect.poll(() => framedIn(page)).toEqual(['host-02']);
+        // Enter after Back through two cards opens the row named there, not the last one chosen.
+        await press(inTree('host-01'));
+        await expect(heading('host-01')).toBeFocused();
+        await press(inTree('host-02'));
+        await expect(heading('host-02')).toBeFocused();
+        await backToFirst();
+        await page.keyboard.press('Enter');
+        await expect(heading('host-01')).toBeFocused();
+      });
+    });
+  });
+
 test('Back after a click marks the row that the keyboard goes on from', async ({ page }) => {
   await withFieldHost(async (url) => {
     const { m, create } = workspaceClient(url);

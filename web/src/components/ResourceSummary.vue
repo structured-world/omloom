@@ -34,7 +34,9 @@ const fieldName = (id: string) =>
   <div class="row no-wrap items-start">
     <div class="col">
       <div class="text-caption text-grey-8">{{ label(item.kind) }}</div>
-      <h2 ref="heading" tabindex="-1">{{ name || $t('resourceDetails.label') }}</h2>
+      <h2 ref="heading" class="resource-name relative-position" tabindex="-1">
+        {{ name || $t('resourceDetails.label') }}
+      </h2>
     </div>
     <q-btn
       flat
