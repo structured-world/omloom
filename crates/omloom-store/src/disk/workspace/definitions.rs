@@ -212,7 +212,7 @@ fn convert(
     Ok(output)
 }
 
-impl Store {
+impl Tx<'_> {
     pub(super) fn workspace_definitions(&self, context: &Context) -> Result<Vec<api::Definition>> {
         self.workspace_rows("definitions", MAX_DEFINITIONS)?
             .iter()
@@ -225,6 +225,15 @@ impl Store {
             })
             .collect()
     }
+}
+impl Store {
+    pub(super) fn workspace_definitions(&self, context: &Context) -> Result<Vec<api::Definition>> {
+        let tx = self.begin()?;
+        let definitions = tx.workspace_definitions(context)?;
+        tx.commit()?;
+        Ok(definitions)
+    }
+
     pub(super) fn workspace_definition(
         &self,
         context: &Context,

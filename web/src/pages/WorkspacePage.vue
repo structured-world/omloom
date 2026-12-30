@@ -6,7 +6,8 @@ import LocalResources from '@/components/LocalResources.vue';
 import ResourceEvidence from '@/components/ResourceEvidence.vue';
 import ResourceRelations from '@/components/ResourceRelations.vue';
 import ResourceSummary from '@/components/ResourceSummary.vue';
-import NetworkTree from '@/components/NetworkTree.vue';
+import ResourceNavigator from '@/components/ResourceNavigator.vue';
+import WorkspacePath from '@/components/WorkspacePath.vue';
 import HostImportEditor from '@/components/HostImportEditor.vue';
 import CategoryNav from '@/components/CategoryNav.vue';
 import InventoryTable from '@/components/InventoryTable.vue';
@@ -14,6 +15,13 @@ import NetworkSelectors from '@/components/NetworkSelectors.vue';
 import SelectedResources from '@/components/SelectedResources.vue';
 import WorkspaceActions from '@/components/WorkspaceActions.vue';
 import { workspaceViews } from '@/components/workspace-views';
+import {
+  isBranch,
+  useResourceNavigator,
+  type LevelView,
+  type ResourceEntry,
+} from '@/composables/use-resource-navigator';
+import { ownerDistinctions, type Distinctions } from '@/composables/use-resource-context';
 import { useSoftwareFields } from '@/composables/use-software-fields';
 import { useWorkspaceWidth } from '@/composables/use-workspace-width';
 import { useI18n } from 'vue-i18n';
@@ -55,8 +63,8 @@ const loadTopology = () => import('@/components/NetworkTopology.vue');
 const NetworkTopology = defineAsyncComponent(loadTopology);
 const spatial = ref(false);
 const selectMode = ref(false);
-import { useRoute, useRouter } from 'vue-router';
-import type { LocationQuery } from 'vue-router';
+import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
+import type { LocationQuery, LocationQueryRaw, LocationQueryValue } from 'vue-router';
 import AssetEditor from '@/components/AssetEditor.vue';
 import SchemaEditor from '@/components/SchemaEditor.vue';
 import ImportEditor from '@/components/ImportEditor.vue';
@@ -71,13 +79,16 @@ import SelectionEditor from '@/components/SelectionEditor.vue';
 import ExportDialog from '@/components/ExportDialog.vue';
 import { downloadCsv } from '@/components/csv-download';
 import { focusedControl } from '@/services/focused-control';
+import { giveFocus, watchDeparture, type Departure } from '@/services/given-focus';
 import { present } from '@/services/present';
+import type { TreeNode } from '@/services/resource-tree';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
 import { useWorkspaceStore } from '@/stores/workspace';
 import {
   call,
   model,
   label,
+  input,
   display,
   resourceName as resourceTitle,
   identityName as identityTitle,
@@ -93,9 +104,9 @@ import {
 const router = useRouter();
 const route = useRoute();
 const { t } = useI18n();
-const { phone } = useWorkspaceWidth();
+const { phone, compact } = useWorkspaceWidth();
 const workspace = useWorkspaceStore();
-const { identity, definitions, views, loading } = storeToRefs(workspace);
+const { identity, definitions, views, loading, navigationOpen } = storeToRefs(workspace);
 const ownerRequestContext = ref<{ account?: AssetRef; target?: AssetRef }>();
 const recordingContainer = ref<model.Item>();
 const recordedContainer = ref<{ workload: AssetRef; instance: AssetRef }>();
@@ -170,11 +181,81 @@ const columnOptions = computed(() => {
       options.push({ id, name: t('workspace.columns.unavailable', { id }) });
   return options;
 });
-let listScroll = 0;
-let listQuery = '';
-let listFocus: HTMLElement | undefined;
-let listSelection: { members: SelectedMember[]; revision?: bigint | undefined } = { members: [] };
-let returnQuery: LocationQuery | undefined;
+/** Which row of the tree stands for a resource that is on several ways through it. */
+interface TreeWay {
+  tree: symbol;
+  id: string;
+  keys: readonly string[];
+}
+/** A list as it was when a card was opened from it, for a person who comes back to it. */
+interface LeftList {
+  query: string;
+  cursor: LocationQueryValue | LocationQueryValue[] | undefined;
+  members: SelectedMember[];
+  revision: bigint | undefined;
+  scroll: number;
+  /** Undefined when the list takes care of the focus itself. */
+  opener: WeakRef<HTMLElement> | undefined;
+  /** The row of the tree that opened the card; later cards may have moved the mark from it. */
+  row: TreeWay | undefined;
+  /** Finds the row again when another read has drawn it anew. */
+  target: string;
+}
+/** One inspection can lead through several lists, and Back passes each of them again. */
+const MAX_LEFT_LISTS = 16;
+/** The latest one is last. */
+let leftLists: LeftList[] = [];
+/** The address of a branch that was chosen anew and not returned to: it starts without old marks. */
+let chosenAddress = '';
+/** The list on the screen as it was left; another page of it when its own is no longer there. */
+function leftList(): LeftList | undefined {
+  if (route.fullPath === chosenAddress) return undefined;
+  const same = leftLists.filter((left) => left.query === loadedQuery);
+  return same.findLast((left) => left.cursor === route.query.cursor) ?? same.at(-1);
+}
+/** The marks of a list at the step of the history where it was left. */
+interface LeftMarks {
+  query: string;
+  members: SelectedMember[];
+  revision: bigint | undefined;
+}
+const MAX_LEFT_MARKS = 64;
+/** By the step of the history: the same branch chosen twice is two visits with their own marks. */
+const leftMarks = new Map<number, LeftMarks>();
+const historyStep = () => Number(router.options.history.state.position);
+let currentStep = historyStep();
+/** The marks of the step that the history has returned to. */
+let returnedMarks: LeftMarks | undefined;
+/** Those of them that wait for their rows. */
+let awaitedMarks: LeftMarks | undefined;
+onUnmounted(
+  router.afterEach((to, from, failure) => {
+    if (failure) return;
+    leftMarks.delete(currentStep);
+    leftMarks.set(currentStep, {
+      query: loadedQuery,
+      // A list that is left before its rows arrive has not lost its marks.
+      members: awaitedMarks?.members ?? [...members.value],
+      revision: awaitedMarks ? awaitedMarks.revision : selectionRevision.value,
+    });
+    for (const oldest of leftMarks.keys()) {
+      if (leftMarks.size <= MAX_LEFT_MARKS) break;
+      leftMarks.delete(oldest);
+    }
+    currentStep = historyStep();
+    returnedMarks = to.fullPath === historyTarget ? leftMarks.get(currentStep) : undefined;
+    // A branch and its own card can share a query but have separate selections.
+    // Paging within one list keeps the selection across pages.
+    if (from.query.asset !== to.query.asset || from.query.incarnation !== to.query.incarnation) {
+      awaitedMarks = undefined;
+      // These rows are already here. A later response must respect any edits since Back.
+      if (returnedMarks?.query === loadedQuery) {
+        members.value = returnedMarks.members;
+        selectionRevision.value = returnedMarks.revision;
+      }
+    }
+  }),
+);
 const powerReview = ref<{ query: model.EvaluateRequirements; roots: string }>();
 const powerCorrection = ref<string>();
 function rememberPower(query?: model.EvaluateRequirements) {
@@ -196,6 +277,24 @@ const softwareFields = useSoftwareFields();
 const secondary = { outline: true, rounded: true, noCaps: true, color: 'primary' };
 const summary = ref<InstanceType<typeof ResourceSummary>>();
 const detailHeading = computed(() => summary.value?.heading);
+/** The name of the card and its way out are both on the screen. */
+function cardHeadShown() {
+  const box = summary.value?.head?.getBoundingClientRect();
+  return !!box && box.top >= 0 && box.bottom <= window.innerHeight;
+}
+/** Puts the person at the card that they have opened. */
+function goToCard() {
+  giveFocus(detailHeading.value, { preventScroll: true });
+  showCardHead();
+}
+/** A card already in view does not move. */
+function showCardHead() {
+  if (cardHeadShown()) return;
+  if (window.matchMedia('(max-width: 700px)').matches) window.scrollTo(0, 0);
+  // The card is above the list here; its heading alone would leave its place above the screen.
+  else if (window.matchMedia('(max-width: 1349px)').matches) pathBar.value?.bringToTop();
+  else summary.value?.head?.scrollIntoView({ block: 'nearest' });
+}
 type SelectedMember = { target: AssetRef; title: string };
 const members = ref<SelectedMember[]>([]);
 const selectionRevision = ref<bigint>();
@@ -383,13 +482,10 @@ const neighborhoodRoot = computed((): AssetRef | undefined => {
     ? { assetId: networkRoot, incarnation: networkRootInc }
     : undefined;
 });
-const navigatorOpen = ref(false);
-const navigatorRefresh = ref(0);
+/** The resource whose contents are listed. */
 const branch = computed((): AssetRef | undefined => {
   const { branch, branchInc } = route.query;
-  return routeView.value === model.View.NETWORK &&
-    typeof branch === 'string' &&
-    typeof branchInc === 'string'
+  return typeof branch === 'string' && typeof branchInc === 'string'
     ? { assetId: branch, incarnation: branchInc }
     : undefined;
 });
@@ -466,41 +562,325 @@ async function openNetworkBoundary(target: AssetRef) {
     delete selection[field];
   await open(target, selection, route.query);
 }
-const treeQuery = computed(() =>
-  model.Query.create(
+const unknownSite = computed(() => route.query.unknownSite === '1');
+/** The tree follows the scope and the view, never the filters of the list beside it. */
+const navigator = useResourceNavigator(() => {
+  const view = routeView.value;
+  if (![model.View.OVERVIEW, model.View.NETWORK, model.View.HARDWARE].includes(view))
+    return undefined;
+  return model.Query.create(
     present({
-      view: model.View.OVERVIEW,
+      // Addresses are found through the places that hold them.
+      view: view === model.View.NETWORK ? model.View.OVERVIEW : view,
       roots: roots(),
       levelOnly: true,
-      columns: ['name'],
+      columns: ['name', 'description'],
       sort: 'name',
       limit: 25,
+      includeContext: true,
       omitHostLocal: true,
       network:
         sites.value.length || unknownSite.value
           ? model.NetworkSelection.create({ sites: sites.value, unplaced: unknownSite.value })
           : undefined,
     }),
-  ),
-);
-const treeScope = computed(() => JSON.stringify(model.Query.toJson(treeQuery.value)));
-const selectedBranch = ref<model.Item>();
-const branchItem = computed(() =>
-  key(selectedBranch.value?.target) === key(branch.value) ? selectedBranch.value : undefined,
-);
-function chooseBranch(item?: model.Item) {
-  selectedBranch.value = item;
-  returnQuery = undefined;
-  return change({
-    branch: item?.target?.assetId,
-    branchInc: item?.target?.incarnation,
+  );
+});
+/** The name under which a branch was chosen, until its own place has been read. */
+const chosenBranch = shallowRef<{ id: string; name: string }>();
+const pathOf = (target: AssetRef) =>
+  [page.value.focusPath, detail.value?.path].find(
+    (path) => key(path?.resources.at(-1)?.target) === key(target),
+  );
+function nameInPath(target: AssetRef) {
+  const last = pathOf(target)?.resources.at(-1);
+  if (last) return last.name || label(last.kind);
+  return chosenBranch.value?.id === key(target) ? chosenBranch.value.name : '';
+}
+/** The open card, or the resource whose contents are listed. */
+const place = computed(() => {
+  const item = detail.value?.item;
+  const target = item?.target ?? branch.value;
+  if (!target) return undefined;
+  const waiting = loading.value ? '…' : t('workspace.path.unavailable');
+  return {
+    target,
+    name: item
+      ? detailName.value || nameInPath(target) || label(item.kind)
+      : nameInPath(target) || waiting,
+    path: pathOf(target),
+    card: !!item,
+    contents: !!item && isBranch(item.kind),
+    childless: !!item && !!detail.value?.childless,
+  };
+});
+/** Paths of the current roots; those of an earlier selection are not shown for them. */
+const rootPaths = computed(() => {
+  const { rootPaths } = page.value;
+  const current = query.value.roots;
+  const fits = rootPaths.every(({ resources }, index) => {
+    const last = resources.at(-1);
+    return !last || key(last.target) === key(current[index]);
+  });
+  return fits && rootPaths.length === current.length ? rootPaths : [];
+});
+/** An empty list still has the resource itself to offer. */
+const emptyOwner = computed(() => {
+  if (place.value) return place.value;
+  const last = rootPaths.value.length === 1 ? rootPaths.value[0]?.resources.at(-1) : undefined;
+  return last?.target && { target: last.target, name: last.name || label(last.kind) };
+});
+const pathBar = ref<InstanceType<typeof WorkspacePath>>();
+const results = ref<HTMLElement>();
+/**
+ * Where a person goes on after a chosen selection has arrived, unless they have gone on
+ * themselves since they chose it. A page that they have moved meanwhile stays where it is.
+ */
+interface Arrival {
+  route: string;
+  since: Departure;
+  go: (scrolled: boolean) => void;
+}
+let arrival: Arrival | undefined;
+async function goThen(values: Parameters<typeof change>[0], go: Arrival['go']) {
+  // Set first: the read starts as soon as the address changes.
+  arrival = { route: '', since: watchDeparture(), go };
+  const next = arrival;
+  await change(values);
+  next.route = route.fullPath;
+}
+function turnPage(cursor?: string) {
+  return goThen({ cursor }, (scrolled) => {
+    results.value?.focus({ preventScroll: true });
+    if (!scrolled) results.value?.scrollIntoView({ block: 'start' });
+  });
+}
+async function chooseBranch(target?: AssetRef, { name = '', stay = false, selection = {} } = {}) {
+  const previous = route.fullPath;
+  chosenBranch.value = target && { id: key(target), name };
+  const values = {
+    ...selection,
+    branch: target?.assetId,
+    branchInc: target?.incarnation,
     asset: undefined,
     incarnation: undefined,
     trail: undefined,
     origin: undefined,
+    localSearch: undefined,
+    localKind: undefined,
+    localFilter: undefined,
+    localCursor: undefined,
+    // Placed resources only: this filter would hide everything in the branch.
+    ...(target && { unplaced: undefined }),
+  };
+  await (stay
+    ? change(values)
+    : goThen(values, (scrolled) => pathBar.value?.focus({ preventScroll: scrolled })));
+  if (route.fullPath === previous) return;
+  chosenAddress = route.fullPath;
+  // The outgoing visit now owns its marks, even when the new list has the same query.
+  awaitedMarks = undefined;
+  if (members.value.length) selected.value = [];
+}
+/** Lists what the open card holds, under the conditions that its own list has now. */
+function showContents() {
+  const item = detail.value?.item;
+  return chooseBranch(item?.target, {
+    name: detailName.value,
+    selection: {
+      search: query.value.search || undefined,
+      kind: query.value.kinds.length ? query.value.kinds.map(String) : undefined,
+      filter: typeof route.query.localFilter === 'string' ? route.query.localFilter : undefined,
+    },
   });
 }
-const unknownSite = computed(() => route.query.unknownSite === '1');
+/** On a phone the tree takes the whole screen. */
+const treeScreen = ref(false);
+let treeChoice = false;
+/** The place chosen in the search of the tree, to which the tree opens afterwards. */
+let found = '';
+/**
+ * The words by which a person has told resources from their namesakes, for the path to
+ * repeat. It shows them only while they still end the description that it has itself.
+ */
+const toldWords = shallowRef<Distinctions>(new Map());
+const MAX_TOLD_WORDS = 256;
+function rememberWords(words: Distinctions) {
+  if (!words.size) return;
+  const known = new Map(toldWords.value);
+  for (const [id, distinction] of words) {
+    known.delete(id);
+    known.set(id, distinction);
+  }
+  toldWords.value = new Map([...known].slice(-MAX_TOLD_WORDS));
+}
+function chosenInTree({ item, key: id }: ResourceEntry, words: Distinctions, matched: boolean) {
+  rememberWords(words);
+  found = matched ? id : '';
+  treeChoice = treeScreen.value;
+  treeScreen.value = false;
+  return item;
+}
+const treePane = ref<InstanceType<typeof ResourceNavigator>>();
+const shownLevels = () => navigator.value?.matches.value ?? navigator.value?.levels;
+/** Addresses left by a choice in the tree, with the row that was chosen there; the latest is last. */
+const leftFromTree = new Map<string, TreeWay | undefined>();
+const chosenRow = () => wayOf(shownLevels()?.active.value, shownLevels());
+/**
+ * The row is found by its way, as a branch that was closed and opened again has new nodes. In
+ * a branch that stays closed its nearest shown owner stands for it. A search can be over.
+ */
+function markAgain(left: TreeWay | undefined) {
+  const levels = shownLevels();
+  if (!left || left.tree !== levels?.id) return;
+  for (let end = left.keys.length; end > 0; end--) {
+    const row = levels.tree.value.locate(left.keys.slice(0, end));
+    if (typeof row === 'string') continue;
+    if (levels.active.value !== row) levels.resume(row);
+    return;
+  }
+}
+/** By the step of the history, so that Back finds the row that was current there. */
+const treeWays = new Map<number, TreeWay>();
+/** The way that belongs to the address, which can be ahead of the card on the screen. */
+const chosenWay = shallowRef<TreeWay>();
+/** The way to the resource on the screen. */
+const currentWay = shallowRef<TreeWay>();
+function placeIn({ asset, incarnation, branch, branchInc }: LocationQuery) {
+  const [assetId, inc] = asset ? [asset, incarnation] : [branch, branchInc];
+  return typeof assetId === 'string' && typeof inc === 'string'
+    ? key({ assetId, incarnation: inc })
+    : '';
+}
+function keepWay(way: TreeWay | undefined) {
+  const step = historyStep();
+  chosenWay.value = way;
+  treeWays.delete(step);
+  if (way) treeWays.set(step, way);
+  for (const oldest of treeWays.keys()) {
+    if (treeWays.size <= MAX_LEFT_MARKS) break;
+    treeWays.delete(oldest);
+  }
+}
+/** Only for the resource at the address: another choice may have overtaken this one. */
+function keepWayTo(way: TreeWay | undefined) {
+  if (way && way.id === placeIn(route.query)) keepWay(way);
+}
+function wayOf(
+  node: TreeNode<ResourceEntry> | undefined,
+  levels = navigator.value?.levels,
+): TreeWay | undefined {
+  if (!node || !levels) return undefined;
+  return { tree: levels.id, id: node.entry.key, keys: levels.tree.value.wayTo(node) };
+}
+onUnmounted(
+  router.afterEach((to, from, failure) => {
+    if (failure) return;
+    if (to.fullPath === historyTarget) chosenWay.value = treeWays.get(historyStep());
+    else keepWay(placeIn(to.query) === placeIn(from.query) ? chosenWay.value : undefined);
+  }),
+);
+watchEffect(() => {
+  const levels = navigator.value?.levels;
+  const tree = levels?.tree.value;
+  const id = key(place.value?.target);
+  const fits = (way: TreeWay | undefined) =>
+    !!tree && way?.id === id && way.tree === levels?.id && tree.locate(way.keys) !== 'gone';
+  if (fits(chosenWay.value)) currentWay.value = chosenWay.value;
+  else if (!fits(currentWay.value)) {
+    // Opened from elsewhere: a single row stands for it, but nothing tells which one of several.
+    const rows = tree && id ? tree.occurrences(id) : [];
+    currentWay.value = rows.length === 1 ? wayOf(rows[0]) : undefined;
+    // More rows of it can appear later, and the mark stays where it was.
+    if (!chosenWay.value) keepWayTo(currentWay.value);
+  }
+});
+/**
+ * Opens the tree at its current row, or else on the way that the page shows to this place;
+ * the row reached there is the current one from then on.
+ */
+function revealPlace(levels: LevelView | undefined) {
+  if (currentWay.value) return levels?.revealWay(currentWay.value.keys);
+  const shown = place.value?.path?.resources.map(({ target }) => key(target));
+  if (!shown) return;
+  levels?.reveal(shown, (node) => {
+    if (!currentWay.value) keepWayTo(wayOf(node));
+  });
+}
+async function browseFromTree(entry: ResourceEntry, words: Distinctions, matched: boolean) {
+  const stay = !treeScreen.value;
+  const address = route.fullPath;
+  const row = chosenRow();
+  const item = chosenInTree(entry, words, matched);
+  await chooseBranch(item.target, {
+    name: identityTitle(item, entry.context?.prefixCidr),
+    stay,
+  });
+  if (!matched) keepWayTo(row);
+  if (route.fullPath === address) return;
+  leftFromTree.set(address, row);
+  for (const oldest of leftFromTree.keys()) {
+    if (leftFromTree.size <= MAX_LEFT_LISTS) break;
+    leftFromTree.delete(oldest);
+  }
+}
+/** Continues in the tree where a branch was chosen, unless the person has the focus elsewhere. */
+function returnToTree(address: string, options: FocusOptions) {
+  if (document.activeElement !== document.body) return;
+  markAgain(leftFromTree.get(address));
+  if (treePane.value) treePane.value.focus(options);
+  else if (phone.value) pathBar.value?.focusTree(options);
+  else pathBar.value?.focus(options);
+}
+onUnmounted(
+  router.afterEach((to, from, failure) => {
+    if (failure) return;
+    if (to.fullPath !== historyTarget) {
+      // Another way out of this address: its list or its card takes the person back.
+      leftFromTree.delete(from.fullPath);
+      return;
+    }
+    // What had the focus can go away with the former list, so this waits for the next one.
+    if (leftFromTree.has(to.fullPath))
+      arrival = {
+        route: to.fullPath,
+        since: watchDeparture(),
+        go: (scrolled) => returnToTree(to.fullPath, { preventScroll: scrolled }),
+      };
+  }),
+);
+async function openFromTree(entry: ResourceEntry, words: Distinctions, matched: boolean) {
+  const row = chosenRow();
+  const { target } = chosenInTree(entry, words, matched);
+  await open(target, route.query, route.query, undefined, row);
+  if (!matched) keepWayTo(row);
+}
+function openTreeScreen() {
+  treeChoice = false;
+  // An earlier choice that arrives now must not take the focus from the tree.
+  arrival = undefined;
+  treeScreen.value = true;
+  if (!navigator.value?.matches.value) revealPlace(navigator.value?.levels);
+}
+/** Without a choice the focus goes back to the button that opened the tree. */
+function treeScreenClosed() {
+  if (!treeChoice) pathBar.value?.focusTree();
+}
+watch([navigator, () => navigator.value?.matches.value], ([tree, matches], [former, before]) => {
+  if (tree !== former || matches || !before) return;
+  const current = place.value;
+  if (found && current?.path && found === key(current.target)) revealPlace(tree?.levels);
+  found = '';
+});
+watch(phone, () => {
+  treeScreen.value = false;
+});
+// Back on a phone leaves the tree, not the selection behind it.
+onBeforeRouteUpdate((to) => {
+  if (!treeScreen.value || to.fullPath !== historyTarget) return true;
+  treeScreen.value = false;
+  return false;
+});
 const MAX_LAYOUT_PINS = 64;
 const savedPins = shallowRef<model.NetworkPin[]>([]);
 const movedPins = ref(new Map<string, model.NetworkPin>());
@@ -716,7 +1096,7 @@ const scopeRestrictions = computed(() => {
   if (branch.value)
     result.push({
       id: 'branch',
-      name: resourceName(branchItem.value) || t('workspace.recovery.branch'),
+      name: nameInPath(branch.value) || t('workspace.recovery.branch'),
     });
   return result;
 });
@@ -873,6 +1253,20 @@ function parseResponsibility(): model.ResponsibilityFilter | undefined {
     return model.ResponsibilityFilter.create();
   }
 }
+const conditionText = ({ field, value }: model.Predicate) =>
+  `${definitions.value.find((d) => d.id === field)?.name ?? field} = ${display(value)}`;
+const responsibilityText = ({ facet, issuer, subject }: model.ResponsibilityFilter) =>
+  `${model.ResponsibilityFacet[facet]?.toLowerCase().replaceAll('_', ' ')}: ${issuer} / ${subject}`;
+/** Everything that narrows the list, for a place that shows the list without its filters. */
+const conditions = computed(() => {
+  const { search, kinds, predicates, responsibility } = query.value;
+  return [
+    ...(search.trim() ? [`“${search.trim()}”`] : []),
+    ...kinds.map((kind) => label(kind)),
+    ...predicates.map(conditionText),
+    ...(responsibility ? [responsibilityText(responsibility)] : []),
+  ];
+});
 const activeView = computed(() => views.value.find((v) => v.id === route.query.saved));
 const viewName = computed(() => workspaceViews.find(({ view }) => view === shown.value.view)?.name);
 const currentTitle = computed(() =>
@@ -953,6 +1347,26 @@ const shown = shallowRef(arrangement());
 function arrange() {
   shown.value = arrangement();
 }
+const rootKeys = ({ roots }: model.Query) => roots.map(key).join('|');
+/** The place whose contents the listed rows are. */
+const listedPlace = shallowRef({ roots: '', focus: '' });
+/**
+ * The page already names another place than the one its rows are from. They keep their room
+ * until the new ones arrive, but are neither shown nor open to a choice: an equal name would
+ * pass for a resource of the new place. A neighborhood has its own read.
+ */
+const rowsForeign = computed(() => {
+  if (!listed.value || neighborhoodRoot.value) return false;
+  const { roots, focus } = listedPlace.value;
+  if (roots !== rootKeys(query.value)) return true;
+  return focus !== key(query.value.focus);
+});
+const descriptions = computed(() => {
+  const items = listed.value && !rowsForeign.value ? page.value.items : [];
+  const description = (item: model.Item) =>
+    input(item.fields.find(({ name }) => name === 'description'));
+  return new Map(items.map((item) => [key(item.target), description(item)]));
+});
 /** Another view is on its way; the choices of the shown one no longer fit the request. */
 const viewLeaving = computed(() => shown.value.view !== query.value.view);
 /** Offered only while the panel that clarifies the changes is present. */
@@ -981,6 +1395,14 @@ function resourceName(item: model.Item | undefined) {
 function identityName(item: model.Item | undefined) {
   return identityTitle(item, rowContexts.value.get(key(item?.target))?.prefixCidr);
 }
+/**
+ * The card last asked for, or none, and what the person has done since. Once they have gone
+ * elsewhere, its answer moves neither their focus nor the page. A return to the list also leaves
+ * a page that they have moved, while a card that has opened still comes into view.
+ */
+let asked: { card: string | undefined; since: Departure } | undefined;
+const departed = () => !!asked?.since.gone();
+const scrolled = () => !!asked?.since.scrolled();
 let generation = 0;
 let loadedQuery = '';
 let detailRefresh: Promise<void> = Promise.resolve();
@@ -1018,12 +1440,17 @@ async function load({ background = false } = {}) {
     invalidateExport();
     search.value = query.value.search;
     loadedQuery = signature;
+    awaitedMarks = returnedMarks?.query === signature ? returnedMarks : undefined;
   }
   const target =
     route.query.asset && route.query.incarnation
       ? { assetId: String(route.query.asset), incarnation: String(route.query.incarnation) }
       : undefined;
-  if (!background) detailLoading.value = !!target;
+  if (!background) {
+    detailLoading.value = !!target;
+    // Another list under the same card is no new question about the card.
+    if (asked?.card !== key(target)) asked = { card: key(target), since: watchDeparture() };
+  }
   /** A form that was opened during this read outweighs its answer. */
   let yielded = false;
   const showDetail = (next: model.Detail) => {
@@ -1056,6 +1483,8 @@ async function load({ background = false } = {}) {
         .catch((e) => {
           if (turn !== generation) return;
           detailLoading.value = false;
+          // A retry asks anew; until then a live answer still minds where the person has gone.
+          if (asked) asked.card = undefined;
           const code = (e as { code?: string }).code;
           const unavailable =
             code === 'PERMISSION_DENIED' || code === 'NOT_FOUND' || code === 'ABORTED';
@@ -1089,8 +1518,18 @@ async function load({ background = false } = {}) {
       return;
     }
     if (result.oneofKind !== 'page') throw Error(t('workspace.errors.inventory'));
+    // The card can arrive before its list. A shorter list then moves the page under the card.
+    const keepCardHead = !background && !!target && cardHeadShown() && !departed();
     page.value = result.page;
+    // Asked for after the change, or it would run before the new rows are drawn.
+    if (keepCardHead) void nextTick(showCardHead);
+    listedPlace.value = { roots: rootKeys(requested), focus: key(requested.focus) };
     listed.value = true;
+    if (awaitedMarks) {
+      members.value = awaitedMarks.members;
+      selectionRevision.value = awaitedMarks.revision;
+      awaitedMarks = undefined;
+    }
     arrange();
     if (nextDetail) showDetail(nextDetail);
     inventory.read(result.page.revision);
@@ -1107,6 +1546,14 @@ async function load({ background = false } = {}) {
     if (!target) {
       detail.value = undefined;
       networkCursor.value = undefined;
+    }
+    if (!background && arrival) {
+      const { route: awaited, since, go } = arrival;
+      arrival = undefined;
+      if (awaited === route.fullPath)
+        void nextTick(() => {
+          if (!since.gone()) go(since.scrolled());
+        });
     }
     const prepared = await call(
       { oneofKind: 'prepare', prepare: model.Prepare.create({ view: query.value.view }) },
@@ -1140,9 +1587,11 @@ async function load({ background = false } = {}) {
       // A request made during this load belongs to the next one.
       if (!yielded && refreshSelectionOnLoad === refreshingMembers)
         refreshSelectionOnLoad = undefined;
-      if (!background && !target && topology.value && signature === listQuery && listFocus) {
+      const left = leftList();
+      if (!background && !target && topology.value && left && left === leftLists.at(-1)) {
+        treePane.value?.applySearch();
         await nextTick();
-        if (turn === generation && listFocus?.isConnected) listFocus.focus({ preventScroll: true });
+        if (turn === generation) returnToOpener(left);
       }
     }
   }
@@ -1208,6 +1657,7 @@ async function nextRelations() {
     error.value = requestMessage(e);
   }
 }
+const searchInventory = () => change({ search: search.value || undefined });
 async function change(values: Record<string, string | string[] | undefined>) {
   if ('scope' in values && !('project' in values)) values.project = undefined;
   if ('scope' in values || 'site' in values || 'unknownSite' in values) {
@@ -1261,6 +1711,7 @@ async function open(
   selection: LocationQuery = route.query,
   parent: LocationQuery = selection,
   opener: HTMLElement | null = focusedControl() ?? null,
+  row?: TreeWay,
 ) {
   if (!target) return;
   // The inspected selection can outlive its route while the list reloads.
@@ -1271,16 +1722,26 @@ async function open(
     parent.incarnation === target.incarnation &&
     key(detail.value?.item?.target) === key(target)
   ) {
-    detailHeading.value?.focus({ preventScroll: true });
+    goToCard();
     return;
   }
   loading.value = true;
+  rememberWords(ownerDistinctions(page.value.contexts));
   if (!fromDetail) {
-    returnQuery = { ...parent };
-    listScroll = window.scrollY;
-    listQuery = loadedQuery;
-    listSelection = { members: [...members.value], revision: selectionRevision.value };
-    listFocus = opener ?? undefined;
+    const left: LeftList = {
+      query: loadedQuery,
+      cursor: parent.cursor,
+      members: [...members.value],
+      revision: selectionRevision.value,
+      scroll: window.scrollY,
+      opener: opener ? new WeakRef(opener) : undefined,
+      row,
+      target: key(target),
+    };
+    const others = leftLists.filter(
+      ({ query, cursor }) => query !== left.query || cursor !== left.cursor,
+    );
+    leftLists = [...others, left].slice(-MAX_LEFT_LISTS);
   }
   const trail =
     selection.trail === undefined
@@ -1328,7 +1789,23 @@ async function openResolvedIdentity() {
     scopeInc: scope.map((root) => root.incarnation),
   });
 }
+/** An address by what it selects, whatever order its parameters were written in. */
+function selectionAt(to: string | { path: string; query: LocationQueryRaw }) {
+  const { path, query } = router.resolve(router.resolve(to).fullPath);
+  return JSON.stringify([path, Object.entries(query).sort(([a], [b]) => (a < b ? -1 : 1))]);
+}
+/**
+ * Returns to where the card was opened. When that is the previous step of the history, this
+ * takes the step back; a new one would make the next Back open the closed card again.
+ */
+async function returnTo(query: LocationQueryRaw) {
+  const to = { path: '/', query };
+  const { back } = router.options.history.state;
+  if (typeof back === 'string' && selectionAt(back) === selectionAt(to)) router.back();
+  else await router.push(to);
+}
 async function closeDetail() {
+  chosenAddress = '';
   const trail = parameters('trail');
   const parent = trail.pop();
   if (parent) {
@@ -1336,54 +1813,79 @@ async function closeDetail() {
       const restored = selectionState(parent);
       if (typeof restored.asset !== 'string' || typeof restored.incarnation !== 'string')
         throw Error(t('workspace.errors.parent'));
-      await router.push({
-        path: '/',
-        query: { ...restored, trail: trail.length ? trail : undefined },
-      });
+      await returnTo({ ...restored, trail: trail.length ? trail : undefined });
     } catch (e) {
       error.value = requestMessage(e);
     }
-  } else if (returnQuery) {
-    const query = returnQuery;
-    returnQuery = undefined;
-    await router.push({ path: '/', query });
   } else if (typeof route.query.origin === 'string') {
     try {
-      await router.push({ path: '/', query: selectionState(route.query.origin) });
+      await returnTo(selectionState(route.query.origin));
     } catch (e) {
       error.value = requestMessage(e);
     }
   } else
-    await router.push({
-      path: '/',
-      query: {
-        ...route.query,
-        asset: undefined,
-        incarnation: undefined,
-        trail: undefined,
-        localSearch: undefined,
-        localKind: undefined,
-        localFilter: undefined,
-        localCursor: undefined,
-      },
+    await returnTo({
+      ...route.query,
+      asset: undefined,
+      incarnation: undefined,
+      trail: undefined,
+      localSearch: undefined,
+      localKind: undefined,
+      localFilter: undefined,
+      localCursor: undefined,
     });
+}
+function returnToOpener(left: LeftList) {
+  if (!left.opener || departed()) return;
+  markAgain(left.row);
+  const former = left.opener.deref();
+  if (former?.isConnected) return giveFocus(former, { preventScroll: true });
+  // The tree of a phone has closed since; the same resource in the list can be off the screen.
+  const options = { preventScroll: scrolled() };
+  if (left.row && phone.value) return pathBar.value?.focusTree(options);
+  const link = linkInList(left.target);
+  if (link) giveFocus(link, { preventScroll: true });
+  // A search has taken the place of the row in the tree.
+  else if (!left.row || !treePane.value?.focusSearch()) pathBar.value?.focus(options);
+}
+/** What opens a resource from its row, when the list on the screen has one. */
+function linkInList(target: string) {
+  const row = document.querySelector(`[data-resource="${CSS.escape(target)}"]`);
+  return row?.querySelector<HTMLElement>('.resource-link, .resource-action.mono');
+}
+/** A card opened by its address has no opener; its own row is the nearest place to go on from. */
+function focusAfterCard(target: string) {
+  const { activeElement } = document;
+  // The person is already somewhere else.
+  if (activeElement && activeElement !== document.body) return;
+  const link = linkInList(target);
+  const options = { preventScroll: scrolled() };
+  if (link) giveFocus(link, options);
+  else pathBar.value?.focus(options);
 }
 watch(detail, async (value, previous) => {
   await nextTick();
-  if (value && key(value.item?.target) !== key(previous?.item?.target)) {
-    detailHeading.value?.focus({ preventScroll: true });
-    if (window.matchMedia('(max-width: 700px)').matches) window.scrollTo(0, 0);
-    else if (window.matchMedia('(max-width: 1349px)').matches)
-      detailHeading.value?.scrollIntoView({ block: 'start' });
+  if (value && key(value.item?.target) !== key(previous?.item?.target) && !departed()) {
+    goToCard();
   }
   if (!value && previous && !error.value) {
-    if (loadedQuery === listQuery) {
-      members.value = listSelection.members;
-      selectionRevision.value = listSelection.revision;
+    const left = leftList();
+    if (left) {
+      // A step back has its own marks already; those kept with the card may be older.
+      if (returnedMarks?.query !== loadedQuery) {
+        members.value = left.members;
+        selectionRevision.value = left.revision;
+      }
+      // The rows that opened the card can be about to give way to those of a new search.
+      treePane.value?.applySearch();
       await nextTick();
-      if (listFocus?.isConnected) listFocus.focus({ preventScroll: true });
-      window.scrollTo(0, listScroll);
-    } else window.scrollTo(0, 0);
+      if (departed()) return;
+      returnToOpener(left);
+      if (!scrolled()) window.scrollTo(0, left.scroll);
+    } else if (!departed()) {
+      if (!scrolled()) window.scrollTo(0, 0);
+      focusAfterCard(key(previous.item?.target));
+    }
   }
 });
 function selectionState(encoded: string): LocationQuery {
@@ -1430,7 +1932,6 @@ function currentSelectionWithoutContinuation(): LocationQuery {
     if (retained.length) next.trail = retained;
     else delete next.trail;
   }
-  if (returnQuery) returnQuery = withoutContinuation(returnQuery);
   return next;
 }
 async function saved(target?: AssetRef) {
@@ -1501,7 +2002,6 @@ function refreshInventory() {
 }
 function refreshNetworkNavigation() {
   if (query.value.view !== model.View.NETWORK) return;
-  navigatorRefresh.value++;
   siteCursor.value = undefined;
   siteNext.value = undefined;
   void loadSites();
@@ -1751,6 +2251,7 @@ let historyTarget: string | undefined;
 onUnmounted(
   router.options.history.listen((to) => {
     historyTarget = router.resolve(to).fullPath;
+    chosenAddress = '';
   }),
 );
 onUnmounted(
@@ -1832,7 +2333,11 @@ watch(
 );
 watch(
   () => route.fullPath,
-  () => load(),
+  () => {
+    // A failed start left no session, without which the page could only be looked at.
+    if (opened.value && !identity.value) void begin();
+    else void load();
+  },
 );
 watch(
   () => query.value.view === model.View.NETWORK,
@@ -1849,7 +2354,7 @@ onUnmounted(() => {
   siteRequest?.abort();
   loading.value = false;
 });
-onMounted(async () => {
+async function begin() {
   const turn = generation;
   try {
     await workspace.readSession();
@@ -1861,7 +2366,8 @@ onMounted(async () => {
   } finally {
     opened.value = true;
   }
-});
+}
+onMounted(begin);
 defineExpose({
   selectView: (view: model.View) => change({ view: String(view), kind: undefined }),
   saveView: () => {
@@ -1885,7 +2391,8 @@ defineExpose({
       @open="openTargetInOwnScope"
     />
     <div class="workspace-head row items-center justify-between q-col-gutter-sm">
-      <div :class="{ col: !phone }">
+      <!-- As wide as its text: actions that no longer fit beside it go to the next line. -->
+      <div>
         <h1 :class="{ 'text-subtitle1': detailOnly }">{{ currentTitle }}</h1>
         <p v-if="viewName && $q.screen.width >= 1440" class="workspace-description">
           {{ $t(`workspace.views.${viewName}.description`) }}
@@ -1901,39 +2408,65 @@ defineExpose({
         />
       </div>
     </div>
-    <div v-if="!detailOnly" class="scopebar row items-center q-px-md q-mb-md">
-      <span class="scope-label">{{ $t('workspace.scope.label') }}</span>
-      <template v-if="detail?.item">
-        <strong class="text-break">{{
-          detailName || detail.item.target?.assetId.slice(-8)
-        }}</strong>
+    <WorkspacePath
+      ref="pathBar"
+      :roots="query.roots"
+      :root-paths="rootPaths"
+      :descriptions="descriptions"
+      :path="place?.path"
+      :words="toldWords"
+      :current="place"
+      :card="!!place?.card"
+      :contents="!!place?.contents"
+      :childless="!!place?.childless"
+      :matching="conditions.length > 0"
+      :navigable="phone && !!navigator"
+      @navigate="openTreeScreen"
+      @start="chooseBranch()"
+      @browse="(target, name) => chooseBranch(target, { name })"
+      @open="open"
+      @contents="showContents"
+      @clear="change({ scope: undefined, scopeInc: undefined })"
+    />
+    <Teleport v-if="navigator && !phone && navigationOpen" defer to="#workspace-tree">
+      <ResourceNavigator
+        ref="treePane"
+        :navigator="navigator"
+        :selected="key(place?.target)"
+        :way="currentWay?.keys"
+        :phone="false"
+        @browse="browseFromTree"
+        @open="openFromTree"
+      />
+    </Teleport>
+    <!-- The dialog cannot know whether the person has chosen something, so the page moves the focus. -->
+    <q-dialog
+      v-model="treeScreen"
+      maximized
+      no-refocus
+      :transition-duration="0"
+      @hide="treeScreenClosed"
+    >
+      <q-card class="column no-wrap">
         <q-btn
           flat
-          rounded
           no-caps
-          color="primary"
-          :label="$t('workspace.scope.enclosing')"
-          @click="closeDetail"
+          align="left"
+          icon="o_arrow_back"
+          :label="$t('workspace.tree.close')"
+          @click="treeScreen = false"
         />
-      </template>
-      <q-btn
-        v-else-if="query.roots.length"
-        flat
-        rounded
-        no-caps
-        color="primary"
-        icon-right="o_close"
-        :label="$t('workspace.scope.roots', query.roots.length)"
-        @click="change({ scope: undefined, scopeInc: undefined })"
-        ><q-tooltip>{{ $t('workspace.scope.clear') }}</q-tooltip></q-btn
-      >
-      <span v-else>{{ $t('workspace.scope.all') }}</span>
-      <template v-if="$q.screen.width > 1100"
-        ><q-space /><small>{{
-          $t(detail?.item ? 'workspace.scope.detailHint' : 'workspace.scope.hint')
-        }}</small></template
-      >
-    </div>
+        <ResourceNavigator
+          v-if="navigator"
+          :navigator="navigator"
+          :selected="key(place?.target)"
+          :way="currentWay?.keys"
+          phone
+          @browse="browseFromTree"
+          @open="openFromTree"
+        />
+      </q-card>
+    </q-dialog>
     <CategoryNav
       v-if="!detailOnly"
       :inert="viewLeaving"
@@ -2014,7 +2547,7 @@ defineExpose({
     <div class="workspace-content" :class="{ split: !!detail?.item }">
       <PhysicalScene
         v-if="sceneShown"
-        :items="page.items"
+        :items="rowsForeign ? [] : page.items"
         :focus="detail?.item"
         :working="working"
         :inactive="loading"
@@ -2027,30 +2560,30 @@ defineExpose({
       >
         <div
           class="inventory-toolbar row items-center q-col-gutter-sm"
-          :class="phone ? 'q-pa-sm' : 'q-pa-md'"
+          :class="compact ? 'q-pa-sm' : 'q-pa-md'"
         >
           <div class="col-12 col-sm">
-            <q-form
-              class="row no-wrap items-center"
-              @submit="change({ search: search || undefined })"
-            >
+            <!-- The field cancels the default action of a click inside it, so its button cannot submit the form. -->
+            <q-form @submit="searchInventory">
               <q-input
                 v-model="search"
-                class="col"
                 outlined
                 dense
                 maxlength="256"
                 :label="$t('workspace.inventory.search')"
-              />
-              <q-btn
-                type="submit"
-                flat
-                rounded
-                no-caps
-                color="primary"
-                class="q-ml-sm"
-                :label="$t('workspace.inventory.submitSearch')"
-              />
+              >
+                <template #append>
+                  <q-btn
+                    flat
+                    round
+                    dense
+                    color="primary"
+                    icon="o_search"
+                    :aria-label="$t('workspace.inventory.submitSearch')"
+                    @click="searchInventory"
+                  />
+                </template>
+              </q-input>
             </q-form>
           </div>
           <div class="row items-center q-gutter-x-sm">
@@ -2117,21 +2650,13 @@ defineExpose({
         />
         <div class="table-meta row items-center justify-between q-px-md q-py-xs">
           <div class="row items-center">
-            <q-btn
-              v-if="shown.view === model.View.NETWORK"
-              flat
-              rounded
-              no-caps
-              color="primary"
-              class="q-mr-sm"
-              padding="sm"
-              icon="o_account_tree"
-              :aria-expanded="navigatorOpen"
-              :label="$t('workspace.network.navigator')"
-              @click="navigatorOpen = !navigatorOpen"
-            />
-            <span
-              >{{ $t('workspace.inventory.total', { count: page.total.toString() })
+            <span v-if="listed && !rowsForeign"
+              >{{
+                $t(
+                  'workspace.inventory.total',
+                  { count: page.total.toString() },
+                  Number(page.total),
+                )
               }}<span v-if="loading" class="shown-late">
                 · {{ $t('workspace.inventory.loading') }}</span
               ></span
@@ -2180,65 +2705,12 @@ defineExpose({
             />
           </div>
         </div>
-        <div
-          class="inventory-content"
-          :class="{ 'network-with-navigator': shown.view === model.View.NETWORK && navigatorOpen }"
-        >
-          <nav
-            v-if="shown.view === model.View.NETWORK && navigatorOpen"
-            class="network-navigator"
-            :aria-label="$t('workspace.network.resources')"
-          >
-            <q-btn
-              flat
-              rounded
-              no-caps
-              align="left"
-              class="full-width"
-              :aria-current="!query.focus ? 'true' : undefined"
-              :label="$t('workspace.network.everything')"
-              @click="chooseBranch()"
-            />
-            <NetworkTree
-              :key="treeScope"
-              :query="treeQuery"
-              :refresh="navigatorRefresh"
-              :selected="query.focus"
-              :ancestors="[]"
-              @select="chooseBranch"
-              @inspect="open"
-            />
-          </nav>
-          <div class="inventory-results">
-            <div
-              v-if="branch && !route.query.asset"
-              class="row items-center justify-between q-px-md q-py-xs"
-              role="group"
-              :aria-label="$t('workspace.network.branchScope')"
-            >
-              <div class="text-break">
-                <strong>{{ identityName(branchItem) || $t('workspace.network.branch') }}</strong>
-                <small v-if="branchItem"> · {{ label(branchItem.kind) }}</small>
-              </div>
-              <div>
-                <q-btn
-                  flat
-                  rounded
-                  no-caps
-                  color="primary"
-                  :label="$t('workspace.network.inspectBranch')"
-                  @click="open(branch)"
-                />
-                <q-btn
-                  flat
-                  rounded
-                  no-caps
-                  color="primary"
-                  :label="$t('workspace.network.clearBranch')"
-                  @click="chooseBranch()"
-                />
-              </div>
-            </div>
+        <div ref="results" class="inventory-results relative-position" tabindex="-1">
+          <div v-if="rowsForeign" class="absolute-full overflow-hidden q-pa-md">
+            <div role="status">{{ $t('workspace.tree.loading') }}</div>
+            <q-skeleton v-for="index in 3" :key="index" type="text" width="60%" />
+          </div>
+          <div :class="{ invisible: rowsForeign }" :inert="rowsForeign">
             <div v-if="query.predicates.length || query.responsibility" class="q-px-md">
               <q-chip
                 v-for="(p, index) in query.predicates"
@@ -2251,19 +2723,14 @@ defineExpose({
                     query.responsibility,
                   )
                 "
-                >{{ definitions.find((d) => d.id === p.field)?.name ?? p.field }} =
-                {{ display(p.value) }}</q-chip
+                >{{ conditionText(p) }}</q-chip
               >
               <q-chip
                 v-if="query.responsibility"
                 removable
                 :remove-aria-label="$t('workspace.inventory.removeResponsibility')"
                 @remove="filters(query.predicates)"
-                >{{
-                  model.ResponsibilityFacet[query.responsibility.facet]
-                    ?.toLowerCase()
-                    .replaceAll('_', ' ')
-                }}: {{ query.responsibility.issuer }} / {{ query.responsibility.subject }}</q-chip
+                >{{ responsibilityText(query.responsibility) }}</q-chip
               >
             </div>
             <section
@@ -2402,6 +2869,16 @@ defineExpose({
               <h2 class="q-mt-sm">{{ $t(`workspace.empty.${shown.empty}`) }}</h2>
               <p class="text-grey-8">{{ $t(`workspace.empty.${shown.empty}Hint`) }}</p>
               <q-btn
+                v-if="!place?.card && emptyOwner"
+                outline
+                rounded
+                no-caps
+                color="primary"
+                class="q-mb-sm"
+                :label="$t('workspace.path.openNamed', { name: emptyOwner.name })"
+                @click="open(emptyOwner.target)"
+              />
+              <q-btn
                 v-if="identity?.writable"
                 unelevated
                 rounded
@@ -2424,7 +2901,7 @@ defineExpose({
                   no-caps
                   color="primary"
                   :label="$t('workspace.inventory.firstPage')"
-                  @click="change({ cursor: undefined })"
+                  @click="turnPage()"
                 />
                 <q-btn
                   flat
@@ -2433,7 +2910,7 @@ defineExpose({
                   color="primary"
                   :disable="!page.next"
                   :label="$t('workspace.inventory.nextPage')"
-                  @click="change({ cursor: page.next })"
+                  @click="turnPage(page.next)"
                 />
               </div>
             </footer>
@@ -2457,8 +2934,13 @@ defineExpose({
         <LocalResources
           v-if="phone"
           :view="query.view"
-          :items="page.items.filter((i) => key(i.target) !== key(detail?.item?.target))"
-          :more="!!page.next"
+          :items="
+            rowsForeign ? [] : page.items.filter((i) => key(i.target) !== key(detail?.item?.target))
+          "
+          :pending="rowsForeign"
+          :listed="listed"
+          :more="!!page.next && !rowsForeign"
+          :conditions="conditions"
           :creatable="!!identity?.writable && actions.creations.length > 0"
           :allocatable="
             !!identity?.writable &&
@@ -2468,6 +2950,14 @@ defineExpose({
           :loading="loading"
           :name="resourceName"
           @view="(view) => change({ view: String(view), kind: undefined })"
+          @unfilter="
+            change({
+              search: undefined,
+              kind: undefined,
+              filter: undefined,
+              responsibility: undefined,
+            })
+          "
           @create="create"
           @allocate="allocate"
           @open="open"

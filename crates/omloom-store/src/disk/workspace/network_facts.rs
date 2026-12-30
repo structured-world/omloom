@@ -391,6 +391,7 @@ impl Tx<'_> {
                             None => String::new(),
                             _ => return Err(Error::Corrupt),
                         },
+                        description: String::new(),
                     },
                 );
             }

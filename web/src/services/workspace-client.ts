@@ -2,6 +2,7 @@ import { GrpcWebFetchTransport } from '@protobuf-ts/grpcweb-transport';
 import { Request, WatchRequest } from '@/generated/omloom/v1/workspace';
 import type { InventoryRevision, Reply, WorkingContext } from '@/generated/omloom/v1/workspace';
 import { WorkspaceClient } from '@/generated/omloom/v1/workspace.client';
+import { whenHostIsFree } from '@/services/busy-host';
 import { refusedInput } from '@/services/refused-input';
 
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -15,9 +16,11 @@ export async function send(
   abort?: AbortSignal,
 ): Promise<Reply['result']> {
   try {
-    const { response } = await client.call(
-      Request.create({ command, ...(working && { working }) }),
-      { timeout: REQUEST_TIMEOUT_MS, ...(abort && { abort }) },
+    const request = Request.create({ command, ...(working && { working }) });
+    const { response } = await whenHostIsFree(
+      async () =>
+        await client.call(request, { timeout: REQUEST_TIMEOUT_MS, ...(abort && { abort }) }),
+      abort,
     );
     return response.result;
   } catch (error) {

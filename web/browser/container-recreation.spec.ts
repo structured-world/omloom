@@ -355,7 +355,7 @@ for (const interrupted of [false, true])
       await expect(dialog).toHaveCount(0);
       if (!interrupted) {
         expect(origin().cursor).toBeUndefined();
-        await page.getByRole('button', { name: 'Enclosing selection', exact: true }).click();
+        await page.getByRole('button', { name: 'Close resource details', exact: true }).click();
         await expect(page.getByRole('region', { name: 'Resource details' })).toHaveCount(0);
         await expect(page.getByRole('button', { name: 'Deployment 0', exact: true })).toBeVisible();
         await expect(page.getByRole('button', { name: 'Reload selection' })).toHaveCount(0);

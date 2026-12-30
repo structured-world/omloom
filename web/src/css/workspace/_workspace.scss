@@ -37,7 +37,7 @@
   line-height: 1.5;
   font-weight: 650;
   letter-spacing: -1px;
-  margin-bottom: 24px;
+  margin-bottom: 8px;
 }
 .brand span {
   display: block;
@@ -46,14 +46,8 @@
   letter-spacing: 0.3px;
   color: var(--ink-soft);
 }
-.nav-caption,
-.scope-label {
-  color: var(--ink-soft);
-  font-size: 11px;
-  letter-spacing: 0.3px;
-}
 .fixture {
-  padding-top: 32px;
+  padding-top: 12px;
   font-size: 11px;
 }
 .fixture strong,
@@ -69,17 +63,6 @@
 .workspace-description {
   color: var(--ink-soft);
   margin: 7px 0 0;
-}
-.scopebar {
-  gap: t.$space * 2;
-  min-height: 46px;
-  border: 1px solid #dbe5e0;
-  border-radius: 18px;
-  background: #eef4f2;
-  font-size: 12px;
-}
-.scopebar small {
-  color: var(--ink-soft);
 }
 .notice.q-banner {
   background: #e8f4ed;
@@ -152,6 +135,23 @@
 .detail h2 {
   overflow-wrap: anywhere;
 }
+/* A scroll to the head leaves it clear of the edge of the window, as the sticky card is. */
+.resource-head {
+  scroll-margin-block: 16px;
+}
+/* A name takes the focus but no input, so the keyboard gets a mark beside it and not a frame. */
+.resource-name {
+  &:focus {
+    outline: none;
+  }
+  &:focus-visible::before {
+    content: '';
+    position: absolute;
+    inset: 6px auto 6px -10px;
+    width: 3px;
+    background: var(--accent);
+  }
+}
 .detail h3 {
   margin-top: 20px;
 }
@@ -212,9 +212,6 @@ dd {
   .workspace-navigation {
     background: none;
     padding-inline: 12px;
-  }
-  .scopebar {
-    min-height: 36px;
   }
   .brand {
     font-size: 22px;

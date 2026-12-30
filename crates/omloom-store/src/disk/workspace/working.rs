@@ -275,8 +275,8 @@ impl Tx<'_> {
         let Some((kind, reverse)) = attachment(pk, ck) else {
             return Ok(false);
         };
-        let path = assets::ownership_path(false, reverse);
-        let rows=self.query(&format!("UNWIND [$child] AS key MATCH {path} WHERE p.key=$parent AND r.kind=$kind RETURN properties(r) AS p LIMIT 129"),params([("parent",text(asset_key(parent))),("child",text(asset_key(child))),("kind",Value::Int(kind as i64))]))?;
+        let path = assets::ownership_match(false, reverse, &[]);
+        let rows=self.query(&format!("UNWIND [$child] AS key {path} WHERE p.key=$parent AND r.kind=$kind RETURN properties(r) AS p LIMIT 129"),params([("parent",text(asset_key(parent))),("child",text(asset_key(child))),("kind",Value::Int(kind as i64))]))?;
         if rows.len() > 128 {
             return Err(Error::Limit);
         }

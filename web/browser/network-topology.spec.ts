@@ -2,6 +2,15 @@ import { test, expect, type Locator, type Request } from '@playwright/test';
 import { choose, openOptions } from './choose.ts';
 import { withFieldHost } from './field-host.ts';
 import type { AssetKind, AssetRef, SavedView } from './messages.ts';
+import {
+  expandRow,
+  openSavedView,
+  placeName,
+  resourceTree,
+  savedViewRead,
+  treeEntry,
+  treeRow,
+} from './navigation.ts';
 import { sentRequest, textField, textOf, workspaceClient } from './workspace-client.ts';
 
 interface HeldSavedView {
@@ -195,7 +204,7 @@ for (const width of [1440, 390])
       await dialog.getByRole('button', { name: 'Save personal view' }).click();
       await expect(dialog).toBeHidden();
       await page.reload();
-      await page.getByRole('button', { name: '◦ Arranged network', exact: true }).click();
+      await openSavedView(page, 'Arranged network');
       await expect(page).toHaveURL(/(?:\?|&)saved=/);
       await expect(node).toHaveCSS('left', `${parseInt(left) + 16}px`);
       await page.reload();
@@ -241,11 +250,11 @@ test('network history restores the positions of the selected view', async ({ pag
     await page.goto(`${url}/#/?view=1`);
     const graph = page.getByRole('region', { name: 'Current network topology' });
     const node = graph.getByRole('button', { name: '192.0.2.12, address reference', exact: true });
-    await page.getByRole('button', { name: '◦ Map A', exact: true }).click();
+    await openSavedView(page, 'Map A');
     await expect(page).toHaveURL(/saved=/);
     await expect(node).toBeVisible();
     await expect(node).toHaveCSS('left', '96px');
-    await page.getByRole('button', { name: '◦ Map B', exact: true }).click();
+    await openSavedView(page, 'Map B');
     await expect(node).toHaveCSS('left', '-224px');
     await page.goBack();
     await expect(node).toHaveCSS('left', '96px');
@@ -305,9 +314,7 @@ test('an earlier network view response cannot win after a second selection', asy
       });
     }
     await page.goto(`${url}/#/?view=1`);
-    const first = page.getByRole('button', { name: '◦ Old selection', exact: true });
-    const second = page.getByRole('button', { name: '◦ New selection', exact: true });
-    await expect(second).toBeVisible();
+    await savedViewRead(page, 'New selection');
     const release = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
     const arrived = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
     let count = 0;
@@ -320,9 +327,9 @@ test('an earlier network view response cannot win after a second selection', asy
       await route.continue();
     });
     try {
-      await first.click();
+      await openSavedView(page, 'Old selection');
       await arrived[0].promise;
-      await second.click();
+      await openSavedView(page, 'New selection');
       await arrived[1].promise;
       const returned = page.waitForResponse(
         (response) =>
@@ -350,8 +357,7 @@ test('returning to a route does not revive a pending saved view selection', asyn
       }),
     });
     await page.goto(`${url}/#/?view=1`);
-    const pending = page.getByRole('button', { name: '◦ Pending map', exact: true });
-    await expect(pending).toBeVisible();
+    await savedViewRead(page, 'Pending map');
     await page.exposeFunction(
       'isSavedViewsRequest',
       (body: number[]) =>
@@ -403,7 +409,7 @@ test('returning to a route does not revive a pending saved view selection', asyn
       return reply;
     });
     try {
-      await pending.click();
+      await openSavedView(page, 'Pending map');
       await expect.poll(() => held.evaluate((reply) => reply.ready)).toBe(true);
       await page.getByRole('button', { name: 'Table', exact: true }).click();
       await expect(page).toHaveURL(/networkTable=1/);
@@ -434,12 +440,8 @@ test('network navigator expands a software product to its releases', async ({ pa
       }),
     });
     await page.goto(`${url}/#/?view=1`);
-    await page.getByText('Resource navigator', { exact: true }).click();
-    const navigator = page.getByRole('navigation', { name: 'Network resources' });
-    await navigator.getByRole('button', { name: 'Expand Gateway software', exact: true }).click();
-    await expect(
-      navigator.getByRole('button', { name: 'Gateway release', exact: true }),
-    ).toBeVisible();
+    await expandRow(page, 'Gateway software');
+    await expect(treeRow(page, 'Gateway release')).toBeVisible();
   });
 });
 
@@ -465,11 +467,7 @@ test('selecting a network segment opens its recorded participants', async ({ pag
       }),
     });
     await page.goto(`${url}/#/?view=1`);
-    await page.getByText('Resource navigator', { exact: true }).click();
-    await page
-      .getByRole('navigation', { name: 'Network resources' })
-      .getByRole('button', { name: 'Application network', exact: true })
-      .click();
+    await treeRow(page, 'Application network').click();
     const panel = page.getByRole('region', { name: 'L2 participation' });
     await panel.getByRole('button', { name: 'Show memberships' }).click();
     await expect(
@@ -496,12 +494,13 @@ for (const width of [1440, 390])
       await expect(
         graph.getByRole('button', { name: 'Uplink, interface', exact: true }),
       ).toBeVisible();
-      await page.getByText('Resource navigator', { exact: true }).click();
-      const navigator = page.getByRole('navigation', { name: 'Network resources' });
-      await navigator.getByRole('button', { name: 'Main site', exact: true }).click();
-      await expect(page.locator('[aria-label="Selected network scope"]')).toContainText(
-        'Main site',
-      );
+      const showTree = async () => {
+        if (width === 390) await treeEntry(page).click();
+        await expect(resourceTree(page)).toBeVisible();
+      };
+      await showTree();
+      await treeRow(page, 'Main site').click();
+      await expect(placeName(page)).toHaveText('Main site');
       await expect(
         graph.getByRole('button', { name: 'Uplink, interface', exact: true }),
       ).toBeVisible();
@@ -511,16 +510,16 @@ for (const width of [1440, 390])
       await expect(
         graph.getByRole('button', { name: 'Unrelated segment, l2 domain', exact: true }),
       ).toHaveCount(0);
-      await navigator.getByRole('button', { name: 'Expand Main site', exact: true }).click();
-      await expect(navigator.getByRole('button', { name: 'Uplink', exact: true })).toHaveCount(0);
-      await navigator.getByRole('button', { name: 'Expand Core switch', exact: true }).click();
-      await expect(navigator.getByRole('button', { name: 'Uplink', exact: true })).toBeVisible();
-      await navigator.getByRole('button', { name: 'Expand Peer switch', exact: true }).click();
-      await expect(
-        navigator.getByRole('button', { name: 'Peer uplink', exact: true }),
-      ).toBeVisible();
-      await expect(navigator.getByRole('button', { name: 'Uplink', exact: true })).toBeVisible();
-      await navigator.getByRole('button', { name: 'Core switch', exact: true }).click();
+      await showTree();
+      await expandRow(page, 'Main site');
+      await expect(treeRow(page, 'Core switch')).toBeVisible();
+      await expect(treeRow(page, 'Uplink')).toHaveCount(0);
+      await expandRow(page, 'Core switch');
+      await expect(treeRow(page, 'Uplink')).toBeVisible();
+      await expandRow(page, 'Peer switch');
+      await expect(treeRow(page, 'Peer uplink')).toBeVisible();
+      await expect(treeRow(page, 'Uplink')).toBeVisible();
+      await treeRow(page, 'Core switch').click();
       await expect(
         graph.getByRole('button', { name: 'Uplink, interface', exact: true }),
       ).toBeVisible();
@@ -551,10 +550,8 @@ test('saving a resource refreshes its expanded navigator level', async ({ page }
     const host = await create(m.AssetKind.DEVICE, 'Core switch', site);
     await create(m.AssetKind.INTERFACE, 'Old uplink', host);
     await page.goto(`${url}/#/?view=1`);
-    await page.getByText('Resource navigator', { exact: true }).click();
-    const navigator = page.getByRole('navigation', { name: 'Network resources' });
-    await navigator.getByRole('button', { name: 'Expand Main site', exact: true }).click();
-    await navigator.getByRole('button', { name: 'Expand Core switch', exact: true }).click();
+    await expandRow(page, 'Main site');
+    await expandRow(page, 'Core switch');
     await page
       .getByRole('region', { name: 'Current network topology' })
       .getByRole('button', { name: 'Old uplink, interface', exact: true })
@@ -568,10 +565,8 @@ test('saving a resource refreshes its expanded navigator level', async ({ page }
     await expect(
       detail.getByRole('heading', { name: 'Renamed uplink', exact: true }),
     ).toBeVisible();
-    await expect(
-      navigator.getByRole('button', { name: 'Renamed uplink', exact: true }),
-    ).toBeVisible();
-    await expect(navigator.getByRole('button', { name: 'Old uplink', exact: true })).toHaveCount(0);
+    await expect(treeRow(page, 'Renamed uplink')).toBeVisible();
+    await expect(treeRow(page, 'Old uplink')).toHaveCount(0);
   });
 });
 
@@ -614,11 +609,7 @@ test('Network table can compare nested interfaces and inspect a recorded segment
       }),
     });
     await page.goto(`${url}/#/?view=1&networkTable=1`);
-    await page.getByText('Resource navigator', { exact: true }).click();
-    await page
-      .getByRole('navigation', { name: 'Network resources' })
-      .getByRole('button', { name: 'Main site', exact: true })
-      .click();
+    await treeRow(page, 'Main site').click();
     await page.getByRole('checkbox', { name: 'Select First uplink' }).check();
     await page.getByRole('checkbox', { name: 'Select Second uplink' }).check();
     await page.getByRole('button', { name: 'Compare identity', exact: true }).click();
@@ -660,7 +651,7 @@ test('history checks whether a saved map still exists', async ({ page }) => {
       })
     ).views.items[0];
     await page.goto(`${url}/#/?view=1`);
-    await page.getByRole('button', { name: '◦ Removed map', exact: true }).click();
+    await openSavedView(page, 'Removed map');
     const node = page
       .getByRole('region', { name: 'Current network topology' })
       .getByRole('button', { name: '192.0.2.20, address reference', exact: true });
@@ -708,7 +699,7 @@ test('back from the table rechecks the same saved map', async ({ page }) => {
       })
     ).views.items[0];
     await page.goto(`${url}/#/?view=1`);
-    await page.getByRole('button', { name: '◦ Shared layout', exact: true }).click();
+    await openSavedView(page, 'Shared layout');
     const node = page.getByRole('button', { name: '192.0.2.21, address reference', exact: true });
     await expect(node).toHaveCSS('left', '128px');
     const moved = page.getByRole('button', { name: '192.0.2.24, address reference', exact: true });
@@ -747,7 +738,7 @@ test('late saved layout preserves a manual move and restores untouched cards', a
       }),
     });
     await page.goto(`${url}/#/?view=1`);
-    await page.getByRole('button', { name: '◦ Delayed layout', exact: true }).click();
+    await openSavedView(page, 'Delayed layout');
     const graph = page.getByRole('region', { name: 'Current network topology' });
     const [moved, untouched] = addresses.map((address) =>
       graph.getByRole('button', { name: `${address}, address reference`, exact: true }),
@@ -815,7 +806,7 @@ test('a delayed full layout keeps every saved pin when a new move does not fit',
       })
     ).views.items[0];
     await page.goto(`${url}/#/?view=1`);
-    await page.getByRole('button', { name: '◦ Full layout', exact: true }).click();
+    await openSavedView(page, 'Full layout');
     const graph = page.getByRole('region', { name: 'Current network topology' });
     const moved = graph.getByRole('button', { name: '192.0.2.10, address reference', exact: true });
     const savedCard = graph.getByRole('button', {
@@ -952,7 +943,7 @@ test('fit contains a widely arranged topology on a phone', async ({ page }) => {
     });
     await page.setViewportSize({ width: 390, height: 850 });
     await page.goto(`${url}/#/?view=1`);
-    await page.getByRole('button', { name: '◦ Wide map', exact: true }).click();
+    await openSavedView(page, 'Wide map');
     await expect(page).toHaveURL(/saved=/);
     const graph = page.getByRole('region', { name: 'Current network topology' });
     const node = graph.getByRole('button', { name: '192.0.2.22, address reference', exact: true });
@@ -1104,7 +1095,10 @@ test('leaving a neighborhood restores empty results', async ({ page }) => {
     await expect(page.locator('.network-topology-node')).toHaveCount(1);
     const empty = page.getByRole('heading', { name: 'No resources match this selection' });
     await expect(empty).toHaveCount(0);
-    await page.getByRole('navigation', { name: 'Views' }).getByText('Software & services').click();
+    await page
+      .getByRole('navigation', { name: 'Views' })
+      .getByRole('button', { name: 'Software & services', exact: true })
+      .click();
     await expect(empty).toBeVisible();
   });
 });

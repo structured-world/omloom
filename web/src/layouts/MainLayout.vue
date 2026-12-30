@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { storeToRefs } from 'pinia';
-import { computed, ref, useTemplateRef } from 'vue';
+import { computed, useTemplateRef } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute } from 'vue-router';
 import WorkspaceNavigation from '@/components/WorkspaceNavigation.vue';
@@ -20,36 +20,81 @@ const page = useTemplateRef<WorkspaceCommands>('page');
 const route = useRoute();
 const { t } = useI18n();
 const { phone } = useWorkspaceWidth();
-const { identity, views, loading, detailOnly } = storeToRefs(useWorkspaceStore());
+const {
+  identity,
+  views,
+  loading,
+  detailOnly,
+  navigationOpen,
+  navigationWidth: width,
+} = storeToRefs(useWorkspaceStore());
 
-const search = ref('');
 const view = computed((): model.View => Number(route.query.view ?? model.View.OVERVIEW));
 const title = computed(() => {
   const name = workspaceViews.find((item) => item.view === view.value)?.name;
   return t(name ? `workspace.views.${name}.title` : 'workspace.inventory.label');
 });
+const savedView = computed(() =>
+  typeof route.query.saved === 'string' ? route.query.saved : undefined,
+);
+
+const NARROWEST = 248;
+const WIDEST = 560;
+const STEP = 16;
+function resize(next: number) {
+  width.value = Math.min(WIDEST, Math.max(NARROWEST, next));
+}
+let grabbed = 0;
+function drag({ isFirst, offset }: { isFirst?: boolean; offset?: { x?: number } }) {
+  if (isFirst) grabbed = width.value;
+  resize(grabbed + (offset?.x ?? 0));
+}
 </script>
 
 <template>
   <q-layout view="Lhh lpR fff" class="workspace">
-    <q-drawer v-if="!phone" :model-value="true" behavior="desktop" :width="232" bordered>
-      <WorkspaceNavigation
-        v-model:search="search"
-        :view="view"
-        :saved-views="views"
-        :identity="identity"
-        :phone="false"
-        @select="page?.selectView($event)"
-        @save="page?.saveView()"
-        @open="page?.openView($event)"
-      />
+    <q-drawer
+      v-if="!phone"
+      :model-value="navigationOpen"
+      behavior="desktop"
+      :width="width"
+      bordered
+    >
+      <div class="full-height relative-position overflow-hidden">
+        <WorkspaceNavigation
+          :view="view"
+          :saved-views="views"
+          :saved-view="savedView"
+          :identity="identity"
+          :phone="false"
+          @select="page?.selectView($event)"
+          @save="page?.saveView()"
+          @open="page?.openView($event)"
+        >
+          <!-- The page puts its resource tree here: it owns the selection that the tree shows. -->
+          <div id="workspace-tree" class="col column no-wrap" />
+        </WorkspaceNavigation>
+        <div
+          v-touch-pan.horizontal.prevent.mouse="drag"
+          class="navigation-edge"
+          role="separator"
+          tabindex="0"
+          aria-orientation="vertical"
+          :aria-label="$t('workspace.navigation.width')"
+          :aria-valuenow="width"
+          :aria-valuemin="NARROWEST"
+          :aria-valuemax="WIDEST"
+          @keydown.left.prevent="resize(width - STEP)"
+          @keydown.right.prevent="resize(width + STEP)"
+        />
+      </div>
     </q-drawer>
     <q-header v-if="!detailOnly" bordered class="workspace-header text-dark">
       <WorkspaceNavigation
         v-if="phone"
-        v-model:search="search"
         :view="view"
         :saved-views="views"
+        :saved-view="savedView"
         :identity="identity"
         phone
         @select="page?.selectView($event)"
@@ -57,6 +102,17 @@ const title = computed(() => {
         @open="page?.openView($event)"
       />
       <q-toolbar v-else class="workspace-gutter">
+        <q-btn
+          flat
+          round
+          class="q-mr-sm"
+          :icon="navigationOpen ? 'o_menu_open' : 'o_menu'"
+          :aria-expanded="navigationOpen"
+          :aria-label="
+            $t(navigationOpen ? 'workspace.navigation.hide' : 'workspace.navigation.show')
+          "
+          @click="navigationOpen = !navigationOpen"
+        />
         <q-breadcrumbs>
           <q-breadcrumbs-el :label="$t('workspace.title')" />
           <q-breadcrumbs-el :label="title" />

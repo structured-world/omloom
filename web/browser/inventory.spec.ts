@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { choose, openOptions, optionTexts, search } from './choose.ts';
+import { openSavedView, savedViewRead, savedViews, toggleSection } from './navigation.ts';
 import * as m from './messages.ts';
 import type {
   AssetKind,
@@ -1434,7 +1435,7 @@ for (const width of [1440, 390])
             await page.getByRole('button', { name: 'More', exact: true }).click();
           if (view === m.View.NETWORK)
             await page.getByRole('button', { name: 'Table', exact: true }).click();
-          await expect(page.getByText('1 resources', { exact: true })).toBeVisible();
+          await expect(page.getByText('1 resource', { exact: true })).toBeVisible();
           if (width < 600) await page.getByRole('button', { name: 'Select', exact: true }).click();
           await page.getByRole('checkbox', { name: /^Select 192\.0\.2\.0\/24/ }).check();
           await expect(page.getByText('1 selected', { exact: true })).toBeVisible();
@@ -2822,11 +2823,15 @@ test('replacement judgments invalidate quality pagination on desktop and phone',
       });
       try {
         await page.goto(`${server.url}/#/?asset=${rack.assetId}&incarnation=${rack.incarnation}`);
-        await page.getByText('Plan installation from enclosing scope', { exact: true }).click();
+        await toggleSection(page, 'Plan installation from enclosing scope');
         const planner = page.locator('.physical-planner');
         await planner
           .getByRole('button', { name: `Quality cursor ${width} · draft`, exact: true })
           .click();
+        // The arriving plan moves what is below it, also from under a click that has begun.
+        await expect(
+          planner.getByRole('heading', { name: `Quality cursor ${width} draft`, exact: true }),
+        ).toBeVisible();
         await planner.getByText('Local replacement review quality', { exact: true }).click();
         await planner
           .getByRole('button', { name: 'Load current review counts', exact: true })
@@ -3282,9 +3287,9 @@ test('installed parts are paged in desktop and phone physical planners', async (
       });
       try {
         await page.goto(`${server.url}/#/?asset=${rack.assetId}&incarnation=${rack.incarnation}`);
-        await page.getByText('Plan installation from enclosing scope', { exact: true }).click();
+        await toggleSection(page, 'Plan installation from enclosing scope');
         const planner = page.locator('.physical-planner');
-        await planner.getByText('Reported placement coordinates', { exact: true }).click();
+        await toggleSection(page, 'Reported placement coordinates');
         const table = planner.getByRole('region', {
           name: 'Reported coordinate table',
           exact: true,
@@ -3903,11 +3908,11 @@ test('recorded power paths use explicit boundaries and expose a visible shared U
           const target = await create(page, name, 'POWER_FEED');
           feeds.push({ name, target });
           const facts = page.locator('.physical-facts');
-          await facts.getByText('Power source coverage', { exact: true }).click();
+          await toggleSection(page, 'Power source coverage');
           await facts
             .getByLabel('Measurement or specification source', { exact: true })
             .fill('Reviewed current supply connections');
-          await facts.getByText('Recorded power sources', { exact: true }).click();
+          await toggleSection(page, 'Recorded power sources');
           await facts
             .getByLabel('All upstream power dependencies of this resource are recorded', {
               exact: true,
@@ -5413,9 +5418,7 @@ test('physical dimensions save and reload on desktop and phone', async ({ browse
       try {
         await page.goto(server.url);
         await create(page, `Measured rack ${width}`, 'RACK');
-        await page
-          .getByText('Usable enclosure space and physical constraints', { exact: true })
-          .click();
+        await toggleSection(page, 'Usable enclosure space and physical constraints');
         await page
           .getByRole('textbox', { name: 'Measurement or specification source', exact: true })
           .fill('Measured inner mounting envelope');
@@ -5458,9 +5461,7 @@ test('physical dimensions save and reload on desktop and phone', async ({ browse
           'Physical facts saved.',
         );
         await page.reload();
-        await page
-          .getByText('Usable enclosure space and physical constraints', { exact: true })
-          .click();
+        await toggleSection(page, 'Usable enclosure space and physical constraints');
         await expect(page.getByRole('textbox', { name: 'Width (mm)', exact: true })).toHaveValue(
           '482.6',
         );
@@ -5473,7 +5474,7 @@ test('physical dimensions save and reload on desktop and phone', async ({ browse
         await expect(
           page.getByRole('textbox', { name: 'Measurement or specification source', exact: true }),
         ).toHaveValue('Measured inner mounting envelope');
-        await page.getByText('Mounting rail grid', { exact: true }).click();
+        await toggleSection(page, 'Mounting rail grid');
         await expect(page.getByLabel('Rail grid top Y (mm)', { exact: true })).toHaveValue('30');
         await expect(page.getByLabel('Rail unit count', { exact: true })).toHaveValue('40');
         await expect(page.getByLabel('Lowest printed U', { exact: true })).toHaveValue('10');
@@ -5489,13 +5490,11 @@ test('physical dimensions save and reload on desktop and phone', async ({ browse
           page.getByRole('textbox', { name: 'Z occupancy length (mm)', exact: true }),
         ).toHaveValue('1000.125');
         await create(page, `Equipment requiring connector access ${width}`);
-        await page
-          .getByText('Usable enclosure space and physical constraints', { exact: true })
-          .click();
+        await toggleSection(page, 'Usable enclosure space and physical constraints');
         await page
           .getByRole('textbox', { name: 'Measurement or specification source', exact: true })
           .fill('Measured connector access requirement');
-        await page.getByText('Equipment service and connector clearance', { exact: true }).click();
+        await toggleSection(page, 'Equipment service and connector clearance');
         await page
           .getByRole('checkbox', { name: 'Required clearance measurements are known', exact: true })
           .check();
@@ -5509,10 +5508,8 @@ test('physical dimensions save and reload on desktop and phone', async ({ browse
           'Physical facts saved.',
         );
         await page.reload();
-        await page
-          .getByText('Usable enclosure space and physical constraints', { exact: true })
-          .click();
-        await page.getByText('Equipment service and connector clearance', { exact: true }).click();
+        await toggleSection(page, 'Usable enclosure space and physical constraints');
+        await toggleSection(page, 'Equipment service and connector clearance');
         await expect(
           page.getByRole('checkbox', {
             name: 'Required clearance measurements are known',
@@ -7263,6 +7260,12 @@ test('reviewed identity correction keeps both boots and reverses on desktop and 
       await page.goto(
         `${server.url}/#/?view=2&asset=${targets[0][0].assetId}&incarnation=${targets[0][0].incarnation}`,
       );
+      // The card of the previous width stays, with the same button, until this one arrives.
+      await expect(
+        page
+          .getByRole('region', { name: 'Resource details', exact: true })
+          .getByRole('heading', { name: `${prefix} left`, exact: true }),
+      ).toBeVisible();
       await page
         .getByRole('button', {
           name: 'Find possible duplicates in enclosing selection',
@@ -8478,7 +8481,7 @@ test('responsibility editing, inherited components and typed import work on desk
       await dialog.getByRole('button', { name: 'Save personal view', exact: true }).click();
       await expect(dialog).toBeHidden();
       await page.getByRole('button', { name: 'Remove responsibility filter', exact: true }).click();
-      await page.getByRole('button', { name: `◦ Owned NIC ${width}`, exact: true }).click();
+      await openSavedView(page, `Owned NIC ${width}`);
       await expect(
         page.getByRole('button', { name: 'Remove responsibility filter', exact: true }),
       ).toBeVisible();
@@ -8559,12 +8562,7 @@ test('personal registrar owner requests retain exact changes without claiming pr
         .click();
       await expect(dialog).toBeHidden();
       await page.getByRole('button', { name: 'Close resource details', exact: true }).click();
-      await expect(
-        page.getByRole('button', { name: `♧ Registrar reference ${width}`, exact: true }),
-      ).toBeVisible();
-      await page
-        .getByRole('button', { name: `♧ Registrar reference ${width}`, exact: true })
-        .click();
+      await openSavedView(page, `Registrar reference ${width}`, '♧');
       await page.getByRole('button', { name: 'Other manual owner action', exact: true }).click();
       dialog = page.getByRole('dialog');
       await choose(
@@ -9756,7 +9754,7 @@ test('VLAN allocated inside an L2 domain remains visible on desktop and phone', 
       ).toBeVisible();
       await page
         .getByRole('button', {
-          name: width === 390 ? 'Back to parent' : 'Enclosing selection',
+          name: width === 390 ? 'Back' : 'Close resource details',
           exact: true,
         })
         .click();
@@ -10781,7 +10779,11 @@ test('local network evidence keeps service ownership, coverage and phone navigat
       categories.getByRole('button', { name: 'Virtual machines', exact: true }),
     ).toHaveAttribute('aria-pressed', 'true');
     await page.goto(`${server.url}/#/?view=4&search=Observed%20tunnel`);
-    await expect(page.getByRole('button', { name: 'Observed tunnel', exact: true })).toHaveCount(2);
+    // Services of one name are told apart by their hosts, for a listener too.
+    for (const owner of ['Observed host / Observed OS', 'Other host / Other OS'])
+      await expect(
+        page.getByRole('button', { name: `Observed tunnel, ${owner}`, exact: true }),
+      ).toBeVisible();
     await expect(
       page.getByRole('button', { name: 'Open owner Observed host / Observed OS', exact: true }),
     ).toBeVisible();
@@ -12423,17 +12425,23 @@ test('team publication previews its audience and saved adjustments reset without
     await expect(dialog).toContainText(
       'Publish the name, selected roots, predicates and columns to operations',
     );
-    await expect(
-      page.getByRole('button', { name: '♧ Hypervisor selection', exact: true }),
-    ).toHaveCount(0);
+    const { rpc } = workspaceClient(server.url);
+    const published = async () =>
+      (await rpc({ oneofKind: 'views', views: {} })).views.items.map((view) => view.name);
+    expect(await published()).not.toContain('Hypervisor selection');
     await dialog.getByRole('button', { name: 'Publish reviewed definition', exact: true }).click();
     await expect(dialog).toBeHidden();
-    await page.getByRole('button', { name: '♧ Hypervisor selection', exact: true }).click();
+    expect(await published()).toContain('Hypervisor selection');
+    await openSavedView(page, 'Hypervisor selection', '♧');
     await page.getByLabel('Search inventory').fill('Team');
     await page.getByRole('button', { name: 'Search', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Team VM', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Reset adjustments', exact: true }).click();
     await expect(page.getByLabel('Search inventory')).toHaveValue('Private');
+    await savedViews(page).click();
+    await expect(
+      page.getByRole('button', { name: '♧ Hypervisor selection', exact: true }),
+    ).toBeVisible();
     await page.getByLabel('Find saved views').fill('missing');
     await expect(
       page.getByRole('button', { name: '♧ Hypervisor selection', exact: true }),
@@ -12457,7 +12465,7 @@ test('team publication previews its audience and saved adjustments reset without
     await server.stop();
     server = await host(dir, 'devops', limited);
     await page.goto(server.url);
-    await page.getByRole('button', { name: '♧ Hypervisor selection', exact: true }).click();
+    await openSavedView(page, 'Hypervisor selection', '♧');
     await expect(page.getByRole('button', { name: 'Private hypervisor', exact: true })).toHaveCount(
       0,
     );
@@ -12507,18 +12515,14 @@ test('real disk inventory supports editing, context, private saves and restart',
     await page.getByRole('dialog').getByLabel('Name', { exact: true }).fill('Network ownership');
     await page.getByRole('button', { name: 'Save personal view', exact: true }).click();
     await expect(page.getByRole('dialog')).toBeHidden();
-    await expect(
-      page.getByRole('button', { name: '◦ Network ownership', exact: true }),
-    ).toBeVisible();
+    await savedViewRead(page, 'Network ownership');
     await server.stop();
     server = await host(dir);
     await page.goto(server.url + new URL(originalUrl).hash);
     await expect(page.getByRole('region', { name: 'Resource details' })).toContainText(
       'Edge primary',
     );
-    await expect(
-      page.getByRole('button', { name: '◦ Network ownership', exact: true }),
-    ).toBeVisible();
+    await savedViewRead(page, 'Network ownership');
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
     await page.screenshot({ path: 'test-results/inventory-mobile.png', fullPage: true });
@@ -12797,7 +12801,11 @@ test('selected roots survive view changes, personal save and reload', async ({ p
     await expect(
       page.getByRole('heading', { name: 'No resources at this level in this view', exact: true }),
     ).toBeVisible();
-    await expect(page.getByRole('button', { name: '2 selected roots', exact: true })).toBeVisible();
+    const scope = page.getByRole('button', {
+      name: 'Selected scope: First scope host, Second scope VM',
+      exact: true,
+    });
+    await expect(scope).toBeVisible();
     await page.getByRole('button', { name: 'Save view', exact: true }).click();
     await page.getByRole('dialog').getByLabel('Name', { exact: true }).fill('Two selected roots');
     await page.getByRole('button', { name: 'Save personal view', exact: true }).click();
@@ -12806,7 +12814,7 @@ test('selected roots survive view changes, personal save and reload', async ({ p
     await expect(
       page.getByRole('button', { name: 'Outside selection', exact: true }),
     ).toBeVisible();
-    await page.getByRole('button', { name: '◦ Two selected roots', exact: true }).click();
+    await openSavedView(page, 'Two selected roots');
     await expect(page).toHaveURL(/(?:\?|&)saved=/);
     await page.reload();
     await expect(
@@ -12815,7 +12823,7 @@ test('selected roots survive view changes, personal save and reload', async ({ p
     await expect(
       page.getByRole('heading', { name: 'No resources at this level in this view', exact: true }),
     ).toBeVisible();
-    await expect(page.getByRole('button', { name: '2 selected roots', exact: true })).toBeVisible();
+    await expect(scope).toBeVisible();
     await page
       .getByRole('navigation', { name: 'Views' })
       .getByRole('button', { name: 'Overview', exact: true })

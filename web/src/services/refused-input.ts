@@ -1,11 +1,8 @@
-import { base64decode } from '@protobuf-ts/runtime';
 import { RpcError } from '@protobuf-ts/runtime-rpc';
 import { Any } from '@/generated/google/protobuf/any';
 import { BadRequest, type BadRequest_FieldViolation } from '@/generated/google/rpc/error_details';
-import { Status } from '@/generated/google/rpc/status';
 import type { Request } from '@/generated/omloom/v1/workspace';
-
-const STATUS_DETAILS = 'grpc-status-details-bin';
+import { statusDetails } from '@/services/status-details';
 
 /** The server refused values of the request. Keeps everything the RPC error had. */
 export class RefusedInput extends RpcError {
@@ -19,11 +16,9 @@ export class RefusedInput extends RpcError {
 }
 
 function violations(error: RpcError): BadRequest_FieldViolation[] {
-  const encoded = error.meta[STATUS_DETAILS];
-  if (typeof encoded !== 'string') return [];
   try {
-    return Status.fromBinary(base64decode(encoded))
-      .details.filter((detail) => Any.contains(detail, BadRequest))
+    return statusDetails(error)
+      .filter((detail) => Any.contains(detail, BadRequest))
       .flatMap((detail) => Any.unpack(detail, BadRequest).fieldViolations);
   } catch {
     // The details only refine the error, which the caller still receives.

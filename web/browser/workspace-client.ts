@@ -1,5 +1,6 @@
 import type { Request, Route } from '@playwright/test';
 import { GrpcWebFetchTransport } from '@protobuf-ts/grpcweb-transport';
+import { whenHostIsFree } from '../src/services/busy-host';
 import * as m from './messages';
 
 type Leaf = bigint | number | string | boolean | null | undefined | Uint8Array;
@@ -76,15 +77,17 @@ export function workspaceClient(url: string) {
   const transport = new GrpcWebFetchTransport({ baseUrl: url, format: 'binary' });
   const [method] = m.Workspace.methods;
   async function call(command: Command, working: Partial<m.WorkingContext>) {
-    const { response } = await transport.unary(
-      method,
-      m.Request.create({ command, working }),
-      transport.mergeOptions(),
+    const request = m.Request.create({ command, working });
+    // A page under test may hold every place of the host for a moment, as for any other client.
+    const { response } = await whenHostIsFree(
+      async () => await transport.unary(method, request, transport.mergeOptions()),
     );
     return (response as m.Reply).result as unknown as Result;
   }
   async function revision() {
-    return (await call({ oneofKind: 'query', query: m.Query.create({ limit: 1 }) }, {})).page
+    // Browsing counts nothing, so that a large fixture does not slow down its own creation.
+    const query = m.Query.create({ view: m.View.OVERVIEW, levelOnly: true, limit: 1 });
+    return (await call({ oneofKind: 'browse', browse: m.Browse.create({ query }) }, {})).browsePage
       .revision;
   }
   async function rpc(command: Command, focus?: m.AssetRef) {

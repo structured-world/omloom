@@ -319,7 +319,10 @@ test('a late original create preserves the differently reviewed draft', async ({
     await dialog.getByRole('button', { name: 'Review current values for this request' }).click();
     await dialog.getByLabel('TTL requested value', { exact: true }).fill('1');
     await dialog.getByRole('button', { name: 'Save request', exact: true }).click();
-    await expect(dialog.getByRole('status')).toContainText('Earlier request recovered');
+    // The report that the inventory changed is a status of its own and may stand beside it.
+    await expect(
+      dialog.getByRole('status').filter({ hasText: 'Earlier request recovered' }),
+    ).toBeVisible();
     await dialog.getByRole('button', { name: 'Continue editing' }).click();
     await expect(dialog.getByLabel('TTL requested value', { exact: true })).toHaveValue('1');
     const saved = (
@@ -640,6 +643,8 @@ for (const scenario of ['same draft', 'different draft', 'distinct pending keys'
         ).toBeVisible();
         gate.resolve();
         await expect(first.getByRole('status')).toContainText('Request saved');
+        // The report of that save moves the fields below it, so it comes before they are used.
+        await expect(editor.getByText(/^The inventory changed\./)).toBeVisible();
         await editor
           .getByRole('button', { name: 'Review current values for this request' })
           .click();

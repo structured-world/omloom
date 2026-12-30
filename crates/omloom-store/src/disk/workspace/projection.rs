@@ -134,8 +134,10 @@ impl Tx<'_> {
         let mut rows = Vec::new();
         for reverse in [false, true] {
             let mut values = HashMap::new();
-            let owned = assets::ownership_clause(Some(reverse), &[]);
+            let owned = assets::ownership_clause(Some(reverse), &[], &[]);
+            let mut other: &[wire::RelationKind] = &[];
             let assigned = if children && reverse {
+                other = &[wire::RelationKind::AssignedTo];
                 format!(
                     "(p.kind={} AND a.kind={} AND r.kind={} AND r.to_asset=p.asset AND r.to_incarnation=p.incarnation AND r.asset=a.asset AND r.incarnation=a.incarnation)",
                     wire::AssetKind::Interface as i32,
@@ -160,9 +162,9 @@ impl Tx<'_> {
                 format!("r.kind<>{}", wire::RelationKind::Carries as i32)
             };
             values.insert("keys".into(), Value::Array(keys.iter().map(text).collect()));
-            let path = assets::ownership_path(children, reverse);
+            let path = assets::ownership_match(children, reverse, other);
             let (root, other) = if children { ("p", "a") } else { ("a", "p") };
-            rows.extend(self.raw(&format!("UNWIND $keys AS key MATCH {path} WHERE p.parent='assets' AND a.parent='assets' AND p.key<>a.key AND p.adoption={} AND a.adoption={} AND {parent_visible} AND {child_visible} AND {name} AND {carrier} AND ({owned} OR {assigned}) RETURN properties({root}) AS a, properties({other}) AS b, properties(r) AS r LIMIT 2049",wire::Adoption::Adopted as i32,wire::Adoption::Adopted as i32),values)?);
+            rows.extend(self.raw(&format!("UNWIND $keys AS key {path} WHERE p.parent='assets' AND a.parent='assets' AND p.key<>a.key AND p.adoption={} AND a.adoption={} AND {parent_visible} AND {child_visible} AND {name} AND {carrier} AND ({owned} OR {assigned}) RETURN properties({root}) AS a, properties({other}) AS b, properties(r) AS r LIMIT 2049",wire::Adoption::Adopted as i32,wire::Adoption::Adopted as i32),values)?);
             if rows.len() > MAX_CONTEXT {
                 return Err(Error::Limit);
             }
@@ -212,13 +214,15 @@ impl Tx<'_> {
             .chain(query.focus.iter())
             .map(|r| parse_target(Some(r)))
             .collect::<Result<_>>()?;
-        let mut nodes = rows
-            .iter()
-            .map(|r| Ok((target(r)?, r.clone())))
-            .collect::<Result<BTreeMap<_, _>>>()?;
+        let mut reached = rows.iter().map(target).collect::<Result<BTreeSet<_>>>()?;
+        let mut shown = BTreeMap::new();
         let mut parents: BTreeMap<AssetRef, BTreeSet<AssetRef>> = BTreeMap::new();
-        let mut frontier: BTreeSet<_> = rows.iter().filter(|r| matches!(number(r,"kind").ok(),Some(n) if n==wire::AssetKind::Service as u64 || n==wire::AssetKind::Interface as u64 || n==wire::AssetKind::SoftwareInstallation as u64 || n==wire::AssetKind::AddressReference as u64 || n==wire::AssetKind::Workload as u64 || n==wire::AssetKind::Container as u64)).map(|r| string(r,"key")).collect::<Result<_>>()?;
-        for _ in 0..6 {
+        let mut frontier: BTreeSet<_> = rows
+            .iter()
+            .map(|r| string(r, "key"))
+            .collect::<Result<_>>()?;
+        // Six owners up to a host, then the places around it.
+        for _ in 0..12 {
             let mut next = BTreeSet::new();
             for (child, parent, _) in self.context_edges(context, &frontier, false)? {
                 let c = target(&child)?;
@@ -234,19 +238,14 @@ impl Tx<'_> {
                     continue;
                 }
                 parents.entry(c).or_default().insert(p);
-                if !nodes.contains_key(&p)
-                    && !stops.contains(&p)
-                    && ![
-                        wire::AssetKind::Device as i32,
-                        wire::AssetKind::VirtualMachine as i32,
-                    ]
-                    .contains(&pk)
-                {
+                if let std::collections::btree_map::Entry::Vacant(entry) = shown.entry(p) {
+                    entry.insert(related(p, &parent)?);
+                }
+                if reached.insert(p) && !stops.contains(&p) {
                     next.insert(asset_key(p));
                 }
-                nodes.insert(p, parent);
             }
-            if nodes.len() > MAX_CONTEXT {
+            if reached.len() > MAX_CONTEXT {
                 return Err(Error::Limit);
             }
             frontier = next;
@@ -444,6 +443,9 @@ impl Tx<'_> {
                 }
             }
         }
+        self.describe_equal_owners(context, &mut shown, &parents)?;
+        let mut occupants = self.position_occupants(context, rows)?;
+        let owner = |resource: &AssetRef| shown.get(resource).ok_or(Error::Corrupt);
         rows.iter()
             .map(|row| {
                 let t = target(row)?;
@@ -451,19 +453,11 @@ impl Tx<'_> {
                 let mut alternatives = Vec::new();
                 let mut cursor = t;
                 let mut seen = BTreeSet::from([t]);
+                let mut host_place = Vec::new();
                 while let Some(possible) = parents.get(&cursor) {
                     if possible.len() != 1 {
                         for p in possible {
-                            let r = nodes.get(p).ok_or(Error::Corrupt)?;
-                            alternatives.push(api::OwnerContext {
-                                target: Some(target_wire(*p)),
-                                kind: number(r, "kind")? as i32,
-                                name: r
-                                    .get("name")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default()
-                                    .to_owned(),
-                            });
+                            alternatives.push(owner(p)?.clone());
                         }
                         break;
                     }
@@ -471,22 +465,20 @@ impl Tx<'_> {
                     if !seen.insert(*p) || chain.len() >= 6 {
                         break;
                     }
-                    let r = nodes.get(p).ok_or(Error::Corrupt)?;
-                    chain.push(api::OwnerContext {
-                        target: Some(target_wire(*p)),
-                        kind: number(r, "kind")? as i32,
-                        name: r
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
-                    });
-                    if [
-                        wire::AssetKind::Device as u64,
-                        wire::AssetKind::VirtualMachine as u64,
-                    ]
-                    .contains(&number(r, "kind")?)
-                    {
+                    let holder = owner(p)?;
+                    chain.push(holder.clone());
+                    if is_host(holder.kind) {
+                        let mut within = *p;
+                        while let Some(place) = parents
+                            .get(&within)
+                            .filter(|places| places.len() == 1)
+                            .and_then(BTreeSet::first)
+                            .filter(|place| seen.insert(**place))
+                        {
+                            host_place.push(owner(place)?.clone());
+                            within = *place;
+                        }
+                        host_place.reverse();
                         break;
                     }
                     cursor = *p;
@@ -502,8 +494,266 @@ impl Tx<'_> {
                     prefix_cidr: None,
                     record_segment: number(row, "kind")? == wire::AssetKind::VirtualMachine as u64
                         && context.can_edit_relations(t, wire::AssetKind::VirtualMachine as i32),
+                    occupants: occupants.remove(&t).unwrap_or_default(),
+                    childless: false,
+                    host_place,
                 })
             })
             .collect()
     }
+
+    /// Where the requested roots and focus are, read together level by level.
+    pub(super) fn requested_paths(
+        &self,
+        context: &Context,
+        query: &api::Query,
+        budget: usize,
+    ) -> Result<(Vec<api::ResourcePath>, Option<api::ResourcePath>)> {
+        /// More nested places than any real site has; deeper ones start in the middle.
+        const MAX_DEPTH: usize = 16;
+        let roots = query
+            .roots
+            .iter()
+            .map(|root| parse_target(Some(root)))
+            .collect::<Result<Vec<_>>>()?;
+        let focus = query
+            .focus
+            .as_ref()
+            .map(|focus| parse_target(Some(focus)))
+            .transpose()?;
+        let mut frontier: BTreeSet<_> = roots.iter().chain(&focus).map(|t| asset_key(*t)).collect();
+        if frontier.is_empty() {
+            return Ok(Default::default());
+        }
+        let rows = self.query(
+            "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p",
+            params([("keys", Value::Array(frontier.iter().map(text).collect()))]),
+        )?;
+        let mut nodes = BTreeMap::new();
+        for row in &rows {
+            let resource = target(row)?;
+            let mut shown = related(resource, row)?;
+            if !context.field(resource, shown.kind, "name", false) {
+                shown.name.clear();
+            }
+            nodes.insert(resource, shown);
+        }
+        let mut parents: BTreeMap<AssetRef, BTreeSet<AssetRef>> = BTreeMap::new();
+        for _ in 1..MAX_DEPTH {
+            let mut next = BTreeSet::new();
+            for (child, parent, _) in self.context_edges(context, &frontier, false)? {
+                let owner = target(&parent)?;
+                parents.entry(target(&child)?).or_default().insert(owner);
+                if let std::collections::btree_map::Entry::Vacant(entry) = nodes.entry(owner) {
+                    entry.insert(related(owner, &parent)?);
+                    next.insert(asset_key(owner));
+                }
+            }
+            if nodes.len() > MAX_CONTEXT {
+                return Err(Error::Limit);
+            }
+            frontier = next;
+            if frontier.is_empty() {
+                break;
+            }
+        }
+        // Keep references nearest first. A shared location costs wire space once
+        // per occurrence, but its label need only be copied if it fits.
+        let mut paths = Vec::with_capacity(roots.len() + usize::from(focus.is_some()));
+        let mut wanted = BTreeMap::new();
+        for (index, &resource) in roots.iter().chain(&focus).enumerate() {
+            let is_focus = index == roots.len();
+            let mut places = Vec::new();
+            let mut host = None;
+            let mut current = Some(resource);
+            while let Some(place) = current {
+                if places.len() == MAX_DEPTH || places.contains(&place) {
+                    break;
+                }
+                let node = nodes.get(&place).ok_or(Error::Denied)?;
+                if host.is_none() && is_host(node.kind) {
+                    host = Some(place);
+                }
+                places.push(place);
+                if is_focus && roots.contains(&place) {
+                    break;
+                }
+                // Several owners share this place, so no single one of them contains it.
+                current = parents
+                    .get(&place)
+                    .filter(|owners| owners.len() == 1)
+                    .and_then(|owners| owners.first().copied());
+            }
+            let described = host.unwrap_or(resource);
+            wanted.insert(described, nodes[&described].kind);
+            paths.push((places, described));
+        }
+        let descriptions = self.descriptions(context, &wanted)?;
+        // Charge the exact increment of each depth across all paths. Preserve
+        // every target before including any parent, regardless of request order.
+        let mut costs = [0; MAX_DEPTH];
+        for (places, described) in &paths {
+            let mut body = 0;
+            let mut previous = 0;
+            for (depth, place) in places.iter().enumerate() {
+                let mut len = nodes[place].encoded_len();
+                if place == described
+                    && let Some(value) = descriptions.get(place)
+                    && !value.is_empty()
+                {
+                    len += delimited_bytes(value.len());
+                }
+                body += delimited_bytes(len);
+                let size = delimited_bytes(body);
+                costs[depth] += size - previous;
+                previous = size;
+            }
+        }
+        let mut remaining = budget;
+        let mut depth = 0;
+        for cost in costs {
+            if cost == 0 || cost > remaining {
+                break;
+            }
+            remaining -= cost;
+            depth += 1;
+        }
+        if depth == 0 {
+            return Err(Error::Limit);
+        }
+        let mut root_paths = Vec::with_capacity(paths.len());
+        for (places, described) in paths {
+            let mut resources = Vec::with_capacity(depth.min(places.len()));
+            for place in places.iter().take(depth).rev() {
+                let mut node = nodes[place].clone();
+                if *place == described
+                    && let Some(value) = descriptions.get(place)
+                {
+                    node.description.clone_from(value);
+                }
+                resources.push(node);
+            }
+            root_paths.push(api::ResourcePath { resources });
+        }
+        let focus_path = if focus.is_some() {
+            root_paths.pop()
+        } else {
+            None
+        };
+        Ok((root_paths, focus_path))
+    }
+
+    /// Owners that share both their name and their holder with another one get what else a
+    /// person can tell them by. Nothing is read when no name repeats.
+    fn describe_equal_owners(
+        &self,
+        context: &Context,
+        shown: &mut BTreeMap<AssetRef, api::OwnerContext>,
+        parents: &BTreeMap<AssetRef, BTreeSet<AssetRef>>,
+    ) -> Result<()> {
+        let mut alike: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (target, owner) in &*shown {
+            alike
+                .entry((owner.name.as_str(), parents.get(target)))
+                .or_default()
+                .push((*target, owner.kind));
+        }
+        let repeated = alike
+            .into_values()
+            .filter(|owners| owners.len() > 1)
+            .flatten()
+            .collect();
+        for (target, description) in self.descriptions(context, &repeated)? {
+            if let Some(owner) = shown.get_mut(&target) {
+                owner.description = description;
+            }
+        }
+        Ok(())
+    }
+
+    /// Permitted descriptions of resources given with their kinds.
+    fn descriptions(
+        &self,
+        context: &Context,
+        resources: &BTreeMap<AssetRef, i32>,
+    ) -> Result<BTreeMap<AssetRef, String>> {
+        let keys: BTreeMap<_, _> = resources
+            .iter()
+            .filter(|(target, kind)| context.field(**target, **kind, "description", false))
+            .map(|(target, _)| {
+                (
+                    format!("{}/intent/description", asset_key(*target)),
+                    *target,
+                )
+            })
+            .collect();
+        if keys.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let rows = self.query(
+            "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p",
+            params([("keys", Value::Array(keys.keys().map(text).collect()))]),
+        )?;
+        let mut descriptions = BTreeMap::new();
+        for row in &rows {
+            let target = keys.get(&string(row, "key")?).ok_or(Error::Corrupt)?;
+            match inventory::read_field(row)?.value {
+                Some(wire::field::Value::Text(description)) => {
+                    descriptions.insert(*target, description);
+                }
+                Some(wire::field::Value::Clear(_)) => {}
+                _ => return Err(Error::Corrupt),
+            }
+        }
+        Ok(descriptions)
+    }
+
+    /// What the listed physical positions currently hold, read for the whole page at once.
+    fn position_occupants(
+        &self,
+        context: &Context,
+        rows: &[Properties],
+    ) -> Result<BTreeMap<AssetRef, Vec<api::OwnerContext>>> {
+        let mut positions = BTreeSet::new();
+        for row in rows {
+            if number(row, "kind")? == wire::AssetKind::PhysicalPosition as u64 {
+                positions.insert(string(row, "key")?);
+            }
+        }
+        let mut occupants: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (position, occupant, _) in self.context_edges(context, &positions, true)? {
+            let position = target(&position)?;
+            let resource = target(&occupant)?;
+            if context.field(resource, number(&occupant, "kind")? as i32, "name", false) {
+                occupants
+                    .entry(position)
+                    .or_default()
+                    .push(related(resource, &occupant)?);
+            }
+        }
+        Ok(occupants)
+    }
+}
+
+/// Callers have already established that the name may be shown.
+fn related(resource: AssetRef, row: &Properties) -> Result<api::OwnerContext> {
+    Ok(api::OwnerContext {
+        target: Some(target_wire(resource)),
+        kind: number(row, "kind")? as i32,
+        name: row
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        description: String::new(),
+    })
+}
+
+/// A machine that holds parts and software of its own.
+fn is_host(kind: i32) -> bool {
+    [
+        wire::AssetKind::Device as i32,
+        wire::AssetKind::VirtualMachine as i32,
+    ]
+    .contains(&kind)
 }

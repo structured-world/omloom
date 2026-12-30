@@ -668,7 +668,9 @@ impl Store {
         }
         Ok(owner)
     }
+}
 
+impl Tx<'_> {
     pub(super) fn workspace_network_fields(
         &self,
         context: &Context,
@@ -676,9 +678,8 @@ impl Store {
         kind: i32,
         fields: &mut Vec<wire::Field>,
     ) -> Result<(Vec<api::Participant>, bool, Option<api::Item>)> {
-        let tx = self.begin()?;
         let direct_group = kind == wire::AssetKind::AddressGroup as i32;
-        let row = tx.get(&format!(
+        let row = self.get(&format!(
             "{}/{}",
             if direct_group { "group" } else { "network" },
             identity(target)
@@ -719,15 +720,14 @@ impl Store {
         let mut participants = Vec::new();
         let mut complete = context.field(target, kind, "network", false);
         if let Some(group) = group {
-            let root = tx.asset(group)?;
+            let root = self.asset(group)?;
             let group_kind = wire::AssetKind::AddressGroup as i32;
             if !context.readable(group, group_kind)
                 || number(&root, "adoption")? != wire::Adoption::Adopted as u64
             {
-                tx.commit()?;
                 return Ok((participants, false, None));
             }
-            let settings = tx
+            let settings = self
                 .get(&format!("group/{}", identity(group)))?
                 .ok_or(Error::Corrupt)?;
             if context.field(target, kind, "vrid", false)
@@ -762,7 +762,7 @@ impl Store {
             complete &= context.field(group, group_kind, "network", false);
         }
         let owner = group.unwrap_or(target);
-        let members = tx.children(&format!("members/{}", identity(owner)))?;
+        let members = self.children(&format!("members/{}", identity(owner)))?;
         let membership_visible = complete;
         for row in members {
             let interface = super::super::target(&row)?;
@@ -772,7 +772,7 @@ impl Store {
                 complete = false;
                 continue;
             }
-            tx.asset(interface)?;
+            self.asset(interface)?;
             let priority = row
                 .get("priority")
                 .map(|_| {
@@ -785,11 +785,9 @@ impl Store {
                 priority,
             });
         }
-        tx.commit()?;
         Ok((participants, complete, summary))
     }
-}
-impl Tx<'_> {
+
     pub(in super::super) fn require_no_ipam_state(&self, target: AssetRef) -> Result<()> {
         let identity = identity(target);
         if self.get(&format!("network/{identity}"))?.is_some()

@@ -1,6 +1,6 @@
 export default {
   label: 'Resource details',
-  backToParent: 'Back to parent',
+  back: 'Back',
   backToInventory: 'Back to inventory',
   scope: 'Use as scope',
   edit: 'Edit resource',
@@ -24,6 +24,9 @@ export default {
     create: '+ Create resource',
     allocate: 'Allocate IP / prefix',
     next: 'Next local resources',
+    filtered: 'Only matching: {conditions}',
+    noMatch: 'Nothing here matches.',
+    unfilter: 'Show all local resources',
   },
   address: {
     prefix: 'Prefix details',

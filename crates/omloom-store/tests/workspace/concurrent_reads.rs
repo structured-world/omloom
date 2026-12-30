@@ -13,6 +13,13 @@ fn first_reads_succeed_while_another_person_writes() -> TestResult {
     let store = Store::open(dir.path(), policy())?;
     let actor = operator();
     let target = create(&store, &actor, K::Device, "reader's device")?;
+    let Reply::Page(page) = call(&store, &actor, Command::Query(query()))? else {
+        panic!("page");
+    };
+    let shown = api::ShownResource {
+        target: Some(target.clone()),
+        revision: page.items[0].revision,
+    };
     let finished = AtomicBool::new(false);
     std::thread::scope(|scope| -> TestResult {
         let writer = scope.spawn(|| {
@@ -29,6 +36,10 @@ fn first_reads_succeed_while_another_person_writes() -> TestResult {
             for command in [
                 Command::Query(query()),
                 Command::QueryPresence(query()),
+                Command::Browse(api::Browse {
+                    query: Some(query()),
+                    after: Some(shown.clone()),
+                }),
                 Command::Read(api::Read {
                     target: Some(target.clone()),
                     ..Default::default()
@@ -39,8 +50,21 @@ fn first_reads_succeed_while_another_person_writes() -> TestResult {
                 }),
             ] {
                 reads += 1;
-                if let Err(error) = call(&store, &actor, command.clone()) {
-                    refused.push(format!("{command:?}: {error:?}"));
+                match call(&store, &actor, command.clone()) {
+                    Ok(Reply::Page(current)) => {
+                        // Each concurrent commit adds exactly one site. Rows, count and
+                        // revision must describe one snapshot even if a newer one exists.
+                        assert_eq!(
+                            current.total,
+                            page.total + (current.revision - page.revision)
+                        );
+                        assert_eq!(
+                            current.items.len() as u64,
+                            current.total.min(u64::from(query().limit))
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => refused.push(format!("{command:?}: {error:?}")),
                 }
             }
         }

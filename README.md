@@ -7,7 +7,8 @@ under development. No installable product release is available yet.
 
 ## Development
 
-Install Rust, Node.js 24+, Corepack and protoc 36.2+, then run:
+Install the latest stable Rust, Node.js 26+, protoc 36.2+ and Corepack, which
+Node.js no longer includes (`npm install --global corepack`), then run:
 
 ```sh
 corepack enable
@@ -28,6 +29,8 @@ See [embedded storage](docs/storage.md) for the host API, durability boundaries
 and current provider limitations.
 See [the local inventory workspace](docs/inventory.md) for the explicit fixture
 host, browser workflow and its development-only boundary.
+The inventory opens as [a tree](docs/inventory.md#browse-the-inventory-tree) that
+reads one level at a time, with search and the path to the current place.
 The workspace includes [current ownership and responsibility](docs/inventory.md#ownership-and-responsibility),
 selected external-account references and durable owner-action requests. These
 records do not grant infrastructure or credential access.
