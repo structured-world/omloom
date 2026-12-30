@@ -52,6 +52,7 @@ export default {
   },
   scope: {
     roots: '{count} selected root | {count} selected roots',
+    selected: 'Selected scope: {name}',
     clear: 'Clear the selected scope',
     all: 'All permitted infrastructure',
   },

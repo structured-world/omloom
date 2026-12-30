@@ -3,6 +3,7 @@ import type { QBtn } from 'quasar';
 import { computed, useTemplateRef } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useWorkspaceWidth } from '@/composables/use-workspace-width';
+import { distinctPart } from '@/services/distinct-text';
 import { key, label, type AssetRef, type model } from './api';
 
 /** Where the shown list or card is, and the way back to each level above it. */
@@ -11,6 +12,8 @@ const props = defineProps<{
   roots: AssetRef[];
   /** Where each root is, in the same order; empty until the list has arrived. */
   rootPaths: model.ResourcePath[];
+  /** Descriptions of the resources listed now, by key; roots can be among them. */
+  descriptions: ReadonlyMap<string, string>;
   /** Where the open branch or card is; undefined while that is not known. */
   path: model.ResourcePath | undefined;
   /** The open branch or card; undefined at the start of the selection. */
@@ -44,7 +47,11 @@ const nameOf = (place: model.OwnerContext) => place.name || label(place.kind);
 const several = computed(() => props.roots.length > 1);
 const single = computed(() => (props.roots.length === 1 ? props.roots[0] : undefined));
 
-const steps = computed((): Step[] => {
+const singleName = computed(() => {
+  const last = props.rootPaths[0]?.resources.at(-1);
+  return last ? nameOf(last) : t('workspace.path.unavailable');
+});
+const way = computed(() => {
   const { current } = props;
   const own = (current ? props.path : single.value && props.rootPaths[0])?.resources ?? [];
   // The path of a card starts at its working root. What is around the root tells it from an
@@ -55,15 +62,19 @@ const steps = computed((): Step[] => {
   const places = around ? [...around.resources, ...own.slice(1)] : own;
   const rootKeys = props.roots.map(key);
   const root = places.findIndex((place) => rootKeys.includes(key(place.target)));
+  return { places, rootKeys, root };
+});
+/** The known way does not reach the selected root, so the root is named beside it, not above it. */
+const scopeApart = computed(() => !!props.current && !!single.value && way.value.root < 0);
+const steps = computed((): Step[] => {
+  const { current } = props;
+  const { places, rootKeys, root } = way.value;
   const start = () => emit('start');
   const result: Step[] = [];
   if (!props.roots.length)
     result.push({ id: 'all', name: t('workspace.scope.all'), ...(current && { go: start }) });
-  else if (single.value && root < 0) {
-    const last = props.rootPaths[0]?.resources.at(-1);
-    const name = last ? nameOf(last) : t('workspace.path.unavailable');
-    result.push({ id: key(single.value), name, ...(current && { go: start }) });
-  }
+  else if (single.value && root < 0 && !current)
+    result.push({ id: key(single.value), name: singleName.value });
   for (const [index, place] of places.slice(0, -1).entries()) {
     const { target } = place;
     const step: Step = { id: key(target), name: nameOf(place) };
@@ -88,17 +99,36 @@ const folded = computed(() => {
 const outer = computed(() => (folded.value.length ? steps.value.slice(0, 1) : []));
 const nearest = computed(() => (folded.value.length ? steps.value.slice(-3) : steps.value));
 const openable = computed(() => (props.card ? undefined : (props.current?.target ?? single.value)));
-const rootNames = computed(() =>
-  props.rootPaths.map(({ resources }, index) => {
+/**
+ * Equal roots carry the words of their descriptions that differ, as in the tree. That needs
+ * all of them in the list; otherwise the mark of the exact resource tells them apart, the
+ * same that the list shows as identity.
+ */
+const rootNames = computed(() => {
+  const roots = props.rootPaths.map(({ resources }, index) => {
+    const root = props.roots[index];
     const last = resources.at(-1);
     return {
-      id: index,
+      id: key(root),
       target: last?.target,
       name: last ? nameOf(last) : t('workspace.path.unavailable'),
       place: resources.slice(0, -1).map(nameOf).join(' / '),
+      mark: root?.assetId.slice(-8),
+      description: props.descriptions.get(key(root)),
     };
-  }),
-);
+  });
+  return roots.map((root) => {
+    const { description } = root;
+    const others = roots
+      .filter(({ id, name, place }) => id !== root.id && name === root.name && place === root.place)
+      .map((twin) => twin.description);
+    const known = others.filter((other) => other !== undefined);
+    const told = description && known.length === others.length && !known.includes(description);
+    const distinction = told ? distinctPart(description, known) : root.mark;
+    const caption = [root.place, others.length && distinction].filter(Boolean).join(' · ');
+    return { ...root, caption };
+  });
+});
 const places = useTemplateRef<HTMLElement>('places');
 const treeButton = useTemplateRef<QBtn>('treeButton');
 const bar = useTemplateRef<HTMLElement>('bar');
@@ -128,6 +158,16 @@ defineExpose({
       @click="emit('navigate')"
     />
     <nav class="col" :aria-label="$t('workspace.path.label')">
+      <q-btn
+        v-if="scopeApart"
+        flat
+        dense
+        no-caps
+        color="primary"
+        class="text-break"
+        :label="$t('workspace.scope.selected', { name: singleName })"
+        @click="emit('start')"
+      />
       <ol ref="places" class="row items-center">
         <li v-if="several">
           <q-btn-dropdown
@@ -151,7 +191,9 @@ defineExpose({
               >
                 <q-item-section>
                   <q-item-label>{{ root.name }}</q-item-label>
-                  <q-item-label v-if="root.place" caption>{{ root.place }}</q-item-label>
+                  <q-item-label v-if="root.caption" caption :title="root.description">{{
+                    root.caption
+                  }}</q-item-label>
                 </q-item-section>
               </q-item>
             </q-list>

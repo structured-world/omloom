@@ -431,13 +431,21 @@ opens as a full screen, where Back returns without a choice.
 
 The tree reads rows near the screen, so a level of any size opens at once. It says
 that more rows follow without claiming a total. Resources with equal names show the
-nearest place that tells them apart, and a hidden owner is never named.
+nearest place that tells them apart, and a hidden owner is never named. Beside each
+other they show their kinds, the part of their descriptions that differs, or the end
+of the identity. The full description appears under the pointer and on the row that
+the keyboard has marked.
 
 **Find** in the pane looks for a resource anywhere in the permitted selection.
 Clearing it restores the opened branches and the position. It leaves the list
 alone, while **Search inventory** above the list filters the list itself. The path
 above the list names the current place and leads back to the levels above it, up to
-the selected scope.
+the selected scope. When the known way does not reach that scope, the scope stands
+beside the path instead of being shown as a level of it.
+
+Another branch never shows the rows or the count of the former one while its own are
+being read. Back returns to each list on the way with its selected rows, its position
+and the focus on the opened row.
 
 In the tree, the arrow keys, Home, End, Page Up and Page Down move the marked row
 through what has been read, and more is read as it nears the end. Enter opens the

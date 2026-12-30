@@ -14,6 +14,8 @@ defineProps<{
   creatable: boolean;
   allocatable: boolean;
   loading: boolean;
+  /** The contents of this resource have not arrived yet. */
+  pending: boolean;
   name: (item: model.Item) => string;
 }>();
 const emit = defineEmits<{
@@ -89,6 +91,7 @@ const views = computed(() =>
           @click="emit('unfilter')"
         />
       </div>
+      <div v-if="pending" role="status">{{ $t('workspace.tree.loading') }}</div>
       <q-list v-if="items.length" separator>
         <q-item v-for="item in items" :key="key(item.target)" class="q-px-none">
           <q-item-section class="items-start text-break">

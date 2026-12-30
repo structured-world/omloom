@@ -205,7 +205,10 @@ export class ResourceTree<E extends TreeEntry> {
       const { page } = current;
       const at = page.nodes?.indexOf(current) ?? -1;
       if (at < 0 || !page.level.pages.includes(page)) return undefined;
-      for (const before of page.nodes!.slice(0, at)) row += 1 + (before.level?.size ?? 0);
+      for (const before of page.nodes!) {
+        if (before === current) break;
+        row += 1 + (before.level?.size ?? 0);
+      }
       for (const before of page.level.pages) {
         if (before === page) break;
         row += before.size;

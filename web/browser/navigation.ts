@@ -1,4 +1,52 @@
 import { expect, type Page } from '@playwright/test';
+import type { AssetRef } from './messages.ts';
+import { sentRequest } from './workspace-client.ts';
+
+export const CALLS = '**/omloom.workspace.v1.Workspace/Call';
+
+/** Holds the reads of one place until released: those of the tree, or those of the list. */
+export async function holdReads(page: Page, reader: 'browse' | 'query', focus: AssetRef) {
+  const arrived = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const held = async (route: Parameters<Parameters<Page['route']>[1]>[0]) => {
+    const { command } = sentRequest(route);
+    const query =
+      command.oneofKind === 'browse'
+        ? command.browse.query
+        : command.oneofKind === 'query'
+          ? command.query
+          : undefined;
+    if (command.oneofKind === reader && query?.focus?.assetId === focus.assetId) {
+      arrived.resolve();
+      await release.promise;
+    }
+    // The page may have abandoned the read meanwhile.
+    await route.continue().catch(() => undefined);
+  };
+  await page.route(CALLS, held);
+  return { arrived: arrived.promise, release: release.resolve };
+}
+
+/** The rows of the list, whether or not they are on the screen. */
+export const rowsOf = (page: Page) =>
+  page.getByRole('region', { name: 'Inventory', exact: true }).locator('[data-resource]');
+
+export const details = (page: Page) =>
+  page.getByRole('region', { name: 'Resource details', exact: true });
+
+/**
+ * Opens or closes a section and waits until it has slid to its place: until then its
+ * contents move, also from under a click that has begun.
+ */
+export async function toggleSection(page: Page, title: string) {
+  await page.getByText(title, { exact: true }).click();
+  await page.evaluate(async () => {
+    const ending = document
+      .getAnimations()
+      .filter(({ effect }) => Number.isFinite(Number(effect?.getComputedTiming().endTime)));
+    await Promise.allSettled(ending.map(({ finished }) => finished));
+  });
+}
 
 /** The resource tree: beside the page, or on its own screen on a phone. */
 export const resourceTree = (page: Page) =>

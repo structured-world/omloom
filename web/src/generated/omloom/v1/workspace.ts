@@ -1187,8 +1187,9 @@ export interface Page {
      */
     rootPaths: ResourcePath[];
     /**
-     * Where the requested focus is, present only with the requested context. It starts at the
-     * requested root that contains it.
+     * Where the requested focus is, present only with the requested context. It starts at a
+     * requested root when the way up to one is known and disclosable. Otherwise, and when no
+     * root was requested, it is the part of that way that is available.
      *
      * @generated from protobuf field: optional omloom.workspace.v1.ResourcePath focus_path = 8
      */
@@ -1199,9 +1200,10 @@ export interface Page {
  */
 export interface ResourcePath {
     /**
-     * Permitted containment from the outermost known place to the resource itself, which is
-     * last. A missing upper part means only that nothing further is disclosable or that
-     * several owners share the first listed resource. The last name is empty when the
+     * Permitted containment without gaps, down to the resource itself, which is last. The first
+     * place need not be the outermost one: the way ends where nothing further is disclosable,
+     * where several owners share the first listed resource, at a repeated resource or at the
+     * depth limit. Nothing here tells these cases apart. The last name is empty when the
      * resource has none or its name is not disclosable.
      *
      * @generated from protobuf field: repeated omloom.workspace.v1.OwnerContext resources = 1

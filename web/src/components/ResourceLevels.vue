@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { QVirtualScroll } from 'quasar';
-import { computed, nextTick, onMounted, useId, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, useId, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useResourceContext } from '@/composables/use-resource-context';
 import { isBranch, type LevelView, type ResourceEntry } from '@/composables/use-resource-navigator';
+import { distinctPart } from '@/services/distinct-text';
 import { nearestPlaces } from '@/services/nearest-places';
 import type { TreeNode, TreeRow } from '@/services/resource-tree';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
@@ -174,6 +175,8 @@ function toggle(node: TreeNode<ResourceEntry>) {
   if (node.level) tree().collapse(node);
   else tree().expand(node);
 }
+/** The keyboard has moved the mark, so what the row leaves out has to be shown without a pointer. */
+const byKeyboard = ref(false);
 function press(event: KeyboardEvent) {
   if (event.ctrlKey || event.metaKey || event.altKey || event.target !== area()) return;
   const node = activeRow.value && props.view.active.value;
@@ -205,10 +208,12 @@ function press(event: KeyboardEvent) {
   };
   const action = keys[event.key];
   if (!action) return;
+  byKeyboard.value = true;
   event.preventDefault();
   action();
 }
 function focused() {
+  byKeyboard.value = !!area()?.matches(':focus-visible');
   if (!activeRow.value) goTo(Math.floor(props.view.scrollTop / rowHeight.value), 1);
 }
 // The focus can arrive before the first rows, which then take it over.
@@ -232,17 +237,23 @@ const placeOf = ({ entry }: TreeNode<ResourceEntry>, twins: ResourceEntry[]) =>
     2,
   ).join(' / ') || t('workspace.tree.placeUnknown');
 
-/** What tells a resource from others of the same name beside it, and nothing when it is alone. */
-function distinctionOf({ entry }: TreeNode<ResourceEntry>, equal: ResourceEntry[]): string {
+/**
+ * What tells a resource from others of the same name beside it, in full and in the few words
+ * that a row has room for; nothing when it is alone.
+ */
+function distinctionOf({ entry }: TreeNode<ResourceEntry>, equal: ResourceEntry[]) {
+  const same = (text: string) => ({ full: text, brief: text });
   const place = placesOf(entry.context).join('/');
   const twins = props.matches
     ? equal.filter((twin) => placesOf(twin.context).join('/') === place)
     : equal;
-  if (!twins.length) return '';
-  if (twins.every((twin) => twin.item.kind !== entry.item.kind)) return label(entry.item.kind);
-  const description = descriptionOf(entry);
-  if (description && twins.every((twin) => descriptionOf(twin) !== description)) return description;
-  return entry.item.target?.assetId.slice(-8) ?? '';
+  if (!twins.length) return same('');
+  if (twins.every((twin) => twin.item.kind !== entry.item.kind))
+    return same(label(entry.item.kind));
+  const full = descriptionOf(entry);
+  const others = twins.map(descriptionOf);
+  if (full && !others.includes(full)) return { full, brief: distinctPart(full, others) };
+  return same(entry.item.target?.assetId.slice(-8) ?? '');
 }
 /** The rows with the words they show, prepared once for each. */
 function rows(from: number, count: number) {
@@ -262,12 +273,14 @@ function rows(from: number, count: number) {
         node,
         name,
         occupants,
-        distinction,
+        distinction: distinction.brief,
+        title: [name, distinction.full].filter(Boolean).join(' · '),
+        shortened: distinction.brief !== distinction.full,
         place,
         icon: resourceIcon(entry.item.kind),
         openable: entry.expandable && !node.repeated,
         // The kind is only drawn, so it is said here.
-        spoken: [name, kind, occupants, distinction === kind ? '' : distinction, place]
+        spoken: [name, kind, occupants, distinction.full === kind ? '' : distinction.full, place]
           .filter(Boolean)
           .join(', '),
       };
@@ -307,6 +320,7 @@ type Row = ReturnType<typeof rows>[number];
         @scroll.passive="look"
         @keydown="press"
         @focus="focused"
+        @blur="byKeyboard = false"
       >
         <template #default="{ item: row }: { item: Row }">
           <div
@@ -323,8 +337,8 @@ type Row = ReturnType<typeof rows>[number];
             :aria-setsize="row.siblings"
             :aria-expanded="row.resource.openable ? !!row.node.level : undefined"
             :aria-current="row.node.entry.key === selected ? 'true' : undefined"
-            :title="row.resource.name"
-            @mousedown.prevent
+            :title="row.resource.title"
+            @mousedown.prevent="byKeyboard = false"
             @click="choose(row.node)"
           >
             <q-btn
@@ -351,6 +365,14 @@ type Row = ReturnType<typeof rows>[number];
               <small v-if="row.resource.distinction"> · {{ row.resource.distinction }}</small>
               <div v-if="matches" class="resource-row-place ellipsis">{{ row.resource.place }}</div>
             </div>
+            <q-tooltip
+              v-if="byKeyboard && row.resource.shortened && row.id === activeRow?.id"
+              :model-value="true"
+              no-parent-event
+              anchor="bottom left"
+              self="top left"
+              >{{ row.resource.title }}</q-tooltip
+            >
           </div>
           <div
             v-else

@@ -4,16 +4,22 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withFieldHost } from './field-host.ts';
 import type { AssetRef, Physical, Query } from './messages.ts';
-import { currentPlace, expandRow, openSavedView, resourceTree, treeRow } from './navigation.ts';
+import {
+  CALLS,
+  currentPlace,
+  details,
+  expandRow,
+  holdReads,
+  openSavedView,
+  resourceTree,
+  rowsOf,
+  treeRow,
+} from './navigation.ts';
 import { sentRequest, textField, workspaceClient } from './workspace-client.ts';
 
-const CALLS = '**/omloom.workspace.v1.Workspace/Call';
 const DESKTOP = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
 
-const rowsOf = (page: Page) =>
-  page.getByRole('region', { name: 'Inventory', exact: true }).locator('[data-resource]');
-const details = (page: Page) => page.getByRole('region', { name: 'Resource details', exact: true });
 const findField = (page: Page) => page.getByLabel('Find in tree', { exact: true });
 const matches = (page: Page) =>
   page.getByRole('tree', { name: 'Resources found in the tree', exact: true });
@@ -29,29 +35,6 @@ function watchReads(page: Page) {
     if (command.oneofKind === 'query') lists.push(command.query.focus?.assetId ?? '');
   });
   return { levels, lists };
-}
-
-/** Holds the reads of one place until released: those of the tree, or those of the list. */
-async function holdReads(page: Page, reader: 'browse' | 'query', focus: AssetRef) {
-  const arrived = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const held = async (route: Parameters<Parameters<Page['route']>[1]>[0]) => {
-    const { command } = sentRequest(route);
-    const query =
-      command.oneofKind === 'browse'
-        ? command.browse.query
-        : command.oneofKind === 'query'
-          ? command.query
-          : undefined;
-    if (command.oneofKind === reader && query?.focus?.assetId === focus.assetId) {
-      arrived.resolve();
-      await release.promise;
-    }
-    // The page may have abandoned the read meanwhile.
-    await route.continue().catch(() => undefined);
-  };
-  await page.route(CALLS, held);
-  return { arrived: arrived.promise, release: release.resolve };
 }
 
 /** A rack with a chassis of occupied slots; every card has ports with the same labels. */
@@ -210,6 +193,70 @@ test('the way to one port of a dense chassis reads no other card', async ({ page
     await page.goBack();
     await expect(details(page)).toHaveCount(0);
     await expect(rowsOf(page)).toHaveCount(25);
+  });
+});
+
+test('Back from a nested inspection returns to the row and the marks of each list', async ({
+  page,
+}) => {
+  await withFieldHost(async (url) => {
+    const { m } = await denseChassis(url, 1);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(`${url}/#/?view=${m.View.HARDWARE}`);
+    for (const name of ['R07', 'Core chassis', 'Slot 1']) await expandRow(page, name);
+    await treeRow(page, 'LC-01').click();
+    await expect(rowsOf(page)).toHaveCount(25);
+    await page.getByRole('button', { name: 'Next page →', exact: true }).click();
+    await expect(rowsOf(page)).toHaveCount(7);
+    const row = (name: string) =>
+      rowsOf(page).filter({ has: page.getByRole('button', { name, exact: true }) });
+    const named = (name: string) => row(name).getByRole('button', { name, exact: true });
+    const mark = row('30').getByRole('checkbox');
+    await mark.click();
+    await expect(mark).toBeChecked();
+
+    const list = page.url();
+    const inspect = async (name: string) => {
+      await named(name).click();
+      await expect(details(page).getByRole('heading', { name, exact: true })).toBeVisible();
+    };
+    const contents = async (inside: string) => {
+      await page.getByRole('button', { name: 'Show contents', exact: true }).click();
+      await expect(details(page)).toHaveCount(0);
+      await expect(named(inside)).toBeVisible();
+      // Marks belong to the list in which they were set.
+      await expect(rowsOf(page).getByRole('checkbox', { checked: true })).toHaveCount(0);
+    };
+    await inspect('31');
+    await contents('SFP position');
+    await inspect('SFP position');
+    await contents('Optic A');
+    await inspect('Optic A');
+
+    await page.goBack();
+    await expect(named('Optic A')).toBeFocused();
+    await page.goBack();
+    await expect(
+      details(page).getByRole('heading', { name: 'SFP position', exact: true }),
+    ).toBeVisible();
+    await page.goBack();
+    await expect(named('SFP position')).toBeFocused();
+    await page.goBack();
+    await expect(details(page).getByRole('heading', { name: '31', exact: true })).toBeVisible();
+    await page.goBack();
+    await expect(named('31')).toBeFocused();
+    expect(page.url()).toBe(list);
+    await expect(named('31')).toBeInViewport();
+    await expect(mark).toBeChecked();
+    await expect(rowsOf(page).getByRole('checkbox', { checked: true })).toHaveCount(1);
+
+    // The same contents chosen from the tree are a new visit, not a return.
+    await inspect('31');
+    await treeRow(page, 'LC-01').click();
+    await expect(details(page)).toHaveCount(0);
+    await expect(rowsOf(page)).toHaveCount(25);
+    await expect(resourceTree(page)).toBeFocused();
+    await expect(rowsOf(page).getByRole('checkbox', { checked: true })).toHaveCount(0);
   });
 });
 

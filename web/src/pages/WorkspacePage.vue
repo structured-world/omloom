@@ -62,7 +62,7 @@ const NetworkTopology = defineAsyncComponent(loadTopology);
 const spatial = ref(false);
 const selectMode = ref(false);
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
-import type { LocationQuery } from 'vue-router';
+import type { LocationQuery, LocationQueryValue } from 'vue-router';
 import AssetEditor from '@/components/AssetEditor.vue';
 import SchemaEditor from '@/components/SchemaEditor.vue';
 import ImportEditor from '@/components/ImportEditor.vue';
@@ -84,6 +84,7 @@ import {
   call,
   model,
   label,
+  input,
   display,
   resourceName as resourceTitle,
   identityName as identityTitle,
@@ -176,13 +177,30 @@ const columnOptions = computed(() => {
       options.push({ id, name: t('workspace.columns.unavailable', { id }) });
   return options;
 });
-let listScroll = 0;
-let listQuery = '';
-let listFocus: HTMLElement | undefined;
-/** Finds the row again when a refresh has drawn it anew. */
-let listTarget = '';
-let listSelection: { members: SelectedMember[]; revision?: bigint | undefined } = { members: [] };
-let returnQuery: LocationQuery | undefined;
+/** A list as it was when a card was opened from it, for a person who comes back to it. */
+interface LeftList {
+  query: string;
+  cursor: LocationQueryValue | LocationQueryValue[] | undefined;
+  members: SelectedMember[];
+  revision: bigint | undefined;
+  scroll: number;
+  /** Undefined when the list takes care of the focus itself. */
+  opener: WeakRef<HTMLElement> | undefined;
+  /** Finds the row again when another read has drawn it anew. */
+  target: string;
+}
+/** One inspection can lead through several lists, and Back passes each of them again. */
+const MAX_LEFT_LISTS = 16;
+/** The latest one is last. */
+let leftLists: LeftList[] = [];
+/** The address of a branch that was chosen anew and not returned to: it starts without old marks. */
+let chosenAddress = '';
+/** The list on the screen as it was left; another page of it when its own is no longer there. */
+function leftList(): LeftList | undefined {
+  if (route.fullPath === chosenAddress) return undefined;
+  const same = leftLists.filter((left) => left.query === loadedQuery);
+  return same.findLast((left) => left.cursor === route.query.cursor) ?? same.at(-1);
+}
 const powerReview = ref<{ query: model.EvaluateRequirements; roots: string }>();
 const powerCorrection = ref<string>();
 function rememberPower(query?: model.EvaluateRequirements) {
@@ -555,9 +573,8 @@ function turnPage(cursor?: string) {
     results.value?.scrollIntoView({ block: 'start' });
   });
 }
-function chooseBranch(target?: AssetRef, { name = '', stay = false, selection = {} } = {}) {
+async function chooseBranch(target?: AssetRef, { name = '', stay = false, selection = {} } = {}) {
   chosenBranch.value = target && { id: key(target), name };
-  returnQuery = undefined;
   const values = {
     ...selection,
     branch: target?.assetId,
@@ -573,7 +590,8 @@ function chooseBranch(target?: AssetRef, { name = '', stay = false, selection = 
     // Placed resources only: this filter would hide everything in the branch.
     ...(target && { unplaced: undefined }),
   };
-  return stay ? change(values) : goThen(values, () => pathBar.value?.focus());
+  await (stay ? change(values) : goThen(values, () => pathBar.value?.focus()));
+  chosenAddress = route.fullPath;
 }
 /** Lists what the open card holds, under the conditions that its own list has now. */
 function showContents() {
@@ -1103,6 +1121,26 @@ const shown = shallowRef(arrangement());
 function arrange() {
   shown.value = arrangement();
 }
+const rootKeys = ({ roots }: model.Query) => roots.map(key).join('|');
+/** The place whose contents the listed rows are. */
+const listedPlace = shallowRef({ roots: '', focus: '' });
+/**
+ * The page already names another place than the one its rows are from. They keep their room
+ * until the new ones arrive, but are neither shown nor open to a choice: an equal name would
+ * pass for a resource of the new place. A neighborhood has its own read.
+ */
+const rowsForeign = computed(() => {
+  if (!listed.value || neighborhoodRoot.value) return false;
+  const { roots, focus } = listedPlace.value;
+  if (roots !== rootKeys(query.value)) return true;
+  return focus !== key(query.value.focus) && focus !== key(place.value?.target);
+});
+const descriptions = computed(() => {
+  const items = listed.value && !rowsForeign.value ? page.value.items : [];
+  const description = (item: model.Item) =>
+    input(item.fields.find(({ name }) => name === 'description'));
+  return new Map(items.map((item) => [key(item.target), description(item)]));
+});
 /** Another view is on its way; the choices of the shown one no longer fit the request. */
 const viewLeaving = computed(() => shown.value.view !== query.value.view);
 /** Offered only while the panel that clarifies the changes is present. */
@@ -1240,6 +1278,7 @@ async function load({ background = false } = {}) {
     }
     if (result.oneofKind !== 'page') throw Error(t('workspace.errors.inventory'));
     page.value = result.page;
+    listedPlace.value = { roots: rootKeys(requested), focus: key(requested.focus) };
     listed.value = true;
     arrange();
     if (nextDetail) showDetail(nextDetail);
@@ -1295,9 +1334,10 @@ async function load({ background = false } = {}) {
       // A request made during this load belongs to the next one.
       if (!yielded && refreshSelectionOnLoad === refreshingMembers)
         refreshSelectionOnLoad = undefined;
-      if (!background && !target && topology.value && signature === listQuery && listFocus) {
+      const left = leftList();
+      if (!background && !target && topology.value && left && left === leftLists.at(-1)) {
         await nextTick();
-        if (turn === generation) returnToOpener();
+        if (turn === generation) returnToOpener(left);
       }
     }
   }
@@ -1432,12 +1472,19 @@ async function open(
   }
   loading.value = true;
   if (!fromDetail) {
-    returnQuery = { ...parent };
-    listScroll = window.scrollY;
-    listQuery = loadedQuery;
-    listSelection = { members: [...members.value], revision: selectionRevision.value };
-    listFocus = opener ?? undefined;
-    listTarget = key(target);
+    const left: LeftList = {
+      query: loadedQuery,
+      cursor: parent.cursor,
+      members: [...members.value],
+      revision: selectionRevision.value,
+      scroll: window.scrollY,
+      opener: opener ? new WeakRef(opener) : undefined,
+      target: key(target),
+    };
+    const others = leftLists.filter(
+      ({ query, cursor }) => query !== left.query || cursor !== left.cursor,
+    );
+    leftLists = [...others, left].slice(-MAX_LEFT_LISTS);
   }
   const trail =
     selection.trail === undefined
@@ -1486,6 +1533,7 @@ async function openResolvedIdentity() {
   });
 }
 async function closeDetail() {
+  chosenAddress = '';
   const trail = parameters('trail');
   const parent = trail.pop();
   if (parent) {
@@ -1500,10 +1548,6 @@ async function closeDetail() {
     } catch (e) {
       error.value = requestMessage(e);
     }
-  } else if (returnQuery) {
-    const query = returnQuery;
-    returnQuery = undefined;
-    await router.push({ path: '/', query });
   } else if (typeof route.query.origin === 'string') {
     try {
       await router.push({ path: '/', query: selectionState(route.query.origin) });
@@ -1525,11 +1569,12 @@ async function closeDetail() {
       },
     });
 }
-function returnToOpener() {
-  if (!listFocus) return;
-  const row = document.querySelector(`[data-resource="${CSS.escape(listTarget)}"]`);
-  const opener = listFocus.isConnected
-    ? listFocus
+function returnToOpener(left: LeftList) {
+  if (!left.opener) return;
+  const row = document.querySelector(`[data-resource="${CSS.escape(left.target)}"]`);
+  const former = left.opener.deref();
+  const opener = former?.isConnected
+    ? former
     : row?.querySelector<HTMLElement>('.resource-link, .resource-action.mono');
   if (opener) opener.focus({ preventScroll: true });
   else pathBar.value?.focus();
@@ -1544,12 +1589,13 @@ watch(detail, async (value, previous) => {
     else if (window.matchMedia('(max-width: 1349px)').matches) pathBar.value?.bringToTop();
   }
   if (!value && previous && !error.value) {
-    if (loadedQuery === listQuery) {
-      members.value = listSelection.members;
-      selectionRevision.value = listSelection.revision;
+    const left = leftList();
+    if (left) {
+      members.value = left.members;
+      selectionRevision.value = left.revision;
       await nextTick();
-      returnToOpener();
-      window.scrollTo(0, listScroll);
+      returnToOpener(left);
+      window.scrollTo(0, left.scroll);
     } else window.scrollTo(0, 0);
   }
 });
@@ -1597,7 +1643,6 @@ function currentSelectionWithoutContinuation(): LocationQuery {
     if (retained.length) next.trail = retained;
     else delete next.trail;
   }
-  if (returnQuery) returnQuery = withoutContinuation(returnQuery);
   return next;
 }
 async function saved(target?: AssetRef) {
@@ -1917,6 +1962,7 @@ let historyTarget: string | undefined;
 onUnmounted(
   router.options.history.listen((to) => {
     historyTarget = router.resolve(to).fullPath;
+    chosenAddress = '';
   }),
 );
 onUnmounted(
@@ -2077,6 +2123,7 @@ defineExpose({
       ref="pathBar"
       :roots="query.roots"
       :root-paths="rootPaths"
+      :descriptions="descriptions"
       :path="place?.path"
       :current="place"
       :card="!!place?.card"
@@ -2206,7 +2253,7 @@ defineExpose({
     <div class="workspace-content" :class="{ split: !!detail?.item }">
       <PhysicalScene
         v-if="sceneShown"
-        :items="page.items"
+        :items="rowsForeign ? [] : page.items"
         :focus="detail?.item"
         :working="working"
         :inactive="loading"
@@ -2309,7 +2356,7 @@ defineExpose({
         />
         <div class="table-meta row items-center justify-between q-px-md q-py-xs">
           <div class="row items-center">
-            <span
+            <span v-if="listed && !rowsForeign"
               >{{ $t('workspace.inventory.total', { count: page.total.toString() })
               }}<span v-if="loading" class="shown-late">
                 · {{ $t('workspace.inventory.loading') }}</span
@@ -2359,210 +2406,216 @@ defineExpose({
             />
           </div>
         </div>
-        <div ref="results" class="inventory-results" tabindex="-1">
-          <div v-if="query.predicates.length || query.responsibility" class="q-px-md">
-            <q-chip
-              v-for="(p, index) in query.predicates"
-              :key="index"
-              removable
-              :remove-aria-label="$t('workspace.inventory.removeFilter', { number: index + 1 })"
-              @remove="
-                filters(
-                  query.predicates.filter((_, i) => i !== index),
-                  query.responsibility,
-                )
+        <div ref="results" class="inventory-results relative-position" tabindex="-1">
+          <div v-if="rowsForeign" class="absolute-full overflow-hidden q-pa-md">
+            <div role="status">{{ $t('workspace.tree.loading') }}</div>
+            <q-skeleton v-for="index in 3" :key="index" type="text" width="60%" />
+          </div>
+          <div :class="{ invisible: rowsForeign }" :inert="rowsForeign">
+            <div v-if="query.predicates.length || query.responsibility" class="q-px-md">
+              <q-chip
+                v-for="(p, index) in query.predicates"
+                :key="index"
+                removable
+                :remove-aria-label="$t('workspace.inventory.removeFilter', { number: index + 1 })"
+                @remove="
+                  filters(
+                    query.predicates.filter((_, i) => i !== index),
+                    query.responsibility,
+                  )
+                "
+                >{{ conditionText(p) }}</q-chip
+              >
+              <q-chip
+                v-if="query.responsibility"
+                removable
+                :remove-aria-label="$t('workspace.inventory.removeResponsibility')"
+                @remove="filters(query.predicates)"
+                >{{ responsibilityText(query.responsibility) }}</q-chip
+              >
+            </div>
+            <section
+              v-if="
+                shown.view === model.View.NETWORK &&
+                !shown.opened &&
+                listed &&
+                !error &&
+                page.total === 0n &&
+                shown.restricted
               "
-              >{{ conditionText(p) }}</q-chip
+              class="q-pa-md"
+              :aria-label="$t('workspace.recovery.label')"
             >
-            <q-chip
-              v-if="query.responsibility"
-              removable
-              :remove-aria-label="$t('workspace.inventory.removeResponsibility')"
-              @remove="filters(query.predicates)"
-              >{{ responsibilityText(query.responsibility) }}</q-chip
-            >
-          </div>
-          <section
-            v-if="
-              shown.view === model.View.NETWORK &&
-              !shown.opened &&
-              listed &&
-              !error &&
-              page.total === 0n &&
-              shown.restricted
-            "
-            class="q-pa-md"
-            :aria-label="$t('workspace.recovery.label')"
-          >
-            <h3>{{ $t('workspace.recovery.title') }}</h3>
-            <p>{{ $t('workspace.recovery.hint') }}</p>
-            <q-list separator>
-              <q-item v-for="restriction in scopeRestrictions" :key="restriction.id">
-                <q-item-section class="items-start text-break">
-                  <q-btn
-                    outline
-                    rounded
-                    no-caps
-                    color="primary"
-                    :disable="scopeBusy || loading"
-                    :label="
-                      $t('workspace.recovery.remove', {
-                        kind: restriction.id,
-                        name: restriction.name,
-                      })
-                    "
-                    @click="relaxScope(restriction.id)"
-                  />
-                  <q-item-label caption>{{
-                    $t('workspace.recovery.keep', { names: remainingScope(restriction.id) })
-                  }}</q-item-label>
-                  <q-item-label v-if="scopeProbe.has(restriction.id)" caption role="status">{{
-                    scopeProbe.get(restriction.id)
-                  }}</q-item-label>
-                </q-item-section>
-              </q-item>
-            </q-list>
-            <q-btn
-              v-if="scopeRestrictions.length > 1"
-              flat
-              rounded
-              no-caps
-              color="primary"
-              :disable="scopeBusy || loading"
-              :label="$t('workspace.recovery.check')"
-              @click="checkScopeFilters"
-            />
-          </section>
-          <div v-if="scopeUndo?.applied === route.fullPath" class="q-px-md" role="status">
-            {{ $t('workspace.network.adjusted')
-            }}<q-btn
-              flat
-              rounded
-              no-caps
-              color="primary"
-              :label="$t('workspace.network.undo')"
-              @click="undoScopeRelaxation"
-            />
-          </div>
-          <KeepAlive
-            ><NetworkTopology
-              v-if="shown.topologyMode || (query.view === model.View.NETWORK && neighborhoodRoot)"
-              v-show="topologyVisible"
-              :page="shown.topologyMode ? topologyPage : page"
-              :table="!shown.topologyMode"
-              :name="resourceName"
-              :pins="pins"
-              :selected="detail?.item?.target"
-              :root="neighborhoodRoot"
-              :scope="neighborhoodScope"
-              :sites="sites"
-              :unplaced="unknownSite"
-              :visible="topologyVisible"
-              :loading="loading"
-              @open="openFromTopology"
-              @boundary="openNetworkBoundary"
-              @close-neighborhood="closeNeighborhood"
-              @show-map="change({ networkTable: undefined })"
-              @pin="pin"
-              @clear="clearPins"
-          /></KeepAlive>
-          <template v-if="!shown.topology">
-            <SelectedResources
-              v-if="selected.length"
-              :members="members"
-              :stale="selectionStale"
-              :loading="loading"
-              :exporting="exportBusy"
-              :column-count="exportColumns.length"
-              :prefix-cidr="
-                exportPrefixCidr &&
-                exportColumns.includes('name') &&
-                !exportColumns.includes('cidr')
-              "
-              :devices="selectedDevices"
-              :comparable="comparable"
-              :segmentable="segmentable"
-              :changeable="!!identity?.writable && allSelectedVisible"
-              @run="(action) => selectionActions[action]()"
-              @remove="
-                (target) => {
-                  selected = selected.filter((id) => id !== key(target));
-                }
-              "
-            />
-            <InventoryTable
-              v-model:selected="selected"
-              v-model:selecting="selectMode"
-              :items="page.items"
-              :contexts="rowContexts"
-              :columns="columnLabels"
-              :sort="query.sort"
-              :descending="query.descending"
-              :loading="loading"
-              :pending="!listed && !error"
-              :opened="key(detail?.item?.target)"
-              :grouping="shown.grouping"
-              :recreation="recreationRows"
-              :phone="phone"
-              @open="open"
-              @owner="filterOwner"
-              @recreation="(target) => recreationPanel?.showFor(target)"
-              @sort="sortBy"
-            />
-          </template>
-          <div
-            v-if="!page.items.length && listed && !error && !neighborhoodRoot"
-            class="column items-center text-center q-pa-lg"
-          >
-            <q-icon name="o_grid_view" size="lg" color="primary" />
-            <h2 class="q-mt-sm">{{ $t(`workspace.empty.${shown.empty}`) }}</h2>
-            <p class="text-grey-8">{{ $t(`workspace.empty.${shown.empty}Hint`) }}</p>
-            <q-btn
-              v-if="!place?.card && emptyOwner"
-              outline
-              rounded
-              no-caps
-              color="primary"
-              class="q-mb-sm"
-              :label="$t('workspace.path.openNamed', { name: emptyOwner.name })"
-              @click="open(emptyOwner.target)"
-            />
-            <q-btn
-              v-if="identity?.writable"
-              unelevated
-              rounded
-              no-caps
-              color="primary"
-              :disable="loading"
-              :label="$t('workspace.empty.create')"
-              @click="create"
-            />
-          </div>
-          <footer class="row items-center justify-between q-pa-md text-grey-8">
-            <span>{{
-              $t('workspace.inventory.revision', { revision: page.revision.toString() })
-            }}</span>
-            <div>
+              <h3>{{ $t('workspace.recovery.title') }}</h3>
+              <p>{{ $t('workspace.recovery.hint') }}</p>
+              <q-list separator>
+                <q-item v-for="restriction in scopeRestrictions" :key="restriction.id">
+                  <q-item-section class="items-start text-break">
+                    <q-btn
+                      outline
+                      rounded
+                      no-caps
+                      color="primary"
+                      :disable="scopeBusy || loading"
+                      :label="
+                        $t('workspace.recovery.remove', {
+                          kind: restriction.id,
+                          name: restriction.name,
+                        })
+                      "
+                      @click="relaxScope(restriction.id)"
+                    />
+                    <q-item-label caption>{{
+                      $t('workspace.recovery.keep', { names: remainingScope(restriction.id) })
+                    }}</q-item-label>
+                    <q-item-label v-if="scopeProbe.has(restriction.id)" caption role="status">{{
+                      scopeProbe.get(restriction.id)
+                    }}</q-item-label>
+                  </q-item-section>
+                </q-item>
+              </q-list>
               <q-btn
-                v-if="query.cursor"
+                v-if="scopeRestrictions.length > 1"
                 flat
                 rounded
                 no-caps
                 color="primary"
-                :label="$t('workspace.inventory.firstPage')"
-                @click="turnPage()"
+                :disable="scopeBusy || loading"
+                :label="$t('workspace.recovery.check')"
+                @click="checkScopeFilters"
               />
-              <q-btn
+            </section>
+            <div v-if="scopeUndo?.applied === route.fullPath" class="q-px-md" role="status">
+              {{ $t('workspace.network.adjusted')
+              }}<q-btn
                 flat
                 rounded
                 no-caps
                 color="primary"
-                :disable="!page.next"
-                :label="$t('workspace.inventory.nextPage')"
-                @click="turnPage(page.next)"
+                :label="$t('workspace.network.undo')"
+                @click="undoScopeRelaxation"
               />
             </div>
-          </footer>
+            <KeepAlive
+              ><NetworkTopology
+                v-if="shown.topologyMode || (query.view === model.View.NETWORK && neighborhoodRoot)"
+                v-show="topologyVisible"
+                :page="shown.topologyMode ? topologyPage : page"
+                :table="!shown.topologyMode"
+                :name="resourceName"
+                :pins="pins"
+                :selected="detail?.item?.target"
+                :root="neighborhoodRoot"
+                :scope="neighborhoodScope"
+                :sites="sites"
+                :unplaced="unknownSite"
+                :visible="topologyVisible"
+                :loading="loading"
+                @open="openFromTopology"
+                @boundary="openNetworkBoundary"
+                @close-neighborhood="closeNeighborhood"
+                @show-map="change({ networkTable: undefined })"
+                @pin="pin"
+                @clear="clearPins"
+            /></KeepAlive>
+            <template v-if="!shown.topology">
+              <SelectedResources
+                v-if="selected.length"
+                :members="members"
+                :stale="selectionStale"
+                :loading="loading"
+                :exporting="exportBusy"
+                :column-count="exportColumns.length"
+                :prefix-cidr="
+                  exportPrefixCidr &&
+                  exportColumns.includes('name') &&
+                  !exportColumns.includes('cidr')
+                "
+                :devices="selectedDevices"
+                :comparable="comparable"
+                :segmentable="segmentable"
+                :changeable="!!identity?.writable && allSelectedVisible"
+                @run="(action) => selectionActions[action]()"
+                @remove="
+                  (target) => {
+                    selected = selected.filter((id) => id !== key(target));
+                  }
+                "
+              />
+              <InventoryTable
+                v-model:selected="selected"
+                v-model:selecting="selectMode"
+                :items="page.items"
+                :contexts="rowContexts"
+                :columns="columnLabels"
+                :sort="query.sort"
+                :descending="query.descending"
+                :loading="loading"
+                :pending="!listed && !error"
+                :opened="key(detail?.item?.target)"
+                :grouping="shown.grouping"
+                :recreation="recreationRows"
+                :phone="phone"
+                @open="open"
+                @owner="filterOwner"
+                @recreation="(target) => recreationPanel?.showFor(target)"
+                @sort="sortBy"
+              />
+            </template>
+            <div
+              v-if="!page.items.length && listed && !error && !neighborhoodRoot"
+              class="column items-center text-center q-pa-lg"
+            >
+              <q-icon name="o_grid_view" size="lg" color="primary" />
+              <h2 class="q-mt-sm">{{ $t(`workspace.empty.${shown.empty}`) }}</h2>
+              <p class="text-grey-8">{{ $t(`workspace.empty.${shown.empty}Hint`) }}</p>
+              <q-btn
+                v-if="!place?.card && emptyOwner"
+                outline
+                rounded
+                no-caps
+                color="primary"
+                class="q-mb-sm"
+                :label="$t('workspace.path.openNamed', { name: emptyOwner.name })"
+                @click="open(emptyOwner.target)"
+              />
+              <q-btn
+                v-if="identity?.writable"
+                unelevated
+                rounded
+                no-caps
+                color="primary"
+                :disable="loading"
+                :label="$t('workspace.empty.create')"
+                @click="create"
+              />
+            </div>
+            <footer class="row items-center justify-between q-pa-md text-grey-8">
+              <span>{{
+                $t('workspace.inventory.revision', { revision: page.revision.toString() })
+              }}</span>
+              <div>
+                <q-btn
+                  v-if="query.cursor"
+                  flat
+                  rounded
+                  no-caps
+                  color="primary"
+                  :label="$t('workspace.inventory.firstPage')"
+                  @click="turnPage()"
+                />
+                <q-btn
+                  flat
+                  rounded
+                  no-caps
+                  color="primary"
+                  :disable="!page.next"
+                  :label="$t('workspace.inventory.nextPage')"
+                  @click="turnPage(page.next)"
+                />
+              </div>
+            </footer>
+          </div>
         </div>
       </section>
       <section v-if="detail?.item" class="detail" :aria-label="$t('resourceDetails.label')">
@@ -2582,8 +2635,11 @@ defineExpose({
         <LocalResources
           v-if="phone"
           :view="query.view"
-          :items="page.items.filter((i) => key(i.target) !== key(detail?.item?.target))"
-          :more="!!page.next"
+          :items="
+            rowsForeign ? [] : page.items.filter((i) => key(i.target) !== key(detail?.item?.target))
+          "
+          :pending="rowsForeign"
+          :more="!!page.next && !rowsForeign"
           :conditions="conditions"
           :creatable="!!identity?.writable && actions.creations.length > 0"
           :allocatable="
