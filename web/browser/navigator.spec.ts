@@ -262,6 +262,78 @@ test('Back from a nested inspection returns to the row and the marks of each lis
   });
 });
 
+test('Back from a branch of the tree returns to the marks of the former list', async ({ page }) => {
+  // A card closed before that must not bring back marks that have been changed since.
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    const rack = await create(m.AssetKind.RACK, 'R07');
+    await create(m.AssetKind.DEVICE, 'edge-07', rack);
+    await create(m.AssetKind.DEVICE, 'edge-07', await create(m.AssetKind.RACK, 'R08'));
+    for (const name of ['spare-01', 'spare-02']) await create(m.AssetKind.DEVICE, name);
+    await page.setViewportSize(DESKTOP);
+    await page.goto(
+      `${url}/#/?view=${m.View.HARDWARE}&kind=${m.AssetKind.DEVICE}&unplaced=1&columns=name`,
+    );
+    const list = page.url();
+    const mark = (name: string) => rowsOf(page).filter({ hasText: name }).getByRole('checkbox');
+    const marked = rowsOf(page).getByRole('checkbox', { checked: true });
+    const enterRack = async () => {
+      await treeRow(page, 'R07').click();
+      await expect(placeName(page)).toHaveText('R07');
+      await expect(rowsOf(page)).toHaveCount(1);
+      await expect(rowsOf(page)).toContainText('edge-07');
+      await expect(marked).toHaveCount(0);
+    };
+    const back = async () => {
+      await page.goBack();
+      await expect(rowsOf(page)).toHaveCount(2);
+      expect(page.url()).toBe(list);
+    };
+    await mark('spare-01').click();
+    await page.getByRole('button', { name: 'spare-01', exact: true }).click();
+    await expect(details(page)).toBeVisible();
+    await page.getByRole('button', { name: 'Close resource details', exact: true }).click();
+    await expect(details(page)).toHaveCount(0);
+    await expect(mark('spare-01')).toBeChecked();
+
+    await enterRack();
+    await back();
+    await expect(mark('spare-01')).toBeChecked();
+    await expect(marked).toHaveCount(1);
+
+    await mark('spare-01').click();
+    await mark('spare-02').click();
+    await enterRack();
+    await mark('edge-07').click();
+    await back();
+    await expect(mark('spare-02')).toBeChecked();
+    await expect(marked).toHaveCount(1);
+    await page.goForward();
+    await expect(mark('edge-07')).toBeChecked();
+    await expect(marked).toHaveCount(1);
+    await back();
+    await expect(mark('spare-02')).toBeChecked();
+    await expect(marked).toHaveCount(1);
+
+    // The same branch chosen anew is another visit, and each visit keeps its own marks.
+    await enterRack();
+    await treeRow(page, 'R08').click();
+    await expect(placeName(page)).toHaveText('R08');
+    await expect(rowsOf(page)).toHaveCount(1);
+    await expect(marked).toHaveCount(0);
+    await enterRack();
+    await mark('edge-07').click();
+    await page.goBack();
+    await expect(placeName(page)).toHaveText('R08');
+    await expect(rowsOf(page)).toHaveCount(1);
+    await expect(marked).toHaveCount(0);
+    await page.goBack();
+    await expect(placeName(page)).toHaveText('R07');
+    await expect(rowsOf(page)).toHaveCount(1);
+    await expect(marked).toHaveCount(0);
+  });
+});
+
 for (const size of [DESKTOP, PHONE])
   test(`an empty port opens its card and returns to the filtered list at ${size.width}px`, async ({
     page,

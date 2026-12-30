@@ -203,6 +203,40 @@ function leftList(): LeftList | undefined {
   const same = leftLists.filter((left) => left.query === loadedQuery);
   return same.findLast((left) => left.cursor === route.query.cursor) ?? same.at(-1);
 }
+/** The marks of a list at the step of the history where it was left. */
+interface LeftMarks {
+  query: string;
+  members: SelectedMember[];
+  revision: bigint | undefined;
+}
+const MAX_LEFT_MARKS = 64;
+/** By the step of the history: the same branch chosen twice is two visits with their own marks. */
+const leftMarks = new Map<number, LeftMarks>();
+const historyStep = () => Number(router.options.history.state.position);
+let currentStep = historyStep();
+/** The marks of the step that the history has returned to. */
+let returnedMarks: LeftMarks | undefined;
+/** Those of them that wait for their rows. */
+let awaitedMarks: LeftMarks | undefined;
+onUnmounted(
+  router.afterEach((to, from, failure) => {
+    if (failure) return;
+    leftMarks.delete(currentStep);
+    if (!from.query.asset)
+      leftMarks.set(currentStep, {
+        query: loadedQuery,
+        // A list that is left before its rows arrive has not lost its marks.
+        members: awaitedMarks?.members ?? [...members.value],
+        revision: awaitedMarks ? awaitedMarks.revision : selectionRevision.value,
+      });
+    for (const oldest of leftMarks.keys()) {
+      if (leftMarks.size <= MAX_LEFT_MARKS) break;
+      leftMarks.delete(oldest);
+    }
+    currentStep = historyStep();
+    returnedMarks = to.fullPath === historyTarget ? leftMarks.get(currentStep) : undefined;
+  }),
+);
 const powerReview = ref<{ query: model.EvaluateRequirements; roots: string }>();
 const powerCorrection = ref<string>();
 function rememberPower(query?: model.EvaluateRequirements) {
@@ -1264,6 +1298,7 @@ async function load({ background = false } = {}) {
     invalidateExport();
     search.value = query.value.search;
     loadedQuery = signature;
+    awaitedMarks = returnedMarks?.query === signature ? returnedMarks : undefined;
   }
   const target =
     route.query.asset && route.query.incarnation
@@ -1338,6 +1373,11 @@ async function load({ background = false } = {}) {
     page.value = result.page;
     listedPlace.value = { roots: rootKeys(requested), focus: key(requested.focus) };
     listed.value = true;
+    if (awaitedMarks) {
+      members.value = awaitedMarks.members;
+      selectionRevision.value = awaitedMarks.revision;
+      awaitedMarks = undefined;
+    }
     arrange();
     if (nextDetail) showDetail(nextDetail);
     inventory.read(result.page.revision);
@@ -1670,8 +1710,11 @@ watch(detail, async (value, previous) => {
   if (!value && previous && !error.value) {
     const left = leftList();
     if (left) {
-      members.value = left.members;
-      selectionRevision.value = left.revision;
+      // A step back has its own marks already; those kept with the card may be older.
+      if (returnedMarks?.query !== loadedQuery) {
+        members.value = left.members;
+        selectionRevision.value = left.revision;
+      }
       await nextTick();
       returnToOpener(left);
       window.scrollTo(0, left.scroll);
