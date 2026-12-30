@@ -44,7 +44,8 @@ export class LevelView {
   readonly tree: ShallowRef<ResourceTree<ResourceEntry>>;
   /** The row that the keyboard acts on. */
   readonly active = shallowRef<TreeNode<ResourceEntry>>();
-  scrollTop = 0;
+  /** Position to restore after leaving the tree without choosing another place. */
+  private position: number | undefined;
 
   constructor(query: model.Query, expandable: boolean, unavailable: () => string) {
     const tree = shallowRef(
@@ -95,11 +96,20 @@ export class LevelView {
     this.tree = tree;
   }
 
+  rememberPosition(scrollTop: number) {
+    this.position = scrollTop;
+  }
+
+  get scrollTop() {
+    return this.position;
+  }
+
   /** Opens the way to a resource, named from its outermost known place. */
   reveal(path: readonly model.OwnerContext[]) {
     this.tree.value.reveal(
       path.map((place) => key(place.target)),
       (node) => {
+        this.position = undefined;
         this.active.value = node;
       },
     );

@@ -986,6 +986,22 @@ test('a wide level names no total and tells equal names apart across its pages',
     await expandRow(page, 'R07');
     await expect(treeRow(page, 'a-00')).toHaveAttribute('aria-setsize', '-1');
     await expect(treeRow(page, 'a-00')).toHaveAttribute('aria-posinset', '1');
+    // The wheel leaves the keyboard mark on the rack. Clearing a search must
+    // restore the visible devices, even when the marked rack is off screen.
+    const tree = resourceTree(page);
+    await tree.hover();
+    await page.mouse.wheel(0, 15 * 32);
+    await expect(treeRow(page, 'a-16')).toBeInViewport({ ratio: 1 });
+    await expect(treeRow(page, 'R07')).not.toBeInViewport();
+    const position = await tree.evaluate((element) => element.scrollTop);
+    await findField(page).fill('z-55');
+    await expect(treeRow(page, 'z-55', matches(page))).toBeVisible();
+    await page.getByRole('button', { name: 'Clear', exact: true }).click();
+    await expect(tree).toBeVisible();
+    await expect
+      .poll(() => tree.evaluate((element) => element.scrollTop), { timeout: 5000 })
+      .toBe(position);
+    await expect(treeRow(page, 'a-16')).toBeInViewport({ ratio: 1 });
     await resourceTree(page).focus();
     await walkTo(page, 'edge-07');
     const twins = treeRow(page, 'edge-07');

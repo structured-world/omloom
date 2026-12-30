@@ -3,6 +3,7 @@ import type { QVirtualScroll } from 'quasar';
 import {
   computed,
   nextTick,
+  onBeforeUnmount,
   onMounted,
   ref,
   shallowReactive,
@@ -61,8 +62,6 @@ function look() {
   const { scrollTop, clientHeight } = element;
   const first = Math.floor(scrollTop / rowHeight.value);
   const end = Math.ceil((scrollTop + clientHeight) / rowHeight.value);
-  const { view } = props;
-  view.scrollTop = scrollTop;
   anchor = undefined;
   // At the start a person expects to see a new first row.
   if (scrollTop > 0)
@@ -95,10 +94,18 @@ watch(
     if (!lost) tree().retry();
   },
 );
-onMounted(async () => {
-  await nextTick();
+// The first resize of a returning tree measures the new element at zero.
+// Keep the position of the old element until the new one can use it.
+onBeforeUnmount(() => {
   const element = area();
-  if (element) element.scrollTop = props.view.scrollTop;
+  if (element) props.view.rememberPosition(element.scrollTop);
+});
+onMounted(() => {
+  const element = area();
+  if (!element) return;
+  const { scrollTop, active } = props.view;
+  if (scrollTop !== undefined) element.scrollTop = scrollTop;
+  else if (active.value) bringIntoView(active.value);
   look();
 });
 
@@ -123,7 +130,7 @@ watch(
   () => props.view.active.value,
   async (node) => {
     tree().active = node;
-    if (!node) return;
+    if (!node || !area()) return;
     // The rows of a branch that has just opened have to be there first.
     await nextTick();
     bringIntoView(node);
@@ -255,9 +262,11 @@ let windowLeft = false;
 function focused() {
   const returned = windowLeft;
   windowLeft = false;
-  byKeyboard.value = !!area()?.matches(':focus-visible');
+  const element = area();
+  if (!element) return;
+  byKeyboard.value = element.matches(':focus-visible');
   const node = props.view.active.value;
-  if (!node || !activeRow.value) goTo(Math.floor(props.view.scrollTop / rowHeight.value), 1);
+  if (!node || !activeRow.value) goTo(Math.floor(element.scrollTop / rowHeight.value), 1);
   else if (byKeyboard.value && !returned) bringIntoView(node);
 }
 function blurred() {
