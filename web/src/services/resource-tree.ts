@@ -43,6 +43,7 @@ interface Level<E> {
   size: number;
   /** Open or focused nodes that a changed page no longer lists; a later page may. */
   readonly held: Map<string, TreeNode<E>>;
+  heldRevision: bigint;
 }
 
 interface Page<E> {
@@ -281,6 +282,7 @@ export class ResourceTree<E extends TreeEntry> {
       pages: [],
       size: 1,
       held: new Map(),
+      heldRevision: NEVER,
     };
     level.pages.push(this.unread(level, undefined));
     return level;
@@ -470,6 +472,12 @@ export class ResourceTree<E extends TreeEntry> {
     const { pages, held } = level;
     const { entries } = result;
     if (result.revision > this.revision) this.revision = result.revision;
+    // Only pages of the same refresh can complete a move. An unread continuation
+    // must not keep the subtrees of resources removed on earlier refreshes.
+    if (level.heldRevision !== result.revision) {
+      held.clear();
+      level.heldRevision = result.revision;
+    }
     const listed = new Set(entries.map((entry) => entry.key));
     // A row can come from any page of the level: keep its branch and its focus.
     for (const other of pages) {

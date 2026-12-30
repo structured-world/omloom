@@ -286,6 +286,49 @@ test('a change is shown in place without a blank screen', async () => {
   assert.deepEqual(text(tree), expected);
 });
 
+// An unread tail can hide a move, but it must not keep every branch ever removed.
+test('a changing first page releases old branches without reading the rest', async () => {
+  const inventory = new Inventory(numbered(106));
+  const tree = open(inventory);
+  tree.show(0, PAGE);
+  await settled();
+  for (const name of numbered(100)) {
+    const first = node(tree, name);
+    inventory.fill(name, ['port']);
+    tree.expand(first);
+    await settled();
+    inventory.remove('', name);
+    tree.refresh(inventory.revision);
+    await settled();
+  }
+  const level = node(tree, 'edge-0100').page.level;
+  assert.equal(level.pages.length, 2);
+  assert.equal(level.pages[1]?.nodes, undefined);
+  assert.ok(level.held.size <= 1, `retained ${level.held.size} missing branches`);
+  assert.deepEqual(text(tree, 0, PAGE), inventory.names().slice(0, PAGE));
+});
+
+// A row displaced into the still unread page can recover its open branch and focus.
+test('an expanded row follows a move into the next page of the same revision', async () => {
+  const inventory = new Inventory(numbered(8));
+  inventory.fill('edge-0004', ['port']);
+  const tree = open(inventory);
+  tree.show(0, PAGE);
+  await settled();
+  const last = node(tree, 'edge-0004');
+  tree.active = last;
+  tree.expand(last);
+  inventory.add('', 'a new first row');
+  tree.refresh(inventory.revision);
+  await settled();
+  assert.equal(tree.indexOf(last), undefined);
+  tree.show(PAGE, PAGE + 3);
+  await settled();
+  assert.equal(tree.indexOf(last), PAGE);
+  assert.equal(tree.active, last);
+  assert.deepEqual(text(tree, PAGE, PAGE + 2), ['edge-0004', '  port']);
+});
+
 test('only what is on the screen is read again after a change', async () => {
   const inventory = new Inventory(numbered(30));
   const tree = open(inventory);
