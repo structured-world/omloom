@@ -1,8 +1,9 @@
 //! Uncounted continuation used by the navigator, compared with the counted pages.
+use super::physical::{install_component, position_fixture};
 use super::projections::child;
 use super::*;
 use api::{reply::Result as Reply, request::Command};
-use std::slice::from_ref;
+use std::{collections::BTreeMap, slice::from_ref};
 
 fn browse(store: &Store, actor: &Context, query: api::Query) -> Result<api::BrowsePage, Error> {
     match call(store, actor, Command::Browse(query))? {
@@ -182,6 +183,106 @@ fn browsed_levels_follow_permitted_ownership() -> TestResult {
     assert_eq!(read(&restricted, None)?, from_ref(&host.asset_id));
     assert_eq!(read(&restricted, Some(&host))?, from_ref(&port.asset_id));
     assert!(matches!(read(&restricted, Some(&rack)), Err(Error::Denied)));
+    Ok(())
+}
+
+/// Permitted owner and occupant names of every listed resource, by its own identity.
+fn surroundings(page: &api::BrowsePage) -> BTreeMap<String, (Vec<String>, Vec<String>)> {
+    let names = |related: &[api::OwnerContext]| -> Vec<String> {
+        related.iter().map(|other| other.name.clone()).collect()
+    };
+    page.contexts
+        .iter()
+        .map(|context| {
+            (
+                context.target.as_ref().expect("target").asset_id.clone(),
+                (names(&context.owners), names(&context.occupants)),
+            )
+        })
+        .collect()
+}
+
+// Six cards with equal port labels are told apart by slot and card in one bounded page,
+// and a hidden owner or occupant leaves no trace instead of a guess.
+#[test]
+fn physical_rows_carry_their_permitted_surroundings() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let rack = create(&store, &actor, K::Rack, "R07")?;
+    let chassis = child(&store, &actor, &rack, K::Device, "core-01")?;
+    let mut slots = Vec::new();
+    for slot in 1..=2 {
+        let position = position_fixture(
+            &store,
+            &actor,
+            chassis.clone(),
+            &format!("slot-{slot}"),
+            api::PhysicalComponentKind::LineCard,
+        )?;
+        let card = create(&store, &actor, K::PhysicalComponent, &format!("LC-0{slot}"))?;
+        install_component(&store, &actor, position.clone(), card.clone())?;
+        let port = child(&store, &actor, &card, K::Port, "31")?;
+        slots.push((position, card, port));
+    }
+    let empty = position_fixture(
+        &store,
+        &actor,
+        chassis.clone(),
+        "slot-3",
+        api::PhysicalComponentKind::LineCard,
+    )?;
+    let owned = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+
+    let level = api::Query {
+        view: api::View::Hardware as i32,
+        level_only: true,
+        focus: Some(chassis.clone()),
+        include_context: true,
+        ..query()
+    };
+    let shown = surroundings(&browse(&store, &actor, level.clone())?);
+    assert_eq!(shown[&slots[0].0.asset_id].1, ["LC-01"]);
+    assert_eq!(shown[&slots[1].0.asset_id].1, ["LC-02"]);
+    assert_eq!(shown[&empty.asset_id].1, owned(&[]));
+
+    let search = api::Query {
+        view: api::View::Hardware as i32,
+        search: "31".into(),
+        include_context: true,
+        ..query()
+    };
+    let shown = surroundings(&browse(&store, &actor, search.clone())?);
+    for (index, (_, _, port)) in slots.iter().enumerate() {
+        let number = index + 1;
+        assert_eq!(
+            shown[&port.asset_id].0,
+            [
+                "core-01".to_owned(),
+                format!("slot-{number}"),
+                format!("LC-0{number}")
+            ]
+        );
+    }
+    let device = api::Query {
+        search: "core-01".into(),
+        ..search.clone()
+    };
+    let shown = surroundings(&browse(&store, &actor, device)?);
+    assert_eq!(shown[&chassis.asset_id].0, ["R07"]);
+
+    let mut restricted = operator();
+    restricted.grants[0].scope = Scope::Targets(
+        [&chassis, &slots[0].0, &slots[0].2, &slots[1].0, &slots[1].1]
+            .into_iter()
+            .map(AssetRef::try_from)
+            .collect::<Result<_, _>>()?,
+    );
+    let shown = surroundings(&browse(&store, &restricted, level)?);
+    assert_eq!(shown[&slots[0].0.asset_id].1, owned(&[]));
+    assert_eq!(shown[&slots[1].0.asset_id].1, ["LC-02"]);
+    let shown = surroundings(&browse(&store, &restricted, search)?);
+    assert_eq!(shown[&slots[0].2.asset_id].0, owned(&[]));
     Ok(())
 }
 

@@ -1428,7 +1428,9 @@ export interface ItemContext {
      */
     target?: AssetRef;
     /**
-     * Authorized containment path from the enclosing host to the immediate owner.
+     * Authorized containment path from the enclosing host, or for the host itself from its
+     * outermost known place, to the immediate owner. It ends at the requested root or focus.
+     * A missing upper part means only that nothing further is disclosable.
      *
      * @generated from protobuf field: repeated omloom.workspace.v1.OwnerContext owners = 2
      */
@@ -1477,6 +1479,14 @@ export interface ItemContext {
      * @generated from protobuf field: bool record_segment = 9
      */
     recordSegment: boolean;
+    /**
+     * Permitted current occupants of a visible physical position, so a slot can be
+     * told apart by what it holds without a request per slot. Empty for other kinds
+     * and whenever no occupant is disclosable, which never proves a vacancy.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.OwnerContext occupants = 10
+     */
+    occupants: OwnerContext[];
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.Read
@@ -9401,7 +9411,8 @@ class ItemContext$Type extends MessageType<ItemContext> {
             { no: 6, name: "endpoints", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => SocketBind },
             { no: 7, name: "responsibility", kind: "message", T: () => EffectiveResponsibility },
             { no: 8, name: "prefix_cidr", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
-            { no: 9, name: "record_segment", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+            { no: 9, name: "record_segment", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 10, name: "occupants", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => OwnerContext }
         ]);
     }
 }

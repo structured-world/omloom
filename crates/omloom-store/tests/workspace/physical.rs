@@ -1766,7 +1766,7 @@ fn report_steps(
     .plan
     .ok_or(Error::Corrupt)
 }
-fn position_fixture(
+pub(super) fn position_fixture(
     store: &Store,
     actor: &Context,
     owner: wire::AssetRef,
@@ -1880,7 +1880,7 @@ fn low_level_asset_writes_cannot_create_or_retype_physical_positions() -> TestRe
     Ok(())
 }
 
-fn install_component(
+pub(super) fn install_component(
     store: &Store,
     actor: &Context,
     position: wire::AssetRef,

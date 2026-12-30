@@ -217,7 +217,10 @@ impl Tx<'_> {
             .map(|r| Ok((target(r)?, r.clone())))
             .collect::<Result<BTreeMap<_, _>>>()?;
         let mut parents: BTreeMap<AssetRef, BTreeSet<AssetRef>> = BTreeMap::new();
-        let mut frontier: BTreeSet<_> = rows.iter().filter(|r| matches!(number(r,"kind").ok(),Some(n) if n==wire::AssetKind::Service as u64 || n==wire::AssetKind::Interface as u64 || n==wire::AssetKind::SoftwareInstallation as u64 || n==wire::AssetKind::AddressReference as u64 || n==wire::AssetKind::Workload as u64 || n==wire::AssetKind::Container as u64)).map(|r| string(r,"key")).collect::<Result<_>>()?;
+        let mut frontier: BTreeSet<_> = rows
+            .iter()
+            .map(|r| string(r, "key"))
+            .collect::<Result<_>>()?;
         for _ in 0..6 {
             let mut next = BTreeSet::new();
             for (child, parent, _) in self.context_edges(context, &frontier, false)? {
@@ -444,6 +447,7 @@ impl Tx<'_> {
                 }
             }
         }
+        let mut occupants = self.position_occupants(context, rows)?;
         rows.iter()
             .map(|row| {
                 let t = target(row)?;
@@ -454,16 +458,7 @@ impl Tx<'_> {
                 while let Some(possible) = parents.get(&cursor) {
                     if possible.len() != 1 {
                         for p in possible {
-                            let r = nodes.get(p).ok_or(Error::Corrupt)?;
-                            alternatives.push(api::OwnerContext {
-                                target: Some(target_wire(*p)),
-                                kind: number(r, "kind")? as i32,
-                                name: r
-                                    .get("name")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default()
-                                    .to_owned(),
-                            });
+                            alternatives.push(related(*p, nodes.get(p).ok_or(Error::Corrupt)?)?);
                         }
                         break;
                     }
@@ -472,15 +467,7 @@ impl Tx<'_> {
                         break;
                     }
                     let r = nodes.get(p).ok_or(Error::Corrupt)?;
-                    chain.push(api::OwnerContext {
-                        target: Some(target_wire(*p)),
-                        kind: number(r, "kind")? as i32,
-                        name: r
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
-                    });
+                    chain.push(related(*p, r)?);
                     if [
                         wire::AssetKind::Device as u64,
                         wire::AssetKind::VirtualMachine as u64,
@@ -502,8 +489,48 @@ impl Tx<'_> {
                     prefix_cidr: None,
                     record_segment: number(row, "kind")? == wire::AssetKind::VirtualMachine as u64
                         && context.can_edit_relations(t, wire::AssetKind::VirtualMachine as i32),
+                    occupants: occupants.remove(&t).unwrap_or_default(),
                 })
             })
             .collect()
     }
+
+    /// What the listed physical positions currently hold, read for the whole page at once.
+    fn position_occupants(
+        &self,
+        context: &Context,
+        rows: &[Properties],
+    ) -> Result<BTreeMap<AssetRef, Vec<api::OwnerContext>>> {
+        let mut positions = BTreeSet::new();
+        for row in rows {
+            if number(row, "kind")? == wire::AssetKind::PhysicalPosition as u64 {
+                positions.insert(string(row, "key")?);
+            }
+        }
+        let mut occupants: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (position, occupant, _) in self.context_edges(context, &positions, true)? {
+            let position = target(&position)?;
+            let resource = target(&occupant)?;
+            if context.field(resource, number(&occupant, "kind")? as i32, "name", false) {
+                occupants
+                    .entry(position)
+                    .or_default()
+                    .push(related(resource, &occupant)?);
+            }
+        }
+        Ok(occupants)
+    }
+}
+
+/// Callers have already established that the name may be shown.
+fn related(resource: AssetRef, row: &Properties) -> Result<api::OwnerContext> {
+    Ok(api::OwnerContext {
+        target: Some(target_wire(resource)),
+        kind: number(row, "kind")? as i32,
+        name: row
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+    })
 }
