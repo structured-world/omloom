@@ -768,7 +768,7 @@ fn browsing_a_prefix_merges_members_and_allocations() -> TestResult {
 #[test]
 fn a_text_lists_each_permitted_match_once() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let store = Store::open(dir.path(), policy())?;
+    let mut store = Store::open(dir.path(), policy())?;
     let actor = operator();
     let write = |changes: Vec<wire::Field>| -> Result<String, Error> {
         let write = api::Write {
@@ -795,7 +795,10 @@ fn a_text_lists_each_permitted_match_once() -> TestResult {
     for address in ["127.0.0.1", "192.0.2.7"] {
         let address = api::Address {
             address: Some(address.into()),
-            changes: vec![text_field("description", "Border and edge")],
+            changes: vec![text_field(
+                "description",
+                &format!("Border and edge {address}"),
+            )],
             ..Default::default()
         };
         call(&store, &actor, Command::Address(address))?;
@@ -826,6 +829,26 @@ fn a_text_lists_each_permitted_match_once() -> TestResult {
         assert_eq!(found(&names_only, "border")?, Vec::<String>::new());
         assert_eq!(found(&actor, "absent")?, Vec::<String>::new());
     }
+    // An empty selection probes relaxed filters. One readable match suffices,
+    // even if many resources and several fields per resource match the text.
+    store.set_diagnostic_query_check(|_, statement| {
+        if statement.contains("toLower(s.vtext)") {
+            assert!(
+                statement.ends_with("RETURN a.key AS key LIMIT 1"),
+                "presence must not retrieve all matching fields: {statement}"
+            );
+        }
+    });
+    let present = |reader: &Context, text| -> Result<bool, Error> {
+        match call(&store, reader, Command::QueryPresence(search(text, 100)))? {
+            Reply::QueryPresence(result) => Ok(result.present),
+            _ => Err(Error::Corrupt),
+        }
+    };
+    assert!(present(&actor, "Edge")?);
+    assert!(!present(&names_only, "border")?);
+    assert!(!present(&actor, "edge 127.0.0.1")?);
+    assert!(present(&actor, "edge 192.0.2.7")?);
     Ok(())
 }
 

@@ -1208,8 +1208,10 @@ impl Store {
             }
         }
         let term = query.search.trim().to_lowercase();
-        // Text alone selects among the resources themselves, so its matches are read as a set.
-        let text_only = !term.is_empty()
+        // Pages use the set of text matches. Presence can stop at the first
+        // permitted key, with the same host-local exclusion as other probes.
+        let text_only = reading != Reading::Presence
+            && !term.is_empty()
             && term.parse::<AssetId>().is_err()
             && term.parse::<std::net::IpAddr>().is_err()
             && !level_only
