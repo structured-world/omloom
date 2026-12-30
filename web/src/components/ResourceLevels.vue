@@ -54,12 +54,15 @@ const tree = () => props.view.tree.value;
 const list = useTemplateRef<QVirtualScroll>('list');
 const area = () => list.value?.$el as HTMLElement | undefined;
 
+/** The part of the list that is on the screen. */
+const sight = ref({ top: 0, bottom: 0 });
 /** The first resource on the screen, which stays in place when rows above it change. */
 let anchor: { node: TreeNode<ResourceEntry>; offset: number } | undefined;
 function look() {
   const element = area();
   if (!element) return;
   const { scrollTop, clientHeight } = element;
+  sight.value = { top: scrollTop, bottom: scrollTop + clientHeight };
   const first = Math.floor(scrollTop / rowHeight.value);
   const end = Math.ceil((scrollTop + clientHeight) / rowHeight.value);
   anchor = undefined;
@@ -150,6 +153,12 @@ const activeRow = computed(() => {
   if (at === undefined) return undefined;
   return { at, id: tree().rows(at, at + 1)[0]?.id };
 });
+/** No part of the active row is on the screen, so the tree itself has to show the focus. */
+const adrift = computed(() => {
+  if (!activeRow.value) return true;
+  const top = activeRow.value.at * rowHeight.value;
+  return top + rowHeight.value <= sight.value.top || top >= sight.value.bottom;
+});
 /** Resources that have a row in the document; scrolling takes the far ones out of it. */
 const drawn = shallowReactive(new Set<string>());
 /** Only an existing row may be named as the active one. */
@@ -206,8 +215,19 @@ function choose(node: TreeNode<ResourceEntry>) {
 }
 function toggle(node: TreeNode<ResourceEntry>) {
   activate(node);
+  // The button has taken the focus, and the keys are read by the tree alone.
+  area()?.focus({ preventScroll: true });
   if (node.level) tree().collapse(node);
   else tree().expand(node);
+}
+/**
+ * The last choice here was made with a pointer, which shows its place itself. A browser cannot
+ * tell: it takes the focus that a script gives after a click for a step of the keyboard.
+ */
+const pointed = ref(false);
+function byPointer(action: (node: TreeNode<ResourceEntry>) => void, node: TreeNode<ResourceEntry>) {
+  pointed.value = true;
+  action(node);
 }
 /**
  * Reads again what has failed. The button goes away, so the focus moves to the tree at once,
@@ -255,6 +275,7 @@ function press(event: KeyboardEvent) {
   const action = keys[event.key];
   if (!action) return;
   byKeyboard.value = true;
+  pointed.value = false;
   event.preventDefault();
   action();
 }
@@ -265,7 +286,7 @@ function focused() {
   windowLeft = false;
   const element = area();
   if (!element) return;
-  byKeyboard.value = element.matches(':focus-visible');
+  byKeyboard.value = !pointed.value && element.matches(':focus-visible');
   const node = props.view.active.value;
   if (!node || !activeRow.value) goTo(Math.floor(element.scrollTop / rowHeight.value), 1);
   else if (byKeyboard.value && !returned) bringIntoView(node);
@@ -273,6 +294,7 @@ function focused() {
 function blurred() {
   windowLeft = document.activeElement === area();
   byKeyboard.value = false;
+  if (!windowLeft) pointed.value = false;
 }
 // The focus can arrive before the first rows, which then take it over.
 watch(props.view.tree, () => {
@@ -381,6 +403,7 @@ type Row = ReturnType<typeof rows>[number];
       <q-virtual-scroll
         ref="list"
         class="resource-levels absolute-full"
+        :class="{ pointed, adrift }"
         role="tree"
         :aria-label="caption"
         :aria-activedescendant="activeId"
@@ -414,7 +437,7 @@ type Row = ReturnType<typeof rows>[number];
             @vue:mounted="drawn.add(row.id)"
             @vue:unmounted="drawn.delete(row.id)"
             @mousedown.prevent="byKeyboard = false"
-            @click="choose(row.node)"
+            @click="byPointer(choose, row.node)"
           >
             <q-btn
               v-if="row.resource.openable"
@@ -430,7 +453,7 @@ type Row = ReturnType<typeof rows>[number];
                   name: row.resource.name,
                 })
               "
-              @click.stop="toggle(row.node)"
+              @click.stop="byPointer(toggle, row.node)"
             />
             <span v-else-if="!matches" class="resource-row-spacer" />
             <q-icon :name="row.resource.icon" size="18px" class="q-mr-sm" aria-hidden="true" />

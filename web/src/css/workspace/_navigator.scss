@@ -20,19 +20,18 @@
 /* Rows have one height, so the place of any of them is known without drawing the others. */
 .resource-levels {
   overflow-x: hidden;
-  /* The tree keeps keyboard focus even when its marked row has scrolled out of view. */
-  &:focus-visible {
+  &:focus {
+    outline: none;
+  }
+  /* One frame says where the keyboard is: the marked row, or the tree when that is out of sight. */
+  &.adrift:focus:not(.pointed),
+  &:focus:not(.pointed) .resource-row.active {
     outline: 2px solid var(--accent-ink);
     outline-offset: -2px;
   }
-  &:focus-visible .resource-row.active {
-    outline: 2px solid var(--accent-ink);
-    outline-offset: -2px;
-  }
-  /* The keyboard goes on from this row also when a pointer has brought the focus back. */
-  &:focus:not(:focus-visible) .resource-row.active {
-    outline: 1px solid var(--accent-ink);
-    outline-offset: -1px;
+  /* A row chosen with a pointer reads as such before its contents arrive. */
+  &.pointed:focus .resource-row.active:not([aria-current='true']) {
+    background: var(--surface-tint);
   }
 }
 .resource-row {

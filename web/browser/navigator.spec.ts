@@ -1454,6 +1454,101 @@ for (const size of [{ width: 1280, height: 720 }, PHONE])
       });
     });
 
+/** What the focus frames in the tree: the tree itself, its rows by title, or nothing. */
+const framedIn = (page: Page) =>
+  resourceTree(page).evaluate((tree) => {
+    const framed = (element: Element) => getComputedStyle(element).outlineStyle !== 'none';
+    const rows = [...tree.querySelectorAll('.resource-row')].filter(framed);
+    return [...(framed(tree) ? ['tree'] : []), ...rows.map((row) => row.getAttribute('title'))];
+  });
+
+// A script gives the tree its focus after a click, which a browser takes for the keyboard. The
+// pointer needs no frame, not even for the moment before a card takes the focus over.
+test('a pointer draws no frames in the tree and the next key marks one row', async ({ page }) => {
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    const rack = await create(m.AssetKind.RACK, 'R07');
+    for (const name of ['edge-07', 'edge-08']) await create(m.AssetKind.DEVICE, name, rack);
+    for (let i = 1; i <= 40; i++)
+      await create(m.AssetKind.DEVICE, `spine-${String(i).padStart(2, '0')}`);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(url);
+    await expect(treeRow(page, 'R07')).toBeVisible();
+    const tree = resourceTree(page);
+    // Every drawn frame counts: a flash is over before an assertion could look.
+    await tree.evaluate((element) => {
+      const seen: string[] = [];
+      Object.assign(window, { seen });
+      const look = () => {
+        const framed = [element, ...element.querySelectorAll('.resource-row')].filter(
+          (it) => getComputedStyle(it).outlineStyle !== 'none',
+        );
+        if (framed.length) seen.push(framed.map((it) => it.getAttribute('title')).join());
+        if (element.scrollTop) seen.push(`scrolled to ${element.scrollTop}`);
+        requestAnimationFrame(look);
+      };
+      look();
+    });
+    const seen = () => page.evaluate(() => (window as unknown as { seen: string[] }).seen);
+    /** Presses what is on the screen now; a locator would scroll to it first. */
+    const press = async (name: string, part: 'name' | 'arrow') => {
+      const row = treeRow(page, name);
+      const target = part === 'arrow' ? row.getByRole('button') : row.getByText(name);
+      const before = (await row.boundingBox())!;
+      const { x, y, width, height } = (await target.boundingBox())!;
+      await page.mouse.click(x + width / 2, y + height / 2);
+      return async () => expect((await row.boundingBox())!.y).toBe(before.y);
+    };
+    const enter = async (name: string) => {
+      const stays = await press(name, 'name');
+      await expect(placeName(page)).toHaveText(name);
+      await expect(details(page)).toHaveCount(0);
+      await expect(treeRow(page, name)).toHaveAttribute('aria-current', 'true');
+      await expect(tree).toBeFocused();
+      await stays();
+    };
+    const inspect = async (name: string) => {
+      const stays = await press(name, 'name');
+      await expect(details(page).getByRole('heading', { name, exact: true })).toBeFocused();
+      await stays();
+    };
+    const arrowStays = await press('R07', 'arrow');
+    await expect(treeRow(page, 'edge-07')).toBeVisible();
+    await arrowStays();
+    await enter('R07');
+    await enter('R07');
+    await inspect('edge-07');
+    await inspect('edge-08');
+    // The open card has room to scroll the page beside the tree.
+    await page.mouse.move(900, 500);
+    await page.mouse.wheel(0, 200);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    await enter('R07');
+    expect(await seen()).toEqual([]);
+
+    // The keyboard goes on from the chosen row and says at once where it is.
+    await page.keyboard.press('ArrowDown');
+    await expect.poll(() => framedIn(page)).toEqual(['edge-07']);
+    await enter('R07');
+    await expect.poll(() => framedIn(page)).toEqual([]);
+
+    // The arrow of a branch leaves the keyboard in the tree as its name does.
+    await press('R07', 'arrow');
+    await expect(treeRow(page, 'edge-07')).toHaveCount(0);
+    await expect(tree).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect.poll(() => framedIn(page)).toEqual(['spine-01']);
+
+    // Only a marked row that is out of sight leaves the frame to the whole tree.
+    await tree.hover();
+    await page.mouse.wheel(0, 500);
+    await expect(treeRow(page, 'spine-01')).not.toBeInViewport();
+    await expect.poll(() => framedIn(page)).toContain('tree');
+    await page.mouse.wheel(0, -500);
+    await expect.poll(() => framedIn(page)).toEqual(['spine-01']);
+  });
+});
+
 test('Back after a click marks the row that the keyboard goes on from', async ({ page }) => {
   await withFieldHost(async (url) => {
     const { m, create } = workspaceClient(url);
