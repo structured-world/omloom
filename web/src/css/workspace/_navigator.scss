@@ -20,8 +20,10 @@
 /* Rows have one height, so the place of any of them is known without drawing the others. */
 .resource-levels {
   overflow-x: hidden;
+  /* The tree keeps keyboard focus even when its marked row has scrolled out of view. */
   &:focus-visible {
-    outline: none;
+    outline: 2px solid var(--accent-ink);
+    outline-offset: -2px;
   }
   &:focus-visible .resource-row.active {
     outline: 2px solid var(--accent-ink);

@@ -222,19 +222,22 @@ onUnmounted(
   router.afterEach((to, from, failure) => {
     if (failure) return;
     leftMarks.delete(currentStep);
-    if (!from.query.asset)
-      leftMarks.set(currentStep, {
-        query: loadedQuery,
-        // A list that is left before its rows arrive has not lost its marks.
-        members: awaitedMarks?.members ?? [...members.value],
-        revision: awaitedMarks ? awaitedMarks.revision : selectionRevision.value,
-      });
+    leftMarks.set(currentStep, {
+      query: loadedQuery,
+      // A list that is left before its rows arrive has not lost its marks.
+      members: awaitedMarks?.members ?? [...members.value],
+      revision: awaitedMarks ? awaitedMarks.revision : selectionRevision.value,
+    });
     for (const oldest of leftMarks.keys()) {
       if (leftMarks.size <= MAX_LEFT_MARKS) break;
       leftMarks.delete(oldest);
     }
     currentStep = historyStep();
     returnedMarks = to.fullPath === historyTarget ? leftMarks.get(currentStep) : undefined;
+    // A branch and its own card can share a query but have separate selections.
+    // Paging within one list keeps the selection across pages.
+    if (from.query.asset !== to.query.asset || from.query.incarnation !== to.query.incarnation)
+      awaitedMarks = returnedMarks;
   }),
 );
 const powerReview = ref<{ query: model.EvaluateRequirements; roots: string }>();
@@ -611,6 +614,7 @@ function turnPage(cursor?: string) {
   });
 }
 async function chooseBranch(target?: AssetRef, { name = '', stay = false, selection = {} } = {}) {
+  const previous = route.fullPath;
   chosenBranch.value = target && { id: key(target), name };
   const values = {
     ...selection,
@@ -628,7 +632,11 @@ async function chooseBranch(target?: AssetRef, { name = '', stay = false, select
     ...(target && { unplaced: undefined }),
   };
   await (stay ? change(values) : goThen(values, () => pathBar.value?.focus()));
+  if (route.fullPath === previous) return;
   chosenAddress = route.fullPath;
+  // The outgoing visit now owns its marks, even when the new list has the same query.
+  awaitedMarks = undefined;
+  if (members.value.length) selected.value = [];
 }
 /** Lists what the open card holds, under the conditions that its own list has now. */
 function showContents() {
@@ -1225,7 +1233,7 @@ const rowsForeign = computed(() => {
   if (!listed.value || neighborhoodRoot.value) return false;
   const { roots, focus } = listedPlace.value;
   if (roots !== rootKeys(query.value)) return true;
-  return focus !== key(query.value.focus) && focus !== key(place.value?.target);
+  return focus !== key(query.value.focus);
 });
 const descriptions = computed(() => {
   const items = listed.value && !rowsForeign.value ? page.value.items : [];

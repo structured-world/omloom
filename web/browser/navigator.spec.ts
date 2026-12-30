@@ -334,6 +334,74 @@ test('Back from a branch of the tree returns to the marks of the former list', a
   });
 });
 
+/** The rack and its own card use the same query. Each visit can have different marks. */
+async function openMarkedRack(page: Page, url: string) {
+  const { m, create } = workspaceClient(url);
+  const rack = await create(m.AssetKind.RACK, 'R07');
+  for (const name of ['edge-07', 'edge-08']) await create(m.AssetKind.DEVICE, name, rack);
+  const other = await create(m.AssetKind.RACK, 'R08');
+  await create(m.AssetKind.DEVICE, 'edge-07', other);
+  await page.setViewportSize(DESKTOP);
+  await page.goto(`${url}/#/?view=${m.View.HARDWARE}`);
+  await treeRow(page, 'R07').click();
+  const mark = (name: string) => rowsOf(page).filter({ hasText: name }).getByRole('checkbox');
+  await mark('edge-07').click();
+  await page.getByRole('button', { name: 'Open card', exact: true }).click();
+  await expect(details(page)).toBeVisible();
+  await expect(mark('edge-07')).toBeChecked();
+  return { mark, other };
+}
+
+test('choosing the same rack from its card starts a fresh list', async ({ page }) => {
+  await withFieldHost(async (url) => {
+    const { mark } = await openMarkedRack(page, url);
+    await treeRow(page, 'R07').click();
+    await expect(details(page)).toHaveCount(0);
+    await expect(mark('edge-07')).not.toBeChecked({ timeout: 5000 });
+    await page.goBack();
+    await expect(details(page)).toBeVisible();
+    await expect(mark('edge-07')).toBeChecked();
+  });
+});
+
+test('the rack and its own card restore their marks independently on Back and Forward', async ({
+  page,
+}) => {
+  await withFieldHost(async (url) => {
+    const { mark } = await openMarkedRack(page, url);
+    await mark('edge-07').click();
+    await mark('edge-08').click();
+    await page.goBack();
+    await expect(details(page)).toHaveCount(0);
+    await expect(mark('edge-07')).toBeChecked({ timeout: 5000 });
+    await expect(mark('edge-08')).not.toBeChecked();
+    await page.goForward();
+    await expect(details(page)).toBeVisible();
+    await expect(mark('edge-07')).not.toBeChecked();
+    await expect(mark('edge-08')).toBeChecked();
+  });
+});
+
+test('leaving a rack card hides its rows while another rack loads', async ({ page }) => {
+  // Both racks have an edge-07. The previous row must not be actionable under the new address.
+  await withFieldHost(async (url) => {
+    const { other } = await openMarkedRack(page, url);
+    const held = await holdReads(page, 'query', other);
+    try {
+      await treeRow(page, 'R08').click();
+      await held.arrived;
+      await expect(rowsOf(page).first()).toBeHidden({ timeout: 5000 });
+      await expect(page.locator('.inventory-results [inert] [data-resource]')).toHaveCount(2);
+      await expect(page.locator('.table-meta')).not.toContainText('2 resources');
+    } finally {
+      held.release();
+    }
+    await expect(placeName(page)).toHaveText('R08');
+    await expect(rowsOf(page)).toHaveCount(1);
+    await expect(rowsOf(page).getByRole('button', { name: 'edge-07' })).toBeVisible();
+  });
+});
+
 for (const size of [DESKTOP, PHONE])
   test(`an empty port opens its card and returns to the filtered list at ${size.width}px`, async ({
     page,
@@ -854,6 +922,11 @@ test('the keyboard returns to the row it marked, and a held key opens nothing', 
 
     // Free scrolling is not pulled back, not even when the window is left and entered again.
     await leaveBehind();
+    // Virtualizing away the marked row must leave a visible keyboard focus indicator.
+    await expect(tree).toBeFocused();
+    await expect(tree).toHaveCSS('outline-style', 'solid', { timeout: 5000 });
+    await expect(tree).toHaveCSS('outline-width', '2px');
+    await expect(tree).toHaveCSS('outline-offset', '-2px');
     await tree.evaluate((element) => {
       element.dispatchEvent(new FocusEvent('blur'));
       element.dispatchEvent(new FocusEvent('focus'));
