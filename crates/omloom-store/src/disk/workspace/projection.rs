@@ -214,10 +214,8 @@ impl Tx<'_> {
             .chain(query.focus.iter())
             .map(|r| parse_target(Some(r)))
             .collect::<Result<_>>()?;
-        let mut nodes = rows
-            .iter()
-            .map(|r| Ok((target(r)?, r.clone())))
-            .collect::<Result<BTreeMap<_, _>>>()?;
+        let mut reached = rows.iter().map(target).collect::<Result<BTreeSet<_>>>()?;
+        let mut shown = BTreeMap::new();
         let mut parents: BTreeMap<AssetRef, BTreeSet<AssetRef>> = BTreeMap::new();
         let mut frontier: BTreeSet<_> = rows
             .iter()
@@ -240,12 +238,14 @@ impl Tx<'_> {
                     continue;
                 }
                 parents.entry(c).or_default().insert(p);
-                if !nodes.contains_key(&p) && !stops.contains(&p) {
+                if let std::collections::btree_map::Entry::Vacant(entry) = shown.entry(p) {
+                    entry.insert(related(p, &parent)?);
+                }
+                if reached.insert(p) && !stops.contains(&p) {
                     next.insert(asset_key(p));
                 }
-                nodes.insert(p, parent);
             }
-            if nodes.len() > MAX_CONTEXT {
+            if reached.len() > MAX_CONTEXT {
                 return Err(Error::Limit);
             }
             frontier = next;
@@ -444,6 +444,7 @@ impl Tx<'_> {
             }
         }
         let mut occupants = self.position_occupants(context, rows)?;
+        let owner = |resource: &AssetRef| shown.get(resource).ok_or(Error::Corrupt);
         rows.iter()
             .map(|row| {
                 let t = target(row)?;
@@ -455,7 +456,7 @@ impl Tx<'_> {
                 while let Some(possible) = parents.get(&cursor) {
                     if possible.len() != 1 {
                         for p in possible {
-                            alternatives.push(related(*p, nodes.get(p).ok_or(Error::Corrupt)?)?);
+                            alternatives.push(owner(p)?.clone());
                         }
                         break;
                     }
@@ -463,13 +464,13 @@ impl Tx<'_> {
                     if !seen.insert(*p) || chain.len() >= 6 {
                         break;
                     }
-                    let r = nodes.get(p).ok_or(Error::Corrupt)?;
-                    chain.push(related(*p, r)?);
+                    let holder = owner(p)?;
+                    chain.push(holder.clone());
                     if [
-                        wire::AssetKind::Device as u64,
-                        wire::AssetKind::VirtualMachine as u64,
+                        wire::AssetKind::Device as i32,
+                        wire::AssetKind::VirtualMachine as i32,
                     ]
-                    .contains(&number(r, "kind")?)
+                    .contains(&holder.kind)
                     {
                         let mut within = *p;
                         while let Some(place) = parents
@@ -478,8 +479,7 @@ impl Tx<'_> {
                             .and_then(BTreeSet::first)
                             .filter(|place| seen.insert(**place))
                         {
-                            host_place
-                                .push(related(*place, nodes.get(place).ok_or(Error::Corrupt)?)?);
+                            host_place.push(owner(place)?.clone());
                             within = *place;
                         }
                         host_place.reverse();
