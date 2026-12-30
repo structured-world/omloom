@@ -50,8 +50,21 @@ fn first_reads_succeed_while_another_person_writes() -> TestResult {
                 }),
             ] {
                 reads += 1;
-                if let Err(error) = call(&store, &actor, command.clone()) {
-                    refused.push(format!("{command:?}: {error:?}"));
+                match call(&store, &actor, command.clone()) {
+                    Ok(Reply::Page(current)) => {
+                        // Each concurrent commit adds exactly one site. Rows, count and
+                        // revision must describe one snapshot even if a newer one exists.
+                        assert_eq!(
+                            current.total,
+                            page.total + (current.revision - page.revision)
+                        );
+                        assert_eq!(
+                            current.items.len() as u64,
+                            current.total.min(u64::from(query().limit))
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => refused.push(format!("{command:?}: {error:?}")),
                 }
             }
         }

@@ -735,18 +735,15 @@ impl Store {
             super::responsibility::validate_filter(filter)?;
         }
         let view_kinds = kind_for_view(view);
-        let basis = self.usage()?.revision;
         if query.columns.is_empty() {
             query.columns.push("name".into());
         }
-        let definitions = self.workspace_definitions(context)?;
-        for field in &query.columns {
-            validate_column(field, &definitions)?;
-        }
+        // Definitions, membership and results belong to the same pinned revision.
         let tx = self.begin()?;
         let revision = number(&tx.root, "revision")?;
-        if revision != basis {
-            return Err(Error::Expired);
+        let definitions = tx.workspace_definitions(context)?;
+        for field in &query.columns {
+            validate_column(field, &definitions)?;
         }
         let fingerprint = query_fingerprint(&query, context);
         let mut position = paging::Position::Offset(0);
@@ -1543,9 +1540,6 @@ impl Store {
                 }
             }
             tx.commit()?;
-            if self.usage()?.revision != revision {
-                return Err(Error::Expired);
-            }
             return Ok(Selected {
                 present,
                 revision,
@@ -1784,9 +1778,6 @@ impl Store {
             None
         };
         tx.commit()?;
-        if self.usage()?.revision != revision {
-            return Err(Error::Expired);
-        }
         Ok(Selected {
             present: !items.is_empty(),
             more: selected.more(emitted),
@@ -1812,7 +1803,6 @@ impl Store {
         read: api::Read,
         working: &api::WorkingContext,
     ) -> Result<api::Detail> {
-        let basis = self.usage()?.revision;
         let target = parse_target(read.target.as_ref())?;
         if read.accepted_field.is_some()
             && (read.network_cursor.is_some() || read.relations_cursor.is_some())
@@ -1827,6 +1817,7 @@ impl Store {
             return Err(Error::Invalid);
         }
         let tx = self.begin()?;
+        let basis = number(&tx.root, "revision")?;
         let selection = tx.selection(context, working, false)?;
         selection.contains(target, &tx)?;
         if read.network_cursor.is_some() {
@@ -1847,9 +1838,6 @@ impl Store {
                 &mut detail,
             )?;
             tx.commit()?;
-            if self.usage()?.revision != basis {
-                return Err(Error::Expired);
-            }
             return Ok(detail);
         }
         let row = tx.visible_asset(context, target)?;
@@ -1861,9 +1849,6 @@ impl Store {
                 ..Default::default()
             };
             tx.commit()?;
-            if self.usage()?.revision != basis {
-                return Err(Error::Expired);
-            }
             return Ok(detail);
         }
         if let Some(name) = read.accepted_field.as_deref() {
@@ -1897,9 +1882,6 @@ impl Store {
                 ..Default::default()
             };
             tx.commit()?;
-            if self.usage()?.revision != basis {
-                return Err(Error::Expired);
-            }
             return Ok(detail);
         }
         let asset =
@@ -1978,7 +1960,7 @@ impl Store {
             });
         }
         let (participants, participants_complete, group) =
-            self.workspace_network_fields(context, target, asset.kind, &mut fields)?;
+            tx.workspace_network_fields(context, target, asset.kind, &mut fields)?;
         let current_addresses = if read.relations_cursor.is_none() {
             tx.current_addresses(context, target, asset.kind)?
         } else {
@@ -2024,9 +2006,6 @@ impl Store {
             tx.read_network_page(context, target, asset.kind, working, None, &mut detail)?;
         }
         tx.commit()?;
-        if self.usage()?.revision != basis {
-            return Err(Error::Expired);
-        }
         Ok(detail)
     }
 

@@ -243,22 +243,7 @@ fn hot_field(field: &wire::Field, data: &mut Properties) {
         }
     }
 }
-/// Each lost attempt needs another commit within one read, so a few are enough
-/// for any inventory that is not written without a pause.
-const FIRST_READ_ATTEMPTS: usize = 8;
 
-/// A read that continues no earlier page and therefore depends on no revision.
-fn starts_read(command: &api::request::Command) -> bool {
-    use api::request::Command as C;
-    match command {
-        C::Query(query) | C::QueryPresence(query) => query.cursor.is_none(),
-        // Every such read stands on its own current basis.
-        C::Browse(_) => true,
-        C::NetworkNeighborhood(query) => query.cursor.is_none(),
-        C::Read(read) => read.relations_cursor.is_none() && read.network_cursor.is_none(),
-        _ => false,
-    }
-}
 fn binary<'a>(p: &'a Properties, key: &str) -> Result<&'a [u8]> {
     match p.get(key) {
         Some(Value::Binary(bytes)) => Ok(bytes),
@@ -282,31 +267,8 @@ impl Store {
         let command = request.command.ok_or(Error::Invalid)?;
         let paths = field_paths::FieldPaths::of(&command);
         let working = request.working.as_ref();
-        let outcome = if starts_read(&command) {
-            self.first_read(context, command, working, now)
-        } else {
-            self.workspace_command(context, command, working, now)
-        };
-        outcome.map_err(|error| error.relocate(|name| paths.as_ref()?.locate(name)))
-    }
-
-    /// A commit that lands during a read makes its result inconsistent. This request
-    /// holds nothing that could expire, so the newer revision is read instead.
-    fn first_read(
-        &self,
-        context: &Context,
-        command: api::request::Command,
-        working: Option<&api::WorkingContext>,
-        now: u64,
-    ) -> Result<api::Reply> {
-        for _ in 1..FIRST_READ_ATTEMPTS {
-            // The handler normalizes its own copy; the next attempt needs the original.
-            match self.workspace_command(context, command.clone(), working, now) {
-                Err(Error::Expired) => {}
-                outcome => return outcome,
-            }
-        }
         self.workspace_command(context, command, working, now)
+            .map_err(|error| error.relocate(|name| paths.as_ref()?.locate(name)))
     }
 
     fn workspace_command(
@@ -458,13 +420,6 @@ impl Store {
                 .responsibility_transfer(context, value, working.ok_or(Error::Invalid)?, now)
                 .map(|state| reply(api::reply::Result::ResponsibilityTransfer(state))),
         }
-    }
-
-    fn workspace_rows(&self, parent: &str, limit: usize) -> Result<Vec<Properties>> {
-        let tx = self.begin()?;
-        let rows = tx.workspace_rows(parent, limit)?;
-        tx.commit()?;
-        Ok(rows)
     }
 }
 

@@ -264,9 +264,6 @@ impl Store {
             return Err(Error::Limit);
         }
         tx.commit()?;
-        if self.usage()?.revision != revision {
-            return Err(Error::Expired);
-        }
         Ok(result)
     }
 }
