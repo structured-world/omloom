@@ -423,6 +423,8 @@ view retains the selected root. Details, filters, columns and selection are
 addressable through the URL. Unplaced selects the absence of accepted physical
 placement, not absence of observations or a claim of available capacity.
 
+### Browse the inventory tree
+
 The left pane shows the inventory as a tree. The arrow beside a row opens that
 level only and changes nothing else on the page. The name of a container shows its
 contents in the list; its own card is a separate action. The name of a resource
