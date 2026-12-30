@@ -203,7 +203,8 @@ impl Tx<'_> {
                 .map(|root| parse_target(Some(root)).map(|target| text(asset_key(target))))
                 .collect::<Result<Vec<_>>>()?;
             let mut values = HashMap::from([("keys".into(), Value::Array(keys))]);
-            let owner = assets::browse_clause(context, &mut values, Some(true), &[K::Workload]);
+            let owner =
+                assets::browse_clause(context, &mut values, Some(true), &[], &[K::Workload]);
             let path = assets::ownership_path(false, true);
             return self.query(&format!("UNWIND $keys AS key MATCH {path} WHERE a.parent='assets' AND a.adoption={} AND {owner} RETURN DISTINCT {{asset:p.asset,incarnation:p.incarnation}} AS p LIMIT {}", wire::Adoption::Adopted as i32, MAX_PAGE+1), Some(values))?
                 .iter().map(target).collect();
@@ -249,7 +250,7 @@ impl Tx<'_> {
             let mut next = BTreeSet::new();
             for reverse in [false, true] {
                 let mut values = HashMap::new();
-                let owner = assets::browse_clause(context, &mut values, Some(reverse), &kinds);
+                let owner = assets::browse_clause(context, &mut values, Some(reverse), &[], &kinds);
                 let path = assets::ownership_path(true, reverse);
                 values.insert(
                     "keys".into(),
@@ -1258,7 +1259,7 @@ impl Tx<'_> {
             ("runtime".into(), text(asset_key(runtime))),
             ("limit".into(), int((MAX_IMPORT + 1) as u64)?),
         ]);
-        let owner = assets::browse_clause(context, &mut values, Some(true), &[K::Workload]);
+        let owner = assets::browse_clause(context, &mut values, Some(true), &[], &[K::Workload]);
         let path = assets::ownership_path(selected.is_none(), true);
         let rows = self.query(
             &format!("UNWIND $keys AS key MATCH {path} WHERE p.key=$runtime AND a.parent='assets' AND a.adoption={} AND {owner} RETURN DISTINCT {{asset:a.asset,incarnation:a.incarnation}} AS p LIMIT $limit", wire::Adoption::Adopted as i32),

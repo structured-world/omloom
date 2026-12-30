@@ -645,6 +645,19 @@ message NetworkCableEnds {
   // Additional named ends can be inspected through the cable's existing details.
   bool more = 2;
 }
+message BrowsePage {
+  // Visible requested projections in query order under this response's revision.
+  // A page may contain fewer than the requested row limit to fit the reply byte ceiling.
+  repeated Item items = 1;
+  // Opaque continuation after the last item of this page, absent at the end. It is bound to
+  // the query, authority and revision; after an inventory change it is refused as expired.
+  // The selection is deliberately not counted, so its size is unknown rather than zero.
+  optional string next = 2;
+  // Current application revision used to prepare this page.
+  uint64 revision = 3;
+  // Bounded authorized owner/address hints for this page only, absent unless requested.
+  repeated ItemContext contexts = 4;
+}
 message QueryPresence {
   // Whether at least one currently permitted resource matches the supplied query.
   bool present = 1;
@@ -3030,6 +3043,9 @@ message Request {
     NetworkNeighborhoodQuery network_neighborhood = 45;
     // Test whether the same authorized inventory selection contains any resource.
     Query query_presence = 46;
+    // Read the same authorized inventory selection page by page without counting it, for a
+    // navigator whose levels may be wide. Requesting network topology is refused as invalid.
+    Query browse = 47;
   }
 }
 message Reply {
@@ -3099,5 +3115,7 @@ message Reply {
     NetworkNeighborhood network_neighborhood = 31;
     // Existence only, without retrieving or counting the matching population.
     QueryPresence query_presence = 32;
+    // One uncounted page of the current filtered selection at one revision.
+    BrowsePage browse_page = 33;
   }
 }

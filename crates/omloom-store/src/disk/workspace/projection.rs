@@ -134,7 +134,7 @@ impl Tx<'_> {
         let mut rows = Vec::new();
         for reverse in [false, true] {
             let mut values = HashMap::new();
-            let owned = assets::ownership_clause(Some(reverse), &[]);
+            let owned = assets::ownership_clause(Some(reverse), &[], &[]);
             let assigned = if children && reverse {
                 format!(
                     "(p.kind={} AND a.kind={} AND r.kind={} AND r.to_asset=p.asset AND r.to_incarnation=p.incarnation AND r.asset=a.asset AND r.incarnation=a.incarnation)",

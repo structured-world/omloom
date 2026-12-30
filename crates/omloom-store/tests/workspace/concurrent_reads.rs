@@ -29,6 +29,7 @@ fn first_reads_succeed_while_another_person_writes() -> TestResult {
             for command in [
                 Command::Query(query()),
                 Command::QueryPresence(query()),
+                Command::Browse(query()),
                 Command::Read(api::Read {
                     target: Some(target.clone()),
                     ..Default::default()

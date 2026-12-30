@@ -679,7 +679,7 @@ impl Tx<'_> {
             let keys = queue.split_off(start);
             for reverse in [false, true] {
                 let mut values = HashMap::new();
-                let owned = assets::browse_clause(context, &mut values, Some(reverse), &[]);
+                let owned = assets::browse_clause(context, &mut values, Some(reverse), &[], &[]);
                 let path = assets::ownership_path(false, reverse);
                 values.insert("keys".into(), Value::Array(keys.iter().map(text).collect()));
                 let rows = self.raw(&format!(

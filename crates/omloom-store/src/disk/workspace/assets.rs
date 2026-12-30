@@ -1,6 +1,7 @@
 use super::*;
 
 mod paging;
+mod unowned;
 
 struct ContextWrite {
     target: AssetRef,
@@ -35,14 +36,52 @@ struct RelationPage {
     next: Option<String>,
 }
 
+/// What the caller needs to learn about one authorized selection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// A page and the exact size of the selection.
+    Counted,
+    /// A page and whether anything follows it.
+    Uncounted,
+    /// Whether the selection holds anything at all.
+    Presence,
+}
+
+#[derive(Default)]
+struct Selected {
+    items: Vec<api::Item>,
+    contexts: Vec<api::ItemContext>,
+    topology: Option<api::NetworkTopology>,
+    next: Option<String>,
+    /// Known only to a counted reading.
+    total: Option<u64>,
+    present: bool,
+    revision: u64,
+}
+
+impl Selected {
+    fn counted(self) -> Result<api::Page> {
+        Ok(api::Page {
+            total: self.total.ok_or(Error::Corrupt)?,
+            items: self.items,
+            next: self.next,
+            revision: self.revision,
+            contexts: self.contexts,
+            topology: self.topology,
+        })
+    }
+}
+
 fn parameter(values: &mut HashMap<String, Value>, value: Value) -> String {
     let name = format!("p{}", values.len());
     values.insert(name.clone(), value);
     format!("${name}")
 }
 
+// An empty kind list leaves that side unrestricted.
 fn ownership_groups(
     reverse_only: Option<bool>,
+    parent_kinds: &[wire::AssetKind],
     child_kinds: &[wire::AssetKind],
 ) -> BTreeMap<(i32, bool, i32), Vec<i32>> {
     use wire::AssetKind as K;
@@ -68,6 +107,9 @@ fn ownership_groups(
     ];
     let mut groups = BTreeMap::<(i32, bool, i32), Vec<i32>>::new();
     for parent in kinds {
+        if !parent_kinds.is_empty() && !parent_kinds.contains(&parent) {
+            continue;
+        }
         for child in kinds {
             if !child_kinds.is_empty() && !child_kinds.contains(&child) {
                 continue;
@@ -89,9 +131,10 @@ fn ownership_groups(
 // Use the same typed ownership rules as creation; peer links never form levels.
 pub(super) fn ownership_clause(
     reverse_only: Option<bool>,
+    parent_kinds: &[wire::AssetKind],
     child_kinds: &[wire::AssetKind],
 ) -> String {
-    let groups = ownership_groups(reverse_only, child_kinds);
+    let groups = ownership_groups(reverse_only, parent_kinds, child_kinds);
     let mut terms = Vec::new();
     for ((relation, reverse, parent), children) in groups {
         let owner = if reverse {
@@ -130,14 +173,15 @@ pub(super) fn browse_clause(
     context: &Context,
     values: &mut HashMap<String, Value>,
     reverse: Option<bool>,
-    kinds: &[wire::AssetKind],
+    parent_kinds: &[wire::AssetKind],
+    child_kinds: &[wire::AssetKind],
 ) -> String {
     format!(
         "r.parent='relations' AND p.parent='assets' AND p.key<>a.key AND p.adoption={} AND {} AND {} AND {}",
         wire::Adoption::Adopted as i32,
         visible_clause_for(context, Some("relations"), values, "p"),
         visible_clause_for(context, Some("relations"), values, "a"),
-        ownership_clause(reverse, kinds)
+        ownership_clause(reverse, parent_kinds, child_kinds)
     )
 }
 
@@ -203,7 +247,7 @@ impl Tx<'_> {
         let mut values = HashMap::new();
         let permitted = visible_clause_for(context, Some("relations"), &mut values, "a");
         let local = if working.focus.is_some() {
-            ownership_clause(None, &[])
+            ownership_clause(None, &[], &[])
         } else {
             "true".into()
         };
@@ -255,7 +299,7 @@ impl Tx<'_> {
             let mut next = BTreeSet::new();
             for reverse in [false, true] {
                 let mut values = HashMap::new();
-                let owner = browse_clause(context, &mut values, Some(reverse), &[]);
+                let owner = browse_clause(context, &mut values, Some(reverse), &[], &[]);
                 values.insert(
                     "keys".into(),
                     Value::Array(frontier.iter().map(text).collect()),
@@ -307,7 +351,7 @@ impl Tx<'_> {
             let mut next = BTreeSet::new();
             for reverse in [false, true] {
                 let mut values = HashMap::new();
-                let owner = browse_clause(context, &mut values, Some(reverse), &[]);
+                let owner = browse_clause(context, &mut values, Some(reverse), &[], &[]);
                 values.insert(
                     "keys".into(),
                     Value::Array(frontier.iter().map(text).collect()),
@@ -530,7 +574,31 @@ impl Store {
         context: &Context,
         query: api::Query,
     ) -> Result<api::Page> {
-        self.query_inventory(context, query, None, false)
+        let selected = self.query_inventory(context, query, None, Reading::Counted)?;
+        selected.counted()
+    }
+
+    /// Continues the same authorized selection without learning its size, which a wide
+    /// navigator level would otherwise pay for on every page.
+    pub(super) fn workspace_browse(
+        &self,
+        context: &Context,
+        query: api::Query,
+    ) -> Result<api::BrowsePage> {
+        if query
+            .network
+            .as_ref()
+            .is_some_and(|network| network.include_topology)
+        {
+            return Err(Error::Invalid);
+        }
+        let selected = self.query_inventory(context, query, None, Reading::Uncounted)?;
+        Ok(api::BrowsePage {
+            items: selected.items,
+            next: selected.next,
+            revision: selected.revision,
+            contexts: selected.contexts,
+        })
     }
 
     pub(super) fn workspace_query_presence(
@@ -545,10 +613,10 @@ impl Store {
             network.include_topology = false;
             network.layout = None;
         }
-        let page = self.query_inventory(context, query, None, true)?;
+        let selected = self.query_inventory(context, query, None, Reading::Presence)?;
         Ok(api::QueryPresence {
-            present: page.total != 0,
-            revision: page.revision,
+            present: selected.present,
+            revision: selected.revision,
         })
     }
 
@@ -572,7 +640,9 @@ impl Store {
             return Err(Error::Invalid);
         }
         let query = selected_export_query(selection);
-        let page = self.query_inventory(context, query, Some(&targets), false)?;
+        let page = self
+            .query_inventory(context, query, Some(&targets), Reading::Counted)?
+            .counted()?;
         if selection
             .expected
             .is_some_and(|expected| page.revision != expected)
@@ -598,8 +668,8 @@ impl Store {
         context: &Context,
         mut query: api::Query,
         exact: Option<&BTreeSet<AssetRef>>,
-        presence_only: bool,
-    ) -> Result<api::Page> {
+        reading: Reading,
+    ) -> Result<Selected> {
         if query.search.len() > MAX_QUERY
             || query.roots.len() > 128
             || query.kinds.len() > 32
@@ -639,18 +709,34 @@ impl Store {
             return Err(Error::Expired);
         }
         let fingerprint = query_fingerprint(&query, context);
-        let position = match &query.cursor {
-            None => paging::Position::Offset(0),
-            Some(cursor) => {
-                page_position(cursor, revision, &fingerprint, context.authority_revision)?
-                    .parse()?
-            }
-        };
+        let mut position = paging::Position::Offset(0);
+        if let Some(cursor) = &query.cursor {
+            let place = page_position(cursor, revision, &fingerprint, context.authority_revision)?;
+            position = if reading == Reading::Uncounted {
+                paging::Position::After(place.parse().map_err(|_| Error::Invalid)?)
+            } else {
+                place.parse()?
+            };
+        }
         let mut values = HashMap::new();
+        let sort = match query.sort.as_str() {
+            "" | "name" => format!(
+                "CASE WHEN {} THEN a.name_sort ELSE a.asset END",
+                visible_clause(context, Some("name"), &mut values)
+            ),
+            "kind" => "a.kind".into(),
+            _ => return Err(Error::Invalid),
+        };
         let mut clauses = vec![
             "a.parent='assets'".to_owned(),
             visible_clause(context, None, &mut values),
         ];
+        if let paging::Position::After(asset) = position {
+            // Placed with the resource's own conditions, so that rows already shown
+            // are dropped before any parent probe or join is paid for them.
+            let boundary = paging::Boundary::read(&tx, context, asset, &sort, &values)?;
+            clauses.push(boundary.clause(&sort, query.descending, &mut values));
+        }
         let mut site_entry = None;
         let without_site = query
             .network
@@ -709,7 +795,9 @@ impl Store {
             None => "MATCH (a:OmRow {parent:'assets'})".to_owned(),
         };
         let mut prefix_membership_entry = false;
-        let mut prefix_entries = None;
+        // Alternative entries whose results cannot overlap, sharing one tail.
+        let mut disjoint_entries = None;
+        let mut root_kinds = Vec::new();
         let mut bindings = vec!["a".to_owned()];
         let mut predicate_joins = Vec::new();
         if query.omit_host_local
@@ -831,6 +919,12 @@ impl Store {
         let mut level_only = query.level_only || working.focus.is_some();
         for root in &browse_roots {
             let row = tx.visible_asset(context, parse_target(Some(root))?)?;
+            root_kinds.push(
+                i32::try_from(number(&row, "kind")?)
+                    .ok()
+                    .and_then(|kind| wire::AssetKind::try_from(kind).ok())
+                    .ok_or(Error::Corrupt)?,
+            );
             if [
                 wire::AssetKind::AddressSpace as u64,
                 wire::AssetKind::Prefix as u64,
@@ -863,70 +957,24 @@ impl Store {
                     .collect::<Result<Vec<_>>>()?
             };
             if browse_roots.is_empty() {
-                predicate_joins.push(format!(
-                    " WITH {} WHERE {}",
+                if let Some(sites) = &site_entry {
+                    entry = format!("UNWIND {sites} AS site_key MATCH (a:OmRow {{key:site_key}})");
+                }
+                let base = format!(
+                    "{entry}{} WITH {} WHERE {}",
+                    predicate_joins.join(""),
                     bindings.join(", "),
                     clauses.join(" AND ")
-                ));
-                clauses.clear();
-                // Endpoints and adjacency projections commit together. Resolve
-                // parent keys directly, rejecting ineligible relations first.
-                for (reverse, endpoint, parent_endpoint) in
-                    [(false, "to_asset", "asset"), (true, "asset", "to_asset")]
-                {
-                    let relation_kinds = ownership_groups(Some(reverse), &child_kinds)
-                        .keys()
-                        .map(|(kind, _, _)| *kind)
-                        .collect::<BTreeSet<_>>()
-                        .into_iter()
-                        .collect::<Vec<_>>();
-                    let mut owner =
-                        browse_clause(context, &mut values, Some(reverse), &child_kinds);
-                    if view == api::View::Virtualization {
-                        // Hardware groups this view, but cannot hide installations or direct VM placements.
-                        owner.push_str(&format!(
-                            " AND NOT (a.kind IN [{},{}] AND p.kind={})",
-                            wire::AssetKind::SoftwareInstallation as i32,
-                            wire::AssetKind::VirtualMachine as i32,
-                            wire::AssetKind::Device as i32,
-                        ));
-                        let visible = visible_clause_for(
-                            context,
-                            Some("virtualization_role"),
-                            &mut values,
-                            "p",
-                        );
-                        let enabled = parameter(
-                            &mut values,
-                            text(api::VirtualizationRole::Hypervisor.as_str_name()),
-                        );
-                        // Only a role-visible enabled installation can group guests in this view.
-                        owner.push_str(&format!(
-                            " AND (a.kind<>{} OR p.kind<>{} OR ({visible} AND p.virtualization_role={enabled}))",
-                            wire::AssetKind::VirtualMachine as i32,
-                            wire::AssetKind::SoftwareInstallation as i32,
-                        ));
-                    }
-                    let flag = if reverse {
-                        "reverse_owned"
-                    } else {
-                        "forward_owned"
-                    };
-                    predicate_joins.push(format!(
-                        " WITH {}, EXISTS {{ MATCH (r:OmRow {{{endpoint}:a.asset}}), (p:OmRow {{key:CASE WHEN r.parent='relations' AND r.kind IN {relation_kinds:?} THEN 'asset/'+r.{parent_endpoint} ELSE null END}}) WHERE {owner} }} AS {flag}",
-                        bindings.join(", ")
-                    ));
-                    if reverse {
-                        bindings.push(flag.into());
-                        clauses.push(format!("NOT {flag}"));
-                    } else {
-                        // Owned components cannot become roots in the reverse
-                        // branch. Reject them before performing another probe.
-                        predicate_joins.push(format!(" WHERE NOT {flag}"));
-                    }
-                }
+                );
+                let keys = tx.unowned(context, &base, values.clone(), view, &child_kinds)?;
+                let keys = parameter(&mut values, Value::Array(keys));
+                // Every condition so far is settled by the selected keys.
+                entry = format!("UNWIND {keys} AS top_key MATCH (a:OmRow {{key:top_key}})");
+                predicate_joins.clear();
+                bindings.truncate(1);
+                clauses = vec!["a.parent='assets'".to_owned()];
             } else {
-                let owner = browse_clause(context, &mut values, None, &child_kinds);
+                let owner = browse_clause(context, &mut values, None, &root_kinds, &child_kinds);
                 let keys = browse_roots
                     .iter()
                     .map(|r| parse_target(Some(r)).map(|t| text(asset_key(t))))
@@ -935,6 +983,30 @@ impl Store {
                 entry = format!(
                     "UNWIND {keys} AS root_key MATCH (p:OmRow {{key:root_key}})-[:OmRelationFrom|OmRelationTo]-(r:OmRow)-[:OmRelationFrom|OmRelationTo]-(a:OmRow)"
                 );
+                if root_kinds.len() == 1 {
+                    // One parent kind fixes the direction for every child kind, so each
+                    // direction reads only its own endpoint index and no child repeats.
+                    let mut directed: Vec<_> = [(false, "asset", "to_asset"), (true, "to_asset", "asset")]
+                        .into_iter()
+                        .filter_map(|(reverse, endpoint, child)| {
+                            // Keys are ordered by relation and unique for one parent kind.
+                            let relations: Vec<_> =
+                                ownership_groups(Some(reverse), &root_kinds, &child_kinds)
+                                    .into_keys()
+                                    .map(|(relation, _, _)| relation)
+                                    .collect();
+                            (!relations.is_empty()).then(|| format!(
+                                "UNWIND {keys} AS root_key MATCH (p:OmRow {{key:root_key}}) MATCH (r:OmRow {{{endpoint}:p.asset}}) WHERE r.parent='relations' AND r.kind IN {relations:?} MATCH (a:OmRow {{key:'asset/'+r.{child}}})"
+                            ))
+                        })
+                        .collect();
+                    if directed.len() == 1 {
+                        entry = directed.remove(0);
+                    } else if directed.len() == 2 && query.responsibility.is_none() {
+                        // A responsibility filter evaluates one entry as a whole.
+                        disjoint_entries = Some(directed);
+                    }
+                }
                 bindings.extend(["p".into(), "r".into()]);
                 clauses.push(owner);
             }
@@ -1109,7 +1181,7 @@ impl Store {
                 let want_members = allows(wire::AssetKind::AddressReference);
                 let want_allocations =
                     allows(wire::AssetKind::Prefix) || allows(wire::AssetKind::IpAddress);
-                prefix_entries = Some(if want_allocations {
+                disjoint_entries = Some(if want_allocations {
                     if want_members {
                         vec![members, allocations]
                     } else {
@@ -1232,7 +1304,7 @@ impl Store {
                 });
             }
         }
-        if network_scope && prefix_entries.is_none() {
+        if network_scope && disjoint_entries.is_none() {
             predicate_joins.push(format!(" WITH {}, 'network/'+a.asset+'/'+a.incarnation AS scope_key OPTIONAL MATCH (ns:OmRow) WHERE ns.key=scope_key",bindings.join(", ")));
             bindings.push("ns".into());
         }
@@ -1378,7 +1450,7 @@ impl Store {
             bindings.join(", "),
             clauses.join(" AND ")
         );
-        let mut bases = match prefix_entries {
+        let mut bases = match disjoint_entries {
             Some(entries) => entries
                 .into_iter()
                 .map(|entry| format!("{entry}{tail}"))
@@ -1395,7 +1467,7 @@ impl Store {
                 base.push_str(&format!(" AND a.key IN {keys}"));
             }
         }
-        if presence_only {
+        if reading == Reading::Presence {
             let mut present = false;
             for base in &bases {
                 if !tx
@@ -1413,32 +1485,27 @@ impl Store {
             if self.usage()?.revision != revision {
                 return Err(Error::Expired);
             }
-            // Only the dedicated presence caller consumes this internal carrier.
-            return Ok(api::Page {
-                total: u64::from(present),
+            return Ok(Selected {
+                present,
                 revision,
                 ..Default::default()
             });
         }
-        let sort = match query.sort.as_str() {
-            "" | "name" => format!(
-                "CASE WHEN {} THEN a.name_sort ELSE a.asset END",
-                visible_clause(context, Some("name"), &mut values)
-            ),
-            "kind" => "a.kind".into(),
-            _ => return Err(Error::Invalid),
-        };
         let limit = query.limit;
-        let selected = paging::select(
-            &tx,
-            &bases,
-            values,
-            &sort,
-            query.descending,
-            limit,
-            position,
-        )?;
-        let total = selected.total;
+        let selected = if reading == Reading::Uncounted {
+            paging::select_following(&tx, &bases, values, &sort, query.descending, limit)?
+        } else {
+            paging::select(
+                &tx,
+                &bases,
+                values,
+                &sort,
+                query.descending,
+                limit,
+                position,
+            )?
+        };
+        let total = selected.total();
         let keys: Vec<_> = selected
             .rows
             .iter()
@@ -1602,13 +1669,12 @@ impl Store {
         // Reserve the longest continuation and the Reply envelope once. Each
         // item/context is measured without encoding or copying its field payload.
         let mut bytes = api::Page {
-            total,
+            total: total.unwrap_or_default(),
             revision,
             ..Default::default()
         }
         .encoded_len();
-        // Reserve both cohort positions when a page merges disjoint sources.
-        let cursor_bytes = 2 * 20 + 3 + fingerprint.len() + selected.position.max_bytes();
+        let cursor_bytes = 2 * 20 + 3 + fingerprint.len() + paging::MAX_POSITION_BYTES;
         bytes += 1 + prost::length_delimiter_len(cursor_bytes) + cursor_bytes;
         let envelope =
             1 + prost::length_delimiter_len(MAX_REPLY_BYTES) + if include_topology { 8 } else { 0 };
@@ -1642,21 +1708,19 @@ impl Store {
         if self.usage()?.revision != revision {
             return Err(Error::Expired);
         }
-        let next_position = selected.advance(emitted)?;
-        Ok(api::Page {
+        Ok(Selected {
+            present: !items.is_empty(),
+            next: selected.advance(emitted)?.map(|position| {
+                format!(
+                    "{revision}:{fingerprint}:{}:{position}",
+                    context.authority_revision
+                )
+            }),
             items,
             contexts,
             topology,
             total,
             revision,
-            next: if next_position.rank()? < total {
-                Some(format!(
-                    "{revision}:{fingerprint}:{}:{next_position}",
-                    context.authority_revision
-                ))
-            } else {
-                None
-            },
         })
     }
 

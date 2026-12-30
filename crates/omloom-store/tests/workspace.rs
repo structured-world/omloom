@@ -10,6 +10,8 @@ use support::*;
 mod accounts;
 #[path = "workspace/anonymous.rs"]
 mod anonymous;
+#[path = "workspace/browse.rs"]
+mod browse;
 #[path = "workspace/concurrent_reads.rs"]
 mod concurrent_reads;
 #[path = "workspace/contexts.rs"]

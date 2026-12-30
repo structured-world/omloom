@@ -150,8 +150,122 @@ fn main() -> Result<(), Box<dyn Error>> {
         before.bytes.iter().sum::<u64>(),
         before.rows.iter().sum::<u64>()
     );
+    level_case(&policy, &context, count, memory_mib * 1_048_576)?;
     projection_cases(&policy, &context)?;
     network_case(&policy, &context)?;
+    Ok(())
+}
+
+/// Browses one ownership level of `count` devices in a single rack.
+fn level_case(
+    policy: &Policy,
+    context: &Context,
+    count: usize,
+    memory: u64,
+) -> Result<(), Box<dyn Error>> {
+    use api::{reply::Result as Reply, request::Command};
+    let directory = tempfile::tempdir()?;
+    let store = Store::open_with_query_memory(directory.path(), policy.clone(), memory)?;
+    let execute = |command| {
+        store.workspace(
+            context,
+            api::Request {
+                command: Some(command),
+                working: Some(api::WorkingContext::default()),
+            },
+            100,
+        )
+    };
+    let Some(Reply::Mutation(created)) = execute(Command::Write(api::Write {
+        kind: AssetKind::Rack as i32,
+        changes: vec![omloom_contracts::wire::Field {
+            name: "name".into(),
+            value: Some(omloom_contracts::wire::field::Value::Text("R07".into())),
+        }],
+        ..Default::default()
+    }))?
+    .result
+    else {
+        return Err("Expected rack".into());
+    };
+    let rack = created.targets[0].clone();
+    for base in (0..count).step_by(128) {
+        let mut csv = String::from("external_id,name\n");
+        for index in base..(base + 128).min(count) {
+            csv.push_str(&format!("host-{index},edge-{index:05}\n"));
+        }
+        let response = execute(Command::Import(api::Import {
+            csv,
+            source: "qualification".into(),
+            kind: AssetKind::Device as i32,
+            mappings: vec![api::Mapping {
+                source: "name".into(),
+                field: "name".into(),
+            }],
+            parent: Some(rack.clone()),
+            ..Default::default()
+        }))?;
+        let Some(Reply::Preview(preview)) = response.result else {
+            return Err("Expected preview".into());
+        };
+        execute(Command::Import(api::Import {
+            preview: Some(preview.id.ok_or("Invalid fixture CSV")?),
+            ..Default::default()
+        }))?;
+    }
+    let before = store.usage()?;
+    let query = |focus: Option<_>, cursor| {
+        Command::Browse(api::Query {
+            limit: 25,
+            columns: vec!["name".into()],
+            level_only: true,
+            focus,
+            cursor,
+            ..Default::default()
+        })
+    };
+    let page = |command| -> Result<api::BrowsePage, Box<dyn Error>> {
+        match execute(command)?.result {
+            Some(Reply::BrowsePage(page)) => Ok(page),
+            _ => Err("Expected page".into()),
+        }
+    };
+    // Time successive pages by their depth, so cost that grows with depth shows.
+    let mut elapsed = Vec::with_capacity(count.div_ceil(25));
+    let mut read = 0;
+    let mut cursor = None;
+    loop {
+        let start = Instant::now();
+        let current = page(query(Some(rack.clone()), cursor))?;
+        elapsed.push(start.elapsed());
+        read += current.items.len();
+        cursor = current.next;
+        if cursor.is_none() {
+            break;
+        }
+        // A wide level needs only enough pages to show the cost of one page.
+        if elapsed.len() >= 20 && count > 1_000 {
+            break;
+        }
+    }
+    if cursor.is_none() {
+        assert_eq!(read, count, "Every child appears exactly once");
+    }
+    println!(
+        "level children={count} first={:?} last_read={:?} pages={}",
+        elapsed[0],
+        elapsed[elapsed.len() - 1],
+        elapsed.len()
+    );
+    let mut top = Vec::with_capacity(9);
+    for _ in 0..9 {
+        let start = Instant::now();
+        assert_eq!(page(query(None, None))?.items.len(), 1);
+        top.push(start.elapsed());
+    }
+    top.sort_unstable();
+    println!("level top P50={:?}", top[4]);
+    assert_eq!(store.usage()?, before, "Browsing must not write");
     Ok(())
 }
 

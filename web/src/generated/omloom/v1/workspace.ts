@@ -1346,6 +1346,38 @@ export interface NetworkCableEnds {
     more: boolean;
 }
 /**
+ * @generated from protobuf message omloom.workspace.v1.BrowsePage
+ */
+export interface BrowsePage {
+    /**
+     * Visible requested projections in query order under this response's revision.
+     * A page may contain fewer than the requested row limit to fit the reply byte ceiling.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.Item items = 1
+     */
+    items: Item[];
+    /**
+     * Opaque continuation after the last item of this page, absent at the end. It is bound to
+     * the query, authority and revision; after an inventory change it is refused as expired.
+     * The selection is deliberately not counted, so its size is unknown rather than zero.
+     *
+     * @generated from protobuf field: optional string next = 2
+     */
+    next?: string;
+    /**
+     * Current application revision used to prepare this page.
+     *
+     * @generated from protobuf field: uint64 revision = 3
+     */
+    revision: bigint;
+    /**
+     * Bounded authorized owner/address hints for this page only, absent unless requested.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.ItemContext contexts = 4
+     */
+    contexts: ItemContext[];
+}
+/**
  * @generated from protobuf message omloom.workspace.v1.QueryPresence
  */
 export interface QueryPresence {
@@ -7366,6 +7398,15 @@ export interface Request {
          */
         queryPresence: Query;
     } | {
+        oneofKind: "browse";
+        /**
+         * Read the same authorized inventory selection page by page without counting it, for a
+         * navigator whose levels may be wide. Requesting network topology is refused as invalid.
+         *
+         * @generated from protobuf field: omloom.workspace.v1.Query browse = 47
+         */
+        browse: Query;
+    } | {
         oneofKind: undefined;
     };
 }
@@ -7634,6 +7675,14 @@ export interface Reply {
          * @generated from protobuf field: omloom.workspace.v1.QueryPresence query_presence = 32
          */
         queryPresence: QueryPresence;
+    } | {
+        oneofKind: "browsePage";
+        /**
+         * One uncounted page of the current filtered selection at one revision.
+         *
+         * @generated from protobuf field: omloom.workspace.v1.BrowsePage browse_page = 33
+         */
+        browsePage: BrowsePage;
     } | {
         oneofKind: undefined;
     };
@@ -9299,6 +9348,21 @@ class NetworkCableEnds$Type extends MessageType<NetworkCableEnds> {
  * @generated MessageType for protobuf message omloom.workspace.v1.NetworkCableEnds
  */
 export const NetworkCableEnds = new NetworkCableEnds$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class BrowsePage$Type extends MessageType<BrowsePage> {
+    constructor() {
+        super("omloom.workspace.v1.BrowsePage", [
+            { no: 1, name: "items", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => Item },
+            { no: 2, name: "next", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 3, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 4, name: "contexts", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => ItemContext }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.BrowsePage
+ */
+export const BrowsePage = new BrowsePage$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class QueryPresence$Type extends MessageType<QueryPresence> {
     constructor() {
@@ -11848,7 +11912,8 @@ class Request$Type extends MessageType<Request> {
             { no: 43, name: "container_recreations", kind: "message", oneof: "command", T: () => ContainerRecreationQuery },
             { no: 44, name: "dismiss_container_recreation", kind: "message", oneof: "command", T: () => DismissContainerRecreation },
             { no: 45, name: "network_neighborhood", kind: "message", oneof: "command", T: () => NetworkNeighborhoodQuery },
-            { no: 46, name: "query_presence", kind: "message", oneof: "command", T: () => Query }
+            { no: 46, name: "query_presence", kind: "message", oneof: "command", T: () => Query },
+            { no: 47, name: "browse", kind: "message", oneof: "command", T: () => Query }
         ]);
     }
 }
@@ -11891,7 +11956,8 @@ class Reply$Type extends MessageType<Reply> {
             { no: 29, name: "container_recording_review", kind: "message", oneof: "result", T: () => ContainerRecordingReview },
             { no: 30, name: "container_recreation_page", kind: "message", oneof: "result", T: () => ContainerRecreationPage },
             { no: 31, name: "network_neighborhood", kind: "message", oneof: "result", T: () => NetworkNeighborhood },
-            { no: 32, name: "query_presence", kind: "message", oneof: "result", T: () => QueryPresence }
+            { no: 32, name: "query_presence", kind: "message", oneof: "result", T: () => QueryPresence },
+            { no: 33, name: "browse_page", kind: "message", oneof: "result", T: () => BrowsePage }
         ]);
     }
 }
