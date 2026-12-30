@@ -115,6 +115,7 @@ export class ResourceTree<E extends TreeEntry> {
   private readonly changed: () => void;
   private readonly limits: TreeLimits;
   private readonly reads = new Map<Page<E>, AbortController>();
+  /** Pages in memory and pages whose last read failed, also those of held branches. */
   private readonly loaded = new Set<Page<E>>();
   private readonly failures = new Set<Page<E>>();
   private goal: { path: readonly string[]; reached: (node: TreeNode<E>) => void } | undefined;
@@ -138,7 +139,7 @@ export class ResourceTree<E extends TreeEntry> {
 
   /** A read that failed while its old rows are still shown; other failures have their own row. */
   get failure(): unknown {
-    for (const page of this.failures) if (page.nodes) return page.error;
+    for (const page of this.failures) if (page.nodes && this.contains(page)) return page.error;
     return undefined;
   }
 
@@ -356,8 +357,6 @@ export class ResourceTree<E extends TreeEntry> {
       for (let page: Page<E> | undefined = visited; page && !pages.has(page);) {
         pages.add(page);
         page.used = ++this.clock;
-        // A branch that was held and listed again brings its pages back.
-        if (page.nodes) this.loaded.add(page);
         page = page.level.parent?.page;
       }
     };
@@ -611,7 +610,10 @@ export class ResourceTree<E extends TreeEntry> {
     }
   }
 
-  /** Abandons everything that is no longer part of the tree. */
+  /**
+   * Abandons the reads of everything that is no longer part of the tree. The pages of a held
+   * branch stay on record: they take memory, and their failures come back with the branch.
+   */
   private release() {
     for (const [page, abort] of this.reads) {
       if (this.contains(page)) continue;
@@ -619,17 +621,21 @@ export class ResourceTree<E extends TreeEntry> {
       this.reads.delete(page);
     }
     for (const pages of [this.loaded, this.failures])
-      for (const page of pages) if (!this.contains(page)) pages.delete(page);
+      for (const page of pages) if (!this.contains(page, true)) pages.delete(page);
   }
 
-  private contains(page: Page<E>): boolean {
-    for (let current = page; ;) {
-      const { level } = current;
-      if (!level.pages.includes(current)) return false;
-      if (!level.parent) return level === this.root;
-      if (level.parent.level !== level) return false;
-      if (!level.parent.page.nodes?.includes(level.parent)) return false;
-      current = level.parent.page;
+  /** Whether a page is in the tree, or at least in a branch that waits to be listed again. */
+  private contains(page: Page<E>, orHeld = false): boolean {
+    let { level } = page;
+    if (!level.pages.includes(page)) return false;
+    for (;;) {
+      const { parent } = level;
+      if (!parent) return level === this.root;
+      if (parent.level !== level) return false;
+      const { level: owner, nodes } = parent.page;
+      const listed = nodes?.includes(parent) && owner.pages.includes(parent.page);
+      if (!listed && !(orHeld && owner.held.get(parent.entry.key)?.node === parent)) return false;
+      level = owner;
     }
   }
 

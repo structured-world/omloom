@@ -22,9 +22,12 @@ class Inventory {
   readonly asked: string[] = [];
   readonly signals: AbortSignal[] = [];
   outage: 'withdrawn' | 'failed' | undefined;
+  /** A level whose reads fail while all others are answered. */
+  broken: string | undefined;
   mostAtOnce = 0;
   private answering = 0;
   private waiting: (() => void)[] | undefined;
+  private heldLevel: string | undefined;
 
   constructor(top: string[]) {
     this.fill('', top);
@@ -53,9 +56,10 @@ class Inventory {
   names(parent = ''): string[] {
     return this.sorted(parent).map((entry) => entry.name);
   }
-  /** Holds every answer back until the returned function is called. */
-  hold(): () => Promise<void> {
+  /** Holds every answer, or those about one level, back until the returned function is called. */
+  hold(level?: string): () => Promise<void> {
     this.waiting = [];
+    this.heldLevel = level;
     return async () => {
       const waiting = this.waiting ?? [];
       this.waiting = undefined;
@@ -74,7 +78,8 @@ class Inventory {
     this.mostAtOnce = Math.max(this.mostAtOnce, ++this.answering);
     try {
       const page = this.answer(parent, after);
-      if (this.waiting) await new Promise<void>((resolve) => this.waiting?.push(resolve));
+      if (this.waiting && (this.heldLevel ?? parent?.key ?? '') === (parent?.key ?? ''))
+        await new Promise<void>((resolve) => this.waiting?.push(resolve));
       else await Promise.resolve();
       if (page instanceof Error) throw page;
       return page;
@@ -84,6 +89,7 @@ class Inventory {
   };
   private answer(parent: Entry | undefined, after: Entry | undefined) {
     if (this.outage) return new Refused(this.outage);
+    if (this.broken === parent?.key && parent) return new Refused('failed');
     const entries = this.sorted(parent?.key ?? '');
     const place = after
       ? entries.findIndex((entry) => entry.key === after.key && entry.revision === after.revision)
@@ -124,6 +130,31 @@ function node(tree: ResourceTree<Entry>, name: string) {
   for (const row of tree.rows(0, tree.size))
     if (row.kind === 'resource' && row.node.entry.name === name) return row.node;
   throw Error(`${name} is not shown`);
+}
+/** Every page that the tree remembers, with those of branches that wait to be listed again. */
+function remembered(tree: ResourceTree<Entry>) {
+  const levels = [tree['root']];
+  const pages = [];
+  for (const level of levels)
+    for (const page of level.pages) {
+      pages.push(page);
+      for (const node of page.nodes ?? []) if (node.level) levels.push(node.level);
+      if (page !== level.pages[0]) continue;
+      for (const { node } of level.held.values()) if (node.level) levels.push(node.level);
+    }
+  return pages;
+}
+/** What is remembered can be dropped from memory, and what has failed can be retried. */
+function assertTracked(tree: ResourceTree<Entry>, message = 'tracked pages') {
+  const pages = remembered(tree);
+  const ids = (some: Iterable<{ id: number }>) =>
+    [...some].map(({ id }) => id).sort((a, b) => a - b);
+  assert.deepEqual(ids(tree['loaded']), ids(pages.filter((page) => page.nodes)), message);
+  assert.deepEqual(
+    ids(tree['failures']),
+    ids(pages.filter((page) => page.error !== undefined)),
+    message,
+  );
 }
 /** Scrolls until nothing more appears and returns every row that was seen on the way. */
 async function scrolled(tree: ResourceTree<Entry>, height = PAGE): Promise<string[]> {
@@ -442,6 +473,7 @@ test('withdrawn access gives up a displaced branch', async () => {
   tree.refresh(inventory.revision);
   await settled();
   assert.equal(level.held.size, 0);
+  assertTracked(tree);
   inventory.outage = undefined;
   inventory.revision++;
   tree.refresh(inventory.revision);
@@ -449,6 +481,125 @@ test('withdrawn access gives up a displaced branch', async () => {
   await scrolled(tree);
   assert.equal(tree.indexOf(row), undefined);
   assert.deepEqual(text(tree), inventory.names());
+});
+
+// The contents can fail to be read just before their owner is pushed to the next page. A retry
+// has to read them, although nothing in the inventory has changed since the failure.
+for (const contents of ['unread', 'outdated'] as const)
+  for (const moment of ['while it is missing', 'once it is back'] as const)
+    test(`${contents} contents of a displaced branch are read by a retry ${moment}`, async () => {
+      const inventory = new Inventory(numbered(12));
+      inventory.fill('edge-0004', ['port']);
+      const tree = open(inventory);
+      tree.show(0, PAGE + 1);
+      await settled();
+      const row = node(tree, 'edge-0004');
+      if (contents === 'unread') inventory.broken = 'edge-0004';
+      tree.expand(row);
+      await settled();
+      inventory.broken = 'edge-0004';
+      const answer = inventory.hold('');
+      inventory.add('', 'a new first row');
+      tree.refresh(inventory.revision);
+      await settled();
+      const outdated = () => tree.failure instanceof Refused;
+      assert.equal(outdated(), contents === 'outdated');
+      tree.show(0, PAGE);
+      await answer();
+      assert.equal(tree.indexOf(row), undefined);
+      assert.equal(outdated(), false, 'the failure left the tree with its branch');
+
+      if (moment === 'while it is missing') {
+        inventory.broken = undefined;
+        tree.retry();
+      }
+      tree.show(PAGE, PAGE + 2);
+      await settled();
+      assert.equal(tree.indexOf(row), PAGE);
+      if (moment === 'once it is back') {
+        const shown = contents === 'unread' ? '  failed' : '  port';
+        assert.deepEqual(text(tree, PAGE, PAGE + 2), ['edge-0004', shown]);
+        assert.equal(outdated(), contents === 'outdated');
+        inventory.broken = undefined;
+        inventory.asked.length = 0;
+        tree.retry();
+        await settled();
+        assert.deepEqual(inventory.asked, ['edge-0004>']);
+      }
+      assert.deepEqual(text(tree, PAGE, PAGE + 2), ['edge-0004', '  port']);
+      assert.equal(tree.failure, undefined);
+      assertTracked(tree);
+    });
+
+test('a displaced branch abandons its read and reads again once it is back', async () => {
+  const inventory = new Inventory(numbered(12));
+  inventory.fill('edge-0004', ['port']);
+  const tree = open(inventory);
+  tree.show(0, PAGE + 1);
+  await settled();
+  const row = node(tree, 'edge-0004');
+  const answer = inventory.hold('edge-0004');
+  tree.expand(row);
+  const abandoned = inventory.signals.at(-1);
+  tree.show(0, PAGE);
+  inventory.add('', 'a new first row');
+  tree.refresh(inventory.revision);
+  await settled();
+  assert.equal(tree.indexOf(row), undefined);
+  assert.equal(abandoned?.aborted, true);
+  await answer();
+  assertTracked(tree);
+  inventory.asked.length = 0;
+  tree.show(PAGE, PAGE + 2);
+  await settled();
+  assert.deepEqual(inventory.asked, ['>edge-0003', 'edge-0004>']);
+  assert.deepEqual(text(tree, PAGE, PAGE + 2), ['edge-0004', '  port']);
+  assertTracked(tree);
+});
+
+// Every move takes the pages of the branch along, so they still count among the pages in
+// memory, both while the branch is missing and after it has come back.
+test('a branch that moves again and again keeps few of its pages', async () => {
+  const pages = 6;
+  const inventory = new Inventory(numbered(12));
+  inventory.fill('edge-0004', numbered(100, 'port'));
+  const tree = open(inventory);
+  tree.show(0, PAGE);
+  await settled();
+  const row = node(tree, 'edge-0004');
+  tree.expand(row);
+  tree.active = row;
+  const cached = () => remembered(tree).filter((page) => page.nodes).length;
+  for (let move = 0; move < 6; move++) {
+    for (const part of [0, 1, 2]) {
+      const from = PAGE + (move * 3 + part) * PAGE;
+      tree.show(from, from + PAGE);
+      await settled();
+    }
+    assert.ok(cached() <= pages, `${cached()} pages before move ${move}`);
+    tree.show(0, PAGE);
+    inventory.asked.length = 0;
+    inventory.add('', 'a new first row', `new ${move}`);
+    tree.refresh(inventory.revision);
+    await settled();
+    assert.equal(tree.indexOf(row), undefined);
+    assert.ok(cached() <= pages, `${cached()} pages while missing at move ${move}`);
+    tree.show(PAGE, PAGE + 1);
+    await settled();
+    assert.equal(tree.indexOf(row), PAGE);
+    assert.equal(tree.active, row);
+    assert.ok(cached() <= pages, `${cached()} pages after move ${move}`);
+    assert.deepEqual(inventory.asked, ['>', '>edge-0003']);
+    inventory.remove('', `new ${move}`);
+    tree.show(0, PAGE);
+    tree.refresh(inventory.revision);
+    await settled();
+    assert.equal(tree.indexOf(row), PAGE - 1);
+  }
+  assertTracked(tree);
+  tree.collapse(row);
+  assertTracked(tree);
+  assert.deepEqual(await scrolled(tree), inventory.names());
 });
 
 test('only what is on the screen is read again after a change', async () => {
@@ -733,6 +884,7 @@ test('any history ends with the exact inventory', async () => {
         default:
           await settled();
       }
+      assertTracked(tree, `seed ${seed} step ${step}`);
     }
     tree.refresh(inventory.revision);
     // Changed pages are read as they come on the screen, so one pass brings all up to date.
