@@ -857,7 +857,7 @@ fn level_browse_small_estate_has_bounded_latency() -> TestResult {
                 "IndexScan(r:OmRow ON omloom_parent(parent))",
             ),
             ("AS owner_key", "IndexScan(p:OmRow ON omloom_key(key))"),
-            ("AS top_key", "IndexScan(a:OmRow ON omloom_key(key))"),
+            ("AS readable", "IndexScan(a:OmRow ON omloom_parent(parent))"),
         ] {
             if statement.contains(marker) {
                 let plan = db.explain_cypher(statement).expect("browse plan");
@@ -896,7 +896,7 @@ fn level_browse_small_estate_has_bounded_latency() -> TestResult {
     let mut statements = 0;
     for query in db.query_registry().top_by_impact(32) {
         let text = query.canonical_query.to_ascii_lowercase();
-        if ["owner_key", "top_key", "r.to_asset as to_asset"]
+        if ["owner_key", "as readable", "r.to_asset as to_asset"]
             .iter()
             .any(|marker| text.contains(marker))
         {
@@ -906,8 +906,8 @@ fn level_browse_small_estate_has_bounded_latency() -> TestResult {
         }
     }
     assert_eq!(
-        statements, 4,
-        "relations, owners, count and page are each read once"
+        statements, 3,
+        "resources, relations and owners are each read once"
     );
     eprintln!("level browse elapsed: {elapsed:?}");
     assert_eq!(page.total, 16);

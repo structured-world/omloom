@@ -41,6 +41,59 @@ fn an_uncounted_page_reports_rows_it_could_not_send() {
     assert!(!empty.more(0));
 }
 
+// A level read whole is ordered here instead of in the database, so its order must be the
+// database's: missing values last ascending and first descending, equal ones by identity.
+#[test]
+fn a_level_is_paged_in_the_order_of_the_database() -> Result<()> {
+    let candidate = |asset: &str, ordering| level::Candidate {
+        asset: asset.into(),
+        incarnation: "life".into(),
+        kind: wire::AssetKind::Device as i32,
+        ordering,
+        readable: true,
+    };
+    let level = [
+        candidate("d", Value::Null),
+        candidate("c", text("edge")),
+        candidate("a", text("spine")),
+        candidate("b", text("edge")),
+    ];
+    let keys = |selected: &Selection| {
+        selected
+            .rows
+            .iter()
+            .map(|row| string(row, "key"))
+            .collect::<Result<Vec<_>>>()
+    };
+    let following = select_level(&level, false, 3, None)?;
+    assert_eq!(keys(&following)?, ["asset/b", "asset/c", "asset/a"]);
+    assert!(following.more(3), "the missing value still follows");
+    assert_eq!(following.total(), None);
+    let descending = select_level(&level, true, 4, None)?;
+    assert_eq!(
+        keys(&descending)?,
+        ["asset/d", "asset/a", "asset/b", "asset/c"]
+    );
+    assert!(!descending.more(4));
+
+    let counted = select_level(&level, false, 2, Some(Position::Offset(1)))?;
+    assert_eq!(keys(&counted)?, ["asset/c", "asset/a"]);
+    assert_eq!(counted.total(), Some(4));
+    assert!(matches!(counted.advance(2)?, Some(Position::Offset(3))));
+    let past = select_level(&level, false, 2, Some(Position::Offset(9)))?;
+    assert!(past.rows.is_empty() && past.advance(0)?.is_none());
+
+    assert!(matches!(
+        select_level(&level, false, 2, Some(Position::Prefix([0, 1]))),
+        Err(Error::Expired)
+    ));
+    assert!(matches!(
+        select_level(&[candidate("a", Value::Bool(true))], false, 2, None),
+        Err(Error::Corrupt)
+    ));
+    Ok(())
+}
+
 // The reply reserves this many bytes for any position it may have to write.
 #[test]
 fn every_position_fits_its_reservation() {

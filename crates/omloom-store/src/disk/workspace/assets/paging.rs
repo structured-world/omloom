@@ -188,27 +188,80 @@ impl Boundary {
     }
 }
 
-fn row_key(row: &Properties) -> Result<&str> {
-    row.get("key").and_then(Value::as_str).ok_or(Error::Corrupt)
+/// A sort value in the database's order: missing values sort last ascending and first
+/// descending.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Place<'a> {
+    Text(&'a str),
+    Int(i64),
+    Missing,
 }
 
-fn compare(left: &Properties, right: &Properties, descending: bool) -> Result<Ordering> {
-    let left_order = left.get("ordering").ok_or(Error::Corrupt)?;
-    let right_order = right.get("ordering").ok_or(Error::Corrupt)?;
-    // Match the database's string/integer ordering and NULL placement, including DESC.
-    let order = match (left_order, right_order) {
-        (Value::Null, Value::Null) => Ordering::Equal,
-        (Value::Null, _) => Ordering::Greater,
-        (_, Value::Null) => Ordering::Less,
-        (Value::String(left), Value::String(right)) => left.cmp(right),
-        (Value::Int(left), Value::Int(right)) => left.cmp(right),
-        _ => return Err(Error::Corrupt),
-    };
-    let order = if descending { order.reverse() } else { order };
-    if order != Ordering::Equal {
-        return Ok(order);
+impl<'a> TryFrom<&'a Value> for Place<'a> {
+    type Error = Error;
+
+    fn try_from(value: &'a Value) -> Result<Self> {
+        match value {
+            Value::String(value) => Ok(Self::Text(value)),
+            Value::Int(value) => Ok(Self::Int(*value)),
+            Value::Null => Ok(Self::Missing),
+            _ => Err(Error::Corrupt),
+        }
     }
-    Ok(row_key(left)?.cmp(row_key(right)?))
+}
+
+/// Orders resources by value, and equal ones by identity in either direction.
+fn compare(left: (Place<'_>, &str), right: (Place<'_>, &str), descending: bool) -> Ordering {
+    let order = left.0.cmp(&right.0);
+    let order = if descending { order.reverse() } else { order };
+    order.then_with(|| left.1.cmp(right.1))
+}
+
+fn row_place(row: &Properties) -> Result<(Place<'_>, &str)> {
+    Ok((
+        row.get("ordering").ok_or(Error::Corrupt)?.try_into()?,
+        row.get("key")
+            .and_then(Value::as_str)
+            .ok_or(Error::Corrupt)?,
+    ))
+}
+
+/// Cuts a page out of a level read whole. Without a position the level already follows
+/// the last shown resource.
+pub(super) fn select_level(
+    level: &[level::Candidate],
+    descending: bool,
+    limit: u32,
+    position: Option<Position>,
+) -> Result<Selection> {
+    let offset = match position {
+        None => 0,
+        Some(Position::Offset(offset)) => offset,
+        Some(Position::Prefix(_)) => return Err(Error::Expired),
+    };
+    let mut places = level
+        .iter()
+        .map(|candidate| Ok(((&candidate.ordering).try_into()?, candidate.asset.as_str())))
+        .collect::<Result<Vec<(Place<'_>, &str)>>>()?;
+    places.sort_unstable_by(|left, right| compare(*left, *right, descending));
+    let start = usize::try_from(offset).map_err(|_| Error::Limit)?;
+    let rows: Vec<_> = places
+        .iter()
+        .skip(start)
+        .take(limit as usize)
+        .map(|(_, asset)| props([("key", text(format!("asset/{asset}")))]))
+        .collect();
+    let extent = if position.is_some() {
+        Extent::Counted {
+            total: places.len() as u64,
+            offset,
+        }
+    } else {
+        Extent::Uncounted {
+            more: places.len() > rows.len(),
+        }
+    };
+    Ok(Selection { rows, extent })
 }
 
 /// Merges sorted sources into at most `limit` rows, naming the source of each row.
@@ -226,7 +279,7 @@ fn merge(
     while rows.len() < limit {
         let source = match (left.peek(), right.peek()) {
             (Some(left), Some(right)) => {
-                if compare(left, right, descending)? == Ordering::Greater {
+                if compare(row_place(left)?, row_place(right)?, descending) == Ordering::Greater {
                     1
                 } else {
                     0

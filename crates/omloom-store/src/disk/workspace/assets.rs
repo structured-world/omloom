@@ -1,6 +1,8 @@
 use super::*;
 
 mod childless;
+mod level;
+mod owned;
 mod paging;
 mod unowned;
 
@@ -163,6 +165,8 @@ pub(super) fn ownership_clause(
 /// Follows the relations of the resource `key` that can express ownership in one direction,
 /// and those of the `other` kinds, to its children or owners. Relations are chosen by kind
 /// before their far ends are read: a rack holds thousands of devices but has one owner.
+/// Owners are looked up only for kinds that can have one in this direction, so the
+/// relations of those devices are not even read for the rack.
 fn ownership_steps(children: bool, reverse: bool, other: &[wire::RelationKind]) -> [String; 2] {
     let (near, far) = if children { ("p", "a") } else { ("a", "p") };
     let (first, second) = if children == reverse {
@@ -170,15 +174,25 @@ fn ownership_steps(children: bool, reverse: bool, other: &[wire::RelationKind]) 
     } else {
         ("-[:OmRelationFrom]->", "-[:OmRelationTo]->")
     };
-    let kinds: BTreeSet<_> = ownership_groups(Some(reverse), &[], &[])
-        .into_keys()
-        .map(|(relation, _, _)| relation)
+    let groups = ownership_groups(Some(reverse), &[], &[]);
+    let kinds: BTreeSet<_> = groups
+        .keys()
+        .map(|(relation, _, _)| *relation)
         .chain(other.iter().map(|kind| *kind as i32))
         .collect();
     let kinds = Vec::from_iter(kinds);
+    let start = if children {
+        format!("MATCH ({near}:OmRow {{key:key}})")
+    } else {
+        debug_assert!(other.is_empty(), "other relations lead only to children");
+        let owned = Vec::from_iter(groups.values().flatten().collect::<BTreeSet<_>>());
+        format!(
+            "MATCH ({near}:OmRow {{key:key}}) WHERE {near}.kind IN {owned:?} WITH key, {near} MATCH ({near})"
+        )
+    };
     [
         format!(
-            "MATCH ({near}:OmRow {{key:key}}){first}(r:OmRow) WHERE r.parent='relations' AND r.kind IN {kinds:?} WITH key, {near}, r"
+            "{start}{first}(r:OmRow) WHERE r.parent='relations' AND r.kind IN {kinds:?} WITH key, {near}, r"
         ),
         format!("MATCH (r){second}({far}:OmRow)"),
     ]
@@ -818,10 +832,14 @@ impl Store {
         let mut prefix_membership_entry = false;
         // Alternative entries whose results cannot overlap, sharing one tail.
         let mut disjoint_entries = None;
-        let mut root_kinds = Vec::new();
+        let mut owners = Vec::new();
+        // A level read whole that no further condition narrows.
+        let mut level = None;
+        // Owners the top level has already seen a permitted child of.
+        let mut parents = BTreeSet::new();
         let mut bindings = vec!["a".to_owned()];
         let mut predicate_joins = Vec::new();
-        if query.omit_host_local
+        let omit_host_local = query.omit_host_local
             && (view_kinds.is_empty()
                 || view_kinds.iter().any(|kind| {
                     matches!(
@@ -836,36 +854,7 @@ impl Store {
                         wire::AssetKind::AddressReference as i32,
                     ]
                     .contains(kind)
-                }))
-        {
-            predicate_joins.push(" OPTIONAL MATCH (local_ip:OmRow) WHERE local_ip.key='network/'+a.asset+'/'+a.incarnation".into());
-            bindings.push("local_ip".into());
-            let address = "(CASE WHEN local_ip.address IS NOT NULL THEN local_ip.address WHEN local_ip.cidr IS NOT NULL THEN local_ip.cidr ELSE '' END)";
-            let mut local: Vec<_> = [
-                "127.",
-                "169.254.",
-                "fe8",
-                "fe9",
-                "fea",
-                "feb",
-                "::ffff:127.",
-                "::ffff:169.254.",
-            ]
-            .iter()
-            .map(|prefix| format!("{address} STARTS WITH '{}'", prefix))
-            .collect();
-            local.extend(
-                ["::1", "::1/128", "0.0.0.0", "0.0.0.0/32", "::", "::/128"]
-                    .iter()
-                    .map(|value| format!("{address}='{value}'")),
-            );
-            clauses.push(format!(
-                "(NOT (a.kind IN [{},{}]) OR NOT ({}))",
-                wire::AssetKind::AddressReference as i32,
-                wire::AssetKind::IpAddress as i32,
-                local.join(" OR ")
-            ));
-        }
+                }));
         let mut network_scope = false;
         if view == api::View::Virtualization && query.kinds.is_empty() {
             clauses.push(format!("a.kind<>{}", wire::AssetKind::Cluster as i32));
@@ -939,13 +928,13 @@ impl Store {
             .collect();
         let mut level_only = query.level_only || working.focus.is_some();
         for root in &browse_roots {
-            let row = tx.visible_asset(context, parse_target(Some(root))?)?;
-            root_kinds.push(
-                i32::try_from(number(&row, "kind")?)
-                    .ok()
-                    .and_then(|kind| wire::AssetKind::try_from(kind).ok())
-                    .ok_or(Error::Corrupt)?,
-            );
+            let root_target = parse_target(Some(root))?;
+            let row = tx.visible_asset(context, root_target)?;
+            let kind = i32::try_from(number(&row, "kind")?)
+                .ok()
+                .and_then(|kind| wire::AssetKind::try_from(kind).ok())
+                .ok_or(Error::Corrupt)?;
+            owners.push((root_target, kind));
             if [
                 wire::AssetKind::AddressSpace as u64,
                 wire::AssetKind::Prefix as u64,
@@ -977,60 +966,50 @@ impl Store {
                     .map(|kind| wire::AssetKind::try_from(*kind).map_err(|_| Error::Invalid))
                     .collect::<Result<Vec<_>>>()?
             };
-            if browse_roots.is_empty() {
+            clauses.retain(|clause| clause != "true");
+            let read = level::LevelRead {
+                context,
+                conditions: clauses.join(" AND "),
+                order: &sort,
+                values: &values,
+                omit_host_local,
+            };
+            let resources = if browse_roots.is_empty() {
                 if let Some(sites) = &site_entry {
                     entry = format!("UNWIND {sites} AS site_key MATCH (a:OmRow {{key:site_key}})");
                 }
-                let base = format!(
-                    "{entry}{} WITH {} WHERE {}",
-                    predicate_joins.join(""),
-                    bindings.join(", "),
-                    clauses.join(" AND ")
-                );
-                let keys = tx.unowned(context, &base, values.clone(), view, &child_kinds)?;
-                let keys = parameter(&mut values, Value::Array(keys));
-                // Every condition so far is settled by the selected keys.
-                entry = format!("UNWIND {keys} AS top_key MATCH (a:OmRow {{key:top_key}})");
-                predicate_joins.clear();
-                bindings.truncate(1);
-                clauses = vec!["a.parent='assets'".to_owned()];
+                let top = tx.unowned(&read, &entry, view, &child_kinds)?;
+                parents = top.parents;
+                top.resources
             } else {
-                let owner = browse_clause(context, &mut values, None, &root_kinds, &child_kinds);
-                let keys = browse_roots
+                tx.owned(&read, &owners, &child_kinds)?
+            };
+            if query.search.trim().is_empty()
+                && query.predicates.is_empty()
+                && query.responsibility.is_none()
+                && !query.unplaced
+                && !without_site
+            {
+                level = Some(resources);
+            } else {
+                // Every condition so far is settled by the selected keys.
+                let keys = resources
                     .iter()
-                    .map(|r| parse_target(Some(r)).map(|t| text(asset_key(t))))
-                    .collect::<Result<Vec<_>>>()?;
+                    .map(|resource| text(format!("asset/{}", resource.asset)))
+                    .collect();
                 let keys = parameter(&mut values, Value::Array(keys));
-                entry = format!(
-                    "UNWIND {keys} AS root_key MATCH (p:OmRow {{key:root_key}})-[:OmRelationFrom|OmRelationTo]-(r:OmRow)-[:OmRelationFrom|OmRelationTo]-(a:OmRow)"
-                );
-                if root_kinds.len() == 1 {
-                    // One parent kind fixes the direction for every child kind, so each
-                    // direction reads only its own endpoint index and no child repeats.
-                    let mut directed: Vec<_> = [(false, "asset", "to_asset"), (true, "to_asset", "asset")]
-                        .into_iter()
-                        .filter_map(|(reverse, endpoint, child)| {
-                            // Keys are ordered by relation and unique for one parent kind.
-                            let relations: Vec<_> =
-                                ownership_groups(Some(reverse), &root_kinds, &child_kinds)
-                                    .into_keys()
-                                    .map(|(relation, _, _)| relation)
-                                    .collect();
-                            (!relations.is_empty()).then(|| format!(
-                                "UNWIND {keys} AS root_key MATCH (p:OmRow {{key:root_key}}) MATCH (r:OmRow {{{endpoint}:p.asset}}) WHERE r.parent='relations' AND r.kind IN {relations:?} MATCH (a:OmRow {{key:'asset/'+r.{child}}})"
-                            ))
-                        })
-                        .collect();
-                    if directed.len() == 1 {
-                        entry = directed.remove(0);
-                    } else if directed.len() == 2 && query.responsibility.is_none() {
-                        // A responsibility filter evaluates one entry as a whole.
-                        disjoint_entries = Some(directed);
-                    }
-                }
-                bindings.extend(["p".into(), "r".into()]);
-                clauses.push(owner);
+                entry = format!("UNWIND {keys} AS level_key MATCH (a:OmRow {{key:level_key}})");
+                clauses = vec!["a.parent='assets'".to_owned()];
             }
+        } else if omit_host_local {
+            predicate_joins.push(" OPTIONAL MATCH (local_ip:OmRow) WHERE local_ip.key='network/'+a.asset+'/'+a.incarnation".into());
+            bindings.push("local_ip".into());
+            clauses.push(format!(
+                "(NOT (a.kind IN [{},{}]) OR NOT ({}))",
+                wire::AssetKind::AddressReference as i32,
+                wire::AssetKind::IpAddress as i32,
+                level::host_local_clause("local_ip")
+            ));
         }
         let unscoped = api::WorkingContext::default();
         let mut selection = tx.selection(
@@ -1489,17 +1468,19 @@ impl Store {
             }
         }
         if reading == Reading::Presence {
-            let mut present = false;
-            for base in &bases {
-                if !tx
-                    .raw(
-                        &format!("{base} RETURN a.key AS key LIMIT 1"),
-                        values.clone(),
-                    )?
-                    .is_empty()
-                {
-                    present = true;
-                    break;
+            let mut present = level.as_ref().is_some_and(|level| !level.is_empty());
+            if level.is_none() {
+                for base in &bases {
+                    if !tx
+                        .raw(
+                            &format!("{base} RETURN a.key AS key LIMIT 1"),
+                            values.clone(),
+                        )?
+                        .is_empty()
+                    {
+                        present = true;
+                        break;
+                    }
                 }
             }
             tx.commit()?;
@@ -1513,7 +1494,10 @@ impl Store {
             });
         }
         let limit = query.limit;
-        let selected = if matches!(reading, Reading::Uncounted { .. }) {
+        let selected = if let Some(level) = &level {
+            let position = (reading == Reading::Counted).then_some(position);
+            paging::select_level(level, query.descending, limit, position)?
+        } else if matches!(reading, Reading::Uncounted { .. }) {
             paging::select_following(&tx, &bases, values, &sort, query.descending, limit)?
         } else {
             paging::select(
@@ -1681,7 +1665,7 @@ impl Store {
             let mut hints = tx.item_contexts(context, &rows, &query)?;
             tx.workload_ownership(context, &rows, &mut hints)?;
             if matches!(reading, Reading::Uncounted { .. }) {
-                let childless = tx.childless(context, &rows)?;
+                let childless = tx.childless(context, &rows, &parents)?;
                 for hint in &mut hints {
                     hint.childless = childless.contains(&parse_target(hint.target.as_ref())?);
                 }

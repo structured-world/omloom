@@ -130,6 +130,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             samples[15], samples[28], samples[29]
         );
     }
+    // Nothing here has an owner, so every resource starts the hierarchy.
+    for view in [api::View::Hardware, api::View::Overview] {
+        top_level(&execute, view, 25)?;
+    }
     assert_eq!(store.usage()?, before, "Retrieval must not write");
     for tap in taps {
         let writes = tap.take();
@@ -214,29 +218,19 @@ fn level_case(
         }))?;
     }
     let before = store.usage()?;
-    // The request of the navigator in the browser, with everything its rows show.
-    let query = |focus: Option<_>, after| {
-        Command::Browse(api::Browse {
-            query: Some(api::Query {
-                view: api::View::Hardware as i32,
-                limit: 25,
-                columns: vec!["name".into(), "description".into()],
-                sort: "name".into(),
-                level_only: true,
-                include_context: true,
-                omit_host_local: true,
-                focus,
-                ..Default::default()
-            }),
-            after,
-        })
-    };
-    let page = |command| -> Result<api::BrowsePage, Box<dyn Error>> {
-        match execute(command)?.result {
-            Some(Reply::BrowsePage(page)) => Ok(page),
-            _ => Err("Expected page".into()),
-        }
-    };
+    for view in [api::View::Hardware, api::View::Overview] {
+        browse_level(&execute, view, &rack, count)?;
+    }
+    assert_eq!(store.usage()?, before, "Browsing must not write");
+    Ok(())
+}
+
+fn browse_level(
+    execute: &impl Fn(api::request::Command) -> Result<api::Reply, omloom_store::Error>,
+    view: api::View,
+    rack: &omloom_contracts::wire::AssetRef,
+    count: usize,
+) -> Result<(), Box<dyn Error>> {
     // Time successive pages by their depth, so cost that grows with depth shows.
     let mut elapsed = Vec::with_capacity(count.div_ceil(25));
     let mut read = 0;
@@ -244,7 +238,7 @@ fn level_case(
     let mut ended = false;
     loop {
         let start = Instant::now();
-        let current = page(query(Some(rack.clone()), after))?;
+        let current = level_page(execute, view, Some(rack.clone()), after)?;
         elapsed.push(start.elapsed());
         read += current.items.len();
         after = current.items.last().map(|item| api::ShownResource {
@@ -264,21 +258,59 @@ fn level_case(
         assert_eq!(read, count, "Every child appears exactly once");
     }
     println!(
-        "level children={count} first={:?} last_read={:?} pages={}",
+        "level {view:?} children={count} first={:?} last_read={:?} pages={}",
         elapsed[0],
         elapsed[elapsed.len() - 1],
         elapsed.len()
     );
-    let mut top = Vec::with_capacity(9);
+    top_level(execute, view, 1)
+}
+
+/// Reads the level without an owner, `shown` rows of which fill its first page.
+fn top_level(
+    execute: &impl Fn(api::request::Command) -> Result<api::Reply, omloom_store::Error>,
+    view: api::View,
+    shown: usize,
+) -> Result<(), Box<dyn Error>> {
+    let mut samples = Vec::with_capacity(9);
     for _ in 0..9 {
         let start = Instant::now();
-        assert_eq!(page(query(None, None))?.items.len(), 1);
-        top.push(start.elapsed());
+        assert_eq!(level_page(execute, view, None, None)?.items.len(), shown);
+        samples.push(start.elapsed());
     }
-    top.sort_unstable();
-    println!("level top P50={:?}", top[4]);
-    assert_eq!(store.usage()?, before, "Browsing must not write");
+    samples.sort_unstable();
+    println!(
+        "level {view:?} top shown={shown} P50={:?} max={:?}",
+        samples[4], samples[8]
+    );
     Ok(())
+}
+
+/// The request of the navigator in the browser, with everything its rows show.
+fn level_page(
+    execute: &impl Fn(api::request::Command) -> Result<api::Reply, omloom_store::Error>,
+    view: api::View,
+    focus: Option<omloom_contracts::wire::AssetRef>,
+    after: Option<api::ShownResource>,
+) -> Result<api::BrowsePage, Box<dyn Error>> {
+    let reply = execute(api::request::Command::Browse(api::Browse {
+        query: Some(api::Query {
+            view: view as i32,
+            limit: 25,
+            columns: vec!["name".into(), "description".into()],
+            sort: "name".into(),
+            level_only: true,
+            include_context: true,
+            omit_host_local: true,
+            focus,
+            ..Default::default()
+        }),
+        after,
+    }))?;
+    match reply.result {
+        Some(api::reply::Result::BrowsePage(page)) => Ok(page),
+        _ => Err("Expected page".into()),
+    }
 }
 
 fn projection_cases(policy: &Policy, context: &Context) -> Result<(), Box<dyn Error>> {
