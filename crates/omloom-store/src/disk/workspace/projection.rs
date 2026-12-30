@@ -221,7 +221,8 @@ impl Tx<'_> {
             .iter()
             .map(|r| string(r, "key"))
             .collect::<Result<_>>()?;
-        for _ in 0..6 {
+        // Six owners up to a host, then the places around it.
+        for _ in 0..12 {
             let mut next = BTreeSet::new();
             for (child, parent, _) in self.context_edges(context, &frontier, false)? {
                 let c = target(&child)?;
@@ -237,14 +238,7 @@ impl Tx<'_> {
                     continue;
                 }
                 parents.entry(c).or_default().insert(p);
-                if !nodes.contains_key(&p)
-                    && !stops.contains(&p)
-                    && ![
-                        wire::AssetKind::Device as i32,
-                        wire::AssetKind::VirtualMachine as i32,
-                    ]
-                    .contains(&pk)
-                {
+                if !nodes.contains_key(&p) && !stops.contains(&p) {
                     next.insert(asset_key(p));
                 }
                 nodes.insert(p, parent);
@@ -455,6 +449,7 @@ impl Tx<'_> {
                 let mut alternatives = Vec::new();
                 let mut cursor = t;
                 let mut seen = BTreeSet::from([t]);
+                let mut host_place = Vec::new();
                 while let Some(possible) = parents.get(&cursor) {
                     if possible.len() != 1 {
                         for p in possible {
@@ -474,6 +469,18 @@ impl Tx<'_> {
                     ]
                     .contains(&number(r, "kind")?)
                     {
+                        let mut within = *p;
+                        while let Some(place) = parents
+                            .get(&within)
+                            .filter(|places| places.len() == 1)
+                            .and_then(BTreeSet::first)
+                            .filter(|place| seen.insert(**place))
+                        {
+                            host_place
+                                .push(related(*place, nodes.get(place).ok_or(Error::Corrupt)?)?);
+                            within = *place;
+                        }
+                        host_place.reverse();
                         break;
                     }
                     cursor = *p;
@@ -490,6 +497,8 @@ impl Tx<'_> {
                     record_segment: number(row, "kind")? == wire::AssetKind::VirtualMachine as u64
                         && context.can_edit_relations(t, wire::AssetKind::VirtualMachine as i32),
                     occupants: occupants.remove(&t).unwrap_or_default(),
+                    childless: false,
+                    host_place,
                 })
             })
             .collect()

@@ -1550,6 +1550,24 @@ export interface ItemContext {
      * @generated from protobuf field: repeated omloom.workspace.v1.OwnerContext occupants = 10
      */
     occupants: OwnerContext[];
+    /**
+     * Set by browsing when no permitted resource belongs to this one in any view, whatever
+     * the query filters, so that a navigator opens its card and not an empty level. It never
+     * proves that nothing hidden belongs here. Unset where contents are not ownership, such
+     * as an address space or a prefix, and in counted pages.
+     *
+     * @generated from protobuf field: bool childless = 11
+     */
+    childless: boolean;
+    /**
+     * Permitted places around the enclosing host that owners starts with, outermost first, so
+     * that equal hosts can be told apart. Empty when owners starts with no host, the host is
+     * the requested root or focus, or nothing further is disclosable. It ends where several
+     * places hold the same resource, and never names a hidden one.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.OwnerContext host_place = 12
+     */
+    hostPlace: OwnerContext[];
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.Read
@@ -9521,7 +9539,9 @@ class ItemContext$Type extends MessageType<ItemContext> {
             { no: 7, name: "responsibility", kind: "message", T: () => EffectiveResponsibility },
             { no: 8, name: "prefix_cidr", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
             { no: 9, name: "record_segment", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
-            { no: 10, name: "occupants", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => OwnerContext }
+            { no: 10, name: "occupants", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => OwnerContext },
+            { no: 11, name: "childless", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 12, name: "host_place", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => OwnerContext }
         ]);
     }
 }

@@ -1,5 +1,6 @@
 use super::*;
 
+mod childless;
 mod paging;
 mod unowned;
 
@@ -1664,6 +1665,12 @@ impl Store {
         } else if query.include_context {
             let mut hints = tx.item_contexts(context, &rows, &query)?;
             tx.workload_ownership(context, &rows, &mut hints)?;
+            if matches!(reading, Reading::Uncounted { .. }) {
+                let childless = tx.childless(context, &rows)?;
+                for hint in &mut hints {
+                    hint.childless = childless.contains(&parse_target(hint.target.as_ref())?);
+                }
+            }
             hints
         } else {
             Vec::new()

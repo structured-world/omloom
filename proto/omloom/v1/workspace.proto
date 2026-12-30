@@ -729,6 +729,16 @@ message ItemContext {
   // told apart by what it holds without a request per slot. Empty for other kinds
   // and whenever no occupant is disclosable, which never proves a vacancy.
   repeated OwnerContext occupants = 10;
+  // Set by browsing when no permitted resource belongs to this one in any view, whatever
+  // the query filters, so that a navigator opens its card and not an empty level. It never
+  // proves that nothing hidden belongs here. Unset where contents are not ownership, such
+  // as an address space or a prefix, and in counted pages.
+  bool childless = 11;
+  // Permitted places around the enclosing host that owners starts with, outermost first, so
+  // that equal hosts can be told apart. Empty when owners starts with no host, the host is
+  // the requested root or focus, or nothing further is disclosable. It ends where several
+  // places hold the same resource, and never names a hidden one.
+  repeated OwnerContext host_place = 12;
 }
 message Read {
   // User-selected local target; the server rechecks current scope/incarnation.

@@ -3,7 +3,10 @@ use super::physical::{install_component, position_fixture};
 use super::projections::child;
 use super::*;
 use api::{reply::Result as Reply, request::Command};
-use std::{collections::BTreeMap, slice::from_ref};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    slice::from_ref,
+};
 
 fn browse_after(
     store: &Store,
@@ -309,6 +312,186 @@ fn physical_rows_carry_their_permitted_surroundings() -> TestResult {
     assert_eq!(shown[&slots[1].0.asset_id].1, ["LC-02"]);
     let shown = surroundings(&browse(&store, &restricted, search)?);
     assert_eq!(shown[&slots[0].2.asset_id].0, owned(&[]));
+    Ok(())
+}
+
+// Two hosts of one name have a port of one name. Their racks tell them apart, unless a rack
+// is hidden: then its host only looks like one without a place.
+#[test]
+fn equal_hosts_carry_the_places_around_them() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let site = create(&store, &actor, K::Site, "Main site")?;
+    let mut visible = vec![AssetRef::try_from(&site)?];
+    let mut ports = Vec::new();
+    for name in ["R07", "R08"] {
+        let rack = child(&store, &actor, &site, K::Rack, name)?;
+        let host = child(&store, &actor, &rack, K::Device, "edge-07")?;
+        let port = child(&store, &actor, &host, K::Port, "Gi1/0/24")?;
+        if name == "R08" {
+            visible.push(AssetRef::try_from(&rack)?);
+        }
+        visible.extend([AssetRef::try_from(&host)?, AssetRef::try_from(&port)?]);
+        ports.push((host, port));
+    }
+    let search = |focus: Option<&wire::AssetRef>| api::Query {
+        view: api::View::Overview as i32,
+        search: "Gi1/0/24".into(),
+        include_context: true,
+        focus: focus.cloned(),
+        ..query()
+    };
+    let places = |actor: &Context, query: api::Query| -> Result<Vec<Vec<String>>, Error> {
+        let page = browse(&store, actor, query)?;
+        Ok(ports
+            .iter()
+            .filter_map(|(_, port)| {
+                let context = page
+                    .contexts
+                    .iter()
+                    .find(|context| context.target.as_ref() == Some(port))?;
+                let path = context.host_place.iter().chain(&context.owners);
+                Some(path.map(|owner| owner.name.clone()).collect())
+            })
+            .collect())
+    };
+    assert_eq!(
+        places(&actor, search(None))?,
+        [
+            ["Main site", "R07", "edge-07"],
+            ["Main site", "R08", "edge-07"]
+        ]
+    );
+    // Inside a host nothing above it is repeated.
+    assert_eq!(places(&actor, search(Some(&ports[0].0)))?, [["edge-07"]]);
+
+    let mut restricted = operator();
+    restricted.grants[0].scope = Scope::Targets(visible.into_iter().collect());
+    assert_eq!(
+        places(&restricted, search(None))?,
+        [vec!["edge-07"], vec!["Main site", "R08", "edge-07"]]
+    );
+    Ok(())
+}
+
+// An empty resource is known before its level is opened. Neither a filter nor a view makes
+// one of a resource that owns something, and a hidden child does not betray itself.
+#[test]
+fn browsing_names_resources_that_own_nothing() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let rack = create(&store, &actor, K::Rack, "R07")?;
+    let host = child(&store, &actor, &rack, K::Device, "edge-07")?;
+    let empty = child(&store, &actor, &rack, K::Device, "edge-08")?;
+    let software = child(
+        &store,
+        &actor,
+        &rack,
+        K::Device,
+        "edge-09 with software only",
+    )?;
+    child(&store, &actor, &software, K::SoftwareInstallation, "Debian")?;
+    let used = child(&store, &actor, &host, K::Port, "Gi1/0/23")?;
+    let free = child(&store, &actor, &host, K::Port, "Gi1/0/24")?;
+    let cage = position_fixture(
+        &store,
+        &actor,
+        used.clone(),
+        "sfp",
+        api::PhysicalComponentKind::Transceiver,
+    )?;
+    let optic = create(&store, &actor, K::PhysicalComponent, "optic")?;
+    install_component(&store, &actor, cage.clone(), optic.clone())?;
+    let spaces = create(&store, &actor, K::AddressSpace, "space")?;
+
+    let childless = |actor: &Context, query: api::Query| -> Result<BTreeSet<String>, Error> {
+        let page = browse(&store, actor, query)?;
+        Ok(page
+            .contexts
+            .iter()
+            .filter(|context| context.childless)
+            .map(|context| context.target.as_ref().expect("target").asset_id.clone())
+            .collect())
+    };
+    let level = |focus: Option<&wire::AssetRef>| api::Query {
+        view: api::View::Hardware as i32,
+        level_only: true,
+        focus: focus.cloned(),
+        include_context: true,
+        ..query()
+    };
+    let ids = |targets: &[&wire::AssetRef]| -> BTreeSet<String> {
+        targets.iter().map(|t| t.asset_id.clone()).collect()
+    };
+    assert_eq!(childless(&actor, level(None))?, ids(&[]));
+    assert_eq!(childless(&actor, level(Some(&rack)))?, ids(&[&empty]));
+    assert_eq!(childless(&actor, level(Some(&host)))?, ids(&[&free]));
+    assert_eq!(childless(&actor, level(Some(&used)))?, ids(&[]));
+    assert_eq!(childless(&actor, level(Some(&cage)))?, ids(&[&optic]));
+    let filtered = api::Query {
+        search: "edge".into(),
+        ..level(Some(&rack))
+    };
+    assert_eq!(childless(&actor, filtered)?, ids(&[&empty]));
+    // Addresses are found by range, so an address space is not known to be empty.
+    let network = api::Query {
+        view: api::View::Network as i32,
+        ..level(None)
+    };
+    let page = browse(&store, &actor, network)?;
+    let space = page.contexts.iter().find(|context| {
+        context
+            .target
+            .as_ref()
+            .is_some_and(|t| t.asset_id == spaces.asset_id)
+    });
+    assert!(!space.expect("listed space").childless);
+
+    let mut restricted = operator();
+    restricted.grants[0].scope = Scope::Targets(
+        [&rack, &host, &used]
+            .into_iter()
+            .map(AssetRef::try_from)
+            .collect::<Result<_, _>>()?,
+    );
+    assert_eq!(childless(&restricted, level(Some(&host)))?, ids(&[&used]));
+    Ok(())
+}
+
+// Children are read a bounded number at a time: a switch with more ports than that must not
+// make its neighbour with a single port look empty.
+#[test]
+fn a_wide_neighbour_does_not_hide_what_others_own() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let rack = create(&store, &actor, K::Rack, "R07")?;
+    let wide = child(&store, &actor, &rack, K::Device, "edge-07")?;
+    let narrow = child(&store, &actor, &rack, K::Device, "edge-08")?;
+    let empty = child(&store, &actor, &rack, K::Device, "edge-09")?;
+    child(&store, &actor, &narrow, K::Port, "1")?;
+    for index in 0..300 {
+        child(&store, &actor, &wide, K::Port, &format!("{index:03}"))?;
+    }
+    let page = browse(
+        &store,
+        &actor,
+        api::Query {
+            level_only: true,
+            focus: Some(rack),
+            include_context: true,
+            ..query()
+        },
+    )?;
+    let childless: Vec<_> = page
+        .contexts
+        .iter()
+        .filter(|context| context.childless)
+        .map(|context| context.target.clone().expect("target"))
+        .collect();
+    assert_eq!(childless, [empty]);
     Ok(())
 }
 
