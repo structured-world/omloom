@@ -41,9 +41,15 @@ interface Level<E> {
   readonly pages: Page<E>[];
   /** Rows of this level with everything open below it. */
   size: number;
-  /** Open or focused nodes that a changed page no longer lists; a later page may. */
-  readonly held: Map<string, TreeNode<E>>;
+  /** Open or focused nodes that a changed page no longer lists, longest missing first. */
+  readonly held: Map<string, Held<E>>;
   heldRevision: bigint;
+}
+
+interface Held<E> {
+  readonly node: TreeNode<E>;
+  /** Other rows may have pushed it to a later page, so it can still be listed there. */
+  readonly displaced: boolean;
 }
 
 interface Page<E> {
@@ -472,21 +478,22 @@ export class ResourceTree<E extends TreeEntry> {
     const { pages, held } = level;
     const { entries } = result;
     if (result.revision > this.revision) this.revision = result.revision;
-    // Only pages of the same refresh can complete a move. An unread continuation
-    // must not keep the subtrees of resources removed on earlier refreshes.
     if (level.heldRevision !== result.revision) {
-      held.clear();
+      this.giveUp(level);
       level.heldRevision = result.revision;
     }
-    const listed = new Set(entries.map((entry) => entry.key));
+    const listed = new Map(entries.map((entry) => [entry.key, entry.revision]));
+    // Rows keep their order, so what stood before an unchanged row was not displaced by others.
+    const settled =
+      page.nodes?.findLastIndex(({ entry }) => listed.get(entry.key) === entry.revision) ?? -1;
     // A row can come from any page of the level: keep its branch and its focus.
     for (const other of pages) {
       if (!other.nodes) continue;
       const leaves = (node: TreeNode<E>) => other === page || listed.has(node.entry.key);
       if (other !== page && !other.nodes.some(leaves)) continue;
-      for (const node of other.nodes)
+      for (const [at, node] of other.nodes.entries())
         if (leaves(node) && (node.level || node === this.active || listed.has(node.entry.key)))
-          held.set(node.entry.key, node);
+          held.set(node.entry.key, { node, displaced: at > settled });
       if (other === page) continue;
       other.nodes = other.nodes.filter((node) => !leaves(node));
       other.count = other.nodes.length;
@@ -494,7 +501,7 @@ export class ResourceTree<E extends TreeEntry> {
       else this.forget(other);
     }
     page.nodes = entries.map((entry) => {
-      const node = held.get(entry.key);
+      const node = held.get(entry.key)?.node;
       if (!node) return this.node(entry, page);
       held.delete(entry.key);
       node.entry = entry;
@@ -515,6 +522,23 @@ export class ResourceTree<E extends TreeEntry> {
     this.resize(pages[0]!);
     if (pages.every((other) => other.nodes && other.revision >= this.revision)) held.clear();
     this.release();
+  }
+
+  /**
+   * Forgets the missing nodes of earlier revisions that need not wait for the unread pages.
+   * The way to the focus always waits. Of the others only displaced ones do, and no more of
+   * them than pages are kept: unread pages may never be read, and removed rows look the same.
+   */
+  private giveUp({ held }: Level<E>) {
+    if (!held.size) return;
+    const focused = new Set<TreeNode<E>>();
+    for (let node = this.active; node; node = node.page.level.parent) focused.add(node);
+    for (const [key, { node, displaced }] of held)
+      if (!focused.has(node) && !(displaced && node.level)) held.delete(key);
+    for (const [key, { node }] of held) {
+      if (held.size <= this.limits.pages) return;
+      if (!focused.has(node)) held.delete(key);
+    }
   }
 
   /** Joins the rest of the level to the new last row of this page. */

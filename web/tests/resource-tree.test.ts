@@ -329,6 +329,128 @@ test('an expanded row follows a move into the next page of the same revision', a
   assert.deepEqual(text(tree, PAGE, PAGE + 2), ['edge-0004', '  port']);
 });
 
+/** A first page whose last row is open and has just been pushed to the unread next page. */
+async function displaced(focus: 'row' | 'port') {
+  const inventory = new Inventory(numbered(12));
+  inventory.fill('edge-0004', ['port']);
+  inventory.fill('edge-0000', []);
+  const tree = open(inventory);
+  tree.show(0, PAGE);
+  await settled();
+  const row = node(tree, 'edge-0004');
+  tree.expand(row);
+  tree.show(0, PAGE + 1);
+  await settled();
+  const active = focus === 'row' ? row : node(tree, 'port');
+  tree.active = active;
+  tree.show(0, PAGE);
+  inventory.add('', 'a new first row');
+  tree.refresh(inventory.revision);
+  await settled();
+  assert.equal(tree.indexOf(row), undefined);
+  return { inventory, tree, row, active, level: row.page.level };
+}
+
+// Changes elsewhere raise the revision before the person scrolls to where the row went.
+// Losing the row then would close its branch and leave the keyboard without a place.
+for (const focus of ['row', 'port'] as const)
+  for (const order of ['the next page first', 'the first page again before it'] as const)
+    test(`a displaced branch with the focus on its ${focus} outlives other changes, ${order}`, async () => {
+      const { inventory, tree, row, active } = await displaced(focus);
+      for (let change = 0; change < 3; change++) {
+        inventory.add('edge-0000', `elsewhere ${change}`);
+        if (order === 'the next page first') tree.show(PAGE, PAGE + 1);
+        inventory.asked.length = 0;
+        tree.refresh(inventory.revision);
+        await settled();
+        if (order === 'the next page first') break;
+        assert.deepEqual(inventory.asked, ['>']);
+      }
+      tree.show(PAGE, PAGE + 3);
+      await settled();
+      assert.deepEqual(text(tree, PAGE, PAGE + 2), ['edge-0004', '  port']);
+      assert.equal(tree.indexOf(row), PAGE);
+      assert.equal(tree.active, active);
+      assert.equal(tree.indexOf(active), focus === 'row' ? PAGE : PAGE + 1);
+    });
+
+// A renamed neighbour that stays on the page says nothing about the rows it used to follow.
+test('a displaced branch outlives a neighbour that moved to the front', async () => {
+  const inventory = new Inventory(numbered(12));
+  inventory.fill('edge-0003', ['port']);
+  const tree = open(inventory);
+  tree.show(0, PAGE);
+  await settled();
+  const row = node(tree, 'edge-0003');
+  tree.expand(row);
+  inventory.rename('', 'edge-0004', 'a former last row');
+  inventory.add('', 'b new row');
+  tree.refresh(inventory.revision);
+  await settled();
+  inventory.add('edge-0000', 'elsewhere');
+  tree.refresh(inventory.revision);
+  await settled();
+  tree.show(PAGE, PAGE + 3);
+  await settled();
+  assert.equal(tree.indexOf(row), PAGE);
+  assert.deepEqual(text(tree, PAGE, PAGE + 2), ['edge-0003', '  port']);
+});
+
+// Whether the last row moved on or was removed is unknown until the rest is read, so the
+// number of such rows is limited. The one that has the keyboard is not among those given up.
+for (const change of ['displaced', 'replaced'] as const)
+  test(`only a few ${change} branches wait for an unread page`, async () => {
+    const pages = 6;
+    const { inventory, tree, row, level } = await displaced('row');
+    for (const name of numbered(100, change === 'displaced' ? 'b' : 'a')) {
+      // The first page grows at the front, or its last row gives way to another resource.
+      const last = tree.rows(0, tree.size).findLast((it) => it.kind === 'resource');
+      assert.ok(last?.kind === 'resource');
+      inventory.fill(last.node.entry.key, ['port']);
+      tree.expand(last.node);
+      if (change === 'replaced') {
+        inventory.remove('', last.node.entry.key);
+        inventory.add('', last.node.entry.name, `another ${name}`);
+      } else inventory.add('', name);
+      tree.refresh(inventory.revision);
+      await settled();
+      assert.ok(level.held.size <= pages + 1, `retained ${level.held.size} branches`);
+    }
+    assert.equal(level.pages[1]?.nodes, undefined);
+    await scrolled(tree);
+    assert.equal(tree.active, row);
+    assert.equal(tree.indexOf(row), text(tree).indexOf('edge-0004'));
+    assert.ok(row.level);
+  });
+
+test('a displaced branch is given up once the whole level is read without it', async () => {
+  const { inventory, tree, row, level } = await displaced('port');
+  inventory.remove('', 'edge-0004');
+  inventory.add('', 'edge-0004', 'another device');
+  tree.refresh(inventory.revision);
+  await settled();
+  await scrolled(tree);
+  assert.equal(level.held.size, 0);
+  assert.equal(tree.indexOf(row), undefined);
+  assert.deepEqual(text(tree), inventory.names());
+});
+
+test('withdrawn access gives up a displaced branch', async () => {
+  const { inventory, tree, row, level } = await displaced('port');
+  inventory.outage = 'withdrawn';
+  inventory.revision++;
+  tree.refresh(inventory.revision);
+  await settled();
+  assert.equal(level.held.size, 0);
+  inventory.outage = undefined;
+  inventory.revision++;
+  tree.refresh(inventory.revision);
+  await settled();
+  await scrolled(tree);
+  assert.equal(tree.indexOf(row), undefined);
+  assert.deepEqual(text(tree), inventory.names());
+});
+
 test('only what is on the screen is read again after a change', async () => {
   const inventory = new Inventory(numbered(30));
   const tree = open(inventory);

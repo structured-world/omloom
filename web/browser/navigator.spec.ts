@@ -132,6 +132,41 @@ async function denseChassis(url: string, slotCount = 6, portCount = 32) {
   return { ...client, rack, chassis, slots, cards, install, card };
 }
 
+// In a low window the row pushed off the first page waits for its page to be read again.
+// Changes made elsewhere in the meantime must not close its branch or take its keyboard mark.
+test('an open branch pushed to the next page outlives changes elsewhere', async ({ page }) => {
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    const devices: AssetRef[] = [];
+    for (let at = 0; at < 30; at++)
+      devices.push(await create(m.AssetKind.DEVICE, `edge-${String(at).padStart(2, '0')}`));
+    await create(m.AssetKind.PORT, 'uplink', devices[24]);
+    await page.setViewportSize({ width: DESKTOP.width, height: 560 });
+    await page.goto(`${url}/#/?view=${m.View.HARDWARE}`);
+    const tree = resourceTree(page);
+    const last = treeRow(page, 'edge-24');
+    await expect(treeRow(page, 'edge-00')).toBeVisible();
+    // The last row of the first page.
+    await tree.hover();
+    await page.mouse.wheel(0, 24 * 32);
+    await expandRow(page, 'edge-24');
+    await expect(treeRow(page, 'uplink')).toBeVisible();
+
+    await page.mouse.wheel(0, -24 * 32);
+    await expect(treeRow(page, 'edge-00')).toBeInViewport();
+    await create(m.AssetKind.DEVICE, 'a new first device');
+    await expect(treeRow(page, 'a new first device')).toBeVisible();
+    // Another device gets its first port, which its row shows by becoming a branch.
+    await create(m.AssetKind.PORT, 'console', devices[0]);
+    await expect(treeRow(page, 'edge-00')).toHaveAttribute('aria-expanded', 'false');
+
+    await page.mouse.wheel(0, 24 * 32);
+    await expect(last).toHaveAttribute('aria-expanded', 'true');
+    await expect(treeRow(page, 'uplink')).toBeVisible();
+    await expect(tree).toHaveAttribute('aria-activedescendant', (await last.getAttribute('id'))!);
+  });
+});
+
 /** Moves the keyboard to a row that may still have to be read. */
 async function walkTo(page: Page, name: string) {
   const active = resourceTree(page).locator('.resource-row.active');
