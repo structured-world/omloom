@@ -177,12 +177,14 @@ defineExpose({
   /** Puts the way to an opened card at the top of the screen, with the card below it. */
   bringToTop: () => bar.value?.scrollIntoView({ block: 'start' }),
   /** The name of what is shown, for a person who has just chosen it. */
-  focus: () =>
+  focus: (options?: FocusOptions) =>
     giveFocus(
       places.value?.querySelector<HTMLElement>('[aria-current]') ??
         places.value?.querySelector('button'),
+      options,
     ),
-  focusTree: () => giveFocus(bar.value?.querySelector<HTMLElement>('.place-tree')),
+  focusTree: (options?: FocusOptions) =>
+    giveFocus(bar.value?.querySelector<HTMLElement>('.place-tree'), options),
 });
 </script>
 

@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -2031,20 +2031,200 @@ test('the keyboard goes on when the search changes the rows under it', async ({ 
       rowsOf(page).filter({ hasText: 'edge-03' }).getByRole('button', { name: 'edge-03' }),
     ).toBeFocused();
 
+    // The clock of the page stands still, so only the click itself can end the pause in the typing.
+    await page.clock.install();
+    const clickWhileTyping = async (text: string, target: Locator) => {
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+      await search(text);
+      await target.click();
+      await page.clock.resume();
+    };
     await field.fill('');
     await expect(treeRow(page, 'R07')).toBeVisible();
-    await search('edge');
-    await treeRow(page, 'R07').click();
+    await clickWhileTyping('edge', treeRow(page, 'R07'));
     await expect(placeName(page)).toHaveText('R07');
     await expect(matches(page)).toBeFocused();
 
     await field.fill('');
     const collapse = treeRow(page, 'edge-01').getByRole('button');
     await expect(collapse).toBeVisible();
-    await search('edge');
-    await collapse.click();
+    await clickWhileTyping('edge', collapse);
     await expect(matches(page).getByRole('treeitem')).toHaveCount(3);
     await expect(matches(page)).toBeFocused();
+  });
+});
+
+// The search of the tree does not change the address, so the list that was asked for still arrives.
+test('a list that arrives late leaves the person in the search of the tree', async ({ page }) => {
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    const rack = await create(m.AssetKind.RACK, 'R07');
+    const device = await create(m.AssetKind.DEVICE, 'edge-01', rack);
+    await create(m.AssetKind.PORT, 'uplink', device);
+    // Two full pages, so that the second one is as long as the first.
+    for (let at = 1; at <= 49; at++)
+      await create(m.AssetKind.DEVICE, `host-${String(at).padStart(2, '0')}`, rack);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(`${url}/#/?view=${m.View.HARDWARE}`);
+    await expandRow(page, 'R07');
+    await treeRow(page, 'R07').click();
+    await expect(placeName(page)).toHaveText('R07');
+    await expect(rowsOf(page)).toHaveCount(25);
+    const field = findField(page);
+    const next = page.getByRole('button', { name: 'Next page' });
+    const secondPage = rowsOf(page).getByRole('button', { name: 'host-49', exact: true });
+    const scrollY = () => page.evaluate(() => window.scrollY);
+    /** The browser itself moves a page that has become too short for its place. */
+    const lowest = () =>
+      page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+    const typeInstead = async (list: Awaited<ReturnType<typeof holdReads>>, text: string) => {
+      await list.arrived;
+      await field.click();
+      await page.keyboard.type(text);
+      const before = await scrollY();
+      list.release();
+      return before;
+    };
+
+    // Without anything else done, the next page starts at its top and has the keyboard.
+    await next.click();
+    await expect(secondPage).toBeVisible();
+    await expect(page.locator('.inventory-results')).toBeFocused();
+    await page.goBack();
+    await expect(secondPage).toHaveCount(0);
+
+    const turned = await holdReads(page, 'query', rack);
+    await next.click();
+    const before = await typeInstead(turned, 'host-0');
+    await expect(secondPage).toBeVisible();
+    await expect(matches(page).getByRole('treeitem')).toHaveCount(9);
+    await expect(field).toBeFocused();
+    expect(await scrollY()).toBe(Math.min(before, await lowest()));
+    await page.keyboard.type('7');
+    await expect(field).toHaveValue('host-07');
+
+    await field.fill('');
+    await treeRow(page, 'edge-01').click();
+    await expect(placeName(page)).toHaveText('edge-01');
+    const level = currentPlace(page).getByRole('button', { name: 'R07' });
+    await level.click();
+    await expect(placeName(page)).toHaveText('R07');
+    await expect(currentPlace(page).locator('[aria-current]')).toBeFocused();
+
+    await treeRow(page, 'edge-01').click();
+    await expect(placeName(page)).toHaveText('edge-01');
+    const chosen = await holdReads(page, 'query', rack);
+    await level.click();
+    await typeInstead(chosen, 'host-1');
+    await expect(rowsOf(page)).toHaveCount(25);
+    await expect(matches(page).getByRole('treeitem')).toHaveCount(10);
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue('host-1');
+  });
+});
+
+// The wheel leaves the focus where it was, so only the scroll itself tells that the person has
+// moved. What they scrolled before they went back must not count.
+test('a late return to a list leaves the page where the person has scrolled it', async ({
+  page,
+}) => {
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    const rack = await create(m.AssetKind.RACK, 'R07');
+    for (let at = 1; at <= 25; at++)
+      await create(m.AssetKind.DEVICE, `host-${String(at).padStart(2, '0')}`, rack);
+    await page.setViewportSize({ width: 1440, height: 720 });
+    await page.goto(`${url}/#/?view=${m.View.HARDWARE}`);
+    await treeRow(page, 'R07').click();
+    await expect(rowsOf(page)).toHaveCount(25);
+    const scrollY = () => page.evaluate(() => window.scrollY);
+    const opener = rowsOf(page).getByRole('button', { name: 'host-25', exact: true });
+    // The wheel scrolls smoothly, and what is left of it would still move the page after Back.
+    // The browser ends a scroll of its own after Back too, so only an end at the top counts.
+    const wheelToTop = async () => {
+      await expect.poll(scrollY).toBeGreaterThan(0);
+      const ended = await page.evaluateHandle(() => ({
+        scroll: new Promise<void>((done) =>
+          document.addEventListener('scrollend', () => window.scrollY === 0 && done()),
+        ),
+      }));
+      await page.mouse.move(700, 400);
+      await page.mouse.wheel(0, -10_000);
+      await ended.evaluate(({ scroll }) => scroll);
+      expect(await scrollY()).toBe(0);
+    };
+    const openCard = async () => {
+      await opener.scrollIntoViewIfNeeded();
+      const left = await scrollY();
+      expect(left).toBeGreaterThan(0);
+      await opener.click();
+      await expect(details(page).getByRole('heading', { name: 'host-25', level: 2 })).toBeFocused();
+      return left;
+    };
+
+    const left = await openCard();
+    await wheelToTop();
+    await page.goBack();
+    await expect(details(page)).toHaveCount(0);
+    await expect(opener).toBeFocused();
+    await expect.poll(scrollY).toBe(left);
+
+    await openCard();
+    const list = await holdReads(page, 'query', rack);
+    await page.goBack();
+    await list.arrived;
+    await wheelToTop();
+    list.release();
+    await expect(details(page)).toHaveCount(0);
+    await expect(opener).toBeFocused();
+    expect(await scrollY()).toBe(0);
+  });
+});
+
+// The card arrives before its list, which is empty for a resource without contents. The page then
+// becomes shorter and moves under the card.
+test('a card opened from the end of a long list shows its name and its way out', async ({
+  page,
+}) => {
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    const rack = await create(m.AssetKind.RACK, 'R07');
+    const devices: AssetRef[] = [];
+    for (let at = 1; at <= 25; at++)
+      devices.push(await create(m.AssetKind.DEVICE, `host-${String(at).padStart(2, '0')}`, rack));
+    await page.setViewportSize({ width: 1440, height: 720 });
+    await page.goto(`${url}/#/?view=${m.View.HARDWARE}`);
+    await expandRow(page, 'R07');
+    await treeRow(page, 'R07').click();
+    await expect(rowsOf(page)).toHaveCount(25);
+    const scrollY = () => page.evaluate(() => window.scrollY);
+    const opener = rowsOf(page).getByRole('button', { name: 'host-25', exact: true });
+    const opened = async (name: string, device: AssetRef, open: () => Promise<void>) => {
+      await opener.scrollIntoViewIfNeeded();
+      const left = await scrollY();
+      expect(left).toBeGreaterThan(0);
+      const list = await holdReads(page, 'query', device);
+      await open();
+      await list.arrived;
+      const heading = details(page).getByRole('heading', { name, exact: true, level: 2 });
+      await expect(heading).toBeFocused();
+      list.release();
+      await expect(rowsOf(page)).toHaveCount(0);
+      await expect(heading).toBeFocused();
+      await expect(heading).toBeInViewport({ ratio: 1 });
+      await expect(details(page).getByRole('button', { name: 'Close' })).toBeInViewport({
+        ratio: 1,
+      });
+      await page.goBack();
+      await expect(details(page)).toHaveCount(0);
+      await expect.poll(scrollY).toBe(left);
+    };
+    await opened('host-25', devices[24], () => opener.click());
+    await opened('host-02', devices[1], () => treeRow(page, 'host-02').click());
+    await opened('host-03', devices[2], async () => {
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('Enter');
+    });
   });
 });
 

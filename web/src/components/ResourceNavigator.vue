@@ -41,7 +41,7 @@ watch(
   },
 );
 defineExpose({
-  focus: () => levels.value?.focus(),
+  focus: (options?: FocusOptions) => levels.value?.focus(options),
   applySearch,
   /** Goes on in the search while there is one, and tells whether it could. */
   focusSearch() {

@@ -79,7 +79,7 @@ import SelectionEditor from '@/components/SelectionEditor.vue';
 import ExportDialog from '@/components/ExportDialog.vue';
 import { downloadCsv } from '@/components/csv-download';
 import { focusedControl } from '@/services/focused-control';
-import { giveFocus, watchDeparture } from '@/services/given-focus';
+import { giveFocus, watchDeparture, type Departure } from '@/services/given-focus';
 import { present } from '@/services/present';
 import type { TreeNode } from '@/services/resource-tree';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
@@ -277,6 +277,24 @@ const softwareFields = useSoftwareFields();
 const secondary = { outline: true, rounded: true, noCaps: true, color: 'primary' };
 const summary = ref<InstanceType<typeof ResourceSummary>>();
 const detailHeading = computed(() => summary.value?.heading);
+/** The name of the card and its way out are both on the screen. */
+function cardHeadShown() {
+  const box = summary.value?.head?.getBoundingClientRect();
+  return !!box && box.top >= 0 && box.bottom <= window.innerHeight;
+}
+/** Puts the person at the card that they have opened. */
+function goToCard() {
+  giveFocus(detailHeading.value, { preventScroll: true });
+  showCardHead();
+}
+/** A card already in view does not move. */
+function showCardHead() {
+  if (cardHeadShown()) return;
+  if (window.matchMedia('(max-width: 700px)').matches) window.scrollTo(0, 0);
+  // The card is above the list here; its heading alone would leave its place above the screen.
+  else if (window.matchMedia('(max-width: 1349px)').matches) pathBar.value?.bringToTop();
+  else summary.value?.head?.scrollIntoView({ block: 'nearest' });
+}
 type SelectedMember = { target: AssetRef; title: string };
 const members = ref<SelectedMember[]>([]);
 const selectionRevision = ref<bigint>();
@@ -614,19 +632,27 @@ const emptyOwner = computed(() => {
 });
 const pathBar = ref<InstanceType<typeof WorkspacePath>>();
 const results = ref<HTMLElement>();
-/** Where a person goes on after a chosen selection has arrived. */
-let arrival: { route: string; go: () => void } | undefined;
-async function goThen(values: Parameters<typeof change>[0], go: () => void) {
+/**
+ * Where a person goes on after a chosen selection has arrived, unless they have gone on
+ * themselves since they chose it. A page that they have moved meanwhile stays where it is.
+ */
+interface Arrival {
+  route: string;
+  since: Departure;
+  go: (scrolled: boolean) => void;
+}
+let arrival: Arrival | undefined;
+async function goThen(values: Parameters<typeof change>[0], go: Arrival['go']) {
   // Set first: the read starts as soon as the address changes.
-  arrival = { route: '', go };
+  arrival = { route: '', since: watchDeparture(), go };
   const next = arrival;
   await change(values);
   next.route = route.fullPath;
 }
 function turnPage(cursor?: string) {
-  return goThen({ cursor }, () => {
+  return goThen({ cursor }, (scrolled) => {
     results.value?.focus({ preventScroll: true });
-    results.value?.scrollIntoView({ block: 'start' });
+    if (!scrolled) results.value?.scrollIntoView({ block: 'start' });
   });
 }
 async function chooseBranch(target?: AssetRef, { name = '', stay = false, selection = {} } = {}) {
@@ -647,7 +673,9 @@ async function chooseBranch(target?: AssetRef, { name = '', stay = false, select
     // Placed resources only: this filter would hide everything in the branch.
     ...(target && { unplaced: undefined }),
   };
-  await (stay ? change(values) : goThen(values, () => pathBar.value?.focus()));
+  await (stay
+    ? change(values)
+    : goThen(values, (scrolled) => pathBar.value?.focus({ preventScroll: scrolled })));
   if (route.fullPath === previous) return;
   chosenAddress = route.fullPath;
   // The outgoing visit now owns its marks, even when the new list has the same query.
@@ -797,12 +825,12 @@ async function browseFromTree(entry: ResourceEntry, words: Distinctions, matched
   }
 }
 /** Continues in the tree where a branch was chosen, unless the person has the focus elsewhere. */
-function returnToTree(address: string) {
+function returnToTree(address: string, options: FocusOptions) {
   if (document.activeElement !== document.body) return;
   markAgain(leftFromTree.get(address));
-  if (treePane.value) treePane.value.focus();
-  else if (phone.value) pathBar.value?.focusTree();
-  else pathBar.value?.focus();
+  if (treePane.value) treePane.value.focus(options);
+  else if (phone.value) pathBar.value?.focusTree(options);
+  else pathBar.value?.focus(options);
 }
 onUnmounted(
   router.afterEach((to, from, failure) => {
@@ -814,7 +842,11 @@ onUnmounted(
     }
     // What had the focus can go away with the former list, so this waits for the next one.
     if (leftFromTree.has(to.fullPath))
-      arrival = { route: to.fullPath, go: () => returnToTree(to.fullPath) };
+      arrival = {
+        route: to.fullPath,
+        since: watchDeparture(),
+        go: (scrolled) => returnToTree(to.fullPath, { preventScroll: scrolled }),
+      };
   }),
 );
 async function openFromTree(entry: ResourceEntry, words: Distinctions, matched: boolean) {
@@ -1364,11 +1396,13 @@ function identityName(item: model.Item | undefined) {
   return identityTitle(item, rowContexts.value.get(key(item?.target))?.prefixCidr);
 }
 /**
- * The card last asked for, or none, and whether the person has gone elsewhere since. Its answer
- * then moves neither their focus nor the page.
+ * The card last asked for, or none, and what the person has done since. Once they have gone
+ * elsewhere, its answer moves neither their focus nor the page. A return to the list also leaves
+ * a page that they have moved, while a card that has opened still comes into view.
  */
-let asked: { card: string | undefined; departed: () => boolean } | undefined;
-const departed = () => !!asked?.departed();
+let asked: { card: string | undefined; since: Departure } | undefined;
+const departed = () => !!asked?.since.gone();
+const scrolled = () => !!asked?.since.scrolled();
 let generation = 0;
 let loadedQuery = '';
 let detailRefresh: Promise<void> = Promise.resolve();
@@ -1415,7 +1449,7 @@ async function load({ background = false } = {}) {
   if (!background) {
     detailLoading.value = !!target;
     // Another list under the same card is no new question about the card.
-    if (asked?.card !== key(target)) asked = { card: key(target), departed: watchDeparture() };
+    if (asked?.card !== key(target)) asked = { card: key(target), since: watchDeparture() };
   }
   /** A form that was opened during this read outweighs its answer. */
   let yielded = false;
@@ -1484,7 +1518,11 @@ async function load({ background = false } = {}) {
       return;
     }
     if (result.oneofKind !== 'page') throw Error(t('workspace.errors.inventory'));
+    // The card can arrive before its list. A shorter list then moves the page under the card.
+    const keepCardHead = !background && !!target && cardHeadShown() && !departed();
     page.value = result.page;
+    // Asked for after the change, or it would run before the new rows are drawn.
+    if (keepCardHead) void nextTick(showCardHead);
     listedPlace.value = { roots: rootKeys(requested), focus: key(requested.focus) };
     listed.value = true;
     if (awaitedMarks) {
@@ -1510,9 +1548,12 @@ async function load({ background = false } = {}) {
       networkCursor.value = undefined;
     }
     if (!background && arrival) {
-      const { route: awaited, go } = arrival;
+      const { route: awaited, since, go } = arrival;
       arrival = undefined;
-      if (awaited === route.fullPath) void nextTick(go);
+      if (awaited === route.fullPath)
+        void nextTick(() => {
+          if (!since.gone()) go(since.scrolled());
+        });
     }
     const prepared = await call(
       { oneofKind: 'prepare', prepare: model.Prepare.create({ view: query.value.view }) },
@@ -1681,7 +1722,7 @@ async function open(
     parent.incarnation === target.incarnation &&
     key(detail.value?.item?.target) === key(target)
   ) {
-    giveFocus(detailHeading.value, { preventScroll: true });
+    goToCard();
     return;
   }
   loading.value = true;
@@ -1800,11 +1841,12 @@ function returnToOpener(left: LeftList) {
   const former = left.opener.deref();
   if (former?.isConnected) return giveFocus(former, { preventScroll: true });
   // The tree of a phone has closed since; the same resource in the list can be off the screen.
-  if (left.row && phone.value) return pathBar.value?.focusTree();
+  const options = { preventScroll: scrolled() };
+  if (left.row && phone.value) return pathBar.value?.focusTree(options);
   const link = linkInList(left.target);
   if (link) giveFocus(link, { preventScroll: true });
   // A search has taken the place of the row in the tree.
-  else if (!left.row || !treePane.value?.focusSearch()) pathBar.value?.focus();
+  else if (!left.row || !treePane.value?.focusSearch()) pathBar.value?.focus(options);
 }
 /** What opens a resource from its row, when the list on the screen has one. */
 function linkInList(target: string) {
@@ -1817,17 +1859,14 @@ function focusAfterCard(target: string) {
   // The person is already somewhere else.
   if (activeElement && activeElement !== document.body) return;
   const link = linkInList(target);
-  if (link) giveFocus(link);
-  else pathBar.value?.focus();
+  const options = { preventScroll: scrolled() };
+  if (link) giveFocus(link, options);
+  else pathBar.value?.focus(options);
 }
 watch(detail, async (value, previous) => {
   await nextTick();
   if (value && key(value.item?.target) !== key(previous?.item?.target) && !departed()) {
-    giveFocus(detailHeading.value, { preventScroll: true });
-    if (window.matchMedia('(max-width: 700px)').matches) window.scrollTo(0, 0);
-    // The card is above the list here; its heading alone would leave its place and its way
-    // out above the screen.
-    else if (window.matchMedia('(max-width: 1349px)').matches) pathBar.value?.bringToTop();
+    goToCard();
   }
   if (!value && previous && !error.value) {
     const left = leftList();
@@ -1842,9 +1881,9 @@ watch(detail, async (value, previous) => {
       await nextTick();
       if (departed()) return;
       returnToOpener(left);
-      window.scrollTo(0, left.scroll);
+      if (!scrolled()) window.scrollTo(0, left.scroll);
     } else if (!departed()) {
-      window.scrollTo(0, 0);
+      if (!scrolled()) window.scrollTo(0, 0);
       focusAfterCard(key(previous.item?.target));
     }
   }

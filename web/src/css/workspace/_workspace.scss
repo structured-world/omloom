@@ -135,6 +135,10 @@
 .detail h2 {
   overflow-wrap: anywhere;
 }
+/* A scroll to the head leaves it clear of the edge of the window, as the sticky card is. */
+.resource-head {
+  scroll-margin-block: 16px;
+}
 /* A name takes the focus but no input, so the keyboard gets a mark beside it and not a frame. */
 .resource-name {
   &:focus {

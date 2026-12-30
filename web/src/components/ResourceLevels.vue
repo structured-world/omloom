@@ -310,7 +310,7 @@ watch(props.view.tree, () => {
   if (!props.view.active.value && area() && document.activeElement === area()) focused();
 });
 defineExpose({
-  focus: () => area()?.focus(),
+  focus: (options?: FocusOptions) => area()?.focus(options),
   /** The focus is on the rows, or on a button in one of them. */
   holdsFocus: () => !!area()?.contains(document.activeElement),
 });
