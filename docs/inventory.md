@@ -451,7 +451,8 @@ and the focus on the opened row.
 
 In the tree, the arrow keys, Home, End, Page Up and Page Down move the marked row
 through what has been read, and more is read as it nears the end. Enter opens the
-marked row; if it was scrolled out of sight, Enter first brings it back.
+marked row; if it was scrolled out of sight, Enter first brings it back. Returning to
+the tree with the keyboard shows the marked row at once.
 
 Ordinary browsing shows one ownership level. Hardware shows containers such as
 hosts instead of flattening their ports into the same list. Choose a host in the

@@ -1,6 +1,15 @@
 <script setup lang="ts">
 import type { QVirtualScroll } from 'quasar';
-import { computed, nextTick, onMounted, ref, useId, useTemplateRef, watch } from 'vue';
+import {
+  computed,
+  nextTick,
+  onMounted,
+  ref,
+  shallowReactive,
+  useId,
+  useTemplateRef,
+  watch,
+} from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useResourceContext } from '@/composables/use-resource-context';
 import { isBranch, type LevelView, type ResourceEntry } from '@/composables/use-resource-navigator';
@@ -124,6 +133,13 @@ const activeRow = computed(() => {
   if (at === undefined) return undefined;
   return { at, id: tree().rows(at, at + 1)[0]?.id };
 });
+/** Resources that have a row in the document; scrolling takes the far ones out of it. */
+const drawn = shallowReactive(new Set<string>());
+/** Only an existing row may be named as the active one. */
+const activeId = computed(() => {
+  const id = activeRow.value?.id;
+  return id !== undefined && drawn.has(id) ? `${uid}${id}` : undefined;
+});
 /** Where the keyboard continues after its row has gone. */
 let lastRow = 0;
 watch(activeRow, (row) => {
@@ -182,9 +198,12 @@ function press(event: KeyboardEvent) {
   const node = activeRow.value && props.view.active.value;
   const at = activeRow.value?.at ?? Math.min(lastRow, tree().size - 1);
   const page = pageRows();
-  /** Opens only what the person sees marked; a row left behind by the wheel comes back first. */
+  /**
+   * Opens only what the person sees marked; a row left behind by the wheel comes back first.
+   * A key that is still held is the same press, so it does not open the row it brought back.
+   */
   const open = () => {
-    if (node && !showRow(at)) choose(node);
+    if (node && !event.repeat && !showRow(at)) choose(node);
   };
   const keys: Record<string, () => void> = {
     ArrowDown: () => goTo(node ? at + 1 : at, 1),
@@ -212,9 +231,19 @@ function press(event: KeyboardEvent) {
   event.preventDefault();
   action();
 }
+/** The window has lost the focus, not the tree: coming back to it is no step of the keyboard. */
+let windowLeft = false;
 function focused() {
+  const returned = windowLeft;
+  windowLeft = false;
   byKeyboard.value = !!area()?.matches(':focus-visible');
-  if (!activeRow.value) goTo(Math.floor(props.view.scrollTop / rowHeight.value), 1);
+  const node = props.view.active.value;
+  if (!node || !activeRow.value) goTo(Math.floor(props.view.scrollTop / rowHeight.value), 1);
+  else if (byKeyboard.value && !returned) bringIntoView(node);
+}
+function blurred() {
+  windowLeft = document.activeElement === area();
+  byKeyboard.value = false;
 }
 // The focus can arrive before the first rows, which then take it over.
 watch(props.view.tree, () => {
@@ -310,7 +339,7 @@ type Row = ReturnType<typeof rows>[number];
         class="resource-levels absolute-full"
         role="tree"
         :aria-label="caption"
-        :aria-activedescendant="activeRow?.id && `${uid}${activeRow.id}`"
+        :aria-activedescendant="activeId"
         :items-fn="(from: number, count: number) => rows(from, count)"
         :items-size="tree().size"
         :virtual-scroll-item-size="rowHeight"
@@ -320,7 +349,7 @@ type Row = ReturnType<typeof rows>[number];
         @scroll.passive="look"
         @keydown="press"
         @focus="focused"
-        @blur="byKeyboard = false"
+        @blur="blurred"
       >
         <template #default="{ item: row }: { item: Row }">
           <div
@@ -338,6 +367,8 @@ type Row = ReturnType<typeof rows>[number];
             :aria-expanded="row.resource.openable ? !!row.node.level : undefined"
             :aria-current="row.node.entry.key === selected ? 'true' : undefined"
             :title="row.resource.title"
+            @vue:mounted="drawn.add(row.id)"
+            @vue:unmounted="drawn.delete(row.id)"
             @mousedown.prevent="byKeyboard = false"
             @click="choose(row.node)"
           >

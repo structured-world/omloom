@@ -606,6 +606,82 @@ test('Enter opens the marked row on the screen, wherever the keyboard went', asy
   });
 });
 
+test('the keyboard returns to the row it marked, and a held key opens nothing', async ({
+  page,
+}) => {
+  // Scrolling far takes the marked row out of the document; the tree must not name a row that
+  // is not there, nor open one that the person has not seen marked.
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    for (let i = 1; i <= 75; i++)
+      await create(m.AssetKind.DEVICE, `spine-${String(i).padStart(2, '0')}`);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(url);
+    await expect(treeRow(page, 'spine-01')).toBeVisible();
+    const tree = resourceTree(page);
+    const active = tree.locator('.resource-row.active');
+    const whole = { ratio: 31 / 32 };
+    const expectNamed = async () =>
+      expect(tree).toHaveAttribute('aria-activedescendant', (await active.getAttribute('id'))!);
+    /** Whatever an event has set off is done and drawn. */
+    const nextFrame = () =>
+      page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+    const leaveBehind = async () => {
+      await tree.hover();
+      await page.mouse.wheel(0, -10_000);
+      await expect(treeRow(page, 'spine-01')).toBeInViewport(whole);
+      await expect(active).toHaveCount(0);
+      await expect(tree).not.toHaveAttribute('aria-activedescendant');
+    };
+    await tree.focus();
+    await walkTo(page, 'spine-50');
+    await expectNamed();
+
+    // Free scrolling is not pulled back, not even when the window is left and entered again.
+    await leaveBehind();
+    await tree.evaluate((element) => {
+      element.dispatchEvent(new FocusEvent('blur'));
+      element.dispatchEvent(new FocusEvent('focus'));
+    });
+    await nextFrame();
+    await expect(treeRow(page, 'spine-01')).toBeInViewport(whole);
+
+    // The row that comes back by scrolling is named again.
+    await page.mouse.wheel(0, 49 * 32);
+    await expect(active).toHaveAttribute('title', 'spine-50');
+    await expectNamed();
+
+    // Coming back with the keyboard shows the row at once.
+    await leaveBehind();
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('separator')).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(tree).toBeFocused();
+    await expect(active).toHaveAttribute('title', 'spine-50');
+    await expect(active).toBeInViewport(whole);
+    await expectNamed();
+
+    // One press of Enter or Space, however long, only brings the row back.
+    const address = page.url();
+    for (const key of ['Enter', 'Space']) {
+      await leaveBehind();
+      await page.keyboard.down(key);
+      await expect(active).toBeInViewport(whole);
+      await page.keyboard.down(key);
+      await page.keyboard.up(key);
+      await nextFrame();
+      expect(page.url()).toBe(address);
+      await expect(details(page)).toHaveCount(0);
+    }
+    await page.keyboard.press('Enter');
+    await expect(
+      details(page).getByRole('heading', { name: 'spine-50', exact: true }),
+    ).toBeVisible();
+  });
+});
+
 test('the keyboard waits for a page that has not arrived without losing its row', async ({
   page,
 }) => {
