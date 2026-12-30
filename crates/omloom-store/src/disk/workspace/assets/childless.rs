@@ -7,11 +7,13 @@ const OWNED_READ: usize = 256;
 
 impl Tx<'_> {
     /// The listed resources whose own level would be empty in every view. Kinds whose
-    /// contents are not ownership are never among them.
+    /// contents are not ownership are never among them. `parents` are keys of resources
+    /// already known to own something the caller may see.
     pub(super) fn childless(
         &self,
         context: &Context,
         rows: &[Properties],
+        parents: &BTreeSet<String>,
     ) -> Result<BTreeSet<AssetRef>> {
         let mut undecided = BTreeMap::new();
         let mut owners = [BTreeSet::new(), BTreeSet::new()];
@@ -20,8 +22,9 @@ impl Tx<'_> {
         }
         for row in rows {
             let kind = number(row, "kind")? as i32;
-            if owners.iter().any(|kinds| kinds.contains(&kind)) {
-                undecided.insert(string(row, "key")?, (target(row)?, kind));
+            let key = string(row, "key")?;
+            if owners.iter().any(|kinds| kinds.contains(&kind)) && !parents.contains(&key) {
+                undecided.insert(key, (target(row)?, kind));
             }
         }
         for (reverse, parents) in [false, true].into_iter().zip(&owners) {

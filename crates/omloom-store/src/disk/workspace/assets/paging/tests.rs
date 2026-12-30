@@ -51,6 +51,7 @@ fn a_level_is_paged_in_the_order_of_the_database() -> Result<()> {
         kind: wire::AssetKind::Device as i32,
         ordering,
         readable: true,
+        parent: false,
     };
     let level = [
         candidate("d", Value::Null),

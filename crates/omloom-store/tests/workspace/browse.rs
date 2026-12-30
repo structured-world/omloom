@@ -220,9 +220,9 @@ fn browsed_levels_follow_permitted_ownership() -> TestResult {
     Ok(())
 }
 
-// The tree needs one extra key to say there is another page. Neither a wide rack nor a
-// broad text search may return the whole selection to the store, and a top level reads
-// its resources by portions of a fixed size.
+// The tree needs one extra key to say there is another page. A broad text search returns no
+// more than that to the store. A level settled here is looked for in a small portion, and a
+// wide rack fills its page from it: only a level that is rare around it reads further.
 #[test]
 fn navigator_pages_read_a_bounded_number_of_keys() -> TestResult {
     let dir = tempfile::tempdir()?;
@@ -235,10 +235,11 @@ fn navigator_pages_read_a_bounded_number_of_keys() -> TestResult {
     }
     // Most resources are in racks that do not matter here, as in any real inventory.
     let other = create(&store, &actor, K::Rack, "R99")?;
-    for index in 0..80 {
+    for index in 0..300 {
         child(&store, &actor, &other, K::Device, &format!("host-{index}"))?;
     }
     static PORTION: AtomicI64 = AtomicI64::new(0);
+    static NEXT: AtomicI64 = AtomicI64::new(0);
     static WIDE: OnceLock<String> = OnceLock::new();
     WIDE.set(other.asset_id.clone()).expect("set once");
     let before = store.usage()?;
@@ -263,28 +264,33 @@ fn navigator_pages_read_a_bounded_number_of_keys() -> TestResult {
             let bound = parameters
                 .and_then(|p| p.get("limit"))
                 .and_then(|v| v.as_int());
-            let expected = PORTION.load(Ordering::Relaxed);
-            assert_eq!(bound, Some(expected), "{statement}");
+            let further = parameters
+                .and_then(|p| p.get("offset"))
+                .is_some_and(|v| v.as_int() != Some(0));
+            let expected = if further { &NEXT } else { &PORTION };
+            assert_eq!(bound, Some(expected.load(Ordering::Relaxed)), "{statement}");
         }
     });
     // The navigator omits local addresses, without joining a network row to every
     // resource of the level for it. A rack with most of the inventory is read like the
     // top level, a small one through its own relations.
+    // No statement may ask for -1 rows, so nothing is read further there.
     for omit_host_local in [false, true] {
-        for (focus, search, expected, portion) in [
-            (None, "", 9, 256),
-            (Some(&other), "", 80, 256),
-            (Some(&rack), "", 7, 3),
-            (None, "edge", 7, 3),
+        for (focus, search, limit, expected, portion, next) in [
+            (None, "", 2, 9, 256, 16_384),
+            (Some(&other), "", 25, 300, 256, -1),
+            (Some(&rack), "", 2, 7, 3, -1),
+            (None, "edge", 2, 7, 3, -1),
         ] {
             PORTION.store(portion, Ordering::Relaxed);
+            NEXT.store(next, Ordering::Relaxed);
             let query = api::Query {
                 level_only: search.is_empty(),
                 focus: focus.cloned(),
                 search: search.into(),
                 omit_host_local,
                 include_context: true,
-                limit: 2,
+                limit,
                 ..query()
             };
             let pages = browse_all(&store, &actor, &query)?;
@@ -405,6 +411,49 @@ fn a_level_of_several_owners_lists_each_child_once() -> TestResult {
             "one shared child does not promise another page"
         );
         assert_eq!(counted_ids(&store, &actor, &shared)?, browsed_ids(&pages));
+    }
+    Ok(())
+}
+
+// A text can match several fields of one resource. That makes it neither two resources nor
+// one without an owner.
+#[test]
+fn a_resource_matching_twice_stays_below_its_owner() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let rack = create(&store, &actor, K::Rack, "R07")?;
+    for index in 0..12 {
+        child(
+            &store,
+            &actor,
+            &rack,
+            K::Device,
+            &format!("edge-{index:02}"),
+        )?;
+    }
+    let twice = Command::Write(api::Write {
+        parent: Some(rack.clone()),
+        kind: K::Device as i32,
+        changes: vec![
+            text_field("name", "edge-12"),
+            text_field("description", "An edge switch"),
+        ],
+        ..Default::default()
+    });
+    call(&store, &actor, twice)?;
+    for (focus, expected) in [(None, 0), (Some(&rack), 13)] {
+        let query = api::Query {
+            level_only: true,
+            focus: focus.cloned(),
+            search: "edge".into(),
+            limit: 25,
+            ..query()
+        };
+        let ids = browsed_ids(&browse_all(&store, &actor, &query)?);
+        assert_eq!(ids.len(), expected);
+        assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), expected);
+        assert_eq!(ids, counted_ids(&store, &actor, &query)?);
     }
     Ok(())
 }

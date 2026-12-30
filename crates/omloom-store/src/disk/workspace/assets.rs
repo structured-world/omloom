@@ -874,6 +874,7 @@ impl Store {
             context,
             omit_host_local: omit_host_local && by_portions,
             level: None,
+            parents: BTreeSet::new(),
         };
         let mut network_scope = false;
         if view == api::View::Virtualization && query.kinds.is_empty() {
@@ -1606,7 +1607,7 @@ impl Store {
                 &sort,
                 query.descending,
                 limit,
-                &portions,
+                &mut portions,
             )?
         } else {
             paging::select(
@@ -1774,7 +1775,7 @@ impl Store {
             let mut hints = tx.item_contexts(context, &rows, &query)?;
             tx.workload_ownership(context, &rows, &mut hints)?;
             if matches!(reading, Reading::Uncounted { .. }) {
-                let childless = tx.childless(context, &rows)?;
+                let childless = tx.childless(context, &rows, &portions.parents)?;
                 for hint in &mut hints {
                     hint.childless = childless.contains(&parse_target(hint.target.as_ref())?);
                 }
@@ -2063,7 +2064,7 @@ impl Store {
             };
             detail.path = tx.requested_paths(context, &itself, MAX_REPLY_BYTES)?.1;
             detail.childless = !tx
-                .childless(context, std::slice::from_ref(&row))?
+                .childless(context, std::slice::from_ref(&row), &BTreeSet::new())?
                 .is_empty();
             tx.read_network_page(context, target, asset.kind, working, None, &mut detail)?;
         }

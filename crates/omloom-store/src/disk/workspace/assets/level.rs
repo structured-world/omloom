@@ -22,6 +22,8 @@ pub(super) struct Candidate {
     pub(super) ordering: Value,
     /// Unreadable relations must not reveal that an owner exists.
     pub(super) readable: bool,
+    /// Already found to own something the caller may see. Otherwise it is not known.
+    pub(super) parent: bool,
 }
 
 pub(super) struct End {
@@ -104,6 +106,7 @@ impl Candidate {
             incarnation: string(&row, "incarnation")?,
             kind: kind(&row)?,
             readable: row.get("readable") == Some(&Value::Bool(true)),
+            parent: false,
             ordering: row.remove("ordering").ok_or(Error::Corrupt)?,
         })
     }

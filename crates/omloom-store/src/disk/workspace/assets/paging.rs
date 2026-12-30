@@ -317,9 +317,9 @@ fn read_page(
 /// The first portion a level is looked for in. Many resources around it may belong
 /// elsewhere, so a portion of the page's own size would often come out empty.
 const FIRST_PORTION: u64 = 256;
-/// The most rows held at once, however many of them turn out not to belong to the page.
-/// Every portion sorts the selection again, so the ones after the first are large.
-const NEXT_PORTION: u64 = 8192;
+/// The most rows held at once, when the first portion had too few of the level. Every
+/// portion sorts the selection again, so the ones after the first are large.
+const NEXT_PORTION: u64 = 16_384;
 
 /// Which ordered resources belong to the level being read.
 pub(super) enum Level {
@@ -336,6 +336,8 @@ pub(super) struct Portions<'a> {
     pub(super) omit_host_local: bool,
     /// Absent when the statement itself selects the level, or when there is none.
     pub(super) level: Option<Level>,
+    /// Keys of the selected rows already found to own something.
+    pub(super) parents: BTreeSet<String>,
 }
 
 /// Reads the first `wanted` rows that are not dropped. All portions belong to one
@@ -347,10 +349,12 @@ fn read_kept(
     descending: bool,
     wanted: u64,
     mut values: HashMap<String, Value>,
-    portions: &Portions<'_>,
+    portions: &mut Portions<'_>,
 ) -> Result<Vec<Properties>> {
     let direction = if descending { "DESC" } else { "ASC" };
     let readable = visible_clause(portions.context, Some("relations"), &mut values);
+    // A resource that matches a text twice comes twice without DISTINCT, and only one of
+    // the two would be settled.
     let statement = format!(
         "{base} RETURN DISTINCT {} ORDER BY ordering {direction}, asset ASC SKIP $offset LIMIT $limit",
         level::Candidate::columns(order, &readable)
@@ -394,12 +398,13 @@ fn read_kept(
             tx.drop_host_local(&mut rows)?;
         }
         let missing = wanted as usize - kept.len();
-        kept.extend(rows.into_iter().take(missing).map(|row| {
-            props([
-                ("key", text(format!("asset/{}", row.asset))),
-                ("ordering", row.ordering),
-            ])
-        }));
+        for row in rows.into_iter().take(missing) {
+            let key = format!("asset/{}", row.asset);
+            if row.parent {
+                portions.parents.insert(key.clone());
+            }
+            kept.push(props([("key", text(key)), ("ordering", row.ordering)]));
+        }
         if ended || kept.len() as u64 == wanted {
             return Ok(kept);
         }
@@ -417,10 +422,10 @@ pub(super) fn select_following(
     order: &str,
     descending: bool,
     limit: u32,
-    portions: &Portions<'_>,
+    portions: &mut Portions<'_>,
 ) -> Result<Selection> {
     let probe = u64::from(limit) + 1;
-    let read = |base, values| {
+    let mut read = |base, values| {
         if portions.omit_host_local || portions.level.is_some() {
             read_kept(tx, base, order, descending, probe, values, portions)
         } else {

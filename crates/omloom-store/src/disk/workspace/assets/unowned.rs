@@ -6,6 +6,7 @@ struct Owner {
     kind: i32,
     /// A hypervisor role the caller may read.
     hypervisor: bool,
+    parent: bool,
 }
 
 /// Select roots inside a statement that must see no others, such as an existence probe.
@@ -75,8 +76,9 @@ impl Tx<'_> {
         Ok(candidates)
     }
 
-    /// Drops the candidates that a permitted owner claims. Without `scanned`, which holds
-    /// every relation, only the relations of the candidates are read.
+    /// Drops the candidates that a permitted owner claims and marks the remaining ones that
+    /// claimed any of them. Without `scanned`, which holds every relation, only the relations
+    /// of the candidates are read.
     pub(super) fn drop_owned(
         &self,
         context: &Context,
@@ -138,7 +140,7 @@ impl Tx<'_> {
             )?;
             for (index, end, relation) in edges {
                 let candidate = &candidates[index];
-                let Some(Some(owner)) = owners.get(&end.asset) else {
+                let Some(Some(owner)) = owners.get_mut(&end.asset) else {
                     continue;
                 };
                 if end.incarnation == owner.incarnation
@@ -149,11 +151,16 @@ impl Tx<'_> {
                         || groups_virtualization(owner, candidate.kind))
                 {
                     owned[index] = true;
+                    owner.parent = true;
                 }
             }
         }
         let mut owned = owned.into_iter();
-        candidates.retain(|_| !owned.next().expect("one mark a candidate"));
+        candidates.retain_mut(|candidate| {
+            candidate.parent =
+                matches!(owners.get(&candidate.asset), Some(Some(owner)) if owner.parent);
+            !owned.next().expect("one mark a candidate")
+        });
         Ok(())
     }
 
@@ -196,6 +203,7 @@ impl Tx<'_> {
                     incarnation: string(&row, "incarnation")?,
                     kind: kind(&row)?,
                     hypervisor: row.get("hypervisor") == Some(&Value::Bool(true)),
+                    parent: false,
                 }),
             );
         }
