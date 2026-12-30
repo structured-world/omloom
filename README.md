@@ -7,7 +7,8 @@ under development. No installable product release is available yet.
 
 ## Development
 
-Install Rust, Node.js 24+, Corepack and protoc 36.2+, then run:
+Install the latest stable Rust, Node.js 26+, protoc 36.2+ and Corepack, which
+Node.js no longer includes (`npm install --global corepack`), then run:
 
 ```sh
 corepack enable
