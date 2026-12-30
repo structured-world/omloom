@@ -315,6 +315,32 @@ test('a renamed or removed boundary is found again from the page before', async 
   }
 });
 
+// Losing the reread of the page before a removed boundary must not strand the next page.
+test('a failed boundary recovery can resume on retry or a new revision', async () => {
+  for (const recovery of ['retry', 'revision']) {
+    const inventory = new Inventory(numbered(20));
+    const tree = open(inventory);
+    await scrolled(tree);
+    tree.show(10, 15);
+    inventory.remove('', 'edge-0009');
+    const refused = inventory.hold();
+    tree.refresh(inventory.revision);
+    inventory.outage = 'failed';
+    await refused();
+    assert.ok(tree.failure instanceof Refused);
+    assert.equal(inventory.asked.at(-1), '>edge-0004');
+    inventory.outage = undefined;
+    if (recovery === 'retry') tree.retry();
+    else {
+      inventory.add('', 'zulu');
+      tree.refresh(inventory.revision);
+    }
+    await settled();
+    assert.equal(tree.failure, undefined, recovery);
+    assert.deepEqual(text(tree, 10, 15), inventory.names().slice(10, 15), recovery);
+  }
+});
+
 // A new device under an old name is another device: its branch was never opened.
 test('a replacement does not inherit the open branch', async () => {
   const inventory = new Inventory(['LC-05', 'LC-06']);

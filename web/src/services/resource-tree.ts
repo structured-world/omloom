@@ -460,6 +460,8 @@ export class ResourceTree<E extends TreeEntry> {
     page.error = error;
     page.failedAt = this.revision;
     page.waitsForPrevious = false;
+    // A retry or a newer revision gets a fresh attempt to recover this boundary.
+    page.refused = undefined;
     this.failures.add(page);
   }
 
