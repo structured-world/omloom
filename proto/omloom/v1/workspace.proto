@@ -577,6 +577,18 @@ message Page {
   repeated ItemContext contexts = 5;
   // Current authorized edges between emitted nodes, present only when requested.
   optional NetworkTopology topology = 6;
+  // Where each requested root is, in request order, present only with the requested context.
+  repeated ResourcePath root_paths = 7;
+  // Where the requested focus is, present only with the requested context. It starts at the
+  // requested root that contains it.
+  optional ResourcePath focus_path = 8;
+}
+message ResourcePath {
+  // Permitted containment from the outermost known place to the resource itself, which is
+  // last. A missing upper part means only that nothing further is disclosable or that
+  // several owners share the first listed resource. The last name is empty when the
+  // resource has none or its name is not disclosable.
+  repeated OwnerContext resources = 1;
 }
 message NetworkTopology {
   // Permitted typed links, with independent identities for parallel links.
@@ -773,6 +785,8 @@ message Detail {
   // Application revision of the snapshot this reply was read from, comparable
   // with Page.revision. A reader that shows both requests the older one again.
   uint64 revision = 15;
+  // Where the resource is, in the same snapshot. Absent from continuation responses.
+  optional ResourcePath path = 16;
 }
 
 message AddressObservation {

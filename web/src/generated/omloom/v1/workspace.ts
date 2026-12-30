@@ -1180,6 +1180,33 @@ export interface Page {
      * @generated from protobuf field: optional omloom.workspace.v1.NetworkTopology topology = 6
      */
     topology?: NetworkTopology;
+    /**
+     * Where each requested root is, in request order, present only with the requested context.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.ResourcePath root_paths = 7
+     */
+    rootPaths: ResourcePath[];
+    /**
+     * Where the requested focus is, present only with the requested context. It starts at the
+     * requested root that contains it.
+     *
+     * @generated from protobuf field: optional omloom.workspace.v1.ResourcePath focus_path = 8
+     */
+    focusPath?: ResourcePath;
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.ResourcePath
+ */
+export interface ResourcePath {
+    /**
+     * Permitted containment from the outermost known place to the resource itself, which is
+     * last. A missing upper part means only that nothing further is disclosable or that
+     * several owners share the first listed resource. The last name is empty when the
+     * resource has none or its name is not disclosable.
+     *
+     * @generated from protobuf field: repeated omloom.workspace.v1.OwnerContext resources = 1
+     */
+    resources: OwnerContext[];
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.NetworkTopology
@@ -1665,6 +1692,12 @@ export interface Detail {
      * @generated from protobuf field: uint64 revision = 15
      */
     revision: bigint;
+    /**
+     * Where the resource is, in the same snapshot. Absent from continuation responses.
+     *
+     * @generated from protobuf field: optional omloom.workspace.v1.ResourcePath path = 16
+     */
+    path?: ResourcePath;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.AddressObservation
@@ -9298,7 +9331,9 @@ class Page$Type extends MessageType<Page> {
             { no: 3, name: "total", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
             { no: 4, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
             { no: 5, name: "contexts", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => ItemContext },
-            { no: 6, name: "topology", kind: "message", T: () => NetworkTopology }
+            { no: 6, name: "topology", kind: "message", T: () => NetworkTopology },
+            { no: 7, name: "root_paths", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => ResourcePath },
+            { no: 8, name: "focus_path", kind: "message", T: () => ResourcePath }
         ]);
     }
 }
@@ -9306,6 +9341,18 @@ class Page$Type extends MessageType<Page> {
  * @generated MessageType for protobuf message omloom.workspace.v1.Page
  */
 export const Page = new Page$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class ResourcePath$Type extends MessageType<ResourcePath> {
+    constructor() {
+        super("omloom.workspace.v1.ResourcePath", [
+            { no: 1, name: "resources", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => OwnerContext }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.ResourcePath
+ */
+export const ResourcePath = new ResourcePath$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class NetworkTopology$Type extends MessageType<NetworkTopology> {
     constructor() {
@@ -9516,7 +9563,8 @@ class Detail$Type extends MessageType<Detail> {
             { no: 12, name: "network_next", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
             { no: 13, name: "identity", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => HostIdentityObservation },
             { no: 14, name: "power_inputs", kind: "message", T: () => PowerInputChoices },
-            { no: 15, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ }
+            { no: 15, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 16, name: "path", kind: "message", T: () => ResourcePath }
         ]);
     }
 }

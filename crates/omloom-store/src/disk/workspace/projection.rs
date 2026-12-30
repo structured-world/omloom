@@ -495,6 +495,84 @@ impl Tx<'_> {
             .collect()
     }
 
+    /// Where the requested roots and focus are, read together level by level.
+    pub(super) fn requested_paths(
+        &self,
+        context: &Context,
+        query: &api::Query,
+    ) -> Result<(Vec<api::ResourcePath>, Option<api::ResourcePath>)> {
+        /// More nested places than any real site has; deeper ones start in the middle.
+        const MAX_DEPTH: usize = 16;
+        let roots = query
+            .roots
+            .iter()
+            .map(|root| parse_target(Some(root)))
+            .collect::<Result<Vec<_>>>()?;
+        let focus = query
+            .focus
+            .as_ref()
+            .map(|focus| parse_target(Some(focus)))
+            .transpose()?;
+        let mut frontier: BTreeSet<_> = roots.iter().chain(&focus).map(|t| asset_key(*t)).collect();
+        if frontier.is_empty() {
+            return Ok(Default::default());
+        }
+        let rows = self.query(
+            "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p",
+            params([("keys", Value::Array(frontier.iter().map(text).collect()))]),
+        )?;
+        let mut nodes = BTreeMap::new();
+        for row in &rows {
+            let resource = target(row)?;
+            let mut shown = related(resource, row)?;
+            if !context.field(resource, shown.kind, "name", false) {
+                shown.name.clear();
+            }
+            nodes.insert(resource, shown);
+        }
+        let mut parents: BTreeMap<AssetRef, BTreeSet<AssetRef>> = BTreeMap::new();
+        for _ in 1..MAX_DEPTH {
+            let mut next = BTreeSet::new();
+            for (child, parent, _) in self.context_edges(context, &frontier, false)? {
+                let owner = target(&parent)?;
+                parents.entry(target(&child)?).or_default().insert(owner);
+                if let std::collections::btree_map::Entry::Vacant(entry) = nodes.entry(owner) {
+                    entry.insert(related(owner, &parent)?);
+                    next.insert(asset_key(owner));
+                }
+            }
+            if nodes.len() > MAX_CONTEXT {
+                return Err(Error::Limit);
+            }
+            frontier = next;
+            if frontier.is_empty() {
+                break;
+            }
+        }
+        let path = |resource: AssetRef, within: &[AssetRef]| {
+            let mut resources = Vec::new();
+            let mut seen = BTreeSet::new();
+            let mut current = Some(resource);
+            while let Some(place) = current.filter(|place| seen.insert(*place)) {
+                resources.push(nodes.get(&place).ok_or(Error::Denied)?.clone());
+                // Several owners share this place, so no single one of them contains it.
+                current = parents
+                    .get(&place)
+                    .filter(|owners| owners.len() == 1 && !within.contains(&place))
+                    .and_then(|owners| owners.first().copied());
+            }
+            resources.reverse();
+            Ok(api::ResourcePath { resources })
+        };
+        Ok((
+            roots
+                .iter()
+                .map(|root| path(*root, &[]))
+                .collect::<Result<_>>()?,
+            focus.map(|focus| path(focus, &roots)).transpose()?,
+        ))
+    }
+
     /// What the listed physical positions currently hold, read for the whole page at once.
     fn position_occupants(
         &self,

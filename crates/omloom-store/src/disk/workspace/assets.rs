@@ -60,6 +60,8 @@ struct Selected {
     total: Option<u64>,
     present: bool,
     revision: u64,
+    root_paths: Vec<api::ResourcePath>,
+    focus_path: Option<api::ResourcePath>,
 }
 
 impl Selected {
@@ -71,6 +73,8 @@ impl Selected {
             revision: self.revision,
             contexts: self.contexts,
             topology: self.topology,
+            root_paths: self.root_paths,
+            focus_path: self.focus_path,
         })
     }
 }
@@ -1667,14 +1671,23 @@ impl Store {
         for hint in &mut contexts {
             hint.prefix_cidr = prefix_cidrs.remove(&parse_target(hint.target.as_ref())?);
         }
+        // Only the table names where its selection is; a level already hangs on its own row.
+        let (root_paths, focus_path) =
+            if query.include_context && exact.is_none() && total.is_some() {
+                tx.requested_paths(context, &query)?
+            } else {
+                Default::default()
+            };
         // Reserve the longest continuation and the Reply envelope once. Each
         // item/context is measured without encoding or copying its field payload.
-        let mut bytes = api::Page {
+        let page = api::Page {
             total: total.unwrap_or_default(),
             revision,
+            root_paths,
+            focus_path,
             ..Default::default()
-        }
-        .encoded_len();
+        };
+        let mut bytes = page.encoded_len();
         let cursor_bytes = 2 * 20 + 3 + fingerprint.len() + paging::MAX_POSITION_BYTES;
         bytes += 1 + prost::length_delimiter_len(cursor_bytes) + cursor_bytes;
         let envelope =
@@ -1723,6 +1736,8 @@ impl Store {
             topology,
             total,
             revision,
+            root_paths: page.root_paths,
+            focus_path: page.focus_path,
         })
     }
 
@@ -1929,8 +1944,14 @@ impl Store {
             } else {
                 Vec::new()
             },
+            path: None,
         };
         if read.relations_cursor.is_none() {
+            let itself = api::Query {
+                focus: read.target.clone(),
+                ..Default::default()
+            };
+            detail.path = tx.requested_paths(context, &itself)?.1;
             tx.read_network_page(context, target, asset.kind, working, None, &mut detail)?;
         }
         tx.commit()?;

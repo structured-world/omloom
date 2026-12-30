@@ -36,6 +36,8 @@ mod host_network;
 mod host_refresh;
 #[path = "workspace/known_network.rs"]
 mod known_network;
+#[path = "workspace/paths.rs"]
+mod paths;
 #[path = "workspace/physical.rs"]
 mod physical;
 #[path = "workspace/projections.rs"]
