@@ -14,21 +14,20 @@ impl Tx<'_> {
         rows: &[Properties],
     ) -> Result<BTreeSet<AssetRef>> {
         let mut undecided = BTreeMap::new();
-        let owners: BTreeSet<_> = ownership_groups(None, &[], &[])
-            .into_keys()
-            .map(|(_, _, parent)| parent)
-            .collect();
+        let mut owners = [BTreeSet::new(), BTreeSet::new()];
+        for (_, reverse, parent) in ownership_groups(None, &[], &[]).into_keys() {
+            owners[usize::from(reverse)].insert(parent);
+        }
         for row in rows {
             let kind = number(row, "kind")? as i32;
-            if owners.contains(&kind) {
+            if owners.iter().any(|kinds| kinds.contains(&kind)) {
                 undecided.insert(string(row, "key")?, (target(row)?, kind));
             }
         }
-        for reverse in [false, true] {
-            let parents: BTreeSet<_> = ownership_groups(Some(reverse), &[], &[])
-                .into_keys()
-                .map(|(_, _, parent)| parent)
-                .collect();
+        for (reverse, parents) in [false, true].into_iter().zip(&owners) {
+            if !undecided.values().any(|(_, kind)| parents.contains(kind)) {
+                continue;
+            }
             let mut values = HashMap::new();
             let owned = browse_clause(context, &mut values, Some(reverse), &[], &[]);
             let visible = visible_clause(context, None, &mut values);
