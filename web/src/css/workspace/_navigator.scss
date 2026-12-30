@@ -20,6 +20,8 @@
 /* Rows have one height, so the place of any of them is known without drawing the others. */
 .resource-levels {
   overflow-x: hidden;
+  /* The end of the tree, which can be only the end of what is read, does not move the page. */
+  overscroll-behavior: contain;
   &:focus {
     outline: none;
   }

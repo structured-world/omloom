@@ -541,16 +541,21 @@ impl Tx<'_> {
         let mut parents: BTreeMap<AssetRef, BTreeSet<AssetRef>> = BTreeMap::new();
         for _ in 1..MAX_DEPTH {
             let mut next = BTreeSet::new();
+            let mut edges = Vec::new();
             for (child, parent, _) in self.context_edges(context, &frontier, false)? {
-                let owner = target(&parent)?;
-                parents.entry(target(&child)?).or_default().insert(owner);
-                if let std::collections::btree_map::Entry::Vacant(entry) = nodes.entry(owner) {
+                let (child, owner) = (target(&child)?, target(&parent)?);
+                parents.entry(child).or_default().insert(owner);
+                edges.push((child, owner, parent));
+            }
+            // No path goes on from a place with several owners. Each path then adds at most
+            // one place per level, so the request itself bounds what is collected.
+            for (child, owner, parent) in edges {
+                if parents[&child].len() == 1
+                    && let std::collections::btree_map::Entry::Vacant(entry) = nodes.entry(owner)
+                {
                     entry.insert(related(owner, &parent)?);
                     next.insert(asset_key(owner));
                 }
-            }
-            if nodes.len() > MAX_CONTEXT {
-                return Err(Error::Limit);
             }
             frontier = next;
             if frontier.is_empty() {

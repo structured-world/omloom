@@ -1240,6 +1240,37 @@ test('a wide level names no total and tells equal names apart across its pages',
   });
 });
 
+test('equal names are told apart around a name in other letters', async ({ page }) => {
+  // The order ignores the case, so another spelling can stand between two equal names.
+  await withFieldHost(async (url) => {
+    const { m, rpc, create } = workspaceClient(url);
+    const rack = await create(m.AssetKind.RACK, 'R07');
+    const devices: AssetRef[] = [];
+    for (let i = 0; i < 3; i++) devices.push(await create(m.AssetKind.DEVICE, 'EDGE', rack));
+    // Rows of one name follow the order of their identities.
+    devices.sort((a, b) => (a.assetId < b.assetId ? -1 : 1));
+    for (const [at, [name, description]] of [
+      ['EDGE', 'Left feed'],
+      ['edge', 'Lab'],
+      ['EDGE', 'Right feed'],
+    ].entries())
+      await rpc({
+        oneofKind: 'write',
+        write: m.Write.create({
+          target: devices[at],
+          expected: 1n,
+          kind: m.AssetKind.DEVICE,
+          changes: [textField('name', name), textField('description', description)],
+        }),
+      });
+    await page.setViewportSize(DESKTOP);
+    await page.goto(url);
+    await expandRow(page, 'R07');
+    const rows = resourceTree(page).getByRole('treeitem', { name: /^edge/i });
+    await expect(rows).toHaveText([/EDGE · Left feed$/, /edge$/, /EDGE · Right feed$/]);
+  });
+});
+
 test('a branch closed during its read stays closed and a failed one can be read again', async ({
   page,
 }) => {
@@ -1346,6 +1377,97 @@ test('a failed branch is read again from the keyboard, which stays at its row', 
     held.resolve();
     await expect(treeRow(page, 'edge-07')).toHaveCount(2);
     await expect(findField(page)).toBeFocused();
+  });
+});
+
+for (const way of ['Enter', 'a click'])
+  test(`Retry for the whole tree by ${way} stays at the rows on the screen`, async ({ page }) => {
+    // The wheel leaves the active row far above, and Retry must not go back to it.
+    await withFieldHost(async (url) => {
+      const { m, create } = workspaceClient(url);
+      const rack = await create(m.AssetKind.RACK, 'R07');
+      for (let i = 0; i < 60; i++)
+        await create(m.AssetKind.DEVICE, `a-${String(i).padStart(2, '0')}`, rack);
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.goto(url);
+      await expandRow(page, 'R07');
+      const tree = resourceTree(page);
+      const active = tree.locator('.resource-row.active');
+      const again = page.getByRole('button', { name: 'Retry loading resources', exact: true });
+      const position = 30 * 32 + 16;
+      const positionNow = () => tree.evaluate((element) => element.scrollTop);
+      await tree.hover();
+      await expect
+        .poll(async () => {
+          await page.mouse.wheel(0, position - (await positionNow()));
+          return positionNow();
+        })
+        .toBe(position);
+      await expect(treeRow(page, 'a-30')).toBeInViewport({ ratio: 1 });
+
+      const breakAndRetry = async (change: string) => {
+        await page.route(CALLS, (route) =>
+          sentRequest(route).command.oneofKind === 'browse'
+            ? route.fulfill({ status: 500 })
+            : route.continue(),
+        );
+        await create(m.AssetKind.RACK, change);
+        await expect(again).toBeVisible();
+        await page.unroute(CALLS);
+        if (way === 'Enter') await again.press('Enter');
+        else await again.click();
+        await expect(again).toHaveCount(0);
+        await expect(tree).toBeFocused();
+        expect(await positionNow()).toBe(position);
+      };
+      await breakAndRetry('Z1');
+      await expect(active).toHaveAttribute('title', 'a-30');
+      await expect(active).toBeInViewport({ ratio: 1 });
+      // An active row in sight keeps the focus.
+      await page.keyboard.press('ArrowDown');
+      await expect(active).toHaveAttribute('title', 'a-31');
+      await breakAndRetry('Z2');
+      await expect(active).toHaveAttribute('title', 'a-31');
+    });
+  });
+
+test('the wheel at the end of the tree does not move the page', async ({ page }) => {
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    const rack = await create(m.AssetKind.RACK, 'R07');
+    for (let i = 0; i < 20; i++)
+      await create(m.AssetKind.DEVICE, `a-${String(i).padStart(2, '0')}`, rack);
+    await page.setViewportSize({ width: 1280, height: 500 });
+    await page.goto(url);
+    await expandRow(page, 'R07');
+    await expect(treeRow(page, 'a-00')).toBeVisible();
+    const tree = resourceTree(page);
+    const place = () =>
+      page.evaluate(() => {
+        const { scrollTop, scrollHeight, clientHeight } = document.scrollingElement!;
+        return { scrollTop, movable: scrollHeight > clientHeight };
+      });
+    expect(await place()).toEqual({ scrollTop: 0, movable: true });
+    const left = () =>
+      tree.evaluate(({ scrollHeight, scrollTop, clientHeight }) =>
+        Math.round(scrollHeight - scrollTop - clientHeight),
+      );
+    await tree.hover();
+    await expect
+      .poll(async () => {
+        await page.mouse.wheel(0, 2000);
+        return left();
+      })
+      .toBe(0);
+    await page.mouse.wheel(0, 2000);
+    // Once the tree has moved back, the browser is done with the wheel turned before.
+    await expect
+      .poll(async () => {
+        await page.mouse.wheel(0, -64);
+        return left();
+      })
+      .toBeGreaterThan(0);
+    expect(await place()).toEqual({ scrollTop: 0, movable: true });
   });
 });
 
@@ -2591,6 +2713,46 @@ for (const size of [DESKTOP, PHONE])
       await expect(page.getByLabel('Search inventory', { exact: true })).toHaveValue('edge');
     });
   });
+
+test('a saved branch keeps its filter of unplaced resources', async ({ page }) => {
+  // The rack holds only placed devices, so opening the view again must not list them.
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    const rack = await create(m.AssetKind.RACK, 'R07');
+    await create(m.AssetKind.DEVICE, 'edge-07', rack);
+    await page.setViewportSize(DESKTOP);
+    await page.goto(`${url}/#/?view=${m.View.HARDWARE}`);
+    await treeRow(page, 'R07').click();
+    await expect(rowsOf(page)).toHaveCount(1);
+    const unplaced = page.getByRole('checkbox', { name: 'Unplaced', exact: true });
+    await unplaced.click();
+    const total = page.getByText('0 resources', { exact: true });
+    await expect(total).toBeVisible();
+    await page.getByRole('button', { name: 'Save view', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Name', { exact: true }).fill('Unplaced of R07');
+    await dialog.getByRole('button', { name: 'Save personal view', exact: true }).click();
+    await expect(dialog).toBeHidden();
+
+    await page.goto(url);
+    await expect(treeRow(page, 'R07')).toBeVisible();
+    await openSavedView(page, 'Unplaced of R07');
+    await expect(placeName(page)).toHaveText('R07');
+    const asSaved = async () => {
+      await expect(unplaced).toBeChecked();
+      await expect(total).toBeVisible();
+      await expect(rowsOf(page)).toHaveCount(0);
+      await expect(details(page)).toHaveCount(0);
+    };
+    await asSaved();
+
+    await unplaced.click();
+    await expect(rowsOf(page)).toHaveCount(1);
+    await page.getByRole('button', { name: 'Reset adjustments', exact: true }).click();
+    await expect(placeName(page)).toHaveText('R07');
+    await asSaved();
+  });
+});
 
 for (const size of [DESKTOP, PHONE])
   test(`Back returns the focus to the very row at ${size.width}px`, async ({ page }) => {

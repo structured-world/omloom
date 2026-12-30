@@ -116,19 +116,26 @@ onMounted(() => {
   look();
 });
 
-/** Scrolls no further than the row needs, and tells whether it had to. */
-function showRow(at: number): boolean {
+/** The nearest position that shows the whole row, absent when it is on the screen already. */
+function positionFor(at: number): number | undefined {
   const element = area();
-  if (!element) return false;
+  if (!element) return undefined;
   const { scrollTop, clientHeight } = element;
   const top = at * rowHeight.value;
   const lowest = top + rowHeight.value - clientHeight;
   // A zoomed page keeps a slightly different position than it was given.
-  if (scrollTop - top >= 1) element.scrollTop = top;
-  else if (lowest - scrollTop >= 1) element.scrollTop = lowest;
-  else return false;
+  if (scrollTop - top >= 1) return top;
+  return lowest - scrollTop >= 1 ? lowest : undefined;
+}
+/** Scrolls no further than the row needs, and tells whether it had to. */
+function showRow(at: number): boolean {
+  const position = positionFor(at);
+  if (position === undefined) return false;
+  area()!.scrollTop = position;
   return true;
 }
+/** The first row that is on the screen as a whole. */
+const topRow = () => Math.ceil(((area()?.scrollTop ?? 0) - 1) / rowHeight.value);
 function bringIntoView(node: TreeNode<ResourceEntry>) {
   const at = tree().indexOf(node);
   if (at !== undefined) showRow(at);
@@ -234,16 +241,27 @@ function click(action: (node: TreeNode<ResourceEntry>) => void, node: TreeNode<R
   action(node);
 }
 /**
- * Reads again what has failed. The button goes away, so the focus moves to the tree at once,
- * to the resource just above the failed row; the answer then takes it from nobody.
+ * Reads again what has failed. The button goes away, so the focus moves to the tree at once;
+ * the answer then takes it from nobody. From a failed row it goes to the resource just above.
+ * The button for the whole tree keeps what is on the screen: an active row out of sight gives
+ * way to the first one in sight, which can still be on its way.
  */
-function retry(failed = 0) {
-  if (failed > 0) {
+function retry(failed?: number) {
+  const { view } = props;
+  if (failed) {
     tree().abandonReveal();
     goTo(failed - 1, -1);
+  } else if (
+    failed === undefined &&
+    activeRow.value &&
+    positionFor(activeRow.value.at) !== undefined
+  ) {
+    tree().abandonReveal();
+    view.active.value = undefined;
+    lastRow = topRow();
   }
-  area()?.focus({ preventScroll: true });
   tree().retry();
+  area()?.focus({ preventScroll: true });
 }
 /** The keyboard has moved the mark, so what the row leaves out has to be shown without a pointer. */
 const byKeyboard = ref(false);
@@ -302,7 +320,7 @@ function focused() {
   pointed.value = clicked && byPointer();
   byKeyboard.value = !pointed.value && element.matches(':focus-visible');
   const node = props.view.active.value;
-  if (!node || !activeRow.value) goTo(Math.floor(element.scrollTop / rowHeight.value), 1);
+  if (!node || !activeRow.value) goTo(topRow(), 1);
   else if (byKeyboard.value && !returned) bringIntoView(node);
 }
 function blurred() {
@@ -331,8 +349,14 @@ const occupantsOf = ({ context }: ResourceEntry) =>
   (context?.occupants ?? []).map((occupant) => occupant.name || label(occupant.kind)).join(', ');
 const descriptionOf = ({ item }: ResourceEntry) =>
   input(item.fields.find((field) => field.name === 'description'));
-const twinsOf = (node: TreeNode<ResourceEntry>) =>
-  tree().alike(node, (other) => nameOf(other) === nameOf(node.entry));
+/** The order ignores the case of names, so another spelling can stand between two equal ones. */
+function twinsOf(node: TreeNode<ResourceEntry>) {
+  const name = nameOf(node.entry);
+  const sorted = name.toLowerCase();
+  return tree()
+    .alike(node, (other) => nameOf(other).toLowerCase() === sorted)
+    .filter((other) => nameOf(other) === name);
+}
 /** The holder and what is around it, or more when that is the same for an equal name. */
 const placeOf = (places: string[], others: string[][]) =>
   nearestPlaces(places, others, 2).join(' / ') || t('workspace.tree.placeUnknown');

@@ -150,6 +150,33 @@ fn deep_root_paths_fit_empty_and_nonempty_pages() -> TestResult {
     Ok(())
 }
 
+// The largest selection of the deepest places has no ancestor in common, and its focus is one
+// place more. It is a valid question, so its size must not refuse the page.
+#[test]
+fn separate_deep_roots_and_a_focus_fit_one_page() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let mut roots = Vec::new();
+    for index in 0..MAX_BULK {
+        let mut place = create(&store, &actor, K::Site, &format!("site-{index}"))?;
+        for _ in 0..14 {
+            place = child(&store, &actor, &place, K::Location, "room")?;
+        }
+        roots.push(child(&store, &actor, &place, K::Device, "edge")?);
+    }
+    let port = child(&store, &actor, &roots[0], K::Port, "31")?;
+    let selection = located(&roots.iter().collect::<Vec<_>>(), Some(&port));
+    let shown = page(&store, &actor, selection)?;
+    assert_eq!(shown.root_paths.len(), roots.len());
+    for (path, root) in shown.root_paths.iter().zip(&roots) {
+        assert_eq!(path.resources.last().unwrap().target.as_ref(), Some(root));
+        assert!(names(path).ends_with(&["room", "edge"]));
+    }
+    assert_eq!(names(&shown.focus_path.expect("focus")), ["edge", "31"]);
+    Ok(())
+}
+
 // Ports of two switches share a label, so an opened port must name its own switch exactly.
 #[test]
 fn an_opened_resource_names_its_own_owner() -> TestResult {

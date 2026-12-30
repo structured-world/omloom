@@ -58,14 +58,18 @@ class Inventory {
   }
   /** Holds every answer, or those about one level, back until the returned function is called. */
   hold(level?: string): () => Promise<void> {
-    this.waiting = [];
+    const waiting: (() => void)[] = [];
+    this.waiting = waiting;
     this.heldLevel = level;
     return async () => {
-      const waiting = this.waiting ?? [];
-      this.waiting = undefined;
+      if (this.waiting === waiting) this.waiting = undefined;
       for (const answer of waiting) answer();
       await settled();
     };
+  }
+  /** Answers new reads at once, while those held back so far still wait. */
+  answerNew() {
+    this.waiting = undefined;
   }
   judge = (error: unknown) => (error instanceof Refused ? error.refusal : 'failed');
   read = async (
@@ -701,6 +705,63 @@ test('a failed boundary recovery can resume on retry or a new revision', async (
     assert.equal(tree.failure, undefined, recovery);
     assert.deepEqual(text(tree, 10, 15), inventory.names().slice(10, 15), recovery);
   }
+});
+
+// A read that began before the boundary was refused can still bring the same boundary, even
+// at the newest revision that the tree has heard of.
+test('a boundary recovery does not rely on a read that began before it', async () => {
+  const inventory = new Inventory(numbered(20));
+  const tree = open(inventory);
+  await scrolled(tree);
+  tree.show(5, 10);
+  const answer = inventory.hold();
+  inventory.add('', 'zulu');
+  tree.refresh(inventory.revision);
+  inventory.remove('', 'edge-0009');
+  inventory.answerNew();
+  tree.show(10, 15);
+  await settled();
+  await answer();
+  assert.equal(tree.failure, undefined);
+  assert.deepEqual(text(tree, 10, 15), inventory.names().slice(10, 15));
+});
+
+// The late answer lists the renamed row at its former place, which the tree must not believe.
+test('a late answer does not take a row from a newer page for good', async () => {
+  const inventory = new Inventory(numbered(15));
+  const tree = open(inventory);
+  await scrolled(tree);
+  tree.show(10, 15);
+  const answer = inventory.hold();
+  inventory.add('', 'zulu');
+  tree.refresh(inventory.revision);
+  inventory.rename('', 'edge-0012', 'a new first name');
+  inventory.answerNew();
+  tree.show(0, 5);
+  tree.refresh(inventory.revision);
+  await settled();
+  const first = inventory.names().slice(0, 5);
+  assert.deepEqual(text(tree, 0, 5), first);
+  await answer();
+  assert.deepEqual(text(tree, 0, 5), first);
+  assert.deepEqual(await scrolled(tree), inventory.names());
+});
+
+// Its own row names the failure at the start of the page, which can be above the screen.
+test('a page dropped from memory reports a failed read wherever the screen begins', async () => {
+  const inventory = new Inventory(numbered(100));
+  const tree = open(inventory);
+  await scrolled(tree);
+  inventory.outage = 'failed';
+  tree.show(42, 45);
+  await settled();
+  assert.ok(tree.failure instanceof Refused);
+  inventory.outage = undefined;
+  tree.retry();
+  assert.equal(tree.failure, undefined, 'it is being read again');
+  await settled();
+  assert.equal(tree.failure, undefined);
+  assert.deepEqual(text(tree, 42, 45), inventory.names().slice(42, 45));
 });
 
 // A new device under an old name is another device: its branch was never opened.

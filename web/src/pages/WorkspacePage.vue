@@ -2081,7 +2081,9 @@ async function useView(v: model.SavedView) {
       ? JSON.stringify(json.predicates)
       : undefined;
   acceptLayout(q.network?.layout?.pins ?? []);
-  const branchFocus = q.view === model.View.NETWORK && !q.levelOnly ? q.focus : undefined;
+  // A card has no filter of unplaced resources, so a view with one was saved in a branch.
+  const inBranch = q.unplaced || (q.view === model.View.NETWORK && !q.levelOnly);
+  const branchFocus = inBranch ? q.focus : undefined;
   const localFocus = branchFocus ? undefined : q.focus;
   await router.push({
     path: '/',

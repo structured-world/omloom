@@ -83,13 +83,21 @@ test('no other failure is repeated', async () => {
   }
 });
 
-test('a caller that gives up does not wait for the next attempt', async () => {
-  const cancelled = new RpcError('Cancelled', 'CANCELLED');
-  const { calls, attempt } = answersAfter(refusal('BUSY'), cancelled);
-  const abort = new AbortController();
-  // Far longer than the runner allows, so only the abort can end the pause.
-  const answer = whenHostIsFree(attempt, abort.signal, [3_600_000]);
-  abort.abort();
-  await assert.rejects(answer, (error) => error === cancelled);
-  assert.equal(calls.count, 2);
-});
+for (const moment of ['before the pause', 'during the pause'] as const)
+  test(`a caller that gives up ${moment} does not wait for the next attempt`, async (t) => {
+    // This clock never moves, so only the abort can end the pause.
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const cancelled = new RpcError('Cancelled', 'CANCELLED');
+    const { calls, attempt } = answersAfter(refusal('BUSY'), cancelled);
+    const abort = new AbortController();
+    const answer = whenHostIsFree(attempt, abort.signal, [1]);
+    const reported = assert.rejects(answer, (error) => error === cancelled);
+    // Everything that does not wait for the clock is done by the next turn of the event loop.
+    const turn = () => new Promise((resolve) => setImmediate(resolve));
+    if (moment === 'during the pause') await turn();
+    assert.equal(calls.count, 1);
+    abort.abort();
+    await turn();
+    assert.equal(calls.count, 2);
+    await reported;
+  });

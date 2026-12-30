@@ -145,9 +145,15 @@ export class ResourceTree<E extends TreeEntry> {
     return this.root.size;
   }
 
-  /** A read that failed while its old rows are still shown; other failures have their own row. */
+  /**
+   * A failed read of rows that were known before: they are still shown, or they were dropped
+   * from memory and the row that names the failure can be above the screen.
+   */
   get failure(): unknown {
-    for (const page of this.failures) if (page.nodes && this.contains(page)) return page.error;
+    for (const page of this.failures) {
+      const known = page.nodes ?? (page.known && page.failedAt !== undefined);
+      if (known && this.contains(page)) return page.error;
+    }
     return undefined;
   }
 
@@ -506,6 +512,9 @@ export class ResourceTree<E extends TreeEntry> {
       const previous = pages[index - 1]!;
       previous.revision = NEVER;
       previous.failedAt = undefined;
+      // An answer already on its way can be older than the change and name the same place again.
+      this.reads.get(previous)?.abort();
+      this.reads.delete(previous);
       page.waitsForPrevious = true;
       return;
     }
@@ -558,6 +567,8 @@ export class ResourceTree<E extends TreeEntry> {
       if (other === page) continue;
       other.nodes = other.nodes.filter((node) => !leaves(node));
       other.count = other.nodes.length;
+      // The newer page knew better where the row is, so it has to be read again.
+      if (other.revision > result.revision) other.revision = NEVER;
       if (other.count) this.resize(other);
       else this.forget(other);
     }
