@@ -12,9 +12,3 @@ threads-required = "num-test-threads"
 # Fixture writes and 100 samples have a separate total budget; each read retains
 # the asserted two-second P99 ceiling.
 slow-timeout = { period = "120s", terminate-after = 2 }
-
-[[profile.default.overrides]]
-filter = 'test(/runtime_retirement_reclaims_recreations_across_batches$/)'
-# It must hold more rows than any fixed read limit, written and removed one by one. The
-# limit only ends a run that hangs.
-slow-timeout = { period = "120s", terminate-after = 2 }
