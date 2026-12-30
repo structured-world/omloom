@@ -28,7 +28,7 @@ impl Tx<'_> {
         view: api::View,
         child_kinds: &[wire::AssetKind],
     ) -> Result<Unowned> {
-        let mut candidates = self.candidates(read, entry, read.values.clone())?;
+        let mut candidates = self.candidates(read, entry, read.values.clone(), |_| true)?;
         let mut owned = vec![false; candidates.len()];
         // Resources whose owner may be known, by identity.
         let placeable: HashMap<_, _> = candidates

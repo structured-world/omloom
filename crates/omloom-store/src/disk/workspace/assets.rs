@@ -1,6 +1,7 @@
 use super::*;
 
 mod childless;
+mod found;
 mod level;
 mod owned;
 mod paging;
@@ -833,8 +834,8 @@ impl Store {
         // Alternative entries whose results cannot overlap, sharing one tail.
         let mut disjoint_entries = None;
         let mut owners = Vec::new();
-        // A level read whole that no further condition narrows.
-        let mut level = None;
+        // A selection read whole that no further condition narrows.
+        let mut whole = None;
         // Owners the top level has already seen a permitted child of.
         let mut parents = BTreeSet::new();
         let mut bindings = vec!["a".to_owned()];
@@ -990,7 +991,7 @@ impl Store {
                 && !query.unplaced
                 && !without_site
             {
-                level = Some(resources);
+                whole = Some(resources);
             } else {
                 // Every condition so far is settled by the selected keys.
                 let keys = resources
@@ -1001,15 +1002,6 @@ impl Store {
                 entry = format!("UNWIND {keys} AS level_key MATCH (a:OmRow {{key:level_key}})");
                 clauses = vec!["a.parent='assets'".to_owned()];
             }
-        } else if omit_host_local {
-            predicate_joins.push(" OPTIONAL MATCH (local_ip:OmRow) WHERE local_ip.key='network/'+a.asset+'/'+a.incarnation".into());
-            bindings.push("local_ip".into());
-            clauses.push(format!(
-                "(NOT (a.kind IN [{},{}]) OR NOT ({}))",
-                wire::AssetKind::AddressReference as i32,
-                wire::AssetKind::IpAddress as i32,
-                level::host_local_clause("local_ip")
-            ));
         }
         let unscoped = api::WorkingContext::default();
         let mut selection = tx.selection(
@@ -1215,8 +1207,29 @@ impl Store {
                 clauses.push(format!("NOT a.key IN {excluded}"));
             }
         }
-        if !query.search.trim().is_empty() {
-            let term = query.search.trim().to_lowercase();
+        let term = query.search.trim().to_lowercase();
+        // Text alone selects among the resources themselves, so its matches are read as a set.
+        let text_only = !term.is_empty()
+            && term.parse::<AssetId>().is_err()
+            && term.parse::<std::net::IpAddr>().is_err()
+            && !level_only
+            && !prefix_membership_entry
+            && !network_scope
+            && query.predicates.is_empty()
+            && query.responsibility.is_none()
+            && !query.unplaced
+            && !without_site;
+        if omit_host_local && !level_only && !text_only {
+            predicate_joins.push(" OPTIONAL MATCH (local_ip:OmRow) WHERE local_ip.key='network/'+a.asset+'/'+a.incarnation".into());
+            bindings.push("local_ip".into());
+            clauses.push(format!(
+                "(NOT (a.kind IN [{},{}]) OR NOT ({}))",
+                wire::AssetKind::AddressReference as i32,
+                wire::AssetKind::IpAddress as i32,
+                level::host_local_clause("local_ip")
+            ));
+        }
+        if !term.is_empty() {
             if term.parse::<AssetId>().is_ok() {
                 clauses.push(format!("a.asset={}", parameter(&mut values, text(&term))));
             } else if let Ok(ip) = term.parse::<std::net::IpAddr>() {
@@ -1274,12 +1287,24 @@ impl Store {
                 }
                 let fields = parameter(&mut values, strings(&searchable));
                 let matches = value_matches.join(" OR ");
+                let matching = format!(
+                    "MATCH (s:OmRow {{layer:'intent'}}) WHERE s.field IN {fields} AND ({matches})"
+                );
+                if text_only {
+                    clauses.retain(|clause| clause != "true");
+                    let read = level::LevelRead {
+                        context,
+                        conditions: clauses.join(" AND "),
+                        order: &sort,
+                        values: &values,
+                        omit_host_local,
+                    };
+                    whole = Some(tx.found(&read, &matching)?);
+                }
                 if level_only || prefix_membership_entry {
                     predicate_joins.push(format!(" MATCH (s:OmRow {{parent:a.key}}) WHERE s.layer='intent' AND s.field IN {fields} AND ({matches})"));
                 } else {
-                    entry = format!(
-                        "MATCH (s:OmRow {{layer:'intent'}}) WHERE s.field IN {fields} AND ({matches}) MATCH (a:OmRow) WHERE a.key=s.parent"
-                    );
+                    entry = format!("{matching} MATCH (a:OmRow) WHERE a.key=s.parent");
                 }
                 bindings.push("s".into());
                 let search_scopes: Vec<_> = searchable
@@ -1468,8 +1493,8 @@ impl Store {
             }
         }
         if reading == Reading::Presence {
-            let mut present = level.as_ref().is_some_and(|level| !level.is_empty());
-            if level.is_none() {
+            let mut present = whole.as_ref().is_some_and(|whole| !whole.is_empty());
+            if whole.is_none() {
                 for base in &bases {
                     if !tx
                         .raw(
@@ -1494,9 +1519,9 @@ impl Store {
             });
         }
         let limit = query.limit;
-        let selected = if let Some(level) = &level {
+        let selected = if let Some(whole) = &whole {
             let position = (reading == Reading::Counted).then_some(position);
-            paging::select_level(level, query.descending, limit, position)?
+            paging::select_whole(whole, query.descending, limit, position)?
         } else if matches!(reading, Reading::Uncounted { .. }) {
             paging::select_following(&tx, &bases, values, &sort, query.descending, limit)?
         } else {

@@ -89,13 +89,52 @@ pub(super) fn host_local_clause(row: &str) -> String {
     ranges.chain(single).collect::<Vec<_>>().join(" OR ")
 }
 
+impl Candidate {
+    pub(super) fn target(&self) -> Result<AssetRef> {
+        Ok(AssetRef {
+            asset: self.asset.parse().map_err(|_| Error::Corrupt)?,
+            incarnation: self.incarnation.parse().map_err(|_| Error::Corrupt)?,
+        })
+    }
+}
+
+/// Reading a resource in sequence costs about a fifth of finding it by its key, and a
+/// resource holds at least two inventory rows. So scanning all resources pays off while
+/// the inventory stays within this many rows for each wanted one.
+const SCANNED_ROWS_PER_RESOURCE: u64 = 10;
+
 impl Tx<'_> {
-    /// The resources `entry` binds to `a` that meet the conditions of the level.
+    /// The resources listed in `wanted` by their asset that meet the conditions.
+    pub(super) fn candidates_among<T>(
+        &self,
+        read: &LevelRead<'_>,
+        wanted: &HashMap<String, T>,
+    ) -> Result<Vec<Candidate>> {
+        if wanted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let inventory = usage(&self.root)?.rows[Class::Inventory as usize];
+        let mut values = read.values.clone();
+        let entry = if inventory <= wanted.len() as u64 * SCANNED_ROWS_PER_RESOURCE {
+            "MATCH (a:OmRow {parent:'assets'})".to_owned()
+        } else {
+            let keys = wanted
+                .keys()
+                .map(|asset| text(format!("asset/{asset}")))
+                .collect();
+            let keys = parameter(&mut values, Value::Array(keys));
+            format!("UNWIND {keys} AS wanted_key MATCH (a:OmRow {{key:wanted_key}})")
+        };
+        self.candidates(read, &entry, values, |asset| wanted.contains_key(asset))
+    }
+
+    /// The resources `entry` binds to `a` that meet the conditions and are `wanted`.
     pub(super) fn candidates(
         &self,
         read: &LevelRead<'_>,
         entry: &str,
         mut values: HashMap<String, Value>,
+        wanted: impl Fn(&str) -> bool,
     ) -> Result<Vec<Candidate>> {
         let readable = visible_clause(read.context, Some("relations"), &mut values);
         let mut candidates = self
@@ -115,6 +154,11 @@ impl Tx<'_> {
                     readable: row.get("readable") == Some(&Value::Bool(true)),
                     ordering: row.remove("ordering").ok_or(Error::Corrupt)?,
                 })
+            })
+            .filter(|candidate| {
+                candidate
+                    .as_ref()
+                    .map_or(true, |candidate| wanted(&candidate.asset))
             })
             .collect::<Result<Vec<_>>>()?;
         if read.omit_host_local {

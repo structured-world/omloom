@@ -226,10 +226,10 @@ fn row_place(row: &Properties) -> Result<(Place<'_>, &str)> {
     ))
 }
 
-/// Cuts a page out of a level read whole. Without a position the level already follows
-/// the last shown resource.
-pub(super) fn select_level(
-    level: &[level::Candidate],
+/// Cuts a page out of a selection read whole. Without a position the selection already
+/// follows the last shown resource.
+pub(super) fn select_whole(
+    whole: &[level::Candidate],
     descending: bool,
     limit: u32,
     position: Option<Position>,
@@ -239,7 +239,7 @@ pub(super) fn select_level(
         Some(Position::Offset(offset)) => offset,
         Some(Position::Prefix(_)) => return Err(Error::Expired),
     };
-    let mut places = level
+    let mut places = whole
         .iter()
         .map(|candidate| Ok(((&candidate.ordering).try_into()?, candidate.asset.as_str())))
         .collect::<Result<Vec<(Place<'_>, &str)>>>()?;

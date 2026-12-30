@@ -645,6 +645,73 @@ fn browsing_a_prefix_merges_members_and_allocations() -> TestResult {
     Ok(())
 }
 
+// A text found in most of the inventory is read by scanning it, a rare one by its keys.
+// Either way a resource is listed once however many of its fields match, a match in a
+// hidden field does not reveal it, and addresses local to a host stay out.
+#[test]
+fn a_text_lists_each_permitted_match_once() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let write = |changes: Vec<wire::Field>| -> Result<String, Error> {
+        let write = api::Write {
+            kind: K::Device as i32,
+            changes,
+            ..Default::default()
+        };
+        match call(&store, &actor, Command::Write(write))? {
+            Reply::Mutation(created) => Ok(created.targets[0].asset_id.clone()),
+            _ => Err(Error::Corrupt),
+        }
+    };
+    let mut named = Vec::new();
+    for index in 0..30 {
+        named.push(write(vec![
+            text_field("name", &format!("edge {index:02}")),
+            text_field("description", "An EDGE switch"),
+        ])?);
+    }
+    let described = write(vec![
+        text_field("name", "spine"),
+        text_field("description", "Behind every edge and only one Border"),
+    ])?;
+    for address in ["127.0.0.1", "192.0.2.7"] {
+        let address = api::Address {
+            address: Some(address.into()),
+            changes: vec![text_field("description", "Border and edge")],
+            ..Default::default()
+        };
+        call(&store, &actor, Command::Address(address))?;
+    }
+    let search = |text: &str, limit| api::Query {
+        search: text.into(),
+        omit_host_local: true,
+        limit,
+        ..query()
+    };
+    let mut names_only = operator();
+    names_only.grants[0].read = Fields::Selected(vec!["name".into()]);
+    for limit in [1, 7, 100] {
+        let found = |actor: &Context, text| -> Result<Vec<String>, Error> {
+            let query = search(text, limit);
+            let ids = browsed_ids(&browse_all(&store, actor, &query)?);
+            assert_eq!(ids, counted_ids(&store, actor, &query)?, "{text} {limit}");
+            Ok(ids)
+        };
+        let wide = found(&actor, "Edge")?;
+        assert_eq!(wide.len(), 32, "30 names, a description and a LAN address");
+        assert_eq!(wide.iter().collect::<BTreeSet<_>>().len(), 32);
+        assert!(wide.contains(&described));
+        let rare = found(&actor, "border")?;
+        assert_eq!(rare.len(), 2, "a description and a LAN address");
+        assert!(rare.contains(&described));
+        assert_eq!(found(&names_only, "edge")?, named);
+        assert_eq!(found(&names_only, "border")?, Vec::<String>::new());
+        assert_eq!(found(&actor, "absent")?, Vec::<String>::new());
+    }
+    Ok(())
+}
+
 // A place in the order is a permitted, current identity: a hidden, replaced or removed
 // one must not reveal where it would be sorted or silently stand for another resource.
 #[test]
