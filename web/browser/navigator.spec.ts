@@ -993,7 +993,9 @@ test('a wide level names no total and tells equal names apart across its pages',
     await page.mouse.wheel(0, 15 * 32);
     await expect(treeRow(page, 'a-16')).toBeInViewport({ ratio: 1 });
     await expect(treeRow(page, 'R07')).not.toBeInViewport();
-    const position = await tree.evaluate((element) => element.scrollTop);
+    // Let the wheel finish before recording the position to return to.
+    const position = 15 * 32;
+    await expect.poll(() => tree.evaluate((element) => element.scrollTop)).toBe(position);
     await findField(page).fill('z-55');
     await expect(treeRow(page, 'z-55', matches(page))).toBeVisible();
     await page.getByRole('button', { name: 'Clear', exact: true }).click();
@@ -1303,6 +1305,42 @@ test('changes appear in the open branches without a refresh', async ({ page }) =
     });
     await expect(treeRow(page, 'New name')).toBeVisible();
     await expect(treeRow(page, 'Old name')).toHaveCount(0);
+  });
+});
+
+test('a live rename keeps the first visible device in place without changing the count', async ({
+  page,
+}) => {
+  // Browsers without native scroll anchoring must keep the same resource in view too.
+  await withFieldHost(async (url) => {
+    const { m, rpc, create } = workspaceClient(url);
+    const first = await create(m.AssetKind.DEVICE, 'edge-00');
+    for (let i = 1; i < 24; i++)
+      await create(m.AssetKind.DEVICE, `edge-${String(i).padStart(2, '0')}`);
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await page.goto(url);
+    await page.addStyleTag({ content: '[role="tree"] { overflow-anchor: none }' });
+    const tree = resourceTree(page);
+    await expect(treeRow(page, 'edge-00')).toBeInViewport();
+    await tree.hover();
+    await page.mouse.wheel(0, 8 * 32);
+    await expect.poll(() => tree.evaluate((element) => element.scrollTop)).toBe(8 * 32);
+    const kept = treeRow(page, 'edge-08');
+    await expect(kept).toBeInViewport({ ratio: 1 });
+    await expect(treeRow(page, 'edge-00')).not.toBeInViewport();
+    const top = async () => (await kept.boundingBox())?.y;
+    const before = await top();
+    await rpc({
+      oneofKind: 'write',
+      write: m.Write.create({
+        target: first,
+        expected: 1n,
+        kind: m.AssetKind.DEVICE,
+        changes: [textField('name', 'edge-10b')],
+      }),
+    });
+    await expect(treeRow(page, 'edge-10b')).toBeInViewport();
+    await expect.poll(top, { timeout: 5000 }).toBe(before);
   });
 });
 

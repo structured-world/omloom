@@ -72,8 +72,9 @@ function look() {
       }
   tree().show(first, end);
 }
+// A change of order can move the anchor without changing the length of the list.
 watch(
-  () => tree().size,
+  props.view.tree,
   () => {
     const element = area();
     const at = anchor && tree().indexOf(anchor.node);
