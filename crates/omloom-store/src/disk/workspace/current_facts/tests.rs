@@ -20,8 +20,7 @@ fn policy() -> Policy {
 }
 
 // Individually bounded sources may together retain more recreation rows than
-// one retrieval batch. Retiring their runtime must reclaim all of those rows: here two
-// full batches and a remainder.
+// one retrieval batch. Retiring their runtime must reclaim all of those rows.
 #[test]
 fn runtime_retirement_reclaims_recreations_across_batches() -> TestResult {
     let dir = tempfile::tempdir()?;
@@ -29,7 +28,7 @@ fn runtime_retirement_reclaims_recreations_across_batches() -> TestResult {
     let runtime = new_target();
     let unrelated = new_target();
     let mut tx = store.begin()?;
-    for index in 0..=2 * policy().batch_rows {
+    for index in 0..=MAX_CHILDREN {
         let parent = format!("preview/recreation/source-{}", index / 32);
         let key = format!("{parent}/{index}");
         let mut row = target_props(runtime);
