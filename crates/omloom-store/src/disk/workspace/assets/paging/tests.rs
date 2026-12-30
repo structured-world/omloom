@@ -65,30 +65,38 @@ fn a_level_is_paged_in_the_order_of_the_database() -> Result<()> {
             .map(|row| string(row, "key"))
             .collect::<Result<Vec<_>>>()
     };
-    let following = select_whole(&level, false, 3, None)?;
+    let following = select_whole(&level, false, 3, Position::Offset(0))?;
     assert_eq!(keys(&following)?, ["asset/b", "asset/c", "asset/a"]);
-    assert!(following.more(3), "the missing value still follows");
-    assert_eq!(following.total(), None);
-    let descending = select_whole(&level, true, 4, None)?;
+    assert!(
+        matches!(following.advance(3)?, Some(Position::Offset(3))),
+        "the missing value still follows"
+    );
+    assert_eq!(following.total(), Some(4));
+    let descending = select_whole(&level, true, 4, Position::Offset(0))?;
     assert_eq!(
         keys(&descending)?,
         ["asset/d", "asset/a", "asset/b", "asset/c"]
     );
-    assert!(!descending.more(4));
+    assert!(descending.advance(4)?.is_none());
 
-    let counted = select_whole(&level, false, 2, Some(Position::Offset(1)))?;
+    let counted = select_whole(&level, false, 2, Position::Offset(1))?;
     assert_eq!(keys(&counted)?, ["asset/c", "asset/a"]);
     assert_eq!(counted.total(), Some(4));
     assert!(matches!(counted.advance(2)?, Some(Position::Offset(3))));
-    let past = select_whole(&level, false, 2, Some(Position::Offset(9)))?;
+    let past = select_whole(&level, false, 2, Position::Offset(9))?;
     assert!(past.rows.is_empty() && past.advance(0)?.is_none());
 
     assert!(matches!(
-        select_whole(&level, false, 2, Some(Position::Prefix([0, 1]))),
+        select_whole(&level, false, 2, Position::Prefix([0, 1])),
         Err(Error::Expired)
     ));
     assert!(matches!(
-        select_whole(&[candidate("a", Value::Bool(true))], false, 2, None),
+        select_whole(
+            &[candidate("a", Value::Bool(true))],
+            false,
+            2,
+            Position::Offset(0)
+        ),
         Err(Error::Corrupt)
     ));
     Ok(())

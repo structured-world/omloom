@@ -5,21 +5,14 @@ use super::{level::*, *};
 /// endpoint, so a scan pays off while it stays within this many relations a candidate.
 const SCANNED_PER_CANDIDATE: u64 = 4;
 
-pub(super) struct Unowned {
-    pub(super) resources: Vec<Candidate>,
-    /// Keys of the owners that permitted resources were found to have.
-    pub(super) parents: BTreeSet<String>,
-}
-
 struct Owner {
     incarnation: String,
     kind: i32,
     /// A hypervisor role the caller may read.
     hypervisor: bool,
-    parent: bool,
 }
 
-/// The existence probe asks only about the candidate, without listing its parents.
+/// Select roots inside an existence probe or a page without listing their parents.
 pub(super) fn root_condition(
     context: &Context,
     values: &mut HashMap<String, Value>,
@@ -68,7 +61,7 @@ impl Tx<'_> {
         entry: &str,
         view: api::View,
         child_kinds: &[wire::AssetKind],
-    ) -> Result<Unowned> {
+    ) -> Result<Vec<Candidate>> {
         let mut candidates = self.candidates(read, entry, read.values.clone(), |_| true)?;
         let mut owned = vec![false; candidates.len()];
         // Resources whose owner may be known, by identity.
@@ -124,7 +117,7 @@ impl Tx<'_> {
             )?;
             for (index, end, relation) in edges {
                 let candidate = &candidates[index];
-                let Some(Some(owner)) = owners.get_mut(&end.asset) else {
+                let Some(Some(owner)) = owners.get(&end.asset) else {
                     continue;
                 };
                 if end.incarnation == owner.incarnation
@@ -135,20 +128,12 @@ impl Tx<'_> {
                         || groups_virtualization(owner, candidate.kind))
                 {
                     owned[index] = true;
-                    owner.parent = true;
                 }
             }
         }
         let mut owned = owned.into_iter();
         candidates.retain(|_| !owned.next().expect("one mark a candidate"));
-        Ok(Unowned {
-            resources: candidates,
-            parents: owners
-                .into_iter()
-                .filter(|(_, owner)| owner.as_ref().is_some_and(|owner| owner.parent))
-                .map(|(asset, _)| format!("asset/{asset}"))
-                .collect(),
-        })
+        Ok(candidates)
     }
 
     /// Adds the named owners; one the caller may not see is kept as absent.
@@ -190,7 +175,6 @@ impl Tx<'_> {
                     incarnation: string(&row, "incarnation")?,
                     kind: kind(&row)?,
                     hypervisor: row.get("hypervisor") == Some(&Value::Bool(true)),
-                    parent: false,
                 }),
             );
         }

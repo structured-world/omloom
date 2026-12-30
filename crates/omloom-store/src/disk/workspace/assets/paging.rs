@@ -226,18 +226,15 @@ fn row_place(row: &Properties) -> Result<(Place<'_>, &str)> {
     ))
 }
 
-/// Cuts a page out of a selection read whole. Without a position the selection already
-/// follows the last shown resource.
+/// Cuts a counted page out of a selection read whole.
 pub(super) fn select_whole(
     whole: &[level::Candidate],
     descending: bool,
     limit: u32,
-    position: Option<Position>,
+    position: Position,
 ) -> Result<Selection> {
-    let offset = match position {
-        None => 0,
-        Some(Position::Offset(offset)) => offset,
-        Some(Position::Prefix(_)) => return Err(Error::Expired),
+    let Position::Offset(offset) = position else {
+        return Err(Error::Expired);
     };
     let mut places = whole
         .iter()
@@ -251,15 +248,9 @@ pub(super) fn select_whole(
         .take(limit as usize)
         .map(|(_, asset)| props([("key", text(format!("asset/{asset}")))]))
         .collect();
-    let extent = if position.is_some() {
-        Extent::Counted {
-            total: places.len() as u64,
-            offset,
-        }
-    } else {
-        Extent::Uncounted {
-            more: places.len() > rows.len(),
-        }
+    let extent = Extent::Counted {
+        total: places.len() as u64,
+        offset,
     };
     Ok(Selection { rows, extent })
 }

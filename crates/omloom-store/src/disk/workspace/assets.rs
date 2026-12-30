@@ -833,8 +833,6 @@ impl Store {
         let mut owners = Vec::new();
         // A selection read whole that no further condition narrows.
         let mut whole = None;
-        // Owners the top level has already seen a permitted child of.
-        let mut parents = BTreeSet::new();
         let mut bindings = vec!["a".to_owned()];
         let mut predicate_joins = Vec::new();
         let omit_host_local = query.omit_host_local
@@ -964,9 +962,9 @@ impl Store {
                     .map(|kind| wire::AssetKind::try_from(*kind).map_err(|_| Error::Invalid))
                     .collect::<Result<Vec<_>>>()?
             };
-            if reading == Reading::Presence {
-                // Keep ownership in the predicate so the first permitted match settles
-                // the probe without retrieving the candidates or their ordering.
+            if reading != Reading::Counted {
+                // Filter ownership before the ordered page or existence limit so
+                // neither needs the level's candidate rows in the application.
                 if owners.is_empty() {
                     predicate_joins.push(format!(" WITH a WHERE {}", clauses.join(" AND ")));
                     clauses.clear();
@@ -1009,9 +1007,7 @@ impl Store {
                         entry =
                             format!("UNWIND {sites} AS site_key MATCH (a:OmRow {{key:site_key}})");
                     }
-                    let top = tx.unowned(&read, &entry, view, &child_kinds)?;
-                    parents = top.parents;
-                    top.resources
+                    tx.unowned(&read, &entry, view, &child_kinds)?
                 } else {
                     tx.owned(&read, &owners, &child_kinds)?
                 };
@@ -1239,9 +1235,8 @@ impl Store {
             }
         }
         let term = query.search.trim().to_lowercase();
-        // Pages use the set of text matches. Presence can stop at the first
-        // permitted key, with the same host-local exclusion as other probes.
-        let text_only = reading != Reading::Presence
+        // Only counted lists use the complete set of text matches.
+        let text_only = reading == Reading::Counted
             && !term.is_empty()
             && term.parse::<AssetId>().is_err()
             && term.parse::<std::net::IpAddr>().is_err()
@@ -1252,7 +1247,7 @@ impl Store {
             && query.responsibility.is_none()
             && !query.unplaced
             && !without_site;
-        if omit_host_local && (!level_only || reading == Reading::Presence) && !text_only {
+        if omit_host_local && (!level_only || reading != Reading::Counted) && !text_only {
             predicate_joins.push(" OPTIONAL MATCH (local_ip:OmRow) WHERE local_ip.key='network/'+a.asset+'/'+a.incarnation".into());
             bindings.push("local_ip".into());
             clauses.push(format!(
@@ -1548,7 +1543,6 @@ impl Store {
         }
         let limit = query.limit;
         let selected = if let Some(whole) = &whole {
-            let position = (reading == Reading::Counted).then_some(position);
             paging::select_whole(whole, query.descending, limit, position)?
         } else if matches!(reading, Reading::Uncounted { .. }) {
             paging::select_following(&tx, &bases, values, &sort, query.descending, limit)?
@@ -1718,7 +1712,7 @@ impl Store {
             let mut hints = tx.item_contexts(context, &rows, &query)?;
             tx.workload_ownership(context, &rows, &mut hints)?;
             if matches!(reading, Reading::Uncounted { .. }) {
-                let childless = tx.childless(context, &rows, &parents)?;
+                let childless = tx.childless(context, &rows)?;
                 for hint in &mut hints {
                     hint.childless = childless.contains(&parse_target(hint.target.as_ref())?);
                 }
@@ -2007,7 +2001,7 @@ impl Store {
             };
             detail.path = tx.requested_paths(context, &itself, MAX_REPLY_BYTES)?.1;
             detail.childless = !tx
-                .childless(context, std::slice::from_ref(&row), &BTreeSet::new())?
+                .childless(context, std::slice::from_ref(&row))?
                 .is_empty();
             tx.read_network_page(context, target, asset.kind, working, None, &mut detail)?;
         }

@@ -215,6 +215,51 @@ fn browsed_levels_follow_permitted_ownership() -> TestResult {
     Ok(())
 }
 
+// The tree needs one extra key to say there is another page. Neither a wide rack
+// nor a top level nor a broad text search may return the whole selection to the store.
+#[test]
+fn navigator_pages_read_only_the_requested_keys_and_lookahead() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let rack = create(&store, &actor, K::Rack, "R07")?;
+    for index in 0..7 {
+        create(&store, &actor, K::Rack, &format!("R{index:02}"))?;
+        child(&store, &actor, &rack, K::Device, &format!("edge-{index}"))?;
+    }
+    let before = store.usage()?;
+    store.set_diagnostic_query_inputs_check(|statement, parameters| {
+        assert!(
+            !statement.contains("r.to_asset AS to_asset")
+                && !statement.contains("s.parent AS key, s.field AS field")
+                && !statement.contains("count(DISTINCT a.key)"),
+            "unexpected population read: {statement}"
+        );
+        if statement.contains(" AS ordering") && !statement.contains("a.revision=") {
+            assert!(statement.contains("LIMIT $limit"), "{statement}");
+            let bound = parameters
+                .and_then(|p| p.get("limit"))
+                .and_then(|v| v.as_int());
+            assert_eq!(bound, Some(3), "{statement}");
+        }
+    });
+    for (focus, search, expected) in [(None, "", 8), (Some(rack), "", 7), (None, "edge", 7)] {
+        let query = api::Query {
+            level_only: search.is_empty(),
+            focus,
+            search: search.into(),
+            limit: 2,
+            ..query()
+        };
+        let pages = browse_all(&store, &actor, &query)?;
+        assert_eq!(browsed_ids(&pages).len(), expected);
+        assert!(pages[0].more);
+        assert!(!pages.last().unwrap().more);
+    }
+    assert_eq!(before, store.usage()?);
+    Ok(())
+}
+
 // A scope check needs a single visible match, including when a hidden owner makes a
 // resource a root. It must not load a rack's children or sort the whole top level.
 #[test]
