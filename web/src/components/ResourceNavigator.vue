@@ -4,7 +4,13 @@ import type { Navigator, ResourceEntry } from '@/composables/use-resource-naviga
 import type { Distinctions } from '@/composables/use-resource-context';
 import ResourceLevels from './ResourceLevels.vue';
 
-defineProps<{ navigator: Navigator; selected: string; phone: boolean }>();
+defineProps<{
+  navigator: Navigator;
+  selected: string;
+  /** The way in the tree to the row that stands for the open resource. */
+  way: readonly string[] | undefined;
+  phone: boolean;
+}>();
 const emit = defineEmits<{
   browse: [entry: ResourceEntry, words: Distinctions, found: boolean];
   open: [entry: ResourceEntry, words: Distinctions, found: boolean];
@@ -47,6 +53,7 @@ defineExpose({ focus: () => levels.value?.focus() });
       :view="navigator.levels"
       :caption="$t('workspace.tree.label')"
       :selected="selected"
+      :way="way"
       :phone="phone"
       :matches="false"
       @browse="(entry, words) => emit('browse', entry, words, false)"

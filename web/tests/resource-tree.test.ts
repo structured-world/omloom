@@ -167,6 +167,52 @@ async function scrolled(tree: ResourceTree<Entry>, height = PAGE): Promise<strin
   return seen;
 }
 
+// A shared resource has several rows, and only one of them may be marked as current. Its place
+// has to outlive a closed branch, and may be given up only when it is certainly not there.
+test('a way names one of several rows of a resource and outlives its branch', async () => {
+  const inventory = new Inventory(['gateway', 'prefix']);
+  inventory.fill('prefix', ['gateway']);
+  const tree = open(inventory);
+  tree.show(0, 4);
+  await settled();
+  assert.equal(tree.occurrences('gateway').length, 1);
+  const prefix = node(tree, 'prefix');
+  tree.expand(prefix);
+  await settled();
+  const [first, second] = tree.occurrences('gateway');
+  assert.ok(first && second);
+  assert.deepEqual(tree.wayTo(first), ['gateway']);
+  assert.deepEqual(tree.wayTo(second), ['prefix', 'gateway']);
+  assert.equal(tree.locate(['gateway']), first);
+  assert.equal(tree.locate(['prefix', 'gateway']), second);
+
+  tree.collapse(prefix);
+  assert.equal(tree.locate(['prefix', 'gateway']), 'hidden');
+  assert.deepEqual(tree.occurrences('gateway'), [first]);
+  tree.expand(prefix);
+  assert.equal(tree.locate(['prefix', 'gateway']), 'hidden', 'its level is not read yet');
+  await settled();
+  assert.equal(typeof tree.locate(['prefix', 'gateway']), 'object');
+
+  inventory.remove('prefix', 'gateway');
+  tree.refresh(inventory.revision);
+  await settled();
+  assert.equal(tree.locate(['prefix', 'gateway']), 'gone');
+  assert.equal(tree.locate(['gateway']), first);
+});
+
+test('a resource missing from the read pages of a longer level is not gone', async () => {
+  const inventory = new Inventory(numbered(PAGE * 3));
+  const tree = open(inventory);
+  tree.show(0, 1);
+  await settled();
+  const last = inventory.names().at(-1)!;
+  assert.equal(tree.locate([last]), 'hidden');
+  await scrolled(tree);
+  assert.equal(tree.locate([last]), node(tree, last));
+  assert.equal(tree.locate(['nobody']), 'gone');
+});
+
 // A wide level must cost what is on the screen, not what the inventory holds.
 test('only pages near the screen are read', async () => {
   const inventory = new Inventory(numbered(10_000));

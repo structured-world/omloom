@@ -241,6 +241,43 @@ export class ResourceTree<E extends TreeEntry> {
     return node.page.level.parent;
   }
 
+  /** The keys on the way to a node, which name its place even after the node itself was dropped. */
+  wayTo(node: TreeNode<E>): string[] {
+    const way: string[] = [];
+    for (let at: TreeNode<E> | undefined = node; at; at = this.parentOf(at))
+      way.unshift(at.entry.key);
+    return way;
+  }
+
+  /**
+   * The node at the end of a way. It is `hidden` below a closed branch or on a page that waits
+   * to be read, and `gone` only when its whole level is known and does not list it.
+   */
+  locate(way: readonly string[]): TreeNode<E> | 'hidden' | 'gone' {
+    let level: Level<E> | undefined = this.root;
+    let node: TreeNode<E> | undefined;
+    for (const key of way) {
+      if (!level) return 'hidden';
+      node = undefined;
+      for (const page of level.pages) node ??= page.nodes?.find((it) => it.entry.key === key);
+      if (!node) {
+        const read = level.pages.every((page) => page.nodes && page.revision >= this.revision);
+        return read ? 'gone' : 'hidden';
+      }
+      level = node.level;
+    }
+    return node ?? 'gone';
+  }
+
+  /** Every node of a resource among the pages in memory. */
+  occurrences(key: string): TreeNode<E>[] {
+    const found: TreeNode<E>[] = [];
+    for (const page of this.loaded)
+      if (this.contains(page))
+        for (const node of page.nodes ?? []) if (node.entry.key === key) found.push(node);
+    return found;
+  }
+
   /** The unbroken run of siblings in memory around this node that are alike. */
   alike(node: TreeNode<E>, like: (entry: E) => boolean): E[] {
     const found: E[] = [];

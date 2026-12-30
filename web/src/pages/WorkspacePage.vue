@@ -18,6 +18,7 @@ import { workspaceViews } from '@/components/workspace-views';
 import {
   isBranch,
   useResourceNavigator,
+  type LevelView,
   type ResourceEntry,
 } from '@/composables/use-resource-navigator';
 import { ownerDistinctions, type Distinctions } from '@/composables/use-resource-context';
@@ -180,8 +181,13 @@ const columnOptions = computed(() => {
       options.push({ id, name: t('workspace.columns.unavailable', { id }) });
   return options;
 });
+/** Which row of the tree stands for a resource that is on several ways through it. */
+interface TreeWay {
+  tree: symbol;
+  id: string;
+  keys: readonly string[];
+}
 /** A list as it was when a card was opened from it, for a person who comes back to it. */
-type LeftRow = WeakRef<TreeNode<ResourceEntry>> | undefined;
 interface LeftList {
   query: string;
   cursor: LocationQueryValue | LocationQueryValue[] | undefined;
@@ -191,7 +197,7 @@ interface LeftList {
   /** Undefined when the list takes care of the focus itself. */
   opener: WeakRef<HTMLElement> | undefined;
   /** The row of the tree that opened the card; later cards may have moved the mark from it. */
-  row: LeftRow;
+  row: TreeWay | undefined;
   /** Finds the row again when another read has drawn it anew. */
   target: string;
 }
@@ -690,16 +696,88 @@ function chosenInTree({ item, key: id }: ResourceEntry, words: Distinctions, mat
 const treePane = ref<InstanceType<typeof ResourceNavigator>>();
 const shownLevels = () => navigator.value?.matches.value ?? navigator.value?.levels;
 /** Addresses left by a choice in the tree, with the row that was chosen there; the latest is last. */
-const leftFromTree = new Map<string, LeftRow>();
-function chosenRow(): LeftRow {
-  const row = shownLevels()?.active.value;
-  return row && new WeakRef(row);
-}
-/** The row may have gone with its branch, or belong to a search that is over. */
-function markAgain(left: LeftRow) {
-  const row = left?.deref();
+const leftFromTree = new Map<string, TreeWay | undefined>();
+const chosenRow = () => wayOf(shownLevels()?.active.value, shownLevels());
+/**
+ * The row is found by its way, as a branch that was closed and opened again has new nodes. In
+ * a branch that stays closed its nearest shown owner stands for it. A search can be over.
+ */
+function markAgain(left: TreeWay | undefined) {
   const levels = shownLevels();
-  if (row && levels?.tree.value.indexOf(row) !== undefined) levels.active.value = row;
+  if (!left || left.tree !== levels?.id) return;
+  for (let end = left.keys.length; end > 0; end--) {
+    const row = levels.tree.value.locate(left.keys.slice(0, end));
+    if (typeof row === 'string') continue;
+    if (levels.active.value !== row) levels.resume(row);
+    return;
+  }
+}
+/** By the step of the history, so that Back finds the row that was current there. */
+const treeWays = new Map<number, TreeWay>();
+/** The way that belongs to the address, which can be ahead of the card on the screen. */
+const chosenWay = shallowRef<TreeWay>();
+/** The way to the resource on the screen. */
+const currentWay = shallowRef<TreeWay>();
+function placeIn({ asset, incarnation, branch, branchInc }: LocationQuery) {
+  const [assetId, inc] = asset ? [asset, incarnation] : [branch, branchInc];
+  return typeof assetId === 'string' && typeof inc === 'string'
+    ? key({ assetId, incarnation: inc })
+    : '';
+}
+function keepWay(way: TreeWay | undefined) {
+  const step = historyStep();
+  chosenWay.value = way;
+  treeWays.delete(step);
+  if (way) treeWays.set(step, way);
+  for (const oldest of treeWays.keys()) {
+    if (treeWays.size <= MAX_LEFT_MARKS) break;
+    treeWays.delete(oldest);
+  }
+}
+/** Only for the resource at the address: another choice may have overtaken this one. */
+function keepWayTo(way: TreeWay | undefined) {
+  if (way && way.id === placeIn(route.query)) keepWay(way);
+}
+function wayOf(
+  node: TreeNode<ResourceEntry> | undefined,
+  levels = navigator.value?.levels,
+): TreeWay | undefined {
+  if (!node || !levels) return undefined;
+  return { tree: levels.id, id: node.entry.key, keys: levels.tree.value.wayTo(node) };
+}
+onUnmounted(
+  router.afterEach((to, from, failure) => {
+    if (failure) return;
+    if (to.fullPath === historyTarget) chosenWay.value = treeWays.get(historyStep());
+    else keepWay(placeIn(to.query) === placeIn(from.query) ? chosenWay.value : undefined);
+  }),
+);
+watchEffect(() => {
+  const levels = navigator.value?.levels;
+  const tree = levels?.tree.value;
+  const id = key(place.value?.target);
+  const fits = (way: TreeWay | undefined) =>
+    !!tree && way?.id === id && way.tree === levels?.id && tree.locate(way.keys) !== 'gone';
+  if (fits(chosenWay.value)) currentWay.value = chosenWay.value;
+  else if (!fits(currentWay.value)) {
+    // Opened from elsewhere: a single row stands for it, but nothing tells which one of several.
+    const rows = tree && id ? tree.occurrences(id) : [];
+    currentWay.value = rows.length === 1 ? wayOf(rows[0]) : undefined;
+    // More rows of it can appear later, and the mark stays where it was.
+    if (!chosenWay.value) keepWayTo(currentWay.value);
+  }
+});
+/**
+ * Opens the tree at its current row, or else on the way that the page shows to this place;
+ * the row reached there is the current one from then on.
+ */
+function revealPlace(levels: LevelView | undefined) {
+  const shown = place.value?.path?.resources.map(({ target }) => key(target));
+  const way = currentWay.value?.keys ?? shown;
+  if (!way) return;
+  levels?.reveal(way, (node) => {
+    if (!currentWay.value) keepWayTo(wayOf(node));
+  });
 }
 async function browseFromTree(entry: ResourceEntry, words: Distinctions, matched: boolean) {
   const stay = !treeScreen.value;
@@ -710,6 +788,7 @@ async function browseFromTree(entry: ResourceEntry, words: Distinctions, matched
     name: identityTitle(item, entry.context?.prefixCidr),
     stay,
   });
+  if (!matched) keepWayTo(row);
   if (route.fullPath === address) return;
   leftFromTree.set(address, row);
   for (const oldest of leftFromTree.keys()) {
@@ -720,13 +799,10 @@ async function browseFromTree(entry: ResourceEntry, words: Distinctions, matched
 /** Continues in the tree where a branch was chosen, unless the person has the focus elsewhere. */
 function returnToTree(address: string) {
   if (document.activeElement !== document.body) return;
-  if (!treePane.value) {
-    if (phone.value) pathBar.value?.focusTree();
-    else pathBar.value?.focus();
-    return;
-  }
   markAgain(leftFromTree.get(address));
-  treePane.value.focus();
+  if (treePane.value) treePane.value.focus();
+  else if (phone.value) pathBar.value?.focusTree();
+  else pathBar.value?.focus();
 }
 onUnmounted(
   router.afterEach((to, from, failure) => {
@@ -741,18 +817,18 @@ onUnmounted(
       arrival = { route: to.fullPath, go: () => returnToTree(to.fullPath) };
   }),
 );
-function openFromTree(entry: ResourceEntry, words: Distinctions, matched: boolean) {
+async function openFromTree(entry: ResourceEntry, words: Distinctions, matched: boolean) {
   const row = chosenRow();
   const { target } = chosenInTree(entry, words, matched);
-  return open(target, route.query, route.query, undefined, row);
+  await open(target, route.query, route.query, undefined, row);
+  if (!matched) keepWayTo(row);
 }
 function openTreeScreen() {
   treeChoice = false;
   // An earlier choice that arrives now must not take the focus from the tree.
   arrival = undefined;
   treeScreen.value = true;
-  const path = place.value?.path;
-  if (path && !navigator.value?.matches.value) navigator.value?.levels.reveal(path.resources);
+  if (!navigator.value?.matches.value) revealPlace(navigator.value?.levels);
 }
 /** Without a choice the focus goes back to the button that opened the tree. */
 function treeScreenClosed() {
@@ -761,8 +837,7 @@ function treeScreenClosed() {
 watch([navigator, () => navigator.value?.matches.value], ([tree, matches], [former, before]) => {
   if (tree !== former || matches || !before) return;
   const current = place.value;
-  if (found && current?.path && found === key(current.target))
-    tree?.levels.reveal(current.path.resources);
+  if (found && current?.path && found === key(current.target)) revealPlace(tree?.levels);
   found = '';
 });
 watch(phone, () => {
@@ -1582,7 +1657,7 @@ async function open(
   selection: LocationQuery = route.query,
   parent: LocationQuery = selection,
   opener: HTMLElement | null = focusedControl() ?? null,
-  row?: LeftRow,
+  row?: TreeWay,
 ) {
   if (!target) return;
   // The inspected selection can outlive its route while the list reloads.
@@ -1710,8 +1785,11 @@ function returnToOpener(left: LeftList) {
   if (!left.opener) return;
   markAgain(left.row);
   const former = left.opener.deref();
-  const opener = former?.isConnected ? former : linkInList(left.target);
-  if (opener) giveFocus(opener, { preventScroll: true });
+  if (former?.isConnected) return giveFocus(former, { preventScroll: true });
+  // The tree of a phone has closed since; the same resource in the list can be off the screen.
+  if (left.row && phone.value) return pathBar.value?.focusTree();
+  const link = linkInList(left.target);
+  if (link) giveFocus(link, { preventScroll: true });
   else pathBar.value?.focus();
 }
 /** What opens a resource from its row, when the list on the screen has one. */
@@ -2299,6 +2377,7 @@ defineExpose({
         ref="treePane"
         :navigator="navigator"
         :selected="key(place?.target)"
+        :way="currentWay?.keys"
         :phone="false"
         @browse="browseFromTree"
         @open="openFromTree"
@@ -2325,6 +2404,7 @@ defineExpose({
           v-if="navigator"
           :navigator="navigator"
           :selected="key(place?.target)"
+          :way="currentWay?.keys"
           phone
           @browse="browseFromTree"
           @open="openFromTree"

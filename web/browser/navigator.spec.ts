@@ -1738,6 +1738,167 @@ test('Back on a phone returns to the button of the tree in which a branch was ch
   });
 });
 
+// The row of the same leaf in the list is below the fold, where the next Enter would open a card
+// that the person does not see.
+test('Back from a leaf on a phone returns to the visible button of the tree', async ({ page }) => {
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    for (let at = 0; at < 24; at++)
+      await create(m.AssetKind.DEVICE, `host-${String(at).padStart(2, '0')}`);
+    await page.setViewportSize({ width: 375, height: 720 });
+    await page.goto(url);
+    const browse = treeEntry(page);
+    const heading = (name: string) =>
+      details(page).getByRole('heading', { name, exact: true, level: 2 });
+    const choose = async (name: string) => {
+      await browse.click();
+      await treeRow(page, name).click();
+      await expect(heading(name)).toBeFocused();
+    };
+    const close = async () => {
+      await page.keyboard.press('Tab');
+      await expect(details(page).locator(':focus')).toHaveAccessibleName('Close resource details');
+      await page.keyboard.press('Enter');
+    };
+    const link = rowsOf(page).getByRole('button', { name: 'host-20', exact: true });
+    await expect(link).toBeAttached();
+    await expect(link).not.toBeInViewport();
+
+    await choose('host-20');
+    await close();
+    await expect(details(page)).toHaveCount(0);
+    await expect(browse).toBeFocused();
+    await expect(browse).toBeInViewport({ ratio: 1 });
+
+    // Two cards on, the tree still goes on from the row that opened the first of them.
+    await choose('host-20');
+    await choose('host-01');
+    await close();
+    await expect(heading('host-20')).toBeFocused();
+    await close();
+    await expect(details(page)).toHaveCount(0);
+    await expect(browse).toBeFocused();
+    await expect(browse).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Enter');
+    await expect(resourceTree(page).locator('.resource-row.active')).toHaveAttribute(
+      'title',
+      'host-20',
+    );
+    await expect(treeRow(page, 'host-20')).toBeInViewport({ ratio: 1 });
+    await page.getByRole('dialog').getByRole('button', { name: 'Back', exact: true }).click();
+
+    // A card opened from the list still returns to its own row there.
+    await link.click();
+    await expect(heading('host-20')).toBeFocused();
+    await close();
+    await expect(link).toBeFocused();
+    await expect(link).toBeInViewport({ ratio: 1 });
+  });
+});
+
+// One address belongs to its prefix and stands at the top too, as in any shared placement.
+test('one row of a shared resource is current, the one that was chosen', async ({ page }) => {
+  await withFieldHost(async (url) => {
+    const { m, rpc, create } = workspaceClient(url);
+    const { L2_DOMAIN, ADDRESS_SPACE, PREFIX, IP_ADDRESS, DEVICE } = m.AssetKind;
+    await create(L2_DOMAIN, 'Applications domain');
+    const space = await create(ADDRESS_SPACE, 'Main space');
+    const allocate = (kind: number, name: string, cidr: string) =>
+      rpc({
+        oneofKind: 'network',
+        network: m.Network.create({
+          kind,
+          name,
+          cidr,
+          addressSpace: space,
+          sharing: m.SharedUse.EXCLUSIVE,
+        }),
+      });
+    await allocate(PREFIX, 'Applications', '198.51.100.0/24');
+    await allocate(IP_ADDRESS, 'Applications gateway', '198.51.100.1/24');
+    await create(DEVICE, 'vm-api');
+    await page.setViewportSize(DESKTOP);
+    await page.goto(url);
+    await expandRow(page, 'Applications');
+    const rows = treeRow(page, 'Applications gateway');
+    await expect(rows).toHaveCount(2);
+    const inner = resourceTree(page).locator('[aria-level="2"][title^="Applications gateway"]');
+    const outer = resourceTree(page).locator('[aria-level="1"][title^="Applications gateway"]');
+    const current = resourceTree(page).locator('[aria-current]');
+    const only = async (row: typeof inner) => {
+      await expect(row).toHaveAttribute('aria-current', 'true');
+      await expect(current).toHaveCount(1);
+    };
+    const heading = (name: string) =>
+      details(page).getByRole('heading', { name, exact: true, level: 2 });
+
+    await inner.click();
+    await expect(heading('Applications gateway')).toBeFocused();
+    await only(inner);
+    // The same card is open already, so only the mark goes over to the other way.
+    await outer.click();
+    await only(outer);
+    await inner.click();
+    await only(inner);
+    // The keyboard passes other rows, and the open one stays where it is.
+    await resourceTree(page).focus();
+    await page.keyboard.press('End');
+    await expect(resourceTree(page).locator('.resource-row.active')).toHaveAttribute(
+      'title',
+      'vm-api',
+    );
+    await only(inner);
+
+    await page.keyboard.press('Enter');
+    await expect(heading('vm-api')).toBeFocused();
+    await only(treeRow(page, 'vm-api'));
+    await page.goBack();
+    await expect(heading('Applications gateway')).toBeFocused();
+    await only(inner);
+    // A closed branch hides the current row and passes its mark to no other.
+    await treeRow(page, 'Applications')
+      .getByRole('button', { name: /^Collapse / })
+      .click();
+    await expect(current).toHaveCount(0);
+    await expandRow(page, 'Applications');
+    await only(inner);
+
+    // The branch that was opened anew has other rows, and Back still ends on the one of this way.
+    const active = resourceTree(page).locator('.resource-row.active');
+    const leaveForHost = async () => {
+      await treeRow(page, 'vm-api').click();
+      await expect(heading('vm-api')).toBeFocused();
+    };
+    const backToTree = async () => {
+      await page.goBack();
+      await expect(heading('Applications gateway')).toBeFocused();
+      await page.goBack();
+      await expect(details(page)).toHaveCount(0);
+      await expect(resourceTree(page)).toBeFocused();
+    };
+    await leaveForHost();
+    await backToTree();
+    await expect(active).toHaveAttribute('aria-level', '2');
+    await page.keyboard.press('Enter');
+    await expect(heading('Applications gateway')).toBeFocused();
+    await only(inner);
+
+    // A branch that was left closed stays closed, and its own row takes the place of the hidden one.
+    await leaveForHost();
+    await treeRow(page, 'Applications')
+      .getByRole('button', { name: /^Collapse / })
+      .click();
+    await backToTree();
+    await expect(active).toHaveAttribute('title', /^Applications(?! gateway| domain)/);
+    await expect(active).toHaveAttribute('aria-expanded', 'false');
+
+    // A resource with a single row is marked there, wherever it was opened from.
+    await rowsOf(page).getByRole('button', { name: 'vm-api', exact: true }).click();
+    await expect(heading('vm-api')).toBeFocused();
+    await only(treeRow(page, 'vm-api'));
+  });
+});
+
 test('changes appear in the open branches without a refresh', async ({ page }) => {
   await withFieldHost(async (url) => {
     const { m, rpc, create } = workspaceClient(url);

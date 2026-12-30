@@ -33,6 +33,8 @@ const props = defineProps<{
   caption: string;
   /** The resource whose contents or details are open. */
   selected: string;
+  /** Which of its rows is the current one: a shared resource has a row on each way to it. */
+  way?: readonly string[] | undefined;
   /** Matches stand apart from the tree, so each says where it is. */
   matches: boolean;
   phone: boolean;
@@ -303,6 +305,13 @@ watch(props.view.tree, () => {
 });
 defineExpose({ focus: () => area()?.focus() });
 
+/** One row at most is current. Among matches a resource stands only once. */
+function isCurrent(node: TreeNode<ResourceEntry>) {
+  if (node.entry.key !== props.selected) return false;
+  if (props.matches) return true;
+  const own = tree().wayTo(node);
+  return own.length === props.way?.length && own.every((key, at) => key === props.way?.[at]);
+}
 const nameOf = ({ item, context }: ResourceEntry) => identityName(item, context?.prefixCidr);
 const occupantsOf = ({ context }: ResourceEntry) =>
   (context?.occupants ?? []).map((occupant) => occupant.name || label(occupant.kind)).join(', ');
@@ -433,7 +442,7 @@ type Row = ReturnType<typeof rows>[number];
             :aria-posinset="row.position"
             :aria-setsize="row.siblings"
             :aria-expanded="row.resource.openable ? !!row.node.level : undefined"
-            :aria-current="row.node.entry.key === selected ? 'true' : undefined"
+            :aria-current="isCurrent(row.node) ? 'true' : undefined"
             :title="row.resource.title"
             @vue:mounted="drawn.add(row.id)"
             @vue:unmounted="drawn.delete(row.id)"

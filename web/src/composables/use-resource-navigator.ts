@@ -104,15 +104,18 @@ export class LevelView {
     return this.position;
   }
 
-  /** Opens the way to a resource, named from its outermost known place. */
-  reveal(path: readonly model.OwnerContext[]) {
-    this.tree.value.reveal(
-      path.map((place) => key(place.target)),
-      (node) => {
-        this.position = undefined;
-        this.active.value = node;
-      },
-    );
+  /** Goes on from this row, which has to be in sight when the tree is shown again. */
+  resume(node: TreeNode<ResourceEntry>) {
+    this.position = undefined;
+    this.active.value = node;
+  }
+
+  /** Opens the way to a resource, named by the keys from its outermost known place. */
+  reveal(way: readonly string[], reached: (node: TreeNode<ResourceEntry>) => void) {
+    this.tree.value.reveal(way, (node) => {
+      this.resume(node);
+      reached(node);
+    });
   }
 }
 
