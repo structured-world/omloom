@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { choose, openOptions, optionTexts, search } from './choose.ts';
-import { openSavedView, savedViewRead, savedViews } from './navigation.ts';
+import { openSavedView, savedViewRead, savedViews, toggleSection } from './navigation.ts';
 import * as m from './messages.ts';
 import type {
   AssetKind,
@@ -2823,11 +2823,15 @@ test('replacement judgments invalidate quality pagination on desktop and phone',
       });
       try {
         await page.goto(`${server.url}/#/?asset=${rack.assetId}&incarnation=${rack.incarnation}`);
-        await page.getByText('Plan installation from enclosing scope', { exact: true }).click();
+        await toggleSection(page, 'Plan installation from enclosing scope');
         const planner = page.locator('.physical-planner');
         await planner
           .getByRole('button', { name: `Quality cursor ${width} · draft`, exact: true })
           .click();
+        // The arriving plan moves what is below it, also from under a click that has begun.
+        await expect(
+          planner.getByRole('heading', { name: `Quality cursor ${width} draft`, exact: true }),
+        ).toBeVisible();
         await planner.getByText('Local replacement review quality', { exact: true }).click();
         await planner
           .getByRole('button', { name: 'Load current review counts', exact: true })
@@ -5414,9 +5418,7 @@ test('physical dimensions save and reload on desktop and phone', async ({ browse
       try {
         await page.goto(server.url);
         await create(page, `Measured rack ${width}`, 'RACK');
-        await page
-          .getByText('Usable enclosure space and physical constraints', { exact: true })
-          .click();
+        await toggleSection(page, 'Usable enclosure space and physical constraints');
         await page
           .getByRole('textbox', { name: 'Measurement or specification source', exact: true })
           .fill('Measured inner mounting envelope');
@@ -5459,9 +5461,7 @@ test('physical dimensions save and reload on desktop and phone', async ({ browse
           'Physical facts saved.',
         );
         await page.reload();
-        await page
-          .getByText('Usable enclosure space and physical constraints', { exact: true })
-          .click();
+        await toggleSection(page, 'Usable enclosure space and physical constraints');
         await expect(page.getByRole('textbox', { name: 'Width (mm)', exact: true })).toHaveValue(
           '482.6',
         );
@@ -5474,7 +5474,7 @@ test('physical dimensions save and reload on desktop and phone', async ({ browse
         await expect(
           page.getByRole('textbox', { name: 'Measurement or specification source', exact: true }),
         ).toHaveValue('Measured inner mounting envelope');
-        await page.getByText('Mounting rail grid', { exact: true }).click();
+        await toggleSection(page, 'Mounting rail grid');
         await expect(page.getByLabel('Rail grid top Y (mm)', { exact: true })).toHaveValue('30');
         await expect(page.getByLabel('Rail unit count', { exact: true })).toHaveValue('40');
         await expect(page.getByLabel('Lowest printed U', { exact: true })).toHaveValue('10');
@@ -5490,13 +5490,11 @@ test('physical dimensions save and reload on desktop and phone', async ({ browse
           page.getByRole('textbox', { name: 'Z occupancy length (mm)', exact: true }),
         ).toHaveValue('1000.125');
         await create(page, `Equipment requiring connector access ${width}`);
-        await page
-          .getByText('Usable enclosure space and physical constraints', { exact: true })
-          .click();
+        await toggleSection(page, 'Usable enclosure space and physical constraints');
         await page
           .getByRole('textbox', { name: 'Measurement or specification source', exact: true })
           .fill('Measured connector access requirement');
-        await page.getByText('Equipment service and connector clearance', { exact: true }).click();
+        await toggleSection(page, 'Equipment service and connector clearance');
         await page
           .getByRole('checkbox', { name: 'Required clearance measurements are known', exact: true })
           .check();
@@ -5510,10 +5508,8 @@ test('physical dimensions save and reload on desktop and phone', async ({ browse
           'Physical facts saved.',
         );
         await page.reload();
-        await page
-          .getByText('Usable enclosure space and physical constraints', { exact: true })
-          .click();
-        await page.getByText('Equipment service and connector clearance', { exact: true }).click();
+        await toggleSection(page, 'Usable enclosure space and physical constraints');
+        await toggleSection(page, 'Equipment service and connector clearance');
         await expect(
           page.getByRole('checkbox', {
             name: 'Required clearance measurements are known',
