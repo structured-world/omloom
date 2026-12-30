@@ -251,7 +251,9 @@ const FIRST_READ_ATTEMPTS: usize = 8;
 fn starts_read(command: &api::request::Command) -> bool {
     use api::request::Command as C;
     match command {
-        C::Query(query) | C::QueryPresence(query) | C::Browse(query) => query.cursor.is_none(),
+        C::Query(query) | C::QueryPresence(query) => query.cursor.is_none(),
+        // Every such read stands on its own current basis.
+        C::Browse(_) => true,
         C::NetworkNeighborhood(query) => query.cursor.is_none(),
         C::Read(read) => read.relations_cursor.is_none() && read.network_cursor.is_none(),
         _ => false,
@@ -331,8 +333,8 @@ impl Store {
             C::QueryPresence(query) => self
                 .workspace_query_presence(context, query)
                 .map(|p| reply(api::reply::Result::QueryPresence(p))),
-            C::Browse(query) => self
-                .workspace_browse(context, query)
+            C::Browse(browse) => self
+                .workspace_browse(context, browse)
                 .map(|page| reply(api::reply::Result::BrowsePage(page))),
             C::NetworkNeighborhood(query) => self
                 .workspace_network_neighborhood(context, query, working.ok_or(Error::Invalid)?)

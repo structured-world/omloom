@@ -13,6 +13,13 @@ fn first_reads_succeed_while_another_person_writes() -> TestResult {
     let store = Store::open(dir.path(), policy())?;
     let actor = operator();
     let target = create(&store, &actor, K::Device, "reader's device")?;
+    let Reply::Page(page) = call(&store, &actor, Command::Query(query()))? else {
+        panic!("page");
+    };
+    let shown = api::ShownResource {
+        target: Some(target.clone()),
+        revision: page.items[0].revision,
+    };
     let finished = AtomicBool::new(false);
     std::thread::scope(|scope| -> TestResult {
         let writer = scope.spawn(|| {
@@ -29,7 +36,10 @@ fn first_reads_succeed_while_another_person_writes() -> TestResult {
             for command in [
                 Command::Query(query()),
                 Command::QueryPresence(query()),
-                Command::Browse(query()),
+                Command::Browse(api::Browse {
+                    query: Some(query()),
+                    after: Some(shown.clone()),
+                }),
                 Command::Read(api::Read {
                     target: Some(target.clone()),
                     ..Default::default()

@@ -645,14 +645,28 @@ message NetworkCableEnds {
   // Additional named ends can be inspected through the cable's existing details.
   bool more = 2;
 }
+message Browse {
+  // The authorized selection to read. A cursor and network topology belong to counted
+  // pages and are refused as invalid.
+  Query query = 1;
+  // Start after this shown resource in the query order, omitted to start at the beginning.
+  // It names no inventory revision, so a place in a wide level survives changes elsewhere.
+  optional ShownResource after = 2;
+}
+message ShownResource {
+  // Identity from an item that this caller has read, checked again for permission.
+  omloom.v1.AssetRef target = 1;
+  // That item's revision. A resource that was changed, removed, replaced or hidden since
+  // no longer marks the same place in the order and the read is refused as expired.
+  uint64 revision = 2;
+}
 message BrowsePage {
   // Visible requested projections in query order under this response's revision.
   // A page may contain fewer than the requested row limit to fit the reply byte ceiling.
   repeated Item items = 1;
-  // Opaque continuation after the last item of this page, absent at the end. It is bound to
-  // the query, authority and revision; after an inventory change it is refused as expired.
-  // The selection is deliberately not counted, so its size is unknown rather than zero.
-  optional string next = 2;
+  // Whether the selection continues after the last item. The selection is deliberately
+  // not counted, so its size is unknown rather than zero.
+  bool more = 2;
   // Current application revision used to prepare this page.
   uint64 revision = 3;
   // Bounded authorized owner/address hints for this page only, absent unless requested.
@@ -3050,8 +3064,8 @@ message Request {
     // Test whether the same authorized inventory selection contains any resource.
     Query query_presence = 46;
     // Read the same authorized inventory selection page by page without counting it, for a
-    // navigator whose levels may be wide. Requesting network topology is refused as invalid.
-    Query browse = 47;
+    // navigator whose levels may be wide.
+    Browse browse = 47;
   }
 }
 message Reply {

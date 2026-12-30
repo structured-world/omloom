@@ -5,11 +5,35 @@ use super::*;
 use api::{reply::Result as Reply, request::Command};
 use std::{collections::BTreeMap, slice::from_ref};
 
-fn browse(store: &Store, actor: &Context, query: api::Query) -> Result<api::BrowsePage, Error> {
-    match call(store, actor, Command::Browse(query))? {
+fn browse_after(
+    store: &Store,
+    actor: &Context,
+    query: api::Query,
+    after: Option<api::ShownResource>,
+) -> Result<api::BrowsePage, Error> {
+    let browse = api::Browse {
+        query: Some(query),
+        after,
+    };
+    match call(store, actor, Command::Browse(browse))? {
         Reply::BrowsePage(page) => Ok(page),
         _ => Err(Error::Corrupt),
     }
+}
+
+fn browse(store: &Store, actor: &Context, query: api::Query) -> Result<api::BrowsePage, Error> {
+    browse_after(store, actor, query, None)
+}
+
+fn shown(item: &api::Item) -> api::ShownResource {
+    api::ShownResource {
+        target: item.target.clone(),
+        revision: item.revision,
+    }
+}
+
+fn last_shown(page: &api::BrowsePage) -> Option<api::ShownResource> {
+    page.items.last().map(shown)
 }
 
 /// Every page of a query, following continuations until the end.
@@ -18,14 +42,14 @@ fn browse_all(
     actor: &Context,
     query: &api::Query,
 ) -> Result<Vec<api::BrowsePage>, Error> {
-    let mut query = query.clone();
-    let mut pages = Vec::new();
+    let mut pages: Vec<api::BrowsePage> = Vec::new();
     loop {
-        let page = browse(store, actor, query.clone())?;
-        query.cursor = page.next.clone();
+        let after = pages.last().and_then(last_shown);
+        let page = browse_after(store, actor, query.clone(), after)?;
+        let more = page.more;
         pages.push(page);
         assert!(pages.len() < 1_000, "continuation must advance");
-        if query.cursor.is_none() {
+        if !more {
             return Ok(pages);
         }
     }
@@ -110,10 +134,10 @@ fn browsing_splits_equal_and_missing_names_without_loss() -> TestResult {
     Ok(())
 }
 
-// A page dropped from memory is read again from its own continuation, without
-// replaying the pages before it.
+// A page dropped from memory is read again from its own place, without replaying the
+// pages before it, also after somebody else changed the level meanwhile.
 #[test]
-fn a_far_page_is_read_again_from_its_own_continuation() -> TestResult {
+fn a_far_page_is_read_again_from_its_own_place() -> TestResult {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path(), policy())?;
     let actor = operator();
@@ -129,22 +153,24 @@ fn a_far_page_is_read_again_from_its_own_continuation() -> TestResult {
     }
     let query = api::Query {
         level_only: true,
-        focus: Some(rack),
+        focus: Some(rack.clone()),
         limit: 2,
         ..query()
     };
     let pages = browse_all(&store, &actor, &query)?;
     assert_eq!(pages.len(), 6);
-    assert!(pages[5].next.is_none(), "a full last page ends the level");
-    let again = browse(
-        &store,
-        &actor,
-        api::Query {
-            cursor: pages[3].next.clone(),
-            ..query
-        },
-    )?;
+    assert!(!pages[5].more, "a full last page ends the level");
+    let place = last_shown(&pages[3]);
+    let again = browse_after(&store, &actor, query.clone(), place.clone())?;
     assert_eq!(again, pages[4]);
+
+    child(&store, &actor, &rack, K::Device, "edge 00 earlier")?;
+    let inserted = child(&store, &actor, &rack, K::Device, "edge 07 later")?;
+    let changed = browse_after(&store, &actor, query, place)?;
+    assert!(changed.revision > again.revision);
+    let shown = browsed_ids(from_ref(&changed));
+    assert_eq!(shown[0], inserted.asset_id, "the new neighbour appears");
+    assert_eq!(shown[1], browsed_ids(from_ref(&again))[0]);
     Ok(())
 }
 
@@ -389,10 +415,10 @@ fn browsing_a_prefix_merges_members_and_allocations() -> TestResult {
     Ok(())
 }
 
-// A continuation is only a position: it must not survive a change, serve another
-// query, or reveal where a resource the reader may not see would be sorted.
+// A place in the order is a permitted, current identity: a hidden, replaced or removed
+// one must not reveal where it would be sorted or silently stand for another resource.
 #[test]
-fn a_continuation_is_bound_to_its_query_and_permission() -> TestResult {
+fn a_place_must_be_a_current_permitted_resource() -> TestResult {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path(), policy())?;
     let actor = operator();
@@ -412,42 +438,68 @@ fn a_continuation_is_bound_to_its_query_and_permission() -> TestResult {
             .map(AssetRef::try_from)
             .collect::<Result<_, _>>()?,
     );
-    let next = browse(&store, &restricted, query.clone())?
-        .next
-        .ok_or("continuation")?;
-    let after = |cursor: String| api::Query {
-        cursor: Some(cursor),
+    let everything = api::Query {
+        limit: 25,
         ..query.clone()
     };
-    let shown = &devices[0].asset_id;
-    assert!(next.ends_with(shown.as_str()), "{next}");
-    let hidden = next.replace(shown.as_str(), &devices[3].asset_id);
-    assert!(matches!(
-        browse(&store, &restricted, after(hidden)),
-        Err(Error::Expired)
-    ));
-    for malformed in ["", "1", "not-an-identity"] {
-        let cursor = next.replace(shown.as_str(), malformed);
-        assert!(
-            matches!(
-                browse(&store, &restricted, after(cursor)),
-                Err(Error::Invalid)
-            ),
-            "{malformed}"
-        );
+    let listed = browse(&store, &actor, everything)?.items;
+    let read = |place: api::ShownResource| {
+        browse_after(&store, &restricted, query.clone(), Some(place))
+            .map(|page| (browsed_ids(from_ref(&page)), page.more))
+    };
+    assert_eq!(
+        read(shown(&listed[0]))?,
+        (vec![devices[1].asset_id.clone()], true)
+    );
+    assert_eq!(read(shown(&listed[2]))?, (Vec::new(), false));
+
+    let replaced = wire::AssetRef {
+        incarnation: devices[1].incarnation.clone(),
+        ..devices[0].clone()
+    };
+    let replaced = api::ShownResource {
+        target: Some(replaced),
+        ..shown(&listed[0])
+    };
+    for unknown in [shown(&listed[3]), replaced] {
+        assert!(matches!(read(unknown), Err(Error::Expired)));
     }
-    let mut other = after(next.clone());
-    other.descending = true;
+    let malformed = wire::AssetRef {
+        asset_id: "not-an-identity".into(),
+        ..devices[0].clone()
+    };
+    for target in [None, Some(malformed)] {
+        let place = api::ShownResource {
+            target,
+            revision: 1,
+        };
+        assert!(matches!(read(place), Err(Error::Invalid)));
+    }
+    // Continuing after the new place of a renamed row would skip everything between.
+    call(
+        &store,
+        &actor,
+        Command::Write(api::Write {
+            target: Some(devices[0].clone()),
+            expected: Some(listed[0].revision),
+            kind: K::Device as i32,
+            changes: vec![text_field("name", "omega")],
+            ..Default::default()
+        }),
+    )?;
+    assert!(matches!(read(shown(&listed[0])), Err(Error::Expired)));
+    let counted = api::Query {
+        cursor: Some("1".into()),
+        ..query.clone()
+    };
     assert!(matches!(
-        browse(&store, &restricted, other),
-        Err(Error::Expired)
+        browse(&store, &restricted, counted),
+        Err(Error::Invalid)
     ));
-    // The counted table and the navigator do not accept each other's positions.
-    assert!(call(&store, &restricted, Command::Query(after(next.clone()))).is_err());
-    create(&store, &actor, K::Site, "Later site")?;
+    let missing = Command::Browse(api::Browse::default());
     assert!(matches!(
-        browse(&store, &restricted, after(next)),
-        Err(Error::Expired)
+        call(&store, &restricted, missing),
+        Err(Error::Invalid)
     ));
     Ok(())
 }

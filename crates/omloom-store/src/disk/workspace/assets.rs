@@ -41,8 +41,8 @@ struct RelationPage {
 enum Reading {
     /// A page and the exact size of the selection.
     Counted,
-    /// A page and whether anything follows it.
-    Uncounted,
+    /// The page after a shown resource, and whether anything follows it.
+    Uncounted { after: Option<paging::Shown> },
     /// Whether the selection holds anything at all.
     Presence,
 }
@@ -52,7 +52,10 @@ struct Selected {
     items: Vec<api::Item>,
     contexts: Vec<api::ItemContext>,
     topology: Option<api::NetworkTopology>,
+    /// Continuation of a counted reading.
     next: Option<String>,
+    /// Whether an uncounted reading continues.
+    more: bool,
     /// Known only to a counted reading.
     total: Option<u64>,
     present: bool,
@@ -583,19 +586,21 @@ impl Store {
     pub(super) fn workspace_browse(
         &self,
         context: &Context,
-        query: api::Query,
+        browse: api::Browse,
     ) -> Result<api::BrowsePage> {
-        if query
+        let query = browse.query.ok_or(Error::Invalid)?;
+        let topology = query
             .network
             .as_ref()
-            .is_some_and(|network| network.include_topology)
-        {
+            .is_some_and(|network| network.include_topology);
+        if topology || query.cursor.is_some() {
             return Err(Error::Invalid);
         }
-        let selected = self.query_inventory(context, query, None, Reading::Uncounted)?;
+        let after = browse.after.map(paging::Shown::try_from).transpose()?;
+        let selected = self.query_inventory(context, query, None, Reading::Uncounted { after })?;
         Ok(api::BrowsePage {
             items: selected.items,
-            next: selected.next,
+            more: selected.more,
             revision: selected.revision,
             contexts: selected.contexts,
         })
@@ -711,12 +716,8 @@ impl Store {
         let fingerprint = query_fingerprint(&query, context);
         let mut position = paging::Position::Offset(0);
         if let Some(cursor) = &query.cursor {
-            let place = page_position(cursor, revision, &fingerprint, context.authority_revision)?;
-            position = if reading == Reading::Uncounted {
-                paging::Position::After(place.parse().map_err(|_| Error::Invalid)?)
-            } else {
-                place.parse()?
-            };
+            position = page_position(cursor, revision, &fingerprint, context.authority_revision)?
+                .parse()?;
         }
         let mut values = HashMap::new();
         let sort = match query.sort.as_str() {
@@ -731,10 +732,10 @@ impl Store {
             "a.parent='assets'".to_owned(),
             visible_clause(context, None, &mut values),
         ];
-        if let paging::Position::After(asset) = position {
+        if let Reading::Uncounted { after: Some(shown) } = reading {
             // Placed with the resource's own conditions, so that rows already shown
             // are dropped before any parent probe or join is paid for them.
-            let boundary = paging::Boundary::read(&tx, context, asset, &sort, &values)?;
+            let boundary = paging::Boundary::read(&tx, context, shown, &sort, &values)?;
             clauses.push(boundary.clause(&sort, query.descending, &mut values));
         }
         let mut site_entry = None;
@@ -1492,7 +1493,7 @@ impl Store {
             });
         }
         let limit = query.limit;
-        let selected = if reading == Reading::Uncounted {
+        let selected = if matches!(reading, Reading::Uncounted { .. }) {
             paging::select_following(&tx, &bases, values, &sort, query.descending, limit)?
         } else {
             paging::select(
@@ -1710,6 +1711,7 @@ impl Store {
         }
         Ok(Selected {
             present: !items.is_empty(),
+            more: selected.more(emitted),
             next: selected.advance(emitted)?.map(|position| {
                 format!(
                     "{revision}:{fingerprint}:{}:{position}",

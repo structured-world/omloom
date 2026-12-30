@@ -4,18 +4,16 @@ use core::{cmp::Ordering, fmt, str::FromStr};
 #[cfg(test)]
 mod tests;
 
-/// The longest rendered position: an identity, or two offsets of 20 digits each.
+/// The longest rendered position: two offsets of 20 digits each.
 pub(super) const MAX_POSITION_BYTES: usize = 41;
 
+/// Where a counted page starts.
 #[derive(Clone, Copy)]
 pub(super) enum Position {
     Offset(u64),
     Prefix([u64; 2]),
-    /// The last resource already shown by an uncounted read.
-    After(AssetId),
 }
 
-/// Positions of counted pages. An uncounted read accepts only an identity.
 impl FromStr for Position {
     type Err = Error;
 
@@ -41,7 +39,6 @@ impl fmt::Display for Position {
         match self {
             Self::Offset(offset) => write!(formatter, "{offset}"),
             Self::Prefix([members, allocations]) => write!(formatter, "{members},{allocations}"),
-            Self::After(asset) => write!(formatter, "{asset}"),
         }
     }
 }
@@ -76,7 +73,12 @@ impl Selection {
         }
     }
 
-    /// Where the next page starts when only the first `emitted` rows were sent,
+    /// Whether an uncounted read continues when only the first `emitted` rows were sent.
+    pub(super) fn more(&self, emitted: usize) -> bool {
+        matches!(self.extent, Extent::Uncounted { more } if more || emitted < self.rows.len())
+    }
+
+    /// Where the next counted page starts when only the first `emitted` rows were sent,
     /// absent when nothing follows them.
     pub(super) fn advance(&self, emitted: usize) -> Result<Option<Position>> {
         debug_assert!(emitted <= self.rows.len());
@@ -98,15 +100,25 @@ impl Selection {
                 let rank = offsets[0].checked_add(offsets[1]).ok_or(Error::Limit)?;
                 (rank < *total).then_some(Position::Prefix(offsets))
             }
-            Extent::Uncounted { more } => match self.rows[..emitted].last() {
-                Some(last) if *more || emitted < self.rows.len() => Some(Position::After(
-                    row_key(last)?
-                        .strip_prefix("asset/")
-                        .and_then(|asset| asset.parse().ok())
-                        .ok_or(Error::Corrupt)?,
-                )),
-                _ => None,
-            },
+            Extent::Uncounted { .. } => None,
+        })
+    }
+}
+
+/// A resource as the caller has seen it at the end of a page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Shown {
+    pub(super) target: AssetRef,
+    pub(super) revision: u64,
+}
+
+impl TryFrom<api::ShownResource> for Shown {
+    type Error = Error;
+
+    fn try_from(shown: api::ShownResource) -> Result<Self> {
+        Ok(Self {
+            target: parse_target(shown.target.as_ref())?,
+            revision: shown.revision,
         })
     }
 }
@@ -120,21 +132,24 @@ pub(super) struct Boundary {
 
 impl Boundary {
     /// A resource the caller may not see gives no boundary: its place in the order
-    /// would disclose its name.
+    /// would disclose its name. Neither does a changed one: renamed, it may have moved
+    /// past rows that were never shown.
     pub(super) fn read(
         tx: &Tx<'_>,
         context: &Context,
-        asset: AssetId,
+        shown: Shown,
         order: &str,
         values: &HashMap<String, Value>,
     ) -> Result<Self> {
-        let key = format!("asset/{asset}");
+        let key = asset_key(shown.target);
         let mut values = values.clone();
         let boundary = parameter(&mut values, text(&key));
+        let incarnation = parameter(&mut values, text(shown.target.incarnation.to_string()));
+        let revision = parameter(&mut values, int(shown.revision)?);
         let visible = visible_clause(context, None, &mut values);
         let mut rows = tx.raw(
             &format!(
-                "MATCH (a:OmRow {{key:{boundary}}}) WHERE a.parent='assets' AND a.adoption={} AND {visible} RETURN {order} AS ordering",
+                "MATCH (a:OmRow {{key:{boundary}}}) WHERE a.parent='assets' AND a.incarnation={incarnation} AND a.revision={revision} AND a.adoption={} AND {visible} RETURN {order} AS ordering",
                 wire::Adoption::Adopted as i32
             ),
             values,

@@ -1,14 +1,5 @@
 use super::*;
 
-fn keyed(count: usize) -> (Vec<Properties>, Vec<AssetId>) {
-    let assets: Vec<_> = (0..count).map(|_| AssetId::generate()).collect();
-    let rows = assets
-        .iter()
-        .map(|asset| Properties::from([("key".into(), text(format!("asset/{asset}")))]))
-        .collect();
-    (rows, assets)
-}
-
 // Continuation must not consume selected rows omitted by the reply byte budget.
 #[test]
 fn prefix_continuation_advances_only_emitted_rows() -> Result<()> {
@@ -30,44 +21,30 @@ fn prefix_continuation_advances_only_emitted_rows() -> Result<()> {
     Ok(())
 }
 
-// An uncounted read continues after the last row that was really sent, even when
-// the database had nothing more to offer but the reply was full.
+// A full reply leaves rows behind even when the database had nothing more to offer;
+// calling that the end would hide them.
 #[test]
-fn uncounted_continuation_follows_the_last_emitted_row() -> Result<()> {
+fn an_uncounted_page_reports_rows_it_could_not_send() {
     for more in [false, true] {
-        let (rows, assets) = keyed(3);
         let selected = Selection {
-            rows,
+            rows: vec![Properties::new(); 3],
             extent: Extent::Uncounted { more },
         };
         assert_eq!(selected.total(), None);
-        for emitted in [1, 2] {
-            assert_eq!(
-                selected.advance(emitted)?.map(|next| next.to_string()),
-                Some(assets[emitted - 1].to_string())
-            );
-        }
-        assert_eq!(
-            selected.advance(3)?.map(|next| next.to_string()),
-            more.then(|| assets[2].to_string())
-        );
+        assert!(selected.more(1) && selected.more(2));
+        assert_eq!(selected.more(3), more);
     }
     let empty = Selection {
         rows: Vec::new(),
         extent: Extent::Uncounted { more: false },
     };
-    assert!(empty.advance(0)?.is_none());
-    Ok(())
+    assert!(!empty.more(0));
 }
 
 // The reply reserves this many bytes for any position it may have to write.
 #[test]
 fn every_position_fits_its_reservation() {
-    for position in [
-        Position::Offset(u64::MAX),
-        Position::Prefix([u64::MAX; 2]),
-        Position::After(AssetId::generate()),
-    ] {
+    for position in [Position::Offset(u64::MAX), Position::Prefix([u64::MAX; 2])] {
         assert!(position.to_string().len() <= MAX_POSITION_BYTES);
     }
 }

@@ -1346,6 +1346,43 @@ export interface NetworkCableEnds {
     more: boolean;
 }
 /**
+ * @generated from protobuf message omloom.workspace.v1.Browse
+ */
+export interface Browse {
+    /**
+     * The authorized selection to read. A cursor and network topology belong to counted
+     * pages and are refused as invalid.
+     *
+     * @generated from protobuf field: omloom.workspace.v1.Query query = 1
+     */
+    query?: Query;
+    /**
+     * Start after this shown resource in the query order, omitted to start at the beginning.
+     * It names no inventory revision, so a place in a wide level survives changes elsewhere.
+     *
+     * @generated from protobuf field: optional omloom.workspace.v1.ShownResource after = 2
+     */
+    after?: ShownResource;
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.ShownResource
+ */
+export interface ShownResource {
+    /**
+     * Identity from an item that this caller has read, checked again for permission.
+     *
+     * @generated from protobuf field: omloom.v1.AssetRef target = 1
+     */
+    target?: AssetRef;
+    /**
+     * That item's revision. A resource that was changed, removed, replaced or hidden since
+     * no longer marks the same place in the order and the read is refused as expired.
+     *
+     * @generated from protobuf field: uint64 revision = 2
+     */
+    revision: bigint;
+}
+/**
  * @generated from protobuf message omloom.workspace.v1.BrowsePage
  */
 export interface BrowsePage {
@@ -1357,13 +1394,12 @@ export interface BrowsePage {
      */
     items: Item[];
     /**
-     * Opaque continuation after the last item of this page, absent at the end. It is bound to
-     * the query, authority and revision; after an inventory change it is refused as expired.
-     * The selection is deliberately not counted, so its size is unknown rather than zero.
+     * Whether the selection continues after the last item. The selection is deliberately
+     * not counted, so its size is unknown rather than zero.
      *
-     * @generated from protobuf field: optional string next = 2
+     * @generated from protobuf field: bool more = 2
      */
-    next?: string;
+    more: boolean;
     /**
      * Current application revision used to prepare this page.
      *
@@ -7411,11 +7447,11 @@ export interface Request {
         oneofKind: "browse";
         /**
          * Read the same authorized inventory selection page by page without counting it, for a
-         * navigator whose levels may be wide. Requesting network topology is refused as invalid.
+         * navigator whose levels may be wide.
          *
-         * @generated from protobuf field: omloom.workspace.v1.Query browse = 47
+         * @generated from protobuf field: omloom.workspace.v1.Browse browse = 47
          */
-        browse: Query;
+        browse: Browse;
     } | {
         oneofKind: undefined;
     };
@@ -9359,11 +9395,37 @@ class NetworkCableEnds$Type extends MessageType<NetworkCableEnds> {
  */
 export const NetworkCableEnds = new NetworkCableEnds$Type();
 // @generated message type with reflection information, may provide speed optimized methods
+class Browse$Type extends MessageType<Browse> {
+    constructor() {
+        super("omloom.workspace.v1.Browse", [
+            { no: 1, name: "query", kind: "message", T: () => Query },
+            { no: 2, name: "after", kind: "message", T: () => ShownResource }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.Browse
+ */
+export const Browse = new Browse$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class ShownResource$Type extends MessageType<ShownResource> {
+    constructor() {
+        super("omloom.workspace.v1.ShownResource", [
+            { no: 1, name: "target", kind: "message", T: () => AssetRef },
+            { no: 2, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.ShownResource
+ */
+export const ShownResource = new ShownResource$Type();
+// @generated message type with reflection information, may provide speed optimized methods
 class BrowsePage$Type extends MessageType<BrowsePage> {
     constructor() {
         super("omloom.workspace.v1.BrowsePage", [
             { no: 1, name: "items", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => Item },
-            { no: 2, name: "next", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 2, name: "more", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
             { no: 3, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
             { no: 4, name: "contexts", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => ItemContext }
         ]);
@@ -11924,7 +11986,7 @@ class Request$Type extends MessageType<Request> {
             { no: 44, name: "dismiss_container_recreation", kind: "message", oneof: "command", T: () => DismissContainerRecreation },
             { no: 45, name: "network_neighborhood", kind: "message", oneof: "command", T: () => NetworkNeighborhoodQuery },
             { no: 46, name: "query_presence", kind: "message", oneof: "command", T: () => Query },
-            { no: 47, name: "browse", kind: "message", oneof: "command", T: () => Query }
+            { no: 47, name: "browse", kind: "message", oneof: "command", T: () => Browse }
         ]);
     }
 }

@@ -214,14 +214,16 @@ fn level_case(
         }))?;
     }
     let before = store.usage()?;
-    let query = |focus: Option<_>, cursor| {
-        Command::Browse(api::Query {
-            limit: 25,
-            columns: vec!["name".into()],
-            level_only: true,
-            focus,
-            cursor,
-            ..Default::default()
+    let query = |focus: Option<_>, after| {
+        Command::Browse(api::Browse {
+            query: Some(api::Query {
+                limit: 25,
+                columns: vec!["name".into()],
+                level_only: true,
+                focus,
+                ..Default::default()
+            }),
+            after,
         })
     };
     let page = |command| -> Result<api::BrowsePage, Box<dyn Error>> {
@@ -233,14 +235,19 @@ fn level_case(
     // Time successive pages by their depth, so cost that grows with depth shows.
     let mut elapsed = Vec::with_capacity(count.div_ceil(25));
     let mut read = 0;
-    let mut cursor = None;
+    let mut after = None;
+    let mut ended = false;
     loop {
         let start = Instant::now();
-        let current = page(query(Some(rack.clone()), cursor))?;
+        let current = page(query(Some(rack.clone()), after))?;
         elapsed.push(start.elapsed());
         read += current.items.len();
-        cursor = current.next;
-        if cursor.is_none() {
+        after = current.items.last().map(|item| api::ShownResource {
+            target: item.target.clone(),
+            revision: item.revision,
+        });
+        if !current.more {
+            ended = true;
             break;
         }
         // A wide level needs only enough pages to show the cost of one page.
@@ -248,7 +255,7 @@ fn level_case(
             break;
         }
     }
-    if cursor.is_none() {
+    if ended {
         assert_eq!(read, count, "Every child appears exactly once");
     }
     println!(
