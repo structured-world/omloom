@@ -215,6 +215,59 @@ fn browsed_levels_follow_permitted_ownership() -> TestResult {
     Ok(())
 }
 
+// A scope check needs a single visible match, including when a hidden owner makes a
+// resource a root. It must not load a rack's children or sort the whole top level.
+#[test]
+fn level_presence_stops_at_one_permitted_match() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let rack = create(&store, &actor, K::Rack, "R07")?;
+    let host = child(&store, &actor, &rack, K::Device, "edge-07")?;
+    for port in 1..=32 {
+        child(&store, &actor, &host, K::Port, &format!("port-{port}"))?;
+    }
+    let mut hidden = operator();
+    hidden.grants[0].scope = Scope::Kinds(vec![K::Device, K::Port]);
+    let mut names = operator();
+    names.grants[0].read = Fields::Selected(vec!["name".into()]);
+    let before = store.usage()?;
+    store.set_diagnostic_query_check(|_, statement| {
+        assert!(
+            !statement.contains(" AS ordering") && !statement.contains("r.to_asset AS to_asset"),
+            "presence must not retrieve an ordered level or collect its edges: {statement}"
+        );
+        if statement.contains("RETURN a.key AS key") {
+            assert!(statement.ends_with(" LIMIT 1"), "{statement}");
+        }
+    });
+    let present = |reader: &Context, focus: Option<&wire::AssetRef>, kind: K, term: &str| {
+        let query = api::Query {
+            level_only: true,
+            focus: focus.cloned(),
+            kinds: vec![kind as i32],
+            search: term.into(),
+            ..query()
+        };
+        match call(&store, reader, Command::QueryPresence(query))? {
+            Reply::QueryPresence(result) => Ok(result.present),
+            _ => Err(Error::Corrupt),
+        }
+    };
+    assert!(present(&actor, None, K::Rack, "")?);
+    assert!(!present(&actor, None, K::Device, "")?);
+    assert!(!present(&actor, None, K::Port, "port")?);
+    assert!(present(&hidden, None, K::Device, "")?);
+    assert!(present(&names, None, K::Port, "")?);
+    assert!(present(&actor, Some(&rack), K::Device, "edge")?);
+    assert!(!present(&actor, Some(&rack), K::Port, "")?);
+    assert!(present(&actor, Some(&host), K::Port, "port-32")?);
+    assert!(!present(&names, Some(&host), K::Port, "")?);
+    assert!(!present(&actor, Some(&host), K::Port, "absent")?);
+    assert_eq!(before, store.usage()?);
+    Ok(())
+}
+
 /// Permitted owner and occupant names of every listed resource, by its own identity.
 fn surroundings(page: &api::BrowsePage) -> BTreeMap<String, (Vec<String>, Vec<String>)> {
     let names = |related: &[api::OwnerContext]| -> Vec<String> {

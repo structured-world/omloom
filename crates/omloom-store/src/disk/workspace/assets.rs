@@ -967,40 +967,74 @@ impl Store {
                     .map(|kind| wire::AssetKind::try_from(*kind).map_err(|_| Error::Invalid))
                     .collect::<Result<Vec<_>>>()?
             };
-            clauses.retain(|clause| clause != "true");
-            let read = level::LevelRead {
-                context,
-                conditions: clauses.join(" AND "),
-                order: &sort,
-                values: &values,
-                omit_host_local,
-            };
-            let resources = if browse_roots.is_empty() {
-                if let Some(sites) = &site_entry {
-                    entry = format!("UNWIND {sites} AS site_key MATCH (a:OmRow {{key:site_key}})");
+            if reading == Reading::Presence {
+                // Keep ownership in the predicate so the first permitted match settles
+                // the probe without retrieving the candidates or their ordering.
+                if owners.is_empty() {
+                    predicate_joins.push(format!(" WITH a WHERE {}", clauses.join(" AND ")));
+                    clauses.clear();
+                    clauses.push(unowned::root_condition(
+                        context,
+                        &mut values,
+                        view,
+                        &child_kinds,
+                    ));
+                } else {
+                    let keys = owners
+                        .iter()
+                        .map(|(target, _)| text(asset_key(*target)))
+                        .collect();
+                    let keys = parameter(&mut values, Value::Array(keys));
+                    let kinds: Vec<_> = owners.iter().map(|(_, kind)| *kind).collect();
+                    entry = format!(
+                        "UNWIND {keys} AS root_key MATCH (p:OmRow {{key:root_key}})-[:OmRelationFrom|OmRelationTo]-(r:OmRow)-[:OmRelationFrom|OmRelationTo]-(a:OmRow)"
+                    );
+                    bindings.extend(["p".into(), "r".into()]);
+                    clauses.push(browse_clause(
+                        context,
+                        &mut values,
+                        None,
+                        &kinds,
+                        &child_kinds,
+                    ));
                 }
-                let top = tx.unowned(&read, &entry, view, &child_kinds)?;
-                parents = top.parents;
-                top.resources
             } else {
-                tx.owned(&read, &owners, &child_kinds)?
-            };
-            if query.search.trim().is_empty()
-                && query.predicates.is_empty()
-                && query.responsibility.is_none()
-                && !query.unplaced
-                && !without_site
-            {
-                whole = Some(resources);
-            } else {
-                // Every condition so far is settled by the selected keys.
-                let keys = resources
-                    .iter()
-                    .map(|resource| text(format!("asset/{}", resource.asset)))
-                    .collect();
-                let keys = parameter(&mut values, Value::Array(keys));
-                entry = format!("UNWIND {keys} AS level_key MATCH (a:OmRow {{key:level_key}})");
-                clauses = vec!["a.parent='assets'".to_owned()];
+                clauses.retain(|clause| clause != "true");
+                let read = level::LevelRead {
+                    context,
+                    conditions: clauses.join(" AND "),
+                    order: &sort,
+                    values: &values,
+                    omit_host_local,
+                };
+                let resources = if browse_roots.is_empty() {
+                    if let Some(sites) = &site_entry {
+                        entry =
+                            format!("UNWIND {sites} AS site_key MATCH (a:OmRow {{key:site_key}})");
+                    }
+                    let top = tx.unowned(&read, &entry, view, &child_kinds)?;
+                    parents = top.parents;
+                    top.resources
+                } else {
+                    tx.owned(&read, &owners, &child_kinds)?
+                };
+                if query.search.trim().is_empty()
+                    && query.predicates.is_empty()
+                    && query.responsibility.is_none()
+                    && !query.unplaced
+                    && !without_site
+                {
+                    whole = Some(resources);
+                } else {
+                    // Every condition so far is settled by the selected keys.
+                    let keys = resources
+                        .iter()
+                        .map(|resource| text(format!("asset/{}", resource.asset)))
+                        .collect();
+                    let keys = parameter(&mut values, Value::Array(keys));
+                    entry = format!("UNWIND {keys} AS level_key MATCH (a:OmRow {{key:level_key}})");
+                    clauses = vec!["a.parent='assets'".to_owned()];
+                }
             }
         }
         let unscoped = api::WorkingContext::default();
@@ -1221,7 +1255,7 @@ impl Store {
             && query.responsibility.is_none()
             && !query.unplaced
             && !without_site;
-        if omit_host_local && !level_only && !text_only {
+        if omit_host_local && (!level_only || reading == Reading::Presence) && !text_only {
             predicate_joins.push(" OPTIONAL MATCH (local_ip:OmRow) WHERE local_ip.key='network/'+a.asset+'/'+a.incarnation".into());
             bindings.push("local_ip".into());
             clauses.push(format!(
@@ -1495,19 +1529,17 @@ impl Store {
             }
         }
         if reading == Reading::Presence {
-            let mut present = whole.as_ref().is_some_and(|whole| !whole.is_empty());
-            if whole.is_none() {
-                for base in &bases {
-                    if !tx
-                        .raw(
-                            &format!("{base} RETURN a.key AS key LIMIT 1"),
-                            values.clone(),
-                        )?
-                        .is_empty()
-                    {
-                        present = true;
-                        break;
-                    }
+            let mut present = false;
+            for base in &bases {
+                if !tx
+                    .raw(
+                        &format!("{base} RETURN a.key AS key LIMIT 1"),
+                        values.clone(),
+                    )?
+                    .is_empty()
+                {
+                    present = true;
+                    break;
                 }
             }
             tx.commit()?;

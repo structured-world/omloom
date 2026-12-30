@@ -654,6 +654,21 @@ fn virtualization_root_keeps_hosted_hypervisors_without_flattening_guests() -> T
     };
     assert_eq!(page.total, 1);
     assert_eq!(page.items[0].target.as_ref(), Some(&host));
+    // The filter suggestions must follow the same grouping as the table.
+    let present = |kind: K| {
+        let query = api::Query {
+            view: api::View::Virtualization as i32,
+            level_only: true,
+            kinds: vec![kind as i32],
+            ..query()
+        };
+        match call(&store, &actor, Command::QueryPresence(query))? {
+            Reply::QueryPresence(result) => Ok(result.present),
+            _ => Err(Error::Corrupt),
+        }
+    };
+    assert!(present(K::SoftwareInstallation)?);
+    assert!(!present(K::VirtualMachine)?);
     // Disabling the role preserves the VM's placement fact and inventory visibility.
     call(
         &store,
@@ -683,6 +698,8 @@ fn virtualization_root_keeps_hosted_hypervisors_without_flattening_guests() -> T
     };
     assert_eq!(page.total, 1);
     assert_eq!(page.items[0].target.as_ref(), Some(&guest));
+    assert!(!present(K::SoftwareInstallation)?);
+    assert!(present(K::VirtualMachine)?);
     let Reply::Detail(guest_detail) = call(
         &store,
         &actor,

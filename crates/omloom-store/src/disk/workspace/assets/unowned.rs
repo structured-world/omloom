@@ -19,6 +19,47 @@ struct Owner {
     parent: bool,
 }
 
+/// The existence probe asks only about the candidate, without listing its parents.
+pub(super) fn root_condition(
+    context: &Context,
+    values: &mut HashMap<String, Value>,
+    view: api::View,
+    child_kinds: &[wire::AssetKind],
+) -> String {
+    let mut grouping = String::new();
+    if view == api::View::Virtualization {
+        let visible = visible_clause_for(context, Some("virtualization_role"), values, "p");
+        let role = parameter(
+            values,
+            text(api::VirtualizationRole::Hypervisor.as_str_name()),
+        );
+        let device = wire::AssetKind::Device as i32;
+        let guest = wire::AssetKind::VirtualMachine as i32;
+        let installation = wire::AssetKind::SoftwareInstallation as i32;
+        grouping.push_str(&format!(
+            " AND NOT (a.kind IN [{installation},{guest}] AND p.kind={device}) AND (a.kind<>{guest} OR p.kind<>{installation} OR ({visible} AND p.virtualization_role={role}))"
+        ));
+    }
+    let mut checks = vec!["a.parent='assets'".to_owned()];
+    for (reverse, endpoint, parent) in [(false, "to_asset", "asset"), (true, "asset", "to_asset")] {
+        let groups = ownership_groups(Some(reverse), &[], child_kinds);
+        if groups.is_empty() {
+            continue;
+        }
+        let kinds = Vec::from_iter(
+            groups
+                .keys()
+                .map(|(kind, _, _)| *kind)
+                .collect::<BTreeSet<_>>(),
+        );
+        let owner = browse_clause(context, values, Some(reverse), &[], child_kinds);
+        checks.push(format!(
+            "NOT EXISTS {{ MATCH (r:OmRow {{{endpoint}:a.asset}}), (p:OmRow {{key:CASE WHEN r.parent='relations' AND r.kind IN {kinds:?} THEN 'asset/'+r.{parent} ELSE null END}}) WHERE {owner}{grouping} }}"
+        ));
+    }
+    checks.join(" AND ")
+}
+
 impl Tx<'_> {
     /// The resources `entry` binds to `a` that no permitted owner claims.
     pub(super) fn unowned(
