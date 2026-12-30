@@ -13,7 +13,7 @@ website from acquiring fixture access through DNS rebinding.
 
 ## Run
 
-With Rust, Node.js 24+, Corepack and protoc 36.2+ installed:
+With the latest stable Rust, Node.js 26+, Corepack and protoc 36.2+ installed:
 
 ```sh
 corepack enable
@@ -55,6 +55,19 @@ or assert grants. The fixture API qualifies application projection; it does not
 qualify authentication or deployment for other users.
 
 ## Work with inventory
+
+### Changes made elsewhere
+
+An open page follows the inventory revision through `Workspace.Watch` and reads
+its visible content again when the revision grows, so a change accepted in another
+browser appears without **Refresh**. The stream carries the revision only, never
+a resource identity, name or count, and it writes nothing. An open form keeps the
+entered values and says that the inventory changed.
+
+When the connection is lost, the page says that it may be out of date, reconnects
+and reads again. It never sends an interrupted change a second time. One host
+serves 64 watching pages; beyond that a page still works and **Refresh** reads the
+current inventory.
 
 ### Partly identified equipment
 
