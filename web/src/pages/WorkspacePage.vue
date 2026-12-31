@@ -21,7 +21,11 @@ import {
   type LevelView,
   type ResourceEntry,
 } from '@/composables/use-resource-navigator';
-import { ownerDistinctions, type Distinctions } from '@/composables/use-resource-context';
+import {
+  ownerDistinctions,
+  type Distinction,
+  type Distinctions,
+} from '@/composables/use-resource-context';
 import { useSoftwareFields } from '@/composables/use-software-fields';
 import { useWorkspaceWidth } from '@/composables/use-workspace-width';
 import { useI18n } from 'vue-i18n';
@@ -81,6 +85,7 @@ import { downloadCsv } from '@/components/csv-download';
 import { focusedControl } from '@/services/focused-control';
 import { giveFocus, watchDeparture, type Departure } from '@/services/given-focus';
 import { present } from '@/services/present';
+import { isIdentityEnd } from '@/services/told-apart';
 import type { TreeNode } from '@/services/resource-tree';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
 import { useWorkspaceStore } from '@/stores/workspace';
@@ -277,10 +282,18 @@ const softwareFields = useSoftwareFields();
 const secondary = { outline: true, rounded: true, noCaps: true, color: 'primary' };
 const summary = ref<InstanceType<typeof ResourceSummary>>();
 const detailHeading = computed(() => summary.value?.heading);
-/** The name of the card and its way out are both on the screen. */
+/** The card is below the way to it, and not beside the list. */
+const cardBelowWay = () => window.matchMedia('(max-width: 1349px)').matches;
+/**
+ * The name of the card and its way out are both on the screen. So is the way above the card,
+ * which alone tells it from one of the same name, unless the two do not fit together.
+ */
 function cardHeadShown() {
   const box = summary.value?.head?.getBoundingClientRect();
-  return !!box && box.top >= 0 && box.bottom <= window.innerHeight;
+  if (!box || box.top < 0 || box.bottom > window.innerHeight) return false;
+  const top = pathBar.value?.top() ?? 0;
+  // A scroll to the way can stop at a fraction of a pixel below its edge.
+  return !cardBelowWay() || top > -1 || box.bottom - top > window.innerHeight;
 }
 /** Puts the person at the card that they have opened. */
 function goToCard() {
@@ -290,10 +303,10 @@ function goToCard() {
 /** A card already in view does not move. */
 function showCardHead() {
   if (cardHeadShown()) return;
-  if (window.matchMedia('(max-width: 700px)').matches) window.scrollTo(0, 0);
-  // The card is above the list here; its heading alone would leave its place above the screen.
-  else if (window.matchMedia('(max-width: 1349px)').matches) pathBar.value?.bringToTop();
-  else summary.value?.head?.scrollIntoView({ block: 'nearest' });
+  if (!cardBelowWay()) return summary.value?.head?.scrollIntoView({ block: 'nearest' });
+  if (phone.value) window.scrollTo(0, 0);
+  // What is above the way can leave no room for the card.
+  if (!cardHeadShown()) pathBar.value?.bringToTop();
 }
 type SelectedMember = { target: AssetRef; title: string };
 const members = ref<SelectedMember[]>([]);
@@ -705,17 +718,37 @@ let found = '';
  */
 const toldWords = shallowRef<Distinctions>(new Map());
 const MAX_TOLD_WORDS = 256;
-function rememberWords(words: Distinctions) {
+/**
+ * Only the row of the `chosen` resource has just been seen. Not every namesake of what is around
+ * it is in memory, so finding nothing there does not take back what has told an owner before,
+ * and neither do other words when that was its identity. A chosen row without its identity does
+ * not take that back either, since the person has seen it before.
+ */
+function rememberWords(words: Distinctions, chosen = '') {
   if (!words.size) return;
+  const identifies = (id: string, distinction: Distinction | undefined) =>
+    isIdentityEnd(id.slice(0, id.indexOf('/')), distinction?.full ?? '');
   const known = new Map(toldWords.value);
-  for (const [id, distinction] of words) {
+  for (const [id, found] of words) {
+    const before = known.get(id);
+    const losesIdentity = identifies(id, before) && !identifies(id, found);
+    const weaker = id === chosen ? found.unseen && losesIdentity : !found.full || losesIdentity;
+    const kept = weaker ? before : found;
+    if (!kept) continue;
     known.delete(id);
-    known.set(id, distinction);
+    known.set(id, kept);
   }
   toldWords.value = new Map([...known].slice(-MAX_TOLD_WORDS));
 }
-function chosenInTree({ item, key: id }: ResourceEntry, words: Distinctions, matched: boolean) {
-  rememberWords(words);
+/** Opens a resource with the words by which its own list has told it from its namesakes. */
+function openListed(target: AssetRef | undefined, words?: Distinction) {
+  const opening = open(target);
+  // After the descriptions of owners on this page, which `open` remembers before it waits: the
+  // chosen row can be one of them, and its own words are those that the person has just read.
+  if (words) rememberWords(new Map([[key(target), words]]), key(target));
+  return opening;
+}
+function chosenInTree({ item, key: id }: ResourceEntry, matched: boolean) {
   found = matched ? id : '';
   treeChoice = treeScreen.value;
   treeScreen.value = false;
@@ -811,7 +844,8 @@ async function browseFromTree(entry: ResourceEntry, words: Distinctions, matched
   const stay = !treeScreen.value;
   const address = route.fullPath;
   const row = chosenRow();
-  const item = chosenInTree(entry, words, matched);
+  const item = chosenInTree(entry, matched);
+  rememberWords(words, entry.key);
   await chooseBranch(item.target, {
     name: identityTitle(item, entry.context?.prefixCidr),
     stay,
@@ -851,8 +885,11 @@ onUnmounted(
 );
 async function openFromTree(entry: ResourceEntry, words: Distinctions, matched: boolean) {
   const row = chosenRow();
-  const { target } = chosenInTree(entry, words, matched);
-  await open(target, route.query, route.query, undefined, row);
+  const { target } = chosenInTree(entry, matched);
+  const opening = open(target, route.query, route.query, undefined, row);
+  // As from a list: the words of the tree come after those of the page beside it.
+  rememberWords(words, entry.key);
+  await opening;
   if (!matched) keepWayTo(row);
 }
 function openTreeScreen() {
@@ -2426,7 +2463,7 @@ defineExpose({
       @navigate="openTreeScreen"
       @start="chooseBranch()"
       @browse="(target, name) => chooseBranch(target, { name })"
-      @open="open"
+      @open="openListed"
       @contents="showContents"
       @clear="change({ scope: undefined, scopeInc: undefined })"
     />
@@ -2553,7 +2590,7 @@ defineExpose({
         :focus="detail?.item"
         :working="working"
         :inactive="loading"
-        @open="open"
+        @open="openListed"
       />
       <section
         v-show="!sceneShown && !detailOnly"
@@ -2857,7 +2894,7 @@ defineExpose({
                 :grouping="shown.grouping"
                 :recreation="recreationRows"
                 :phone="phone"
-                @open="open"
+                @open="openListed"
                 @owner="filterOwner"
                 @recreation="(target) => recreationPanel?.showFor(target)"
                 @sort="sortBy"
@@ -2939,6 +2976,7 @@ defineExpose({
           :items="
             rowsForeign ? [] : page.items.filter((i) => key(i.target) !== key(detail?.item?.target))
           "
+          :contexts="rowContexts"
           :pending="rowsForeign"
           :listed="listed"
           :more="!!page.next && !rowsForeign"
@@ -2962,7 +3000,7 @@ defineExpose({
           "
           @create="create"
           @allocate="allocate"
-          @open="open"
+          @open="openListed"
           @next="change({ cursor: page.next })"
         />
         <AddressAllocation

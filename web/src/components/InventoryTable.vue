@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { ownerDistinctions, useResourceContext } from '@/composables/use-resource-context';
+import {
+  ownerDistinctions,
+  ownWords,
+  useResourceContext,
+  withoutIdentity,
+  type Distinction,
+} from '@/composables/use-resource-context';
+import { identityEnds, isIdentityEnd, speakApart, tellApart } from '@/services/told-apart';
+import { tellSiblings, withPlace, type Told } from '@/services/told-siblings';
 import InventoryResource from './InventoryResource.vue';
 import {
   AssetKind as K,
@@ -9,9 +17,11 @@ import {
   identityName,
   key,
   label,
+  resourceName,
   type AssetRef,
   type model,
 } from './api';
+import { isAddressed, showsPlace } from './resource-place';
 
 /** Each row carries its exact identity, so the page can return the focus to it. */
 const props = defineProps<{
@@ -32,7 +42,8 @@ const props = defineProps<{
   phone: boolean;
 }>();
 const emit = defineEmits<{
-  open: [target: AssetRef | undefined];
+  /** A row brings along what has told it from another row, for the way to it. */
+  open: [target: AssetRef | undefined, words?: Distinction | undefined];
   owner: [party: model.PartyRef];
   recreation: [target: AssetRef];
   sort: [field: string, descending: boolean];
@@ -41,40 +52,125 @@ const selected = defineModel<string[]>('selected', { required: true });
 /** On a phone the choice of resources is entered explicitly. */
 const selecting = defineModel<boolean>('selecting', { required: true });
 const { t } = useI18n();
-const { contextPath, ownerCaption } = useResourceContext();
+const { contextPath, knownAddresses, ownerCaption } = useResourceContext();
 
-type Heading = { title: string; owner: AssetRef | undefined };
+type Heading = { title: string; owner: AssetRef | undefined; words?: Distinction };
 type Row = {
   id: string;
   item: model.Item;
   context: model.ItemContext | undefined;
   /** Where it is, in as many words as tell it from the others on this page. */
   place: string;
+  /** What the screen calls it: its name, else its CIDR, else the words for a missing name. */
+  title: string;
   /** Its name for the controls that act on it. */
   spoken: string;
-  /** What tells it from another of the same name on this page; empty when there is none. */
-  distinction: string;
+  /** The name of the button that opens it: the title and what tells it from the others here. */
+  opener: string;
+  /**
+   * What tells it from another of its title, for the way to the row, which shows the place
+   * itself and nothing unseen here.
+   */
+  words: Distinction | undefined;
+  /** What the eye needs beside the title, where the row on a phone looks like another. */
+  mark: string;
+  /** The end of its identity, long enough to differ from the others on this page. */
+  identity: string;
   heading?: Heading;
 };
 const rows = computed(() => {
   const groups = new Map<string, Row[]>();
+  const all = [...props.contexts.values()];
+  const distinctions = ownerDistinctions(all);
   const listed = props.items.map((item) => {
     const id = key(item.target);
     const context = props.contexts.get(id);
-    return { id, item, context, name: identityName(item, context?.prefixCidr) };
+    const cidr = context?.prefixCidr;
+    return {
+      id,
+      item,
+      context,
+      assetId: item.target?.assetId ?? '',
+      words: contextPath(context, all, distinctions),
+      name: identityName(item, cidr),
+      title: resourceName(item, cidr) || t('workspace.table.unnamed'),
+      address: isAddressed(item.kind) ? knownAddresses(item, context) : '',
+    };
   });
-  const all = [...props.contexts.values()];
-  const distinctions = ownerDistinctions(all);
-  const placeOf = (context: model.ItemContext | undefined) =>
-    contextPath(context, all, distinctions);
-  for (const { id, item, context, name } of listed) {
-    const place = placeOf(context);
-    const twins = listed.filter((other) => other.id !== id && other.name === name);
-    const apart = twins.every((twin) => placeOf(twin.context) !== place);
-    let distinction = '';
-    if (twins.length) distinction = apart ? place : (item.target?.assetId.slice(-8) ?? '');
-    const spoken = distinction ? `${name}, ${distinction}` : name;
-    const row: Row = { id, item, context, place, spoken, distinction };
+  type Listed = (typeof listed)[number];
+  // Rows are twins by the title on the screen, whether it is a name or what stands for it.
+  const twins = (one: Listed, other: Listed) => one.title === other.title;
+  const described = props.columns.some(({ id }) => id === 'description');
+  const titles = new Map<string, Listed[]>();
+  for (const one of listed) {
+    const same = titles.get(one.title);
+    if (same) same.push(one);
+    else titles.set(one.title, [one]);
+  }
+  // As in the tree: by the place, the kind or the description, and only then by the identity.
+  const toldRows = new Map<string, Told>();
+  for (const same of titles.values()) {
+    const siblings = same.map(({ id, item, assetId, words }) => ({
+      id,
+      assetId,
+      kind: label(item.kind),
+      // Words that are not on the screen would tell the person nothing.
+      description: described ? value(item, 'description') : '',
+      mark: '',
+      places: words ? [words] : [],
+    }));
+    for (const [{ id }, told] of tellSiblings(siblings, false)) toldRows.set(id, told);
+  }
+  const openers = listed.map(({ id, assetId, title }) => {
+    const told = toldRows.get(id);
+    const distinction = told ? withPlace(told.before, told.words) : '';
+    return { assetId, name: [title, distinction].filter(Boolean).join(', ') };
+  });
+  const spokenOpeners = speakApart(openers);
+  // A record without a name is chosen by a label that has the end of its identity already.
+  const spokenNames = speakApart(
+    listed.map(({ assetId, name, title }, at) => ({
+      assetId,
+      name: name === title ? (openers[at]?.name ?? name) : name,
+    })),
+  );
+  // The kind, the addresses and the other columns on the screen already tell some rows
+  // apart. An address that is not known can still be the same one.
+  const looksLike = (one: Listed, other: Listed, except = 'name') =>
+    twins(one, other) &&
+    one.item.kind === other.item.kind &&
+    !(one.address && other.address && one.address !== other.address) &&
+    props.columns.every(
+      ({ id: column }) =>
+        column === 'name' ||
+        column === except ||
+        value(one.item, column) === value(other.item, column),
+    );
+  const seenMarks = tellApart(listed, (one, other) => looksLike(one, other));
+  const nameless = !props.columns.some(({ id }) => id === 'name');
+  const identities = identityEnds(listed.map(({ assetId }) => assetId));
+  for (const [at, one] of listed.entries()) {
+    const { id, item, context, assetId, words: place, name, title } = one;
+    const identity = identities[at] ?? '';
+    const told = toldRows.get(id) ?? { before: '', words: '', beside: [] };
+    const byIdentity = isIdentityEnd(assetId, told.words);
+    const opener = spokenOpeners[at] ?? title;
+    const spoken = spokenNames[at] ?? name;
+    const seen = seenMarks[at];
+    const placeShown = props.grouping === 'owner' || showsPlace(item.kind);
+    let mark = !seen || (seen.by === 'words' && placeShown) ? '' : seen.words;
+    // A missing description, or one that reads like an identity, does not say which row it is.
+    if (
+      byIdentity &&
+      (mark || listed.some((other) => other !== one && looksLike(one, other, 'description')))
+    )
+      mark = told.words;
+    // The way repeats only what the person could see here. A desktop has a column of identities.
+    const unseen = props.phone && !nameless && !isIdentityEnd(assetId, mark);
+    const own = told.words && !(unseen && byIdentity) ? ownWords(told) : undefined;
+    const words = unseen ? withoutIdentity(own) : own;
+    const marks = { spoken, opener, words, mark, identity };
+    const row: Row = { id, item, context, place, title, ...marks };
     let group = 'local';
     let heading: Heading | undefined;
     if (props.grouping === 'party' && item.kind === K.WORKLOAD) {
@@ -82,7 +178,10 @@ const rows = computed(() => {
       heading = { title: ownerCaption(context), owner: undefined };
       group = party ? `party:${JSON.stringify([party.issuer, party.subject])}` : heading.title;
     } else if (props.grouping !== 'none') {
-      heading = { title: place, owner: context?.owners.at(-1)?.target };
+      const owner = context?.owners.at(-1)?.target;
+      const told = distinctions.get(key(owner));
+      const marked = isIdentityEnd(owner?.assetId ?? '', told?.full ?? '');
+      heading = { title: place, owner, words: told && marked ? told : withoutIdentity(told) };
       group =
         [...(context?.owners ?? []), ...(context?.alternativeOwners ?? [])]
           .map((owner) => key(owner.target))
@@ -208,7 +307,19 @@ function recreationOf(item: model.Item) {
 
     <q-list v-if="phone" separator>
       <template
-        v-for="{ id, item, context, place, spoken, distinction, heading } in rows"
+        v-for="{
+          id,
+          item,
+          context,
+          place,
+          title,
+          spoken,
+          opener,
+          words,
+          mark,
+          identity,
+          heading,
+        } in rows"
         :key="id"
       >
         <q-item v-if="heading" class="context-group">
@@ -223,7 +334,7 @@ function recreationOf(item: model.Item) {
               color="primary"
               :label="heading.title"
               :aria-label="$t('workspace.table.openOwner', { name: heading.title })"
-              @click="emit('open', heading.owner)"
+              @click="emit('open', heading.owner, heading.words)"
             />
             <strong v-else>{{ heading.title }}</strong>
             <q-item-label caption>{{ $t('workspace.table.onPage') }}</q-item-label>
@@ -247,9 +358,11 @@ function recreationOf(item: model.Item) {
                 :item="item"
                 :context="context"
                 :place="place"
-                :distinction="distinction"
+                :caption="title"
+                :opener="opener"
+                :mark="mark"
                 :recreation="recreationOf(item)"
-                @open="emit('open', item.target)"
+                @open="emit('open', item.target, words)"
                 @owner="emit('owner', $event)"
                 @recreation="item.target && emit('recreation', item.target)"
               />
@@ -266,8 +379,8 @@ function recreationOf(item: model.Item) {
               no-caps
               class="resource-action mono"
               icon-right="o_north_east"
-              :label="item.target?.assetId.slice(-8)"
-              @click="emit('open', item.target)"
+              :label="identity"
+              @click="emit('open', item.target, words)"
             />
           </q-item-section>
         </q-item>
@@ -323,7 +436,11 @@ function recreationOf(item: model.Item) {
           <q-th class="text-left">{{ $t('workspace.table.identity') }}</q-th>
         </q-tr>
       </template>
-      <template #body="{ row: { id, item, context, place, spoken, distinction, heading } }">
+      <template
+        #body="{
+          row: { id, item, context, place, title, spoken, opener, words, identity, heading },
+        }"
+      >
         <q-tr v-if="heading" :key="`owner/${id}`" class="context-group">
           <q-td :colspan="columns.length + 3">
             <q-btn
@@ -336,7 +453,7 @@ function recreationOf(item: model.Item) {
               color="primary"
               :label="heading.title"
               :aria-label="$t('workspace.table.openOwner', { name: heading.title })"
-              @click="emit('open', heading.owner)"
+              @click="emit('open', heading.owner, heading.words)"
             />
             <strong v-else>{{ heading.title }}</strong>
             <div class="text-caption">{{ $t('workspace.table.onPage') }}</div>
@@ -360,9 +477,10 @@ function recreationOf(item: model.Item) {
               :item="item"
               :context="context"
               :place="place"
-              :distinction="distinction"
+              :caption="title"
+              :opener="opener"
               :recreation="recreationOf(item)"
-              @open="emit('open', item.target)"
+              @open="emit('open', item.target, words)"
               @owner="emit('owner', $event)"
               @recreation="item.target && emit('recreation', item.target)"
             />
@@ -375,8 +493,8 @@ function recreationOf(item: model.Item) {
               no-caps
               class="resource-action mono"
               icon-right="o_north_east"
-              :label="item.target?.assetId.slice(-8)"
-              @click="emit('open', item.target)"
+              :label="identity"
+              @click="emit('open', item.target, words)"
             />
           </q-td>
         </q-tr>

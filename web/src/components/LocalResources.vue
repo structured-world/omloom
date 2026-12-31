@@ -3,11 +3,19 @@ import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { key, label, type AssetRef, type model } from './api';
 import { workspaceViews } from './workspace-views';
+import {
+  ownerDistinctions,
+  useResourceContext,
+  withoutIdentity,
+  type Distinction,
+} from '@/composables/use-resource-context';
+import { isIdentityEnd, speakApart, tellApart } from '@/services/told-apart';
 
 /** On a phone the contents of the opened resource replace the list beside it. */
-defineProps<{
+const props = defineProps<{
   view: model.View;
   items: model.Item[];
+  contexts: Map<string, model.ItemContext>;
   more: boolean;
   /** What narrows the items; without any they are everything there is. */
   conditions: string[];
@@ -25,10 +33,44 @@ const emit = defineEmits<{
   unfilter: [];
   create: [];
   allocate: [];
-  open: [target: AssetRef | undefined];
+  /** A row brings along what has told it from another row, for the way to it. */
+  open: [target: AssetRef | undefined, words?: Distinction | undefined];
   next: [];
 }>();
 const { t } = useI18n();
+const { contextPath } = useResourceContext();
+
+const rows = computed(() => {
+  const all = [...props.contexts.values()];
+  const distinctions = ownerDistinctions(all);
+  const listed = props.items.map((item) => {
+    const id = key(item.target);
+    const assetId = item.target?.assetId ?? '';
+    const words = contextPath(props.contexts.get(id), all, distinctions);
+    // Without a name the row shows the end of its identity.
+    return { id, item, assetId, words, title: props.name(item) || assetId.slice(-8) };
+  });
+  const marks = tellApart(
+    listed,
+    (one, other) => one.title === other.title && one.item.kind === other.item.kind,
+  );
+  const titles = new Map<string, number>();
+  for (const { title } of listed) titles.set(title, (titles.get(title) ?? 0) + 1);
+  const rows = listed.map(({ id, item, assetId, title }, at) => {
+    const mark = marks[at];
+    // The kind that the row shows tells it from an equal title of another kind. A place needs
+    // no words: the way to the resource shows it.
+    const kind = !mark && titles.get(title) !== 1 ? label(item.kind) : '';
+    const told = mark?.by === 'identity' ? mark.words : kind;
+    const own = told ? { full: told, brief: told } : undefined;
+    const seen = mark?.by === 'identity' || isIdentityEnd(assetId, title);
+    const words = seen ? own : withoutIdentity(own);
+    const name = [title, mark?.words ?? kind].filter(Boolean).join(', ');
+    return { id, assetId, item, title, mark: mark?.words, words, name };
+  });
+  const spoken = speakApart(rows);
+  return rows.map((row, at) => ({ ...row, spoken: spoken[at] ?? row.name }));
+});
 
 const views = computed(() =>
   workspaceViews.map(({ view, name }) => ({
@@ -97,7 +139,11 @@ const views = computed(() =>
       </div>
       <div v-if="pending" role="status">{{ $t('workspace.tree.loading') }}</div>
       <q-list v-if="items.length" separator>
-        <q-item v-for="item in items" :key="key(item.target)" class="q-px-none">
+        <q-item
+          v-for="{ id, item, title, mark, words, spoken } in rows"
+          :key="id"
+          class="q-px-none"
+        >
           <q-item-section class="items-start text-break">
             <q-btn
               flat
@@ -105,10 +151,13 @@ const views = computed(() =>
               no-caps
               align="left"
               color="primary"
-              :label="name(item) || item.target?.assetId.slice(-8)"
-              @click="emit('open', item.target)"
+              :label="title"
+              :aria-label="spoken"
+              @click="emit('open', item.target, words)"
             />
-            <q-item-label caption>{{ label(item.kind) }}</q-item-label>
+            <q-item-label caption>{{
+              [label(item.kind), mark].filter(Boolean).join(' · ')
+            }}</q-item-label>
           </q-item-section>
         </q-item>
       </q-list>
