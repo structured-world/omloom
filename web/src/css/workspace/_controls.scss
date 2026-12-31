@@ -25,6 +25,16 @@ a:focus-visible {
 .inventory-toolbar .q-btn.no-outline:focus-visible {
   outline-offset: -3px;
 }
+/*
+ * The words right above and below the name of a listed resource stay readable.
+ * The frame gets its room at the sides, where the label keeps its place.
+ */
+.inventory-resource .q-btn.no-outline:focus-visible,
+.q-item__section.text-break .q-btn.no-outline:focus-visible {
+  outline-offset: -3px;
+  padding-inline: calc(0.285em + #{t.$space});
+  margin-inline: -#{t.$space};
+}
 
 .q-btn[aria-pressed='true'] {
   background: var(--accent-wash);

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { resourceName, type model } from './api';
 import { isAddressed, isExecuted } from './resource-place';
 import { useResourceContext } from '@/composables/use-resource-context';
@@ -19,7 +20,10 @@ const props = defineProps<{
 const emit = defineEmits<{ open: []; owner: [party: model.PartyRef]; recreation: [] }>();
 const { addresses, ownerCaption } = useResourceContext();
 
+const { t } = useI18n();
+
 const name = computed(() => resourceName(props.item, props.context?.prefixCidr));
+const title = computed(() => name.value || t('workspace.table.unnamed'));
 const addressed = computed(() => isAddressed(props.item.kind));
 const executed = computed(() => isExecuted(props.item.kind));
 const party = computed(() => props.context?.responsibility?.party);
@@ -54,8 +58,8 @@ const party = computed(() => props.context?.responsibility?.party);
       align="left"
       class="resource-action resource-link"
       color="primary"
-      :label="name || $t('workspace.table.unnamed')"
-      :aria-label="distinction ? `${name}, ${distinction}` : undefined"
+      :label="title"
+      :aria-label="distinction ? `${title}, ${distinction}` : undefined"
       :title="context?.prefixCidr"
       @click="emit('open')"
     />

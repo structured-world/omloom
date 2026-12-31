@@ -2887,6 +2887,73 @@ for (const size of [DESKTOP, PHONE])
     });
   });
 
+for (const size of [DESKTOP, PHONE])
+  test(`prefixes that show the same CIDR are told apart at ${size.width}px`, async ({ page }) => {
+    // Without a known namespace nothing forbids two records of one CIDR, and a prefix
+    // without a name shows its CIDR, which can also be the name of another one.
+    await withFieldHost(async (url) => {
+      const { m, rpc } = workspaceClient(url);
+      const prefix = async (cidr: string, named: { name?: string } = {}) => {
+        const kind = m.AssetKind.PREFIX;
+        const sharing = m.SharedUse.EXCLUSIVE;
+        const network = m.Network.create({ kind, cidr, sharing, ...named });
+        return (await rpc({ oneofKind: 'network', network })).mutation.targets[0];
+      };
+      const unnamed = '192.0.2.0/24';
+      const mixed = '198.51.100.0/24';
+      const alone = '203.0.113.0/24';
+      const twins = [
+        { cidr: unnamed, target: await prefix(unnamed), named: false },
+        { cidr: unnamed, target: await prefix(unnamed), named: false },
+        { cidr: mixed, target: await prefix(mixed), named: false },
+        { cidr: mixed, target: await prefix(mixed, { name: mixed }), named: true },
+      ];
+      const single = await prefix(alone);
+
+      await page.setViewportSize(size);
+      await page.goto(`${url}/#/?view=${m.View.NETWORK}`);
+      await page.getByRole('button', { name: 'Table', exact: true }).click();
+      await expect(rowsOf(page)).toHaveCount(5);
+      if (size === PHONE) await page.getByRole('button', { name: 'Select', exact: true }).click();
+      const row = ({ assetId }: AssetRef) =>
+        page
+          .getByRole('region', { name: 'Inventory', exact: true })
+          .locator(`[data-resource*="${assetId}"]`);
+      for (const { cidr, target, named } of twins) {
+        const end = target.assetId.slice(-8);
+        const button = row(target).getByRole('button', { name: `${cidr}, ${end}`, exact: true });
+        await expect(button).toHaveText(cidr);
+        // The identity is spoken once, also where it stands for a missing name.
+        await expect(row(target).getByRole('checkbox')).toHaveAccessibleName(
+          named ? `Select ${cidr}, ${end}` : `Select ${cidr} (${end})`,
+        );
+        // On a desktop the column of identities shows it.
+        await expect(row(target).getByText(end, { exact: true })).toBeVisible();
+      }
+      await expect(row(single).getByRole('button', { name: alone, exact: true })).toBeVisible();
+      if (size !== PHONE) return;
+      await expect(row(single)).not.toContainText(single.assetId.slice(-8));
+
+      // The frame of the keyboard focus does not cover the words that tell the rows apart.
+      const { cidr, target } = twins[1];
+      const end = target.assetId.slice(-8);
+      await row(target).getByRole('checkbox').focus();
+      await page.keyboard.press('Space');
+      await expect(row(target).getByRole('checkbox')).toBeChecked();
+      await page.keyboard.press('Tab');
+      const button = row(target).getByRole('button', { name: `${cidr}, ${end}`, exact: true });
+      await expect(button).toBeFocused();
+      const frameEnd = await button.evaluate((element) => {
+        const { outlineStyle, outlineWidth, outlineOffset } = getComputedStyle(element);
+        if (outlineStyle !== 'solid') throw Error('The focus is not visible');
+        const reach = parseFloat(outlineWidth) + parseFloat(outlineOffset);
+        return element.getBoundingClientRect().bottom + Math.max(0, reach);
+      });
+      const mark = await row(target).getByText(end, { exact: true }).boundingBox();
+      expect(frameEnd).toBeLessThanOrEqual(mark!.y);
+    });
+  });
+
 test('equal ports inside a rack name their hosts in sight on a phone', async ({ page }) => {
   // Inside a place the rows have no headings of their owners.
   await withFieldHost(async (url) => {

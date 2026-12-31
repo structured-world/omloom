@@ -77,23 +77,25 @@ const rows = computed(() => {
       item,
       context,
       place: contextPath(context, all, distinctions),
-      // A record without a name is spoken with its identity, which its title does not show.
       name: identityName(item, cidr),
       title: resourceName(item, cidr),
     };
   });
   const placesOf = (others: typeof listed) => others.map((other) => other.place);
   for (const { id, item, context, place, name, title } of listed) {
-    const twins = listed.filter((other) => other.id !== id && other.name === name);
+    // Rows are twins by the title on the screen, whether it is a name or the CIDR in its place.
+    const twins = listed.filter((other) => other.id !== id && other.title === title);
     const distinction = apartFrom(item.target, place, placesOf(twins));
-    const spoken = distinction ? `${name}, ${distinction}` : name;
-    // The kind and the columns are on the screen, so they already tell some rows apart.
-    const alike = listed.filter(
+    // A record without a name is spoken with its identity, which already tells it apart.
+    const spoken = distinction && name === title ? `${name}, ${distinction}` : name;
+    // The kind and the other columns are on the screen, so they already tell some rows apart.
+    const alike = twins.filter(
       (other) =>
-        other.id !== id &&
-        other.title === title &&
         other.item.kind === item.kind &&
-        props.columns.every(({ id: column }) => value(other.item, column) === value(item, column)),
+        props.columns.every(
+          ({ id: column }) =>
+            column === 'name' || value(other.item, column) === value(item, column),
+        ),
     );
     const words = apartFrom(item.target, place, placesOf(alike));
     const placeShown = props.grouping === 'owner' || showsPlace(item.kind);
