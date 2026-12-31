@@ -6,9 +6,10 @@ import { workspaceViews } from './workspace-views';
 import {
   ownerDistinctions,
   useResourceContext,
+  withoutIdentity,
   type Distinction,
 } from '@/composables/use-resource-context';
-import { tellApart } from '@/services/told-apart';
+import { isIdentityEnd, speakApart, tellApart } from '@/services/told-apart';
 
 /** On a phone the contents of the opened resource replace the list beside it. */
 const props = defineProps<{
@@ -55,16 +56,20 @@ const rows = computed(() => {
   );
   const titles = new Map<string, number>();
   for (const { title } of listed) titles.set(title, (titles.get(title) ?? 0) + 1);
-  return listed.map(({ id, item, title }, at) => {
+  const rows = listed.map(({ id, item, assetId, title }, at) => {
     const mark = marks[at];
     // The kind that the row shows tells it from an equal title of another kind. A place needs
     // no words: the way to the resource shows it.
     const kind = !mark && titles.get(title) !== 1 ? label(item.kind) : '';
     const told = mark?.by === 'identity' ? mark.words : kind;
-    const words = told ? { full: told, brief: told } : undefined;
-    const spoken = [title, mark?.words ?? kind].filter(Boolean).join(', ');
-    return { id, item, title, mark: mark?.words, words, spoken };
+    const own = told ? { full: told, brief: told } : undefined;
+    const seen = mark?.by === 'identity' || isIdentityEnd(assetId, title);
+    const words = seen ? own : withoutIdentity(own);
+    const name = [title, mark?.words ?? kind].filter(Boolean).join(', ');
+    return { id, assetId, item, title, mark: mark?.words, words, name };
   });
+  const spoken = speakApart(rows);
+  return rows.map((row, at) => ({ ...row, spoken: spoken[at] ?? row.name }));
 });
 
 const views = computed(() =>

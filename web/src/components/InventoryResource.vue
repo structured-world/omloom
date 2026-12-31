@@ -11,8 +11,8 @@ const props = defineProps<{
   place: string;
   /** What the screen calls it. */
   caption: string;
-  /** What a person who hears the list needs beside the name, when another row has it too. */
-  distinction: string;
+  /** The caption with what a person who hears the list needs to tell it from another row. */
+  opener: string;
   /** What a person who sees the list needs beside the name, when another row looks the same. */
   mark?: string | undefined;
   /** Whether container changes wait for clarification; undefined offers no check. */
@@ -56,7 +56,7 @@ const party = computed(() => props.context?.responsibility?.party);
       class="resource-action resource-link"
       color="primary"
       :label="caption"
-      :aria-label="distinction ? `${caption}, ${distinction}` : undefined"
+      :aria-label="opener === caption ? undefined : opener"
       :title="context?.prefixCidr"
       @click="emit('open')"
     />

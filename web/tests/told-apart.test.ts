@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import type * as siblingsModule from '../src/services/told-siblings';
-import { identityEnds, isIdentityEnd, tellApart } from '../src/services/told-apart.ts';
+import { identityEnds, isIdentityEnd, speakApart, tellApart } from '../src/services/told-apart.ts';
 
 const id = (end: string) => `01a2c9f9-5470-721e-9bed-${end.padStart(12, '0')}`;
 const marks = (listed: [end: string, words: string][]) =>
@@ -66,6 +66,61 @@ test('only namesakes are compared', () => {
   assert.deepEqual(
     tellApart(listed, (one, other) => one.name === other.name),
     [undefined, undefined],
+  );
+});
+
+/** The names that a list with these names and identities says. */
+const spoken = (listed: [end: string, name: string][]) =>
+  speakApart(listed.map(([end, name]) => ({ assetId: id(end), name })));
+
+test('a recorded name that reads like another one with its words is spoken with an identity', () => {
+  assert.deepEqual(
+    spoken([
+      ['aaaaaaaa', 'EDGE, Upper switch'],
+      ['bbbbbbbb', 'EDGE, Lower switch'],
+      ['cccccccc', 'EDGE, Upper switch'],
+    ]),
+    ['EDGE, Upper switch, aaaaaaaa', 'EDGE, Lower switch', 'EDGE, Upper switch, cccccccc'],
+  );
+  // The longer name can be recorded too, and so can the one after it.
+  assert.deepEqual(
+    spoken([
+      ['dddddddd', 'EDGE, aaaaaaaa, cccccccc'],
+      ['cccccccc', 'EDGE, aaaaaaaa'],
+      ['aaaaaaaa', 'EDGE'],
+      ['bbbbbbbb', 'EDGE'],
+    ]),
+    [
+      'EDGE, aaaaaaaa, cccccccc, dddddddd',
+      'EDGE, aaaaaaaa, cccccccc',
+      'EDGE, aaaaaaaa',
+      'EDGE, bbbbbbbb',
+    ],
+  );
+});
+
+test('a name that ends with its own identity is spoken as it is', () => {
+  assert.deepEqual(
+    spoken([
+      ['aaaaaaaa', 'EDGE, aaaaaaaa'],
+      ['bbbbbbbb', 'EDGE, aaaaaaaa'],
+      ['cccccccc', '192.0.2.0/24 (cccccccc)'],
+      ['dddddddd', '192.0.2.0/24 (cccccccc)'],
+    ]),
+    [
+      'EDGE, aaaaaaaa',
+      'EDGE, aaaaaaaa, bbbbbbbb',
+      '192.0.2.0/24 (cccccccc)',
+      '192.0.2.0/24 (cccccccc), dddddddd',
+    ],
+  );
+  // Records without a name have equal labels when the short ends of their identities are equal.
+  assert.deepEqual(
+    spoken([
+      ['16c05d72e', 'rack (6c05d72e)'],
+      ['26c05d72e', 'rack (6c05d72e)'],
+    ]),
+    ['rack (6c05d72e), 16c05d72e', 'rack (6c05d72e), 26c05d72e'],
   );
 });
 

@@ -3175,6 +3175,157 @@ for (const size of [DESKTOP, PHONE])
   });
 
 for (const size of [DESKTOP, PHONE])
+  test(`a name that reads like another one with its words is told apart at ${size.width}px`, async ({
+    page,
+  }) => {
+    // A row says its name and what tells it from its twin, and a person can have recorded just
+    // that as the name of a third resource.
+    await withFieldHost(async (url) => {
+      const { m, rpc, create } = workspaceClient(url);
+      const endOf = ({ assetId }: AssetRef) => assetId.slice(-8);
+      const rack = await create(m.AssetKind.RACK, 'R07');
+      const described = async (description: string): Promise<AssetRef> => {
+        const changes = [textField('name', 'EDGE'), textField('description', description)];
+        const write = m.Write.create({ kind: m.AssetKind.DEVICE, parent: rack, changes });
+        return (await rpc({ oneofKind: 'write', write }, rack)).mutation.targets[0];
+      };
+      const upper = await described('Upper switch');
+      const lower = await described('Lower switch');
+      const copied = await create(m.AssetKind.DEVICE, 'EDGE, Upper switch', rack);
+      const marked = await create(m.AssetKind.DEVICE, `EDGE, ${endOf(upper)}`, rack);
+
+      await page.setViewportSize(size);
+      await page.goto(`${url}/#/?search=EDGE`);
+      await expect(rowsOf(page)).toHaveCount(4);
+      if (size === PHONE) await page.getByRole('button', { name: 'Select', exact: true }).click();
+      const list = page.getByRole('region', { name: 'Inventory', exact: true });
+      for (const [target, name] of [
+        [upper, `EDGE, Upper switch, ${endOf(upper)}`],
+        [lower, 'EDGE, Lower switch'],
+        [copied, `EDGE, Upper switch, ${endOf(copied)}`],
+        [marked, `EDGE, ${endOf(upper)}`],
+      ] as const) {
+        const row = list.locator(`[data-resource*="${target.assetId}"]`);
+        await expect(row.getByRole('button', { name, exact: true })).toBeVisible();
+        await expect(row.getByRole('checkbox')).toHaveAccessibleName(`Select ${name}`);
+      }
+      if (size !== PHONE) return;
+
+      // The card of the rack tells its devices by their identities, which can be copied as well.
+      await page.goto(`${url}/#/?asset=${rack.assetId}&incarnation=${rack.incarnation}`);
+      const local = page.getByRole('region', { name: 'Local resources', exact: true });
+      for (const name of [
+        `EDGE, ${endOf(upper)}`,
+        `EDGE, ${endOf(lower)}`,
+        'EDGE, Upper switch',
+        `EDGE, ${endOf(upper)}, ${endOf(marked)}`,
+      ])
+        await expect(local.getByRole('button', { name, exact: true })).toHaveCount(1);
+    });
+  });
+
+for (const size of [DESKTOP, PHONE])
+  test(`the way adds no identity that the list did not show at ${size.width}px`, async ({
+    page,
+  }) => {
+    await withFieldHost(async (url) => {
+      const { m, rpc, create } = workspaceClient(url);
+      const endOf = ({ assetId }: AssetRef) => assetId.slice(-8);
+      const phone = size === PHONE;
+      const words = currentPlace(page).locator('.place-words');
+      const changes = [textField('description', 'Office floor')];
+      const write = m.Write.create({ kind: m.AssetKind.L2_DOMAIN, changes });
+      const segment: AssetRef = (await rpc({ oneofKind: 'write', write })).mutation.targets[0];
+      const list = page.getByRole('region', { name: 'Inventory', exact: true });
+
+      await page.setViewportSize(size);
+      await page.goto(`${url}/#/?view=${m.View.NETWORK}&kind=${m.AssetKind.L2_DOMAIN}`);
+      await page.getByRole('button', { name: 'Table', exact: true }).click();
+      await expect(rowsOf(page)).toHaveCount(1);
+      // Only a desktop has a column of identities.
+      await expect(list.getByText(endOf(segment))).toHaveCount(phone ? 0 : 1);
+      await list.getByRole('button', { name: 'Unnamed resource', exact: true }).click();
+      await expect(page).toHaveURL(new RegExp(`asset=${segment.assetId}`));
+      await expect(placeName(page)).toHaveText('l2 domain');
+      await expect(words).toHaveText(`· ${phone ? 'Office floor' : endOf(segment)}`);
+      if (phone)
+        await expect(treeEntry(page)).toHaveAccessibleName(
+          'l2 domain, Office floor, browse the resource tree',
+        );
+      // A link has shown nothing before, so there the kind alone would not say which one it is.
+      const link = page.url();
+      await page.goto('about:blank');
+      await page.goto(link);
+      await expect(words).toHaveText(`· ${endOf(segment)}`);
+
+      // A name that ends like the label of another resource stays as the row shows it.
+      const misleading = await create(m.AssetKind.DEVICE, 'EDGE (0a1b2c3d)');
+      await page.goto('about:blank');
+      await page.goto(`${url}/#/?search=EDGE`);
+      await list.getByRole('button', { name: 'EDGE (0a1b2c3d)', exact: true }).click();
+      await expect(placeName(page)).toHaveText('EDGE (0a1b2c3d)');
+      if (phone) await expect(words).toHaveCount(0);
+      else await expect(words).toHaveText(`· ${endOf(misleading)}`);
+
+      // The heading of a group names the owner without its identity on any screen.
+      const rack = await create(m.AssetKind.RACK, 'R07 (0a1b2c3d)');
+      await create(m.AssetKind.DEVICE, 'CORE', rack);
+      await page.goto('about:blank');
+      await page.goto(`${url}/#/?search=CORE`);
+      await expect(rowsOf(page)).toHaveCount(1);
+      await list.locator('.context-group').getByRole('button').click();
+      await expect(page).toHaveURL(new RegExp(`asset=${rack.assetId}`));
+      await expect(placeName(page)).toHaveText('R07 (0a1b2c3d)');
+      await expect(words).toHaveCount(0);
+    });
+  });
+
+for (const size of [DESKTOP, PHONE])
+  test(`the way keeps the kind that told an owner of a listed row at ${size.width}px`, async ({
+    page,
+  }) => {
+    // The page describes the owners of its rows too, and that is not what the person chose by.
+    await withFieldHost(async (url) => {
+      const { m, rpc, create } = workspaceClient(url);
+      const phone = size === PHONE;
+      const hall = await create(m.AssetKind.LOCATION, 'HALL');
+      // The page describes owners of one name only when it lists something in each of them.
+      const twin = await create(m.AssetKind.RACK, 'EDGE', hall);
+      await create(m.AssetKind.DEVICE, 'EDGE-blade', twin);
+      const changes = [textField('name', 'EDGE'), textField('description', 'Upper switch')];
+      const write = m.Write.create({ kind: m.AssetKind.DEVICE, parent: hall, changes });
+      const device: AssetRef = (await rpc({ oneofKind: 'write', write }, hall)).mutation.targets[0];
+      const port = await create(m.AssetKind.PORT, 'EDGE-uplink', device);
+      const words = currentPlace(page).locator('.place-words');
+
+      await page.setViewportSize(size);
+      await page.goto(`${url}/#/?search=EDGE`);
+      await expect(rowsOf(page)).toHaveCount(4);
+      await page
+        .getByRole('region', { name: 'Inventory', exact: true })
+        .getByRole('button', { name: 'EDGE, device', exact: true })
+        .click();
+      await expect(page).toHaveURL(new RegExp(`asset=${device.assetId}`));
+      await expect(words).toHaveText('· device');
+      await expect(words).toHaveAttribute('title', 'device · Upper switch');
+
+      // The tree tells the same device by its kind on the way to its port.
+      await page.goto('about:blank');
+      await page.goto(`${url}/#/?search=EDGE`);
+      await expect(rowsOf(page)).toHaveCount(4);
+      if (phone) await treeEntry(page).click();
+      await expandRow(page, 'HALL');
+      await resourceTree(page)
+        .getByRole('button', { name: 'Expand EDGE, device', exact: true })
+        .click();
+      await treeRow(page, 'EDGE-uplink').click();
+      await expect(page).toHaveURL(new RegExp(`(asset|branch)=${port.assetId}`));
+      await expect(placeName(page)).toHaveText('EDGE-uplink');
+      await expect(words).toHaveText('· device');
+    });
+  });
+
+for (const size of [DESKTOP, PHONE])
   test(`an owner keeps its mark while its twin is not read at ${size.width}px`, async ({
     page,
   }) => {

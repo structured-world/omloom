@@ -18,7 +18,15 @@ import { tellSiblings, type Told } from '@/services/told-siblings';
 export interface Distinction {
   full: string;
   brief: string;
+  /** The person chose the resource where its identity was not shown. */
+  unseen?: boolean;
 }
+/** What a choice brings along from where the identity was not shown, even when nothing told it. */
+export const withoutIdentity = (words?: Distinction): Distinction => ({
+  full: words?.full ?? '',
+  brief: words?.brief ?? '',
+  unseen: true,
+});
 /** Distinctions by the key of the resource. */
 export type Distinctions = ReadonlyMap<string, Distinction>;
 

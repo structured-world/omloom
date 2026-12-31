@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { computed, useTemplateRef } from 'vue';
 import { useI18n } from 'vue-i18n';
-import type { Distinction, Distinctions } from '@/composables/use-resource-context';
+import {
+  withoutIdentity,
+  type Distinction,
+  type Distinctions,
+} from '@/composables/use-resource-context';
 import { useWorkspaceWidth } from '@/composables/use-workspace-width';
 import { distinctPart } from '@/services/distinct-text';
 import { giveFocus } from '@/services/given-focus';
@@ -63,10 +67,15 @@ const nameOf = (place: model.OwnerContext) => place.name || label(place.kind);
 /**
  * The words that the person knows the place by, while they are still true of it: its kind, the
  * mark of its identity or the part of its description that differs. Otherwise its description.
+ * A kind that is `shown` in place of a name is not repeated.
  */
-function wordsOf({ target, kind, description }: model.OwnerContext): Words | undefined {
+function wordsOf(
+  { target, kind, description }: model.OwnerContext,
+  shown: string,
+): Words | undefined {
   const told = props.words.get(key(target));
-  if (told && (told.full === label(kind) || isIdentityEnd(target?.assetId ?? '', told.full)))
+  const byKind = told?.full === label(kind) && told.full !== shown;
+  if (told && (byKind || isIdentityEnd(target?.assetId ?? '', told.full)))
     return {
       full: [told.full, description].filter(Boolean).join(' · '),
       brief: told.brief,
@@ -78,10 +87,12 @@ function wordsOf({ target, kind, description }: model.OwnerContext): Words | und
 }
 /**
  * The words of the shown place. Its kind in place of a name fits many resources, and a name can
- * read like the label of another one; there the end of its identity comes first.
+ * read like the label of another one; there the end of its identity comes first. A person who
+ * chose the place without seeing its identity would not recognise it by that.
  */
 function wordsHere(place: model.OwnerContext, shown: string): Words | undefined {
-  const words = wordsOf(place);
+  const words = wordsOf(place, shown);
+  if (props.words.get(key(place.target))?.unseen) return words;
   const identity = place.target?.assetId ?? '';
   const mark = identity.slice(-8);
   const vague = place.name ? readsAsAnother(place.name, place.target) : shown === label(place.kind);
@@ -121,7 +132,11 @@ const steps = computed((): Step[] => {
     result.push({ id: key(single.value), name: singleName.value });
   for (const [index, place] of places.slice(0, -1).entries()) {
     const { target } = place;
-    const step: Step = { id: key(target), name: nameOf(place), words: wordsOf(place) };
+    const step: Step = {
+      id: key(target),
+      name: nameOf(place),
+      words: wordsOf(place, nameOf(place)),
+    };
     if (single.value && index === root) step.go = start;
     else if (target && (!rootKeys.length || (root >= 0 && index >= root)))
       step.go = () => emit('browse', target, nameOf(place));
@@ -190,7 +205,8 @@ const rootNames = computed(() => {
     const mark = marks[at];
     const brief =
       mark?.by === 'words' ? distinctPart(mark.words, root.descriptions) : (mark?.words ?? '');
-    const words = mark && { full: mark.words, brief };
+    const own = mark && { full: mark.words, brief };
+    const words = mark?.by === 'identity' ? own : withoutIdentity(own);
     return { ...root, words, caption: [root.place, brief].filter(Boolean).join(' · ') };
   });
 });

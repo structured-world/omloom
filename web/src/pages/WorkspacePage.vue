@@ -721,7 +721,8 @@ const MAX_TOLD_WORDS = 256;
 /**
  * Only the row of the `chosen` resource has just been seen. Not every namesake of what is around
  * it is in memory, so finding nothing there does not take back what has told an owner before,
- * and neither do other words when that was its identity.
+ * and neither do other words when that was its identity. A chosen row without its identity does
+ * not take that back either, since the person has seen it before.
  */
 function rememberWords(words: Distinctions, chosen = '') {
   if (!words.size) return;
@@ -730,8 +731,9 @@ function rememberWords(words: Distinctions, chosen = '') {
   const known = new Map(toldWords.value);
   for (const [id, found] of words) {
     const before = known.get(id);
-    const weaker = !found.full || (identifies(id, before) && !identifies(id, found));
-    const kept = id !== chosen && weaker ? before : found;
+    const losesIdentity = identifies(id, before) && !identifies(id, found);
+    const weaker = id === chosen ? found.unseen && losesIdentity : !found.full || losesIdentity;
+    const kept = weaker ? before : found;
     if (!kept) continue;
     known.delete(id);
     known.set(id, kept);
@@ -740,11 +742,13 @@ function rememberWords(words: Distinctions, chosen = '') {
 }
 /** Opens a resource with the words by which its own list has told it from its namesakes. */
 function openListed(target: AssetRef | undefined, words?: Distinction) {
+  const opening = open(target);
+  // After the descriptions of owners on this page, which `open` remembers before it waits: the
+  // chosen row can be one of them, and its own words are those that the person has just read.
   if (words) rememberWords(new Map([[key(target), words]]), key(target));
-  return open(target);
+  return opening;
 }
-function chosenInTree({ item, key: id }: ResourceEntry, words: Distinctions, matched: boolean) {
-  rememberWords(words, id);
+function chosenInTree({ item, key: id }: ResourceEntry, matched: boolean) {
   found = matched ? id : '';
   treeChoice = treeScreen.value;
   treeScreen.value = false;
@@ -840,7 +844,8 @@ async function browseFromTree(entry: ResourceEntry, words: Distinctions, matched
   const stay = !treeScreen.value;
   const address = route.fullPath;
   const row = chosenRow();
-  const item = chosenInTree(entry, words, matched);
+  const item = chosenInTree(entry, matched);
+  rememberWords(words, entry.key);
   await chooseBranch(item.target, {
     name: identityTitle(item, entry.context?.prefixCidr),
     stay,
@@ -880,8 +885,11 @@ onUnmounted(
 );
 async function openFromTree(entry: ResourceEntry, words: Distinctions, matched: boolean) {
   const row = chosenRow();
-  const { target } = chosenInTree(entry, words, matched);
-  await open(target, route.query, route.query, undefined, row);
+  const { target } = chosenInTree(entry, matched);
+  const opening = open(target, route.query, route.query, undefined, row);
+  // As from a list: the words of the tree come after those of the page beside it.
+  rememberWords(words, entry.key);
+  await opening;
   if (!matched) keepWayTo(row);
 }
 function openTreeScreen() {

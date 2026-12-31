@@ -34,6 +34,36 @@ export function isIdentityEnd(assetId: string, words: string): boolean {
 }
 
 /**
+ * The names under which resources are spoken, all different. A name with the words that tell it
+ * from a namesake can read like the recorded name of a third resource: each of them then ends
+ * with its identity, unless it does so already.
+ */
+export function speakApart(listed: readonly { assetId: string; name: string }[]): string[] {
+  const ends = identityEnds(listed.map(({ assetId }) => assetId));
+  const byName = new Map<string, number[]>();
+  for (const [at, { name }] of listed.entries()) {
+    const same = byName.get(name);
+    if (same) same.push(at);
+    else byName.set(name, [at]);
+  }
+  const identified = (at: number) => {
+    const { name = '' } = listed[at] ?? {};
+    return name.endsWith(ends[at] ?? '') || name.endsWith(`(${ends[at]})`);
+  };
+  const longer = (at: number) => `${listed[at]?.name}, ${ends[at]}`;
+  const extended = new Set(
+    [...byName.values()].filter(({ length }) => length > 1).flatMap((same) => same),
+  );
+  // A longer name can be the recorded one of yet another resource. The loop also visits those
+  // that it adds.
+  for (const at of extended) {
+    if (identified(at)) extended.delete(at);
+    else for (const other of byName.get(longer(at)) ?? []) extended.add(other);
+  }
+  return listed.map(({ name }, at) => (extended.has(at) ? longer(at) : name));
+}
+
+/**
  * Finds for each listed resource what tells it from those that are `alike`, a symmetric
  * relation; nothing when there are none. Its own words say more than an identity and are used
  * unless another one has them too. They can also read like the end of an identity that marks
