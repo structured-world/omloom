@@ -209,6 +209,8 @@ const bar = useTemplateRef<HTMLElement>('bar');
 defineExpose({
   /** Puts the way to an opened card at the top of the screen, with the card below it. */
   bringToTop: () => bar.value?.scrollIntoView({ block: 'start' }),
+  /** Whether the scroll has taken at least a part of the way off the screen. */
+  isAboveScreen: () => (bar.value?.getBoundingClientRect().top ?? 0) < 0,
   /** The name of what is shown, for a person who has just chosen it. */
   focus: (options?: FocusOptions) =>
     giveFocus(

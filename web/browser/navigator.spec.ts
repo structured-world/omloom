@@ -3286,6 +3286,72 @@ for (const size of [DESKTOP, PHONE])
     });
   });
 
+// The page keeps its scroll when the card takes the place of the list. Its name alone is the same
+// for both prefixes, so the mark in the way above it has to be on the screen too.
+test('a card opened from a scrolled list on a phone shows which twin it is', async ({ page }) => {
+  await withFieldHost(async (url) => {
+    const { m, rpc } = workspaceClient(url);
+    const cidr = '192.0.2.0/24';
+    const prefix = async (): Promise<AssetRef> => {
+      const kind = m.AssetKind.PREFIX;
+      const sharing = m.SharedUse.EXCLUSIVE;
+      const network = m.Network.create({ kind, cidr, sharing, name: cidr });
+      return (await rpc({ oneofKind: 'network', network })).mutation.targets[0];
+    };
+    const twins = [await prefix(), await prefix()];
+    const endOf = ({ assetId }: AssetRef) => assetId.slice(-8);
+    const scrollY = () => page.evaluate(() => window.scrollY);
+    const row = ({ assetId }: AssetRef) =>
+      page
+        .getByRole('region', { name: 'Inventory', exact: true })
+        .locator(`[data-resource*="${assetId}"]`);
+
+    await page.setViewportSize(PHONE);
+    await page.goto(`${url}/#/?search=${encodeURIComponent(cidr)}`);
+    await expect(rowsOf(page)).toHaveCount(2);
+    await page.getByRole('button', { name: 'Select', exact: true }).click();
+    const checked = row(twins[0]).getByRole('checkbox');
+    await checked.click();
+    await expect(checked).toBeChecked();
+
+    const words = currentPlace(page).locator('.place-words');
+    const heading = details(page).getByRole('heading', { name: cidr, exact: true, level: 2 });
+    for (const target of twins)
+      for (const way of ['tap', 'Enter']) {
+        const opener = row(target).getByRole('button', {
+          name: `${cidr}, ${endOf(target)}`,
+          exact: true,
+        });
+        await opener.focus();
+        // Just far enough for the way to leave the screen: the name of the card then stays on it.
+        await currentPlace(page).evaluate((element) =>
+          window.scrollBy(0, Math.ceil(element.getBoundingClientRect().bottom) + 7),
+        );
+        await expect(currentPlace(page)).not.toBeInViewport();
+        await expect(opener).toBeInViewport({ ratio: 1 });
+        const left = await scrollY();
+        if (way === 'tap') await opener.click();
+        else await page.keyboard.press('Enter');
+
+        await expect(heading).toBeFocused();
+        await expect(heading).toBeInViewport({ ratio: 1 });
+        await expect(words).toHaveText(`· ${endOf(target)}`);
+        await expect(words).toBeInViewport({ ratio: 1 });
+
+        // Reading on is up to the person.
+        await page.mouse.move(195, 420);
+        await page.mouse.wheel(0, 300);
+        await expect(words).not.toBeInViewport();
+        await page.goBack();
+        await expect(details(page)).toHaveCount(0);
+        await expect(opener).toBeFocused();
+        await expect.poll(scrollY).toBe(left);
+        await expect(checked).toBeChecked();
+        await expect(row(twins[1]).getByRole('checkbox')).not.toBeChecked();
+      }
+  });
+});
+
 for (const size of [DESKTOP, PHONE])
   test(`a segment without a name is told apart from one named like that at ${size.width}px`, async ({
     page,

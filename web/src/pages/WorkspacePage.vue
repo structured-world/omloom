@@ -282,10 +282,15 @@ const softwareFields = useSoftwareFields();
 const secondary = { outline: true, rounded: true, noCaps: true, color: 'primary' };
 const summary = ref<InstanceType<typeof ResourceSummary>>();
 const detailHeading = computed(() => summary.value?.heading);
-/** The name of the card and its way out are both on the screen. */
+/**
+ * The name of the card and its way out are both on the screen. On a phone so is the way to the
+ * card, which alone tells it from one of the same name, unless the two do not fit together.
+ */
 function cardHeadShown() {
   const box = summary.value?.head?.getBoundingClientRect();
-  return !!box && box.top >= 0 && box.bottom <= window.innerHeight;
+  if (!box || box.top < 0 || box.bottom > window.innerHeight) return false;
+  const fits = box.bottom + window.scrollY <= window.innerHeight;
+  return !phone.value || !fits || !pathBar.value?.isAboveScreen();
 }
 /** Puts the person at the card that they have opened. */
 function goToCard() {
