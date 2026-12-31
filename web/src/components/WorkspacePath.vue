@@ -37,7 +37,7 @@ const emit = defineEmits<{
   start: [];
   browse: [target: AssetRef, name: string];
   /** A choice among equal roots brings along the words that told them apart. */
-  open: [target: AssetRef, words?: Distinctions];
+  open: [target: AssetRef, words?: Distinction | undefined];
   contents: [];
   clear: [];
 }>();
@@ -190,7 +190,7 @@ const rootNames = computed(() => {
     const mark = marks[at];
     const brief =
       mark?.by === 'words' ? distinctPart(mark.words, root.descriptions) : (mark?.words ?? '');
-    const words: Distinctions = new Map(mark && [[root.id, { full: mark.words, brief }]]);
+    const words = mark && { full: mark.words, brief };
     return { ...root, words, caption: [root.place, brief].filter(Boolean).join(' · ') };
   });
 });

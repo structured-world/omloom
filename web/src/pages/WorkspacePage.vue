@@ -22,9 +22,8 @@ import {
   type ResourceEntry,
 } from '@/composables/use-resource-navigator';
 import {
-  ownWords,
   ownerDistinctions,
-  useResourceContext,
+  type Distinction,
   type Distinctions,
 } from '@/composables/use-resource-context';
 import { useSoftwareFields } from '@/composables/use-software-fields';
@@ -711,49 +710,33 @@ let found = '';
  */
 const toldWords = shallowRef<Distinctions>(new Map());
 const MAX_TOLD_WORDS = 256;
-function rememberWords(words: Distinctions) {
+/**
+ * Only the row of the `chosen` resource has just been seen. Not every namesake of what is around
+ * it is in memory, so finding nothing there does not take back what has told an owner before,
+ * and neither do other words when that was its identity.
+ */
+function rememberWords(words: Distinctions, chosen = '') {
   if (!words.size) return;
+  const identifies = (id: string, distinction: Distinction | undefined) =>
+    isIdentityEnd(id.slice(0, id.indexOf('/')), distinction?.full ?? '');
   const known = new Map(toldWords.value);
-  for (const [id, distinction] of words) {
+  for (const [id, found] of words) {
+    const before = known.get(id);
+    const weaker = !found.full || (identifies(id, before) && !identifies(id, found));
+    const kept = id !== chosen && weaker ? before : found;
+    if (!kept) continue;
     known.delete(id);
-    known.set(id, distinction);
+    known.set(id, kept);
   }
   toldWords.value = new Map([...known].slice(-MAX_TOLD_WORDS));
 }
-/**
- * Remembers the owners around the listed resources. Not every namesake of an owner is among
- * them, so their descriptions do not replace the identity that has told an owner before.
- */
-function rememberOwners() {
-  const identified = (id: string) =>
-    isIdentityEnd(id.slice(0, id.indexOf('/')), toldWords.value.get(id)?.full ?? '');
-  const owners = [...ownerDistinctions(page.value.contexts)];
-  rememberWords(new Map(owners.filter(([id]) => !identified(id))));
-}
-const { namesakes } = useResourceContext();
-/** What tells a resource from the listed ones of its name in the same place, if any. */
-function wordsInList(target: AssetRef): Distinctions {
-  const id = key(target);
-  const listed = page.value.items.map((item) => ({
-    key: key(item.target),
-    item,
-    context: rowContexts.value.get(key(item.target)),
-  }));
-  const chosen = listed.find((entry) => entry.key === id);
-  if (!chosen) return new Map();
-  const name = identityName(chosen.item);
-  const alike = listed.filter(({ item }) => identityName(item) === name);
-  // The way to the resource shows its place.
-  const told = namesakes(alike, true).told.get(id);
-  return new Map(told?.words ? [[id, ownWords(told)]] : []);
-}
-/** Opens a resource that the person has told from its namesakes in the list or by `words`. */
-function openListed(target: AssetRef | undefined, words?: Distinctions) {
-  if (target) rememberWords(words?.size ? words : wordsInList(target));
+/** Opens a resource with the words by which its own list has told it from its namesakes. */
+function openListed(target: AssetRef | undefined, words?: Distinction) {
+  if (words) rememberWords(new Map([[key(target), words]]), key(target));
   return open(target);
 }
 function chosenInTree({ item, key: id }: ResourceEntry, words: Distinctions, matched: boolean) {
-  rememberWords(words);
+  rememberWords(words, id);
   found = matched ? id : '';
   treeChoice = treeScreen.value;
   treeScreen.value = false;
@@ -1764,7 +1747,7 @@ async function open(
     return;
   }
   loading.value = true;
-  rememberOwners();
+  rememberWords(ownerDistinctions(page.value.contexts));
   if (!fromDetail) {
     const left: LeftList = {
       query: loadedQuery,

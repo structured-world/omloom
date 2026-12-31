@@ -1,8 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { ownerDistinctions, useResourceContext } from '@/composables/use-resource-context';
-import { identityEnds, tellApart } from '@/services/told-apart';
+import {
+  ownerDistinctions,
+  ownWords,
+  useResourceContext,
+  type Distinction,
+} from '@/composables/use-resource-context';
+import { identityEnds, isIdentityEnd, tellApart } from '@/services/told-apart';
+import { tellSiblings, withPlace, type Told } from '@/services/told-siblings';
 import InventoryResource from './InventoryResource.vue';
 import {
   AssetKind as K,
@@ -35,7 +41,8 @@ const props = defineProps<{
   phone: boolean;
 }>();
 const emit = defineEmits<{
-  open: [target: AssetRef | undefined];
+  /** A row brings along what has told it from another row, for the way to it. */
+  open: [target: AssetRef | undefined, words?: Distinction | undefined];
   owner: [party: model.PartyRef];
   recreation: [target: AssetRef];
   sort: [field: string, descending: boolean];
@@ -59,6 +66,8 @@ type Row = {
   spoken: string;
   /** What tells it from another of the same name on this page; empty when there is none. */
   distinction: string;
+  /** The same for the way to the row, which shows the place itself and nothing unseen here. */
+  words: Distinction | undefined;
   /** The same for the eye, where the row on a phone looks like another; otherwise empty. */
   mark: string;
   /** The end of its identity, long enough to differ from the others on this page. */
@@ -87,7 +96,27 @@ const rows = computed(() => {
   type Listed = (typeof listed)[number];
   // Rows are twins by the title on the screen, whether it is a name or what stands for it.
   const twins = (one: Listed, other: Listed) => one.title === other.title;
-  const twinMarks = tellApart(listed, twins);
+  const described = props.columns.some(({ id }) => id === 'description');
+  const titles = new Map<string, Listed[]>();
+  for (const one of listed) {
+    const same = titles.get(one.title);
+    if (same) same.push(one);
+    else titles.set(one.title, [one]);
+  }
+  // As in the tree: by the place, the kind or the description, and only then by the identity.
+  const toldRows = new Map<string, Told>();
+  for (const same of titles.values()) {
+    const siblings = same.map(({ id, item, assetId, words }) => ({
+      id,
+      assetId,
+      kind: label(item.kind),
+      // Words that are not on the screen would tell the person nothing.
+      description: described ? value(item, 'description') : '',
+      mark: '',
+      places: words ? [words] : [],
+    }));
+    for (const [{ id }, told] of tellSiblings(siblings, false)) toldRows.set(id, told);
+  }
   // A person can have named a record exactly like another one without a name is spoken.
   const spokenMarks = tellApart(
     listed,
@@ -95,32 +124,46 @@ const rows = computed(() => {
   );
   // The kind, the addresses and the other columns on the screen already tell some rows
   // apart. An address that is not known can still be the same one.
-  const seenMarks = tellApart(
-    listed,
-    (one, other) =>
-      twins(one, other) &&
-      one.item.kind === other.item.kind &&
-      !(one.address && other.address && one.address !== other.address) &&
-      props.columns.every(
-        ({ id: column }) =>
-          column === 'name' || value(one.item, column) === value(other.item, column),
-      ),
-  );
+  const looksLike = (one: Listed, other: Listed, except = 'name') =>
+    twins(one, other) &&
+    one.item.kind === other.item.kind &&
+    !(one.address && other.address && one.address !== other.address) &&
+    props.columns.every(
+      ({ id: column }) =>
+        column === 'name' ||
+        column === except ||
+        value(one.item, column) === value(other.item, column),
+    );
+  const seenMarks = tellApart(listed, (one, other) => looksLike(one, other));
+  const nameless = !props.columns.some(({ id }) => id === 'name');
   const identities = identityEnds(listed.map(({ assetId }) => assetId));
-  for (const [at, { id, item, context, words: place, name, title }] of listed.entries()) {
+  for (const [at, one] of listed.entries()) {
+    const { id, item, context, assetId, words: place, name, title } = one;
     const identity = identities[at] ?? '';
-    const distinction = twinMarks[at]?.words ?? '';
+    const told = toldRows.get(id) ?? { before: '', words: '', beside: [] };
+    const distinction = withPlace(told.before, told.words);
+    const byIdentity = isIdentityEnd(assetId, told.words);
     // A record without a name is spoken with the end of its identity, which tells it from all
     // but another such record with the same end.
-    const identified =
-      name !== title &&
-      !listed.some((other) => other.id !== id && other.name === name && other.title !== name);
-    const spokenMark = identified ? undefined : spokenMarks[at];
-    const spoken = spokenMark ? `${name}, ${spokenMark.words}` : name;
+    const spokenAlike = listed.some(
+      (other) => other.id !== id && other.name === name && other.title !== name,
+    );
+    const spokenMark = spokenAlike ? spokenMarks[at]?.words : name === title ? distinction : '';
+    const spoken = [name, spokenMark].filter(Boolean).join(', ');
     const seen = seenMarks[at];
     const placeShown = props.grouping === 'owner' || showsPlace(item.kind);
-    const mark = !seen || (seen.by === 'words' && placeShown) ? '' : seen.words;
-    const row: Row = { id, item, context, place, title, spoken, distinction, mark, identity };
+    let mark = !seen || (seen.by === 'words' && placeShown) ? '' : seen.words;
+    // A missing description, or one that reads like an identity, does not say which row it is.
+    if (
+      byIdentity &&
+      (mark || listed.some((other) => other !== one && looksLike(one, other, 'description')))
+    )
+      mark = told.words;
+    // The way repeats only what the person could see here. A desktop has a column of identities.
+    const unseen = byIdentity && props.phone && !mark && !nameless;
+    const words = told.words && !unseen ? ownWords(told) : undefined;
+    const marks = { spoken, distinction, words, mark, identity };
+    const row: Row = { id, item, context, place, title, ...marks };
     let group = 'local';
     let heading: Heading | undefined;
     if (props.grouping === 'party' && item.kind === K.WORKLOAD) {
@@ -262,6 +305,7 @@ function recreationOf(item: model.Item) {
           title,
           spoken,
           distinction,
+          words,
           mark,
           identity,
           heading,
@@ -308,7 +352,7 @@ function recreationOf(item: model.Item) {
                 :distinction="distinction"
                 :mark="mark"
                 :recreation="recreationOf(item)"
-                @open="emit('open', item.target)"
+                @open="emit('open', item.target, words)"
                 @owner="emit('owner', $event)"
                 @recreation="item.target && emit('recreation', item.target)"
               />
@@ -326,7 +370,7 @@ function recreationOf(item: model.Item) {
               class="resource-action mono"
               icon-right="o_north_east"
               :label="identity"
-              @click="emit('open', item.target)"
+              @click="emit('open', item.target, words)"
             />
           </q-item-section>
         </q-item>
@@ -383,7 +427,9 @@ function recreationOf(item: model.Item) {
         </q-tr>
       </template>
       <template
-        #body="{ row: { id, item, context, place, title, spoken, distinction, identity, heading } }"
+        #body="{
+          row: { id, item, context, place, title, spoken, distinction, words, identity, heading },
+        }"
       >
         <q-tr v-if="heading" :key="`owner/${id}`" class="context-group">
           <q-td :colspan="columns.length + 3">
@@ -424,7 +470,7 @@ function recreationOf(item: model.Item) {
               :caption="title"
               :distinction="distinction"
               :recreation="recreationOf(item)"
-              @open="emit('open', item.target)"
+              @open="emit('open', item.target, words)"
               @owner="emit('owner', $event)"
               @recreation="item.target && emit('recreation', item.target)"
             />
@@ -438,7 +484,7 @@ function recreationOf(item: model.Item) {
               class="resource-action mono"
               icon-right="o_north_east"
               :label="identity"
-              @click="emit('open', item.target)"
+              @click="emit('open', item.target, words)"
             />
           </q-td>
         </q-tr>

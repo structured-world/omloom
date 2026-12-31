@@ -3,7 +3,11 @@ import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { key, label, type AssetRef, type model } from './api';
 import { workspaceViews } from './workspace-views';
-import { ownerDistinctions, useResourceContext } from '@/composables/use-resource-context';
+import {
+  ownerDistinctions,
+  useResourceContext,
+  type Distinction,
+} from '@/composables/use-resource-context';
 import { tellApart } from '@/services/told-apart';
 
 /** On a phone the contents of the opened resource replace the list beside it. */
@@ -28,7 +32,8 @@ const emit = defineEmits<{
   unfilter: [];
   create: [];
   allocate: [];
-  open: [target: AssetRef | undefined];
+  /** A row brings along what has told it from another row, for the way to it. */
+  open: [target: AssetRef | undefined, words?: Distinction | undefined];
   next: [];
 }>();
 const { t } = useI18n();
@@ -48,7 +53,18 @@ const rows = computed(() => {
     listed,
     (one, other) => one.title === other.title && one.item.kind === other.item.kind,
   );
-  return listed.map(({ id, item, title }, at) => ({ id, item, title, mark: marks[at]?.words }));
+  const titles = new Map<string, number>();
+  for (const { title } of listed) titles.set(title, (titles.get(title) ?? 0) + 1);
+  return listed.map(({ id, item, title }, at) => {
+    const mark = marks[at];
+    // The kind that the row shows tells it from an equal title of another kind. A place needs
+    // no words: the way to the resource shows it.
+    const kind = !mark && titles.get(title) !== 1 ? label(item.kind) : '';
+    const told = mark?.by === 'identity' ? mark.words : kind;
+    const words = told ? { full: told, brief: told } : undefined;
+    const spoken = [title, mark?.words ?? kind].filter(Boolean).join(', ');
+    return { id, item, title, mark: mark?.words, words, spoken };
+  });
 });
 
 const views = computed(() =>
@@ -118,7 +134,11 @@ const views = computed(() =>
       </div>
       <div v-if="pending" role="status">{{ $t('workspace.tree.loading') }}</div>
       <q-list v-if="items.length" separator>
-        <q-item v-for="{ id, item, title, mark } in rows" :key="id" class="q-px-none">
+        <q-item
+          v-for="{ id, item, title, mark, words, spoken } in rows"
+          :key="id"
+          class="q-px-none"
+        >
           <q-item-section class="items-start text-break">
             <q-btn
               flat
@@ -127,8 +147,8 @@ const views = computed(() =>
               align="left"
               color="primary"
               :label="title"
-              :aria-label="mark ? `${title}, ${mark}` : undefined"
-              @click="emit('open', item.target)"
+              :aria-label="spoken"
+              @click="emit('open', item.target, words)"
             />
             <q-item-label caption>{{
               [label(item.kind), mark].filter(Boolean).join(' · ')
