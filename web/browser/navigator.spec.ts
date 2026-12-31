@@ -2954,6 +2954,60 @@ for (const size of [DESKTOP, PHONE])
     });
   });
 
+for (const size of [DESKTOP, PHONE])
+  test(`a segment without a name is told apart from one named like that at ${size.width}px`, async ({
+    page,
+  }) => {
+    // The words for a missing name are also a name that a person can give.
+    await withFieldHost(async (url) => {
+      const { m, rpc } = workspaceClient(url);
+      const title = 'Unnamed resource';
+      const segment = async (...named: ReturnType<typeof textField>[]) => {
+        const changes = [textField('description', 'Office floor'), ...named];
+        const write = m.Write.create({ kind: m.AssetKind.L2_DOMAIN, changes });
+        return (await rpc({ oneofKind: 'write', write })).mutation.targets[0];
+      };
+      const row = ({ assetId }: AssetRef) =>
+        page
+          .getByRole('region', { name: 'Inventory', exact: true })
+          .locator(`[data-resource*="${assetId}"]`);
+      const open = async (count: number) => {
+        await page.goto(`${url}/#/?view=${m.View.NETWORK}&kind=${m.AssetKind.L2_DOMAIN}`);
+        await page.reload();
+        await page.getByRole('button', { name: 'Table', exact: true }).click();
+        await expect(rowsOf(page)).toHaveCount(count);
+      };
+      const unnamed = await segment();
+      await page.setViewportSize(size);
+      await open(1);
+      await expect(row(unnamed).getByRole('button', { name: title, exact: true })).toBeVisible();
+      if (size === PHONE) await expect(row(unnamed)).not.toContainText(unnamed.assetId.slice(-8));
+
+      const named = await segment(textField('name', title));
+      await open(2);
+      const expectTold = async () => {
+        for (const target of [unnamed, named]) {
+          const end = target.assetId.slice(-8);
+          const button = row(target).getByRole('button', { name: `${title}, ${end}`, exact: true });
+          await expect(button).toHaveText(title);
+          await expect(row(target).getByText(end, { exact: true })).toBeVisible();
+        }
+      };
+      await expectTold();
+      if (size === PHONE) {
+        await page.getByRole('button', { name: 'Select', exact: true }).click();
+        await expectTold();
+      }
+      const endOf = ({ assetId }: AssetRef) => assetId.slice(-8);
+      await expect(row(unnamed).getByRole('checkbox')).toHaveAccessibleName(
+        `Select l2 domain (${endOf(unnamed)})`,
+      );
+      await expect(row(named).getByRole('checkbox')).toHaveAccessibleName(
+        `Select ${title}, ${endOf(named)}`,
+      );
+    });
+  });
+
 test('equal ports inside a rack name their hosts in sight on a phone', async ({ page }) => {
   // Inside a place the rows have no headings of their owners.
   await withFieldHost(async (url) => {

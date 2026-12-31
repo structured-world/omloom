@@ -56,6 +56,8 @@ type Row = {
   context: model.ItemContext | undefined;
   /** Where it is, in as many words as tell it from the others on this page. */
   place: string;
+  /** What the screen calls it: its name, else its CIDR, else the words for a missing name. */
+  title: string;
   /** Its name for the controls that act on it. */
   spoken: string;
   /** What tells it from another of the same name on this page; empty when there is none. */
@@ -78,12 +80,12 @@ const rows = computed(() => {
       context,
       place: contextPath(context, all, distinctions),
       name: identityName(item, cidr),
-      title: resourceName(item, cidr),
+      title: resourceName(item, cidr) || t('workspace.table.unnamed'),
     };
   });
   const placesOf = (others: typeof listed) => others.map((other) => other.place);
   for (const { id, item, context, place, name, title } of listed) {
-    // Rows are twins by the title on the screen, whether it is a name or the CIDR in its place.
+    // Rows are twins by the title on the screen, whether it is a name or what stands for it.
     const twins = listed.filter((other) => other.id !== id && other.title === title);
     const distinction = apartFrom(item.target, place, placesOf(twins));
     // A record without a name is spoken with its identity, which already tells it apart.
@@ -100,7 +102,7 @@ const rows = computed(() => {
     const words = apartFrom(item.target, place, placesOf(alike));
     const placeShown = props.grouping === 'owner' || showsPlace(item.kind);
     const mark = words === place && placeShown ? '' : words;
-    const row: Row = { id, item, context, place, spoken, distinction, mark };
+    const row: Row = { id, item, context, place, title, spoken, distinction, mark };
     let group = 'local';
     let heading: Heading | undefined;
     if (props.grouping === 'party' && item.kind === K.WORKLOAD) {
@@ -234,7 +236,7 @@ function recreationOf(item: model.Item) {
 
     <q-list v-if="phone" separator>
       <template
-        v-for="{ id, item, context, place, spoken, distinction, mark, heading } in rows"
+        v-for="{ id, item, context, place, title, spoken, distinction, mark, heading } in rows"
         :key="id"
       >
         <q-item v-if="heading" class="context-group">
@@ -273,6 +275,7 @@ function recreationOf(item: model.Item) {
                 :item="item"
                 :context="context"
                 :place="place"
+                :caption="title"
                 :distinction="distinction"
                 :mark="mark"
                 :recreation="recreationOf(item)"
@@ -350,7 +353,7 @@ function recreationOf(item: model.Item) {
           <q-th class="text-left">{{ $t('workspace.table.identity') }}</q-th>
         </q-tr>
       </template>
-      <template #body="{ row: { id, item, context, place, spoken, distinction, heading } }">
+      <template #body="{ row: { id, item, context, place, title, spoken, distinction, heading } }">
         <q-tr v-if="heading" :key="`owner/${id}`" class="context-group">
           <q-td :colspan="columns.length + 3">
             <q-btn
@@ -387,6 +390,7 @@ function recreationOf(item: model.Item) {
               :item="item"
               :context="context"
               :place="place"
+              :caption="title"
               :distinction="distinction"
               :recreation="recreationOf(item)"
               @open="emit('open', item.target)"
