@@ -5,6 +5,7 @@ import type { Distinction, Distinctions } from '@/composables/use-resource-conte
 import { useWorkspaceWidth } from '@/composables/use-workspace-width';
 import { distinctPart } from '@/services/distinct-text';
 import { giveFocus } from '@/services/given-focus';
+import { isIdentityEnd, tellApart } from '@/services/told-apart';
 import { key, label, readsAsAnother, type AssetRef, type model } from './api';
 
 /** Where the shown list or card is, and the way back to each level above it. */
@@ -35,18 +36,26 @@ const emit = defineEmits<{
   navigate: [];
   start: [];
   browse: [target: AssetRef, name: string];
-  open: [target: AssetRef];
+  /** A choice among equal roots brings along the words that told them apart. */
+  open: [target: AssetRef, words?: Distinctions];
   contents: [];
   clear: [];
 }>();
 const { t } = useI18n();
 const { compact } = useWorkspaceWidth();
 
+interface Words extends Distinction {
+  /**
+   * What tells the place by itself. A description after it can read like the mark of another
+   * place, which a person who only hears the name could not tell from this one.
+   */
+  own: string;
+}
 interface Step {
   id: string;
   name: string;
   /** What else tells the place from another one of its name. */
-  words?: Distinction | undefined;
+  words?: Words | undefined;
   /** Absent where the person already is, and above the working roots, which a click must not widen. */
   go?: () => void;
 }
@@ -55,23 +64,29 @@ const nameOf = (place: model.OwnerContext) => place.name || label(place.kind);
  * The words that the person knows the place by, while they are still true of it: its kind, the
  * mark of its identity or the part of its description that differs. Otherwise its description.
  */
-function wordsOf({ target, kind, description }: model.OwnerContext): Distinction | undefined {
+function wordsOf({ target, kind, description }: model.OwnerContext): Words | undefined {
   const told = props.words.get(key(target));
-  if (told && [label(kind), target?.assetId.slice(-8)].includes(told.full))
-    return { full: [told.full, description].filter(Boolean).join(' · '), brief: told.brief };
+  if (told && (told.full === label(kind) || isIdentityEnd(target?.assetId ?? '', told.full)))
+    return {
+      full: [told.full, description].filter(Boolean).join(' · '),
+      brief: told.brief,
+      own: told.full,
+    };
   if (!description) return undefined;
-  return told?.full === description ? told : { full: description, brief: description };
+  const brief = told?.full === description ? told.brief : description;
+  return { full: description, brief, own: description };
 }
 /**
  * The words of the shown place. Its kind in place of a name fits many resources, and a name can
  * read like the label of another one; there the end of its identity comes first.
  */
-function wordsHere(place: model.OwnerContext, shown: string): Distinction | undefined {
+function wordsHere(place: model.OwnerContext, shown: string): Words | undefined {
   const words = wordsOf(place);
-  const mark = place.target?.assetId.slice(-8);
+  const identity = place.target?.assetId ?? '';
+  const mark = identity.slice(-8);
   const vague = place.name ? readsAsAnother(place.name, place.target) : shown === label(place.kind);
-  if (!vague || !mark || words?.brief === mark) return words;
-  return { full: [mark, words?.full].filter(Boolean).join(' · '), brief: mark };
+  if (!vague || !mark || isIdentityEnd(identity, words?.brief ?? '')) return words;
+  return { full: [mark, words?.full].filter(Boolean).join(' · '), brief: mark, own: mark };
 }
 const several = computed(() => props.roots.length > 1);
 const single = computed(() => (props.roots.length === 1 ? props.roots[0] : undefined));
@@ -156,20 +171,27 @@ const rootNames = computed(() => {
       target: last?.target,
       name: last ? nameOf(last) : t('workspace.path.unavailable'),
       place: resources.slice(0, -1).map(nameOf).join(' / '),
-      mark: root?.assetId.slice(-8),
+      assetId: root?.assetId ?? '',
       description: props.descriptions.get(key(root)),
     };
   });
-  return roots.map((root) => {
-    const { description } = root;
-    const others = roots
-      .filter(({ id, name, place }) => id !== root.id && name === root.name && place === root.place)
-      .map((twin) => twin.description);
-    const known = others.filter((other) => other !== undefined);
-    const told = description && known.length === others.length && !known.includes(description);
-    const distinction = told ? distinctPart(description, known) : root.mark;
-    const caption = [root.place, others.length && distinction].filter(Boolean).join(' · ');
-    return { ...root, caption };
+  type Root = (typeof roots)[number];
+  const twins = (one: Root, other: Root) => one.name === other.name && one.place === other.place;
+  const listed = roots.map((root) => {
+    const descriptions = roots
+      .filter((other) => twins(root, other))
+      .map(({ description }) => description)
+      .filter((description) => description !== undefined);
+    const known = descriptions.length === roots.filter((other) => twins(root, other)).length;
+    return { ...root, words: known ? (root.description ?? '') : '', descriptions };
+  });
+  const marks = tellApart(listed, twins);
+  return listed.map((root, at) => {
+    const mark = marks[at];
+    const brief =
+      mark?.by === 'words' ? distinctPart(mark.words, root.descriptions) : (mark?.words ?? '');
+    const words: Distinctions = new Map(mark && [[root.id, { full: mark.words, brief }]]);
+    return { ...root, words, caption: [root.place, brief].filter(Boolean).join(' · ') };
   });
 });
 /**
@@ -246,7 +268,7 @@ defineExpose({
                 :key="root.id"
                 v-close-popup
                 :clickable="!!root.target"
-                @click="root.target && emit('open', root.target)"
+                @click="root.target && emit('open', root.target, root.words)"
               >
                 <q-item-section>
                   <q-item-label>{{ root.name }}</q-item-label>
@@ -321,7 +343,7 @@ defineExpose({
               aria-current="location"
               :aria-label="
                 $t('workspace.tree.browseFrom', {
-                  place: [step.name, step.words?.full].filter(Boolean).join(', '),
+                  place: [step.name, step.words?.own].filter(Boolean).join(', '),
                 })
               "
               @click="emit('navigate')"

@@ -144,6 +144,37 @@ test('unnamed prefix labels use CIDR instead of clear markers', async () => {
   }
 });
 
+test('identities with equal ends stay different in the list', async () => {
+  // Without a column of names the end of the identity is all that a row says on a phone.
+  const { AssetKind, key, model } = await api();
+  const render = await renderer('InventoryTable');
+  const items = ['16c05d72e', '26c05d72e', '0415974e6'].map((end) =>
+    model.Item.create({
+      kind: AssetKind.DEVICE,
+      target: { assetId: `01a2c9f9-5470-721e-9bed-000${end}`, incarnation: 'current' },
+      fields: [{ name: 'name', value: { oneofKind: 'text', text: 'EDGE' } }],
+    }),
+  );
+  for (const phone of [true, false]) {
+    const output = await render({
+      items,
+      contexts: new Map(items.map(({ target }) => [key(target), model.ItemContext.create({})])),
+      columns: [{ id: 'description', name: 'description' }],
+      sort: 'name',
+      descending: false,
+      loading: false,
+      pending: false,
+      opened: '',
+      grouping: 'none',
+      phone,
+      selected: [],
+      selecting: false,
+    });
+    const shown = [...output.matchAll(/>([0-9a-f]{8,12})</g)].map(([, end]) => end);
+    assert.deepEqual(shown, ['16c05d72e', '26c05d72e', '415974e6'], `phone: ${phone}`);
+  }
+});
+
 test('interface address presentation retains unknown enum numbers without crashing', async () => {
   // A newer wire enum must not make the entire selected interface unreadable.
   const render = await renderer('CurrentAddresses');

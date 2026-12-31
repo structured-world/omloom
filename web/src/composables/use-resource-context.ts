@@ -1,7 +1,18 @@
 import { useI18n } from 'vue-i18n';
-import { AssetKind as K, enumLabel, key, label, model, type AssetRef } from '@/components/api';
+import {
+  AssetKind as K,
+  enumLabel,
+  input,
+  key,
+  label,
+  model,
+  readsAsAnother,
+  resourceName,
+} from '@/components/api';
 import { distinctPart } from '@/services/distinct-text';
 import { nearestPlaces } from '@/services/nearest-places';
+import { tellApart } from '@/services/told-apart';
+import { tellSiblings, type Told } from '@/services/told-siblings';
 
 /** What tells a resource from others of its name: all of it, and the few words that differ. */
 export interface Distinction {
@@ -13,7 +24,7 @@ export type Distinctions = ReadonlyMap<string, Distinction>;
 
 type Context = model.ItemContext | undefined;
 
-/** Describes the owners in `contexts` that share their name with another owner there. */
+/** Describes the owners in `contexts`, in the words that tell them from others of their name. */
 export function ownerDistinctions(contexts: readonly Context[]): Distinctions {
   const owners = new Map<string, model.OwnerContext>();
   for (const context of contexts)
@@ -22,30 +33,51 @@ export function ownerDistinctions(contexts: readonly Context[]): Distinctions {
       ...(context?.owners ?? []),
       ...(context?.alternativeOwners ?? []),
     ])
-      if (owner.description) owners.set(key(owner.target), owner);
+      owners.set(key(owner.target), owner);
+  const listed = [...owners].map(([id, { target, name, description }]) => ({
+    id,
+    assetId: target?.assetId ?? '',
+    name,
+    words: description,
+  }));
+  const marks = tellApart(listed, (one, other) => one.name === other.name);
   const result = new Map<string, Distinction>();
-  for (const [id, { name, description: full }] of owners) {
-    const others = [...owners]
-      .filter(([other, owner]) => other !== id && owner.name === name)
-      .map(([, owner]) => owner.description);
+  for (const [at, { id, name, words: full }] of listed.entries()) {
+    if (!full) continue;
+    const others = listed
+      .filter((other) => other.id !== id && other.name === name && other.words)
+      .map(({ words }) => words);
     // Equal words would only pretend to tell the owners apart.
-    if (!others.includes(full)) result.set(id, { full, brief: distinctPart(full, others) });
+    if (others.includes(full)) continue;
+    const mark = marks[at];
+    // The description reads like the identity of another one of its name.
+    if (mark?.by === 'identity') result.set(id, { full: mark.words, brief: mark.words });
+    else result.set(id, { full, brief: distinctPart(full, others) });
   }
   return result;
 }
 
-/**
- * What tells a listed resource from others that are called the same: its place where that
- * differs from all of `others`, else the end of its identity. Without others nothing.
- */
-export function apartFrom(
-  target: AssetRef | undefined,
-  place: string,
-  others: readonly string[],
-): string {
-  if (!others.length) return '';
-  return place && !others.includes(place) ? place : (target?.assetId.slice(-8) ?? '');
+/** A listed resource with what is known around it. */
+export interface ListedResource {
+  key: string;
+  item: model.Item;
+  context: Context;
 }
+/**
+ * What tells a resource from one without a name whose label reads like this name. That one is
+ * listed far from here and perhaps not read yet, so the name alone decides.
+ */
+function ownMark({ item, context }: ListedResource): string {
+  const name = resourceName(item);
+  if (!readsAsAnother(name, item.target)) return '';
+  const cidr = context?.prefixCidr;
+  return cidr && !name.startsWith(`${cidr} (`) ? cidr : (item.target?.assetId.slice(-8) ?? '');
+}
+/** The words of a resource in its place, in full and as short as its neighbours allow. */
+export const ownWords = ({ words, beside }: Pick<Told, 'words' | 'beside'>): Distinction => ({
+  full: words,
+  brief: distinctPart(words, beside),
+});
 
 /** Words for what surrounds a listed resource: its owners, addresses and responsible party. */
 export function useResourceContext() {
@@ -82,6 +114,25 @@ export function useResourceContext() {
     const places = (of: Context) => placesOf(of, distinctions);
     return nearestPlaces(places(context), others.map(places), least).join(' / ');
   }
+  /** Resources of one name and what tells them apart, beside their places if those are shown. */
+  function namesakes(entries: readonly ListedResource[], placesShown: boolean) {
+    const owners = ownerDistinctions(entries.map(({ context }) => context));
+    const siblings = entries.map((entry) => ({
+      key: entry.key,
+      assetId: entry.item.target?.assetId ?? '',
+      kind: label(entry.item.kind),
+      description: input(entry.item.fields.find(({ name }) => name === 'description')),
+      mark: ownMark(entry),
+      places: placesOf(entry.context, owners),
+    }));
+    const told = new Map(
+      [...tellSiblings(siblings, placesShown)].map(([{ key: id, places }, it]) => [
+        id,
+        { ...it, places },
+      ]),
+    );
+    return { owners, told, everywhere: siblings.map(({ places }) => places) };
+  }
 
   function ownerCaption(context: model.ItemContext | undefined): string {
     if (!context) return t('workspace.resource.ownerNotLoaded');
@@ -116,5 +167,5 @@ export function useResourceContext() {
     return knownAddresses(item, context) || t('workspace.resource.addressUnknown');
   }
 
-  return { placesOf, contextPath, ownerCaption, knownAddresses, addresses };
+  return { contextPath, namesakes, ownerCaption, knownAddresses, addresses };
 }

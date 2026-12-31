@@ -21,7 +21,12 @@ import {
   type LevelView,
   type ResourceEntry,
 } from '@/composables/use-resource-navigator';
-import { ownerDistinctions, type Distinctions } from '@/composables/use-resource-context';
+import {
+  ownWords,
+  ownerDistinctions,
+  useResourceContext,
+  type Distinctions,
+} from '@/composables/use-resource-context';
 import { useSoftwareFields } from '@/composables/use-software-fields';
 import { useWorkspaceWidth } from '@/composables/use-workspace-width';
 import { useI18n } from 'vue-i18n';
@@ -81,6 +86,7 @@ import { downloadCsv } from '@/components/csv-download';
 import { focusedControl } from '@/services/focused-control';
 import { giveFocus, watchDeparture, type Departure } from '@/services/given-focus';
 import { present } from '@/services/present';
+import { isIdentityEnd } from '@/services/told-apart';
 import type { TreeNode } from '@/services/resource-tree';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
 import { useWorkspaceStore } from '@/stores/workspace';
@@ -713,6 +719,38 @@ function rememberWords(words: Distinctions) {
     known.set(id, distinction);
   }
   toldWords.value = new Map([...known].slice(-MAX_TOLD_WORDS));
+}
+/**
+ * Remembers the owners around the listed resources. Not every namesake of an owner is among
+ * them, so their descriptions do not replace the identity that has told an owner before.
+ */
+function rememberOwners() {
+  const identified = (id: string) =>
+    isIdentityEnd(id.slice(0, id.indexOf('/')), toldWords.value.get(id)?.full ?? '');
+  const owners = [...ownerDistinctions(page.value.contexts)];
+  rememberWords(new Map(owners.filter(([id]) => !identified(id))));
+}
+const { namesakes } = useResourceContext();
+/** What tells a resource from the listed ones of its name in the same place, if any. */
+function wordsInList(target: AssetRef): Distinctions {
+  const id = key(target);
+  const listed = page.value.items.map((item) => ({
+    key: key(item.target),
+    item,
+    context: rowContexts.value.get(key(item.target)),
+  }));
+  const chosen = listed.find((entry) => entry.key === id);
+  if (!chosen) return new Map();
+  const name = identityName(chosen.item);
+  const alike = listed.filter(({ item }) => identityName(item) === name);
+  // The way to the resource shows its place.
+  const told = namesakes(alike, true).told.get(id);
+  return new Map(told?.words ? [[id, ownWords(told)]] : []);
+}
+/** Opens a resource that the person has told from its namesakes in the list or by `words`. */
+function openListed(target: AssetRef | undefined, words?: Distinctions) {
+  if (target) rememberWords(words?.size ? words : wordsInList(target));
+  return open(target);
 }
 function chosenInTree({ item, key: id }: ResourceEntry, words: Distinctions, matched: boolean) {
   rememberWords(words);
@@ -1726,7 +1764,7 @@ async function open(
     return;
   }
   loading.value = true;
-  rememberWords(ownerDistinctions(page.value.contexts));
+  rememberOwners();
   if (!fromDetail) {
     const left: LeftList = {
       query: loadedQuery,
@@ -2426,7 +2464,7 @@ defineExpose({
       @navigate="openTreeScreen"
       @start="chooseBranch()"
       @browse="(target, name) => chooseBranch(target, { name })"
-      @open="open"
+      @open="openListed"
       @contents="showContents"
       @clear="change({ scope: undefined, scopeInc: undefined })"
     />
@@ -2553,7 +2591,7 @@ defineExpose({
         :focus="detail?.item"
         :working="working"
         :inactive="loading"
-        @open="open"
+        @open="openListed"
       />
       <section
         v-show="!sceneShown && !detailOnly"
@@ -2857,7 +2895,7 @@ defineExpose({
                 :grouping="shown.grouping"
                 :recreation="recreationRows"
                 :phone="phone"
-                @open="open"
+                @open="openListed"
                 @owner="filterOwner"
                 @recreation="(target) => recreationPanel?.showFor(target)"
                 @sort="sortBy"
@@ -2963,7 +3001,7 @@ defineExpose({
           "
           @create="create"
           @allocate="allocate"
-          @open="open"
+          @open="openListed"
           @next="change({ cursor: page.next })"
         />
         <AddressAllocation

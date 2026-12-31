@@ -2859,31 +2859,198 @@ for (const size of [DESKTOP, PHONE])
   test(`a device without a known place is not mistaken for its placed twin at ${size.width}px`, async ({
     page,
   }) => {
-    // It has no place to be told by, so its name alone would stand for both.
+    // It has no place to be told by, so its name alone would stand for both. The mark of its
+    // identity can also be the name of a rack, which then tells nothing about its own twin.
     await withFieldHost(async (url) => {
       const { m, create } = workspaceClient(url);
+      const endOf = ({ assetId }: AssetRef) => assetId.slice(-8);
       const rack = await create(m.AssetKind.RACK, 'R07');
       const placed = await create(m.AssetKind.DEVICE, 'EDGE', rack);
       const loose = await create(m.AssetKind.DEVICE, 'EDGE');
+      const namedAlike = await create(m.AssetKind.RACK, endOf(loose));
+      const confusing = await create(m.AssetKind.DEVICE, 'EDGE', namedAlike);
       await page.setViewportSize(size);
       await page.goto(`${url}/#/?search=EDGE`);
-      await expect(rowsOf(page)).toHaveCount(2);
+      await expect(rowsOf(page)).toHaveCount(3);
       if (size === PHONE) await page.getByRole('button', { name: 'Select', exact: true }).click();
-      const end = loose.assetId.slice(-8);
-      for (const [{ assetId }, words] of [
-        [placed, 'R07'],
-        [loose, end],
-      ] as const) {
-        const row = page
+      const rowOf = ({ assetId }: AssetRef) =>
+        page
           .getByRole('region', { name: 'Inventory', exact: true })
           .locator(`[data-resource*="${assetId}"]`);
+      for (const [target, words] of [
+        [placed, 'R07'],
+        [loose, endOf(loose)],
+        [confusing, endOf(confusing)],
+      ] as const) {
+        const row = rowOf(target);
         await expect(row.getByRole('checkbox')).toHaveAccessibleName(`Select EDGE, ${words}`);
         await expect(
           row.getByRole('button', { name: `EDGE, ${words}`, exact: true }),
         ).toBeVisible();
         if (size === PHONE)
-          await expect(row.getByText(end, { exact: true })).toHaveCount(words === end ? 1 : 0);
+          await expect(row.getByText(endOf(target), { exact: true })).toHaveCount(
+            target === placed ? 0 : 1,
+          );
       }
+
+      const checkbox = (target: AssetRef) => rowOf(target).getByRole('checkbox');
+      const expectChosen = async () => {
+        await expect(checkbox(confusing)).toBeChecked();
+        for (const target of [placed, loose]) await expect(checkbox(target)).not.toBeChecked();
+      };
+      await checkbox(confusing).click();
+      await expectChosen();
+      for (const target of [confusing, loose]) {
+        await rowOf(target)
+          .getByRole('button', { name: `EDGE, ${endOf(target)}`, exact: true })
+          .click();
+        await expect(page).toHaveURL(new RegExp(`asset=${target.assetId}`));
+        await expect(details(page)).toBeVisible();
+        await page.goBack();
+        await expect(details(page)).toHaveCount(0);
+        await expect(rowOf(target).locator(':focus')).toHaveCount(1);
+        await expectChosen();
+      }
+    });
+  });
+
+for (const size of [DESKTOP, PHONE])
+  test(`a description like the mark of a twin does not stand for it in the tree at ${size.width}px`, async ({
+    page,
+  }) => {
+    // Both rows, their buttons and the way to the opened device would read the same.
+    await withFieldHost(async (url) => {
+      const { m, rpc, create } = workspaceClient(url);
+      const endOf = ({ assetId }: AssetRef) => assetId.slice(-8);
+      const rack = await create(m.AssetKind.RACK, 'R07');
+      const described = async (description: string): Promise<AssetRef> => {
+        const changes = [textField('name', 'EDGE'), textField('description', description)];
+        const write = m.Write.create({ kind: m.AssetKind.DEVICE, parent: rack, changes });
+        return (await rpc({ oneofKind: 'write', write }, rack)).mutation.targets[0];
+      };
+      const plain = await create(m.AssetKind.DEVICE, 'EDGE', rack);
+      const confusing = await described(endOf(plain));
+      const clear = await described('Lower switch');
+      const twins = [
+        [plain, endOf(plain)],
+        [confusing, endOf(confusing)],
+        [clear, 'Lower switch'],
+      ] as const;
+      // The buttons that open a branch have to differ too.
+      for (const [target] of twins) await create(m.AssetKind.PORT, 'uplink', target);
+      await page.setViewportSize(size);
+      await page.goto(url);
+      const phone = size === PHONE;
+      if (phone) await treeEntry(page).click();
+      await expandRow(page, 'R07');
+      for (const [at, [target, words]] of twins.entries()) {
+        if (at && phone) await treeEntry(page).click();
+        const row = resourceTree(page).getByRole('treeitem', {
+          name: `EDGE, device, ${words}`,
+          exact: true,
+        });
+        await expect(row).toContainText(`EDGE · ${words}`);
+        await expect(
+          row.getByRole('button', { name: `Expand EDGE, ${words}`, exact: true }),
+        ).toBeVisible();
+        await row.click();
+        await expect(page).toHaveURL(new RegExp(`branch=${target.assetId}`));
+        await expect(currentPlace(page).locator('.place-words').last()).toHaveText(`· ${words}`);
+      }
+      if (phone) await treeEntry(page).click();
+      await findField(page).fill('EDGE');
+      await expect(matches(page).getByRole('treeitem')).toHaveCount(3);
+      for (const [, words] of twins)
+        await expect(
+          matches(page).getByRole('treeitem', { name: `EDGE, device, ${words}, R07`, exact: true }),
+        ).toBeVisible();
+    });
+  });
+
+for (const size of [DESKTOP, PHONE])
+  test(`the way to a twin opened without the tree does not carry the mark of the other at ${size.width}px`, async ({
+    page,
+  }) => {
+    // The way knows only the description, which here reads like the mark of the other twin.
+    await withFieldHost(async (url) => {
+      const { m, rpc, create } = workspaceClient(url);
+      const endOf = ({ assetId }: AssetRef) => assetId.slice(-8);
+      const rack = await create(m.AssetKind.RACK, 'R07');
+      const described = async (description: string): Promise<AssetRef> => {
+        const changes = [textField('name', 'EDGE'), textField('description', description)];
+        const write = m.Write.create({ kind: m.AssetKind.DEVICE, parent: rack, changes });
+        return (await rpc({ oneofKind: 'write', write }, rack)).mutation.targets[0];
+      };
+      const plain = await create(m.AssetKind.DEVICE, 'EDGE', rack);
+      const confusing = await described(endOf(plain));
+      const clear = await described('Lower switch');
+      const ports = new Map<AssetRef, AssetRef>();
+      for (const device of [plain, confusing, clear])
+        ports.set(device, await create(m.AssetKind.PORT, 'uplink', device));
+      await page.setViewportSize(size);
+      const phone = size === PHONE;
+      const rowOf = ({ assetId }: AssetRef) =>
+        page
+          .getByRole('region', { name: 'Inventory', exact: true })
+          .locator(`[data-resource*="${assetId}"]`);
+      const words = currentPlace(page).locator('.place-words');
+      const expectWay = async (target: AssetRef, own: string, all = own) => {
+        await expect(page).toHaveURL(new RegExp(`asset=${target.assetId}`));
+        await expect(details(page)).toBeVisible();
+        await expect(words).toHaveText(`· ${own}`);
+        await expect(words).toHaveAttribute('title', all);
+      };
+      const expectSaid = async (own: string) => {
+        if (phone)
+          await expect(treeEntry(page)).toHaveAccessibleName(
+            `EDGE, ${own}, browse the resource tree`,
+          );
+      };
+      const confused = `${endOf(confusing)} · ${endOf(plain)}`;
+
+      await page.goto(`${url}/#/?search=EDGE`);
+      await expect(rowsOf(page)).toHaveCount(3);
+      for (const [target, own, all] of [
+        [confusing, endOf(confusing), confused],
+        [plain, endOf(plain), endOf(plain)],
+        [clear, 'Lower switch', 'Lower switch'],
+      ] as const) {
+        await rowOf(target).getByRole('button', { name: /^EDGE/ }).click();
+        await expectWay(target, own, all);
+        await expectSaid(own);
+        await page.goBack();
+        await expect(details(page)).toHaveCount(0);
+        await expect(rowsOf(page)).toHaveCount(3);
+      }
+      await page.goForward();
+      await expectWay(clear, 'Lower switch');
+      await page.goBack();
+      await expect(details(page)).toHaveCount(0);
+
+      // The menu of several roots tells them apart on its own. A new page has seen no list of them.
+      const scope = new URLSearchParams();
+      for (const { assetId, incarnation } of [plain, confusing, clear]) {
+        scope.append('scope', assetId);
+        scope.append('scopeInc', incarnation);
+      }
+      await page.goto('about:blank');
+      await page.goto(`${url}/#/?${scope}`);
+      await page.getByRole('button', { name: '3 selected roots' }).click();
+      await page
+        .getByRole('button', { name: `EDGE R07 · ${endOf(confusing)}`, exact: true })
+        .click();
+      await expectWay(confusing, endOf(confusing), confused);
+      await expectSaid(endOf(confusing));
+
+      // The owner of a port is told like the device itself.
+      await page.goto('about:blank');
+      await page.goto(`${url}/#/?search=uplink`);
+      await expect(rowsOf(page)).toHaveCount(3);
+      const port = ports.get(confusing)!;
+      await rowOf(port)
+        .getByRole('button', { name: /^uplink/ })
+        .click();
+      await expectWay(port, endOf(confusing), confused);
     });
   });
 

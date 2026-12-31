@@ -3,11 +3,8 @@ import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { key, label, type AssetRef, type model } from './api';
 import { workspaceViews } from './workspace-views';
-import {
-  apartFrom,
-  ownerDistinctions,
-  useResourceContext,
-} from '@/composables/use-resource-context';
+import { ownerDistinctions, useResourceContext } from '@/composables/use-resource-context';
+import { tellApart } from '@/services/told-apart';
 
 /** On a phone the contents of the opened resource replace the list beside it. */
 const props = defineProps<{
@@ -42,21 +39,16 @@ const rows = computed(() => {
   const distinctions = ownerDistinctions(all);
   const listed = props.items.map((item) => {
     const id = key(item.target);
-    const place = contextPath(props.contexts.get(id), all, distinctions);
-    return { id, item, place, title: props.name(item) };
+    const assetId = item.target?.assetId ?? '';
+    const words = contextPath(props.contexts.get(id), all, distinctions);
+    // Without a name the row shows the end of its identity.
+    return { id, item, assetId, words, title: props.name(item) || assetId.slice(-8) };
   });
-  return listed.map(({ id, item, place, title }) => {
-    // Without a title the row shows the identity already.
-    const alike = listed.filter(
-      (other) => title && other.id !== id && other.title === title && other.item.kind === item.kind,
-    );
-    const mark = apartFrom(
-      item.target,
-      place,
-      alike.map((other) => other.place),
-    );
-    return { id, item, title: title || item.target?.assetId.slice(-8), mark };
-  });
+  const marks = tellApart(
+    listed,
+    (one, other) => one.title === other.title && one.item.kind === other.item.kind,
+  );
+  return listed.map(({ id, item, title }, at) => ({ id, item, title, mark: marks[at]?.words }));
 });
 
 const views = computed(() =>

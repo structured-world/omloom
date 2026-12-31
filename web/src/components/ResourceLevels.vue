@@ -13,26 +13,18 @@ import {
 } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
-  ownerDistinctions,
+  ownWords,
   useResourceContext,
   type Distinction,
   type Distinctions,
 } from '@/composables/use-resource-context';
 import { isBranch, type LevelView, type ResourceEntry } from '@/composables/use-resource-navigator';
-import { distinctPart } from '@/services/distinct-text';
 import { byPointer } from '@/services/given-focus';
 import { nearestPlaces } from '@/services/nearest-places';
 import type { TreeNode, TreeRow } from '@/services/resource-tree';
+import { withPlace } from '@/services/told-siblings';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
-import {
-  identityName,
-  input,
-  isAccessFailure,
-  label,
-  readsAsAnother,
-  requestMessage,
-  resourceName,
-} from './api';
+import { identityName, input, isAccessFailure, label, requestMessage } from './api';
 import { resourceIcon } from './resource-icons';
 
 /** Rows of a tree, or of its search. Another view needs another instance. */
@@ -53,7 +45,7 @@ const emit = defineEmits<{
   open: [entry: ResourceEntry, words: Distinctions];
 }>();
 const { t } = useI18n();
-const { placesOf } = useResourceContext();
+const { namesakes } = useResourceContext();
 const inventory = useLiveInventoryStore();
 const uid = useId();
 
@@ -227,7 +219,12 @@ function choose(node: TreeNode<ResourceEntry>) {
   // The page returns the focus to where it was when the resource was opened.
   area()?.focus({ preventScroll: true });
   const { item, context } = node.entry;
-  const { words } = toldApart(node);
+  const { own, owners } = toldApart(node);
+  const words = new Map(owners);
+  // The branches on the way here have been told from their own neighbours.
+  for (let on = tree().parentOf(node); on; on = tree().parentOf(on))
+    words.set(on.entry.key, toldApart(on).own);
+  words.set(node.entry.key, own);
   if (isBranch(item.kind, context) && !node.repeated) emit('browse', node.entry, words);
   else emit('open', node.entry, words);
 }
@@ -367,72 +364,60 @@ function isCurrent(node: TreeNode<ResourceEntry>) {
 const nameOf = ({ item, context }: ResourceEntry) => identityName(item, context?.prefixCidr);
 const occupantsOf = ({ context }: ResourceEntry) =>
   (context?.occupants ?? []).map((occupant) => occupant.name || label(occupant.kind)).join(', ');
-const descriptionOf = ({ item }: ResourceEntry) =>
-  input(item.fields.find((field) => field.name === 'description'));
-/** A resource without a name is shown with the end of its identity, which already tells it apart. */
 const isNamed = ({ item }: ResourceEntry) =>
   !!input(item.fields.find((field) => field.name === 'name'));
-/** The order ignores the case of names, so another spelling can stand between two equal ones. */
-function twinsOf(node: TreeNode<ResourceEntry>) {
-  if (!isNamed(node.entry)) return [];
-  const name = nameOf(node.entry);
-  const sorted = name.toLowerCase();
-  return tree()
-    .alike(node, (other) => nameOf(other).toLowerCase() === sorted)
-    .filter((other) => isNamed(other) && nameOf(other) === name);
-}
+type Namesakes = () => ReturnType<typeof namesakes>;
 /**
- * What tells a resource from one without a name whose label reads like this name. That one is
- * listed far from here and perhaps not read yet, so the name alone decides.
+ * Finds the rows of a name. They stand side by side, so one walk serves all of them, and those
+ * that share it are remembered in `found`.
  */
-function ownMark({ item, context }: ResourceEntry): string {
-  const name = resourceName(item);
-  if (!readsAsAnother(name, item.target)) return '';
-  const cidr = context?.prefixCidr;
-  return cidr && !name.startsWith(`${cidr} (`) ? cidr : (item.target?.assetId.slice(-8) ?? '');
-}
-/** The holder and what is around it, or more when that is the same for an equal name. */
-const placeOf = (places: string[], others: string[][]) =>
-  nearestPlaces(places, others, 2).join(' / ') || t('workspace.tree.placeUnknown');
-
-/**
- * What tells a resource from others of the same name beside it, in full and in the few words
- * that a row has room for; nothing when it is alone. Those of one place need more than it.
- */
-function distinctionOf(entry: ResourceEntry, twins: ResourceEntry[]): Distinction {
-  const same = (text: string) => ({ full: text, brief: text });
-  if (twins.every((twin) => twin.item.kind !== entry.item.kind))
-    return same(ownMark(entry) || (twins.length ? label(entry.item.kind) : ''));
-  const full = descriptionOf(entry);
-  const others = twins.map(descriptionOf);
-  if (full && !others.includes(full)) return { full, brief: distinctPart(full, others) };
-  return same(entry.item.target?.assetId.slice(-8) ?? '');
-}
-/**
- * Where a row is and what tells it from the rows of its name, among those read so far, with
- * the words found for the resource and its owners.
- */
-function toldApart(node: TreeNode<ResourceEntry>) {
+function namesakesOf(node: TreeNode<ResourceEntry>, found: Map<ResourceEntry, Namesakes>) {
   const { entry } = node;
-  const twins = twinsOf(node);
-  const owners = ownerDistinctions([entry, ...twins].map(({ context }) => context));
-  const places = placesOf(entry.context, owners);
-  const others = twins.map((twin) => placesOf(twin.context, owners));
-  const here = places.join('/');
-  const beside = twins.filter((_, index) => others[index]!.join('/') === here);
-  // Contents of several roots stand on one level, where the place tells them apart first.
-  const apart = !props.matches && beside.length < twins.length;
-  const beforehand = apart ? nearestPlaces(places, others, 1).join(' / ') : '';
-  const own = distinctionOf(entry, props.matches || beforehand ? beside : twins);
-  const joined = (text: string) => [beforehand, text].filter(Boolean).join(' · ');
-  return {
-    place: props.matches ? placeOf(places, others) : '',
-    distinction: { full: joined(own.full), brief: joined(own.brief) },
-    words: new Map([...owners, [entry.key, own]]),
-  };
+  const known = found.get(entry);
+  if (known) return known();
+  // The order ignores the case of names, so another spelling can stand between two equal ones.
+  // Rows without a name follow each other, and the ends of their identities can be equal too.
+  const named = isNamed(entry);
+  const sorted = nameOf(entry).toLowerCase();
+  const run = tree().alike(
+    node,
+    (other) => isNamed(other) === named && (!named || nameOf(other).toLowerCase() === sorted),
+  );
+  const names = new Map<string, ResourceEntry[]>();
+  for (const one of [entry, ...run]) {
+    const same = names.get(nameOf(one));
+    if (same) same.push(one);
+    else names.set(nameOf(one), [one]);
+  }
+  for (const entries of names.values()) {
+    let result: ReturnType<typeof namesakes> | undefined;
+    // Contents of several roots stand on one level, where the place tells them apart first.
+    const once = () => (result ??= namesakes(entries, props.matches));
+    for (const one of entries) found.set(one, once);
+  }
+  return found.get(entry)!();
+}
+/**
+ * Where a row is and what tells it from the rows of its name, in full and in the few words
+ * that it has room for.
+ */
+function toldApart(
+  node: TreeNode<ResourceEntry>,
+  found = new Map<ResourceEntry, Namesakes>(),
+): { place: string; own: Distinction; distinction: Distinction; owners: Distinctions } {
+  const { owners, told, everywhere } = namesakesOf(node, found);
+  const { before, places, ...rest } = told.get(node.entry.key)!;
+  const own = ownWords(rest);
+  // The holder and what is around it, or more when that is the same for an equal name.
+  const place = props.matches
+    ? nearestPlaces(places, everywhere, 2).join(' / ') || t('workspace.tree.placeUnknown')
+    : '';
+  const distinction = { full: withPlace(before, own.full), brief: withPlace(before, own.brief) };
+  return { place, own, distinction, owners };
 }
 /** The rows with the words they show, prepared once for each. */
 function rows(from: number, count: number) {
+  const found = new Map<ResourceEntry, Namesakes>();
   return tree()
     .rows(from, from + count)
     .map((row: TreeRow<ResourceEntry>, offset) => {
@@ -442,7 +427,7 @@ function rows(from: number, count: number) {
       const kind = label(entry.item.kind);
       const name = nameOf(entry);
       const occupants = occupantsOf(entry);
-      const { place, distinction } = toldApart(node);
+      const { place, distinction } = toldApart(node, found);
       const resource = {
         node,
         name,
