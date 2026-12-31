@@ -17,7 +17,7 @@ import {
   type AssetRef,
   type model,
 } from './api';
-import { showsPlace } from './resource-place';
+import { isAddressed, showsPlace } from './resource-place';
 
 /** Each row carries its exact identity, so the page can return the focus to it. */
 const props = defineProps<{
@@ -47,7 +47,7 @@ const selected = defineModel<string[]>('selected', { required: true });
 /** On a phone the choice of resources is entered explicitly. */
 const selecting = defineModel<boolean>('selecting', { required: true });
 const { t } = useI18n();
-const { contextPath, ownerCaption } = useResourceContext();
+const { contextPath, knownAddresses, ownerCaption } = useResourceContext();
 
 type Heading = { title: string; owner: AssetRef | undefined };
 type Row = {
@@ -81,19 +81,30 @@ const rows = computed(() => {
       place: contextPath(context, all, distinctions),
       name: identityName(item, cidr),
       title: resourceName(item, cidr) || t('workspace.table.unnamed'),
+      address: isAddressed(item.kind) ? knownAddresses(item, context) : '',
     };
   });
   const placesOf = (others: typeof listed) => others.map((other) => other.place);
-  for (const { id, item, context, place, name, title } of listed) {
+  for (const { id, item, context, place, name, title, address } of listed) {
     // Rows are twins by the title on the screen, whether it is a name or what stands for it.
     const twins = listed.filter((other) => other.id !== id && other.title === title);
     const distinction = apartFrom(item.target, place, placesOf(twins));
     // A record without a name is spoken with its identity, which already tells it apart.
-    const spoken = distinction && name === title ? `${name}, ${distinction}` : name;
-    // The kind and the other columns are on the screen, so they already tell some rows apart.
+    let spoken = name;
+    if (name === title) {
+      // A person can have given exactly those words to another record as its name.
+      const namesakes = listed.filter(
+        (other) => other.id !== id && (other.title === title || other.name === name),
+      );
+      const apart = apartFrom(item.target, place, placesOf(namesakes));
+      if (apart) spoken = `${name}, ${apart}`;
+    }
+    // The kind, the addresses and the other columns on the screen already tell some rows
+    // apart. An address that is not known can still be the same one.
     const alike = twins.filter(
       (other) =>
         other.item.kind === item.kind &&
+        !(address && other.address && address !== other.address) &&
         props.columns.every(
           ({ id: column }) =>
             column === 'name' || value(other.item, column) === value(item, column),

@@ -3008,6 +3008,216 @@ for (const size of [DESKTOP, PHONE])
     });
   });
 
+for (const size of [DESKTOP, PHONE])
+  test(`a prefix named like the label of another is chosen apart from it at ${size.width}px`, async ({
+    page,
+  }) => {
+    // The choice of a prefix without a name speaks its identity, and a name can be the same words.
+    await withFieldHost(async (url) => {
+      const { m, rpc } = workspaceClient(url);
+      const prefix = async (cidr: string, named: { name?: string } = {}) => {
+        const kind = m.AssetKind.PREFIX;
+        const sharing = m.SharedUse.EXCLUSIVE;
+        const network = m.Network.create({ kind, cidr, sharing, ...named });
+        return (await rpc({ oneofKind: 'network', network })).mutation.targets[0];
+      };
+      const cidr = '192.0.2.0/24';
+      const unnamed = await prefix(cidr);
+      const copied = `${cidr} (${unnamed.assetId.slice(-8)})`;
+      const named = await prefix('198.51.100.0/24', { name: copied });
+
+      await page.setViewportSize(size);
+      await page.goto(`${url}/#/?view=${m.View.NETWORK}&kind=${m.AssetKind.PREFIX}`);
+      await page.getByRole('button', { name: 'Table', exact: true }).click();
+      await expect(rowsOf(page)).toHaveCount(2);
+      if (size === PHONE) await page.getByRole('button', { name: 'Select', exact: true }).click();
+      const row = ({ assetId }: AssetRef) =>
+        page
+          .getByRole('region', { name: 'Inventory', exact: true })
+          .locator(`[data-resource*="${assetId}"]`);
+      const choiceOf = (target: AssetRef) => row(target).getByRole('checkbox');
+      await expect(choiceOf(unnamed)).toHaveAccessibleName(`Select ${copied}`);
+      await expect(choiceOf(named)).toHaveAccessibleName(
+        `Select ${copied}, ${named.assetId.slice(-8)}`,
+      );
+      // Their titles differ, so the buttons need nothing more.
+      await expect(row(unnamed).getByRole('button', { name: cidr, exact: true })).toBeVisible();
+      await expect(row(named).getByRole('button', { name: copied, exact: true })).toBeVisible();
+
+      await choiceOf(named).focus();
+      await page.keyboard.press('Space');
+      await expect(choiceOf(named)).toBeChecked();
+      await expect(choiceOf(unnamed)).not.toBeChecked();
+    });
+  });
+
+for (const size of [DESKTOP, PHONE])
+  test(`the tree tells a prefix from one named like its label at ${size.width}px`, async ({
+    page,
+  }) => {
+    // Prefixes without a name are listed last, so the two are no neighbours.
+    await withFieldHost(async (url) => {
+      const { m, rpc } = workspaceClient(url);
+      const prefix = async (cidr: string, named: { name?: string } = {}) => {
+        const kind = m.AssetKind.PREFIX;
+        const sharing = m.SharedUse.EXCLUSIVE;
+        const network = m.Network.create({ kind, cidr, sharing, ...named });
+        return (await rpc({ oneofKind: 'network', network })).mutation.targets[0];
+      };
+      const endOf = ({ assetId }: AssetRef) => assetId.slice(-8);
+      const pair = async (cidr: string, namedCidr: string) => {
+        const unnamed = await prefix(cidr);
+        const label = `${cidr} (${endOf(unnamed)})`;
+        return { label, unnamed, named: await prefix(namedCidr, { name: label }) };
+      };
+      const other = await pair('192.0.2.0/24', '198.51.100.128/25');
+      // Here the CIDR is in the name already and tells nothing.
+      const equal = await pair('203.0.113.0/24', '203.0.113.0/24');
+      for (const name of ['Backup', 'Guests', 'Office'])
+        await prefix(`10.0.${name.length}.0/24`, { name });
+
+      await page.setViewportSize(size);
+      const openTree = async () => {
+        // A new page each time, so that nothing told before helps the next choice.
+        await page.goto('about:blank');
+        await page.goto(`${url}/#/?view=${m.View.NETWORK}&networkTable=1`);
+        if (size === PHONE) await treeEntry(page).click();
+      };
+      const cases = [
+        { target: other.unnamed, name: other.label, mark: '' },
+        { target: other.named, name: other.label, mark: '198.51.100.128/25' },
+        { target: equal.unnamed, name: equal.label, mark: '' },
+        { target: equal.named, name: equal.label, mark: endOf(equal.named) },
+      ];
+      for (const { target, name, mark } of cases) {
+        await openTree();
+        const told = [name, 'prefix', mark].filter(Boolean).join(', ');
+        const row = resourceTree(page).getByRole('treeitem', { name: told, exact: true });
+        const caption = [name, mark].filter(Boolean).join(' · ');
+        const words = row.locator('.ellipsis');
+        await expect(words).toHaveText(caption);
+        await expect(row).toHaveAttribute('title', caption);
+        await expect(
+          row.getByRole('button', {
+            name: `Expand ${[name, mark].filter(Boolean).join(', ')}`,
+            exact: true,
+          }),
+        ).toBeVisible();
+
+        const tip = page.getByRole('tooltip');
+        if (size === DESKTOP && target === other.named) {
+          // The pane has no room for the CIDR, which the keyboard has to show before a choice.
+          expect(await words.evaluate((it) => it.scrollWidth > it.clientWidth)).toBe(true);
+          const before = await row.boundingBox();
+          await resourceTree(page).focus();
+          await page.keyboard.press('Home');
+          const id = await row.getAttribute('id');
+          const active = () => resourceTree(page).getAttribute('aria-activedescendant');
+          for (let step = 0; step < cases.length + 3 && (await active()) !== id; step++)
+            await page.keyboard.press('ArrowDown');
+          await expect(resourceTree(page)).toHaveAttribute('aria-activedescendant', id!);
+          await expect(tip).toHaveText(caption);
+          await expect(tip).toBeInViewport({ ratio: 1 });
+          expect(await row.boundingBox()).toEqual(before);
+          // The last row has no name, so nothing is left out there.
+          await page.keyboard.press('End');
+          await expect(resourceTree(page)).not.toHaveAttribute('aria-activedescendant', id!);
+          await expect(tip).toHaveCount(0);
+        }
+        await row.click();
+        await expect(tip).toHaveCount(0);
+        await expect(page).toHaveURL(new RegExp(`branch=${target.assetId}`));
+        // The place itself is named by its identity: no former CIDR stays there.
+        const shown = mark ? name : 'prefix';
+        await expect(placeName(page)).toHaveText(shown);
+        await expect(currentPlace(page).locator('.place-words')).toHaveText(`· ${endOf(target)}`);
+        if (size === PHONE)
+          await expect(treeEntry(page)).toHaveAccessibleName(
+            new RegExp(`${endOf(target)}[^0-9a-f].*browse the resource tree$`, 'i'),
+          );
+      }
+    });
+  });
+
+test('services of one name need a mark on a phone only when their addresses do not differ', async ({
+  page,
+}) => {
+  await withFieldHost(async (url) => {
+    const { m, rpc, create } = workspaceClient(url);
+    const host = await create(m.AssetKind.DEVICE, 'edge-07');
+    const installation = await create(m.AssetKind.SOFTWARE_INSTALLATION, 'System', host);
+    const services: { name: string; port: number; marked: boolean; target: AssetRef }[] = [];
+    for (const [name, port, marked] of [
+      ['pair-web', 80, false],
+      ['pair-web', 443, false],
+      ['pair-same', 8080, true],
+      ['pair-same', 8080, true],
+      // An address that is not known can still be the same one.
+      ['pair-half', 9000, true],
+      ['pair-half', 0, true],
+      ['pair-quiet', 0, true],
+      ['pair-quiet', 0, true],
+    ] as const) {
+      const target = await create(m.AssetKind.SERVICE, name, installation);
+      services.push({ name, port, marked, target });
+    }
+    const hostNetwork = m.HostNetwork.create({
+      installation,
+      source: 'Test collection',
+      observedAt: 1000n,
+      basis: 'test-boot',
+      socketCoverage: 'complete',
+      routeCoverage: 'not run',
+      applicationCoverage: 'not run',
+      packetFilterCoverage: 'not run',
+      sockets: services
+        .filter(({ port }) => port)
+        .map(({ port, target }) => ({
+          service: target,
+          protocol: 'tcp',
+          family: 'IPv4',
+          bind: '*',
+          port,
+        })),
+    });
+    await rpc({ oneofKind: 'hostNetwork', hostNetwork }, installation);
+
+    await page.setViewportSize(PHONE);
+    // A search looks below the top level, where the services are.
+    await page.goto(`${url}/#/?kind=${m.AssetKind.SERVICE}&search=pair-`);
+    await expect(rowsOf(page)).toHaveCount(services.length);
+    const row = ({ assetId }: AssetRef) =>
+      page
+        .getByRole('region', { name: 'Inventory', exact: true })
+        .locator(`[data-resource*="${assetId}"]`);
+    const expectTold = async () => {
+      for (const { name, port, marked, target } of services) {
+        const end = target.assetId.slice(-8);
+        await expect(row(target)).toContainText(port ? `*:${port}/tcp` : 'Address not known');
+        await expect(row(target).getByText(end, { exact: true })).toHaveCount(marked ? 1 : 0);
+        // A person who hears the list is told the exact service in any case.
+        await expect(
+          row(target).getByRole('button', { name: `${name}, ${end}`, exact: true }),
+        ).toBeVisible();
+      }
+    };
+    await expectTold();
+    await page.getByRole('button', { name: 'Select', exact: true }).click();
+    await expectTold();
+
+    const [first, second] = services.map(({ target }) => target) as [AssetRef, AssetRef];
+    const choice = row(second).getByRole('checkbox');
+    await expect(choice).toHaveAccessibleName(`Select pair-web, ${second.assetId.slice(-8)}`);
+    await choice.focus();
+    await page.keyboard.press('Space');
+    await expect(choice).toBeChecked();
+    await expect(row(first).getByRole('checkbox')).not.toBeChecked();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(new RegExp(`asset=${second.assetId}`));
+  });
+});
+
 test('equal ports inside a rack name their hosts in sight on a phone', async ({ page }) => {
   // Inside a place the rows have no headings of their owners.
   await withFieldHost(async (url) => {

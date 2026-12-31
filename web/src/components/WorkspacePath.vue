@@ -5,7 +5,7 @@ import type { Distinction, Distinctions } from '@/composables/use-resource-conte
 import { useWorkspaceWidth } from '@/composables/use-workspace-width';
 import { distinctPart } from '@/services/distinct-text';
 import { giveFocus } from '@/services/given-focus';
-import { key, label, type AssetRef, type model } from './api';
+import { key, label, readsAsAnother, type AssetRef, type model } from './api';
 
 /** Where the shown list or card is, and the way back to each level above it. */
 const props = defineProps<{
@@ -62,6 +62,17 @@ function wordsOf({ target, kind, description }: model.OwnerContext): Distinction
   if (!description) return undefined;
   return told?.full === description ? told : { full: description, brief: description };
 }
+/**
+ * The words of the shown place. Its kind in place of a name fits many resources, and a name can
+ * read like the label of another one; there the end of its identity comes first.
+ */
+function wordsHere(place: model.OwnerContext, shown: string): Distinction | undefined {
+  const words = wordsOf(place);
+  const mark = place.target?.assetId.slice(-8);
+  const vague = place.name ? readsAsAnother(place.name, place.target) : shown === label(place.kind);
+  if (!vague || !mark || words?.brief === mark) return words;
+  return { full: [mark, words?.full].filter(Boolean).join(' · '), brief: mark };
+}
 const several = computed(() => props.roots.length > 1);
 const single = computed(() => (props.roots.length === 1 ? props.roots[0] : undefined));
 
@@ -102,9 +113,9 @@ const steps = computed((): Step[] => {
     result.push(step);
   }
   const last = places.at(-1);
-  const words = last && wordsOf(last);
-  if (current) result.push({ id: 'here', name: current.name || (last ? nameOf(last) : ''), words });
-  else if (last) result.push({ id: 'here', name: nameOf(last), words });
+  if (!current && !last) return result;
+  const name = current?.name || (last ? nameOf(last) : '');
+  result.push({ id: 'here', name, words: last && wordsHere(last, name) });
   return result;
 });
 /**

@@ -95,7 +95,8 @@ export function useResourceContext() {
     });
   }
 
-  function addresses(item: model.Item, context: model.ItemContext | undefined): string {
+  /** Where a service listens or what an interface holds; empty while that is not known. */
+  function knownAddresses(item: model.Item, context: Context): string {
     if (!context) return '';
     if (item.kind === K.SERVICE && context.endpoints.length) {
       const list = context.endpoints
@@ -108,8 +109,12 @@ export function useResourceContext() {
     }
     if (context.addresses.length)
       return t('workspace.resource.address', { list: context.addresses.join(', ') });
-    return t('workspace.resource.addressUnknown');
+    return '';
+  }
+  function addresses(item: model.Item, context: Context): string {
+    if (!context) return '';
+    return knownAddresses(item, context) || t('workspace.resource.addressUnknown');
   }
 
-  return { placesOf, contextPath, ownerCaption, addresses };
+  return { placesOf, contextPath, ownerCaption, knownAddresses, addresses };
 }

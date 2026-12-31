@@ -24,7 +24,15 @@ import { byPointer } from '@/services/given-focus';
 import { nearestPlaces } from '@/services/nearest-places';
 import type { TreeNode, TreeRow } from '@/services/resource-tree';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
-import { identityName, input, isAccessFailure, label, requestMessage } from './api';
+import {
+  identityName,
+  input,
+  isAccessFailure,
+  label,
+  readsAsAnother,
+  requestMessage,
+  resourceName,
+} from './api';
 import { resourceIcon } from './resource-icons';
 
 /** Rows of a tree, or of its search. Another view needs another instance. */
@@ -310,6 +318,18 @@ function press(event: KeyboardEvent) {
   tree().abandonReveal();
   action();
 }
+/** The active row has no room for all of its words. */
+const cut = ref(false);
+// Its room changes with the width of the pane, and its words with the rows read so far.
+watch(
+  [activeId, byKeyboard, sight, props.view.tree],
+  () => {
+    const row = activeId.value && byKeyboard.value && document.getElementById(activeId.value);
+    const words = row ? row.querySelector('.ellipsis') : undefined;
+    cut.value = !!words && words.scrollWidth > words.clientWidth;
+  },
+  { flush: 'post' },
+);
 /** The window has lost the focus, not the tree: coming back to it is no step of the keyboard. */
 let windowLeft = false;
 function focused() {
@@ -349,13 +369,27 @@ const occupantsOf = ({ context }: ResourceEntry) =>
   (context?.occupants ?? []).map((occupant) => occupant.name || label(occupant.kind)).join(', ');
 const descriptionOf = ({ item }: ResourceEntry) =>
   input(item.fields.find((field) => field.name === 'description'));
+/** A resource without a name is shown with the end of its identity, which already tells it apart. */
+const isNamed = ({ item }: ResourceEntry) =>
+  !!input(item.fields.find((field) => field.name === 'name'));
 /** The order ignores the case of names, so another spelling can stand between two equal ones. */
 function twinsOf(node: TreeNode<ResourceEntry>) {
+  if (!isNamed(node.entry)) return [];
   const name = nameOf(node.entry);
   const sorted = name.toLowerCase();
   return tree()
     .alike(node, (other) => nameOf(other).toLowerCase() === sorted)
-    .filter((other) => nameOf(other) === name);
+    .filter((other) => isNamed(other) && nameOf(other) === name);
+}
+/**
+ * What tells a resource from one without a name whose label reads like this name. That one is
+ * listed far from here and perhaps not read yet, so the name alone decides.
+ */
+function ownMark({ item, context }: ResourceEntry): string {
+  const name = resourceName(item);
+  if (!readsAsAnother(name, item.target)) return '';
+  const cidr = context?.prefixCidr;
+  return cidr && !name.startsWith(`${cidr} (`) ? cidr : (item.target?.assetId.slice(-8) ?? '');
 }
 /** The holder and what is around it, or more when that is the same for an equal name. */
 const placeOf = (places: string[], others: string[][]) =>
@@ -367,9 +401,8 @@ const placeOf = (places: string[], others: string[][]) =>
  */
 function distinctionOf(entry: ResourceEntry, twins: ResourceEntry[]): Distinction {
   const same = (text: string) => ({ full: text, brief: text });
-  if (!twins.length) return same('');
   if (twins.every((twin) => twin.item.kind !== entry.item.kind))
-    return same(label(entry.item.kind));
+    return same(ownMark(entry) || (twins.length ? label(entry.item.kind) : ''));
   const full = descriptionOf(entry);
   const others = twins.map(descriptionOf);
   if (full && !others.includes(full)) return { full, brief: distinctPart(full, others) };
@@ -416,6 +449,7 @@ function rows(from: number, count: number) {
         occupants,
         distinction: distinction.brief,
         title: [name, distinction.full].filter(Boolean).join(' · '),
+        toggled: [name, distinction.full].filter(Boolean).join(', '),
         shortened: distinction.brief !== distinction.full,
         place,
         icon: resourceIcon(entry.item.kind),
@@ -498,7 +532,7 @@ type Row = ReturnType<typeof rows>[number];
               :icon="row.node.level ? 'o_expand_more' : 'o_chevron_right'"
               :aria-label="
                 $t(row.node.level ? 'workspace.tree.collapse' : 'workspace.tree.expand', {
-                  name: row.resource.name,
+                  name: row.resource.toggled,
                 })
               "
               @click.stop="click(toggle, row.node)"
@@ -512,11 +546,16 @@ type Row = ReturnType<typeof rows>[number];
               <div v-if="matches" class="resource-row-place ellipsis">{{ row.resource.place }}</div>
             </div>
             <q-tooltip
-              v-if="byKeyboard && row.resource.shortened && row.id === activeRow?.id"
+              v-if="
+                byKeyboard &&
+                row.id === activeRow?.id &&
+                (row.resource.shortened || (cut && row.resource.distinction))
+              "
               :model-value="true"
               no-parent-event
               anchor="bottom left"
               self="top left"
+              :offset="[0, 4]"
               >{{ row.resource.title }}</q-tooltip
             >
           </div>

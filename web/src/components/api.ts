@@ -193,6 +193,11 @@ export function identityName(item: Item | undefined, domain: Field[] | string = 
   if (!item?.target) return '';
   return `${resourceName(item, domain) || label(item.kind)} (${item.target.assetId.slice(-8)})`;
 }
+/** Whether a given name reads like the label that another resource without a name gets above. */
+export function readsAsAnother(name: string, target: AssetRef | undefined): boolean {
+  const end = / \(([0-9a-f]{8})\)$/.exec(name)?.[1];
+  return end !== undefined && end !== target?.assetId.slice(-8);
+}
 /** Quotes keep the parts of an opaque reference apart. */
 function referenceLabel({ issuer, key, basis }: EquipmentReference): string {
   return t('values.claim.reference', {
