@@ -282,15 +282,18 @@ const softwareFields = useSoftwareFields();
 const secondary = { outline: true, rounded: true, noCaps: true, color: 'primary' };
 const summary = ref<InstanceType<typeof ResourceSummary>>();
 const detailHeading = computed(() => summary.value?.heading);
+/** The card is below the way to it, and not beside the list. */
+const cardBelowWay = () => window.matchMedia('(max-width: 1349px)').matches;
 /**
- * The name of the card and its way out are both on the screen. On a phone so is the way to the
- * card, which alone tells it from one of the same name, unless the two do not fit together.
+ * The name of the card and its way out are both on the screen. So is the way above the card,
+ * which alone tells it from one of the same name, unless the two do not fit together.
  */
 function cardHeadShown() {
   const box = summary.value?.head?.getBoundingClientRect();
   if (!box || box.top < 0 || box.bottom > window.innerHeight) return false;
-  const fits = box.bottom + window.scrollY <= window.innerHeight;
-  return !phone.value || !fits || !pathBar.value?.isAboveScreen();
+  const top = pathBar.value?.top() ?? 0;
+  // A scroll to the way can stop at a fraction of a pixel below its edge.
+  return !cardBelowWay() || top > -1 || box.bottom - top > window.innerHeight;
 }
 /** Puts the person at the card that they have opened. */
 function goToCard() {
@@ -300,10 +303,10 @@ function goToCard() {
 /** A card already in view does not move. */
 function showCardHead() {
   if (cardHeadShown()) return;
-  if (window.matchMedia('(max-width: 700px)').matches) window.scrollTo(0, 0);
-  // The card is above the list here; its heading alone would leave its place above the screen.
-  else if (window.matchMedia('(max-width: 1349px)').matches) pathBar.value?.bringToTop();
-  else summary.value?.head?.scrollIntoView({ block: 'nearest' });
+  if (!cardBelowWay()) return summary.value?.head?.scrollIntoView({ block: 'nearest' });
+  if (phone.value) window.scrollTo(0, 0);
+  // What is above the way can leave no room for the card.
+  if (!cardHeadShown()) pathBar.value?.bringToTop();
 }
 type SelectedMember = { target: AssetRef; title: string };
 const members = ref<SelectedMember[]>([]);
