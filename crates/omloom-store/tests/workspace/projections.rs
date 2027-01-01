@@ -867,6 +867,39 @@ fn level_browse_reads_resources_relations_and_owners_once() -> TestResult {
     Ok(())
 }
 
+// The inventory quota counts a resource once, whatever values it carries, its relation
+// once however it is stored, and the owner and operator it inherits from its parent.
+#[test]
+fn the_inventory_quota_counts_each_accepted_fact_once() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let inventory = || -> Result<u64, Error> {
+        Ok(store.usage()?.rows[omloom_store::Class::Inventory as usize])
+    };
+    let empty = inventory()?;
+    let host = create(&store, &actor, K::Device, "host")?;
+    assert_eq!(inventory()?, empty + 1);
+    let other = create(&store, &actor, K::Device, "other")?;
+    call(
+        &store,
+        &actor,
+        Command::Relation(api::Relationship {
+            relation: Some(wire::Relation {
+                from: Some(host.clone()),
+                to: Some(other),
+                kind: wire::RelationKind::Contains as i32,
+                ..Default::default()
+            }),
+            remove: false,
+        }),
+    )?;
+    assert_eq!(inventory()?, empty + 3);
+    child(&store, &actor, &host, K::Port, "port")?;
+    assert_eq!(inventory()?, empty + 7);
+    Ok(())
+}
+
 // A probe for a relation of one candidate must find that candidate by its key. Naming only
 // the outer variable makes the probe read the whole inventory again for every candidate,
 // so a list of a thousand resources takes minutes.

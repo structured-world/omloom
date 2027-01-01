@@ -10,6 +10,9 @@ use super::{
 use crate::Class;
 use omloom_contracts::ids::{AssetId, AssetRef};
 
+#[cfg(test)]
+mod tests;
+
 pub(in crate::disk) static REMOVED: Table = table!(
     "OmRemovedAsset",
     "asset_id",
