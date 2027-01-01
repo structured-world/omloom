@@ -189,8 +189,8 @@ impl Graph {
         };
         let mut links = Vec::new();
         for pattern in [
-            "(o:OmAsset {asset_id:child})<-[r:`CONTAINS`|HAS_PORT|CARRIES]-(s:OmAsset)",
-            "(s:OmAsset {asset_id:child})-[r:RUNS_ON]->(o:OmAsset)",
+            "(o:OmAsset {asset_id:child})<-[r:`CONTAINS`|HAS_PORT|CARRIES]-(s)",
+            "(s:OmAsset {asset_id:child})-[r:RUNS_ON]->(o)",
         ] {
             links.extend(tx.links(
                 &format!(
@@ -439,8 +439,8 @@ impl Tx<'_> {
                     || Value::Array(chunk.iter().map(|t| text(t.asset.to_string())).collect());
                 let mut links = Vec::new();
                 for pattern in [
-                    "(s:OmAsset {asset_id:id})-[r:`CONTAINS`|HAS_PORT|CARRIES]->(o:OmAsset)",
-                    "(o:OmAsset {asset_id:id})<-[r:RUNS_ON]-(s:OmAsset)",
+                    "(s:OmAsset {asset_id:id})-[r:`CONTAINS`|HAS_PORT|CARRIES]->(o)",
+                    "(o:OmAsset {asset_id:id})<-[r:RUNS_ON]-(s)",
                 ] {
                     links.extend(self.links(
                         &format!(

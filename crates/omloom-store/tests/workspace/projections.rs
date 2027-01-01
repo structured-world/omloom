@@ -867,6 +867,82 @@ fn level_browse_reads_resources_relations_and_owners_once() -> TestResult {
     Ok(())
 }
 
+// A probe for a relation of one candidate must find that candidate by its key. Naming only
+// the outer variable makes the probe read the whole inventory again for every candidate,
+// so a list of a thousand resources takes minutes.
+#[test]
+fn probes_of_a_candidate_never_read_the_whole_inventory() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let host = create(&store, &actor, K::Device, "host")?;
+    child(&store, &actor, &host, K::Port, "port")?;
+    let space = create(&store, &actor, K::AddressSpace, "space")?;
+    let Reply::Mutation(prefix) = call(
+        &store,
+        &actor,
+        Command::Network(api::Network {
+            kind: K::Prefix as i32,
+            cidr: "192.0.2.0/24".into(),
+            address_space: Some(space),
+            sharing: api::SharedUse::Exclusive as i32,
+            ..Default::default()
+        }),
+    )?
+    else {
+        panic!("prefix")
+    };
+    let registry = store.diagnostic_database().query_registry();
+    let unplaced = api::Query {
+        unplaced: true,
+        ..query()
+    };
+    let reads = [
+        ("INSTALLED_IN", Command::Query(unplaced.clone())),
+        (
+            "MEMBER_OF",
+            Command::Query(api::Query {
+                roots: prefix.targets,
+                ..unplaced
+            }),
+        ),
+        (
+            "HAS_PORT",
+            Command::Browse(api::Browse {
+                query: Some(api::Query {
+                    level_only: true,
+                    responsibility: Some(api::ResponsibilityFilter {
+                        facet: api::ResponsibilityFacet::ClaimedOwner as i32,
+                        issuer: "company.example".into(),
+                        subject: "nobody".into(),
+                    }),
+                    ..query()
+                }),
+                after: None,
+            }),
+        ),
+    ];
+    for (relation, read) in reads {
+        registry.reset();
+        call(&store, &actor, read)?;
+        let mut probes = 0;
+        for executed in registry.top_by_impact(usize::MAX) {
+            let plan = executed.last_plan.unwrap_or_default();
+            if !plan.contains("ExistsSubplan") || !plan.contains(relation) {
+                continue;
+            }
+            probes += 1;
+            // Only the steps of a probe are printed with their fields in braces.
+            assert!(
+                !plan.contains("NodeScan {"),
+                "{relation} is probed by a scan: {plan}"
+            );
+        }
+        assert!(probes > 0, "{relation} must be probed");
+    }
+    Ok(())
+}
+
 // Count/page projections preserve empty results, duplicate sort values,
 // descending order and cursor continuation without incidental writes.
 #[test]

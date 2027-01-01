@@ -53,13 +53,14 @@ impl Edge {
 }
 
 /// Relations `r` from `s` to `o` of the resource `end_asset`, which is their subject or
-/// their object.
+/// their object. Both ends of these relations are always resources, and naming the type of
+/// the other one would have every relation check it again.
 fn relations_of_end(from: bool, relations: &BTreeSet<wire::RelationKind>) -> String {
     let edges = link::edges(&Vec::from_iter(relations.iter().copied()));
     if from {
-        format!("MATCH (s:OmAsset {{asset_id:end_asset}})-[r:{edges}]->(o:OmAsset)")
+        format!("MATCH (s:OmAsset {{asset_id:end_asset}})-[r:{edges}]->(o)")
     } else {
-        format!("MATCH (o:OmAsset {{asset_id:end_asset}})<-[r:{edges}]-(s:OmAsset)")
+        format!("MATCH (o:OmAsset {{asset_id:end_asset}})<-[r:{edges}]-(s)")
     }
 }
 
@@ -184,12 +185,21 @@ impl Tx<'_> {
         .collect()
     }
 
-    /// Every relation, or none when there are more than `limit`.
-    pub(super) fn scan_relations(&self, limit: u64) -> Result<Option<Vec<Edge>>> {
+    /// Every relation of the given kinds, or none when there are more than `limit`. Each
+    /// kind is looked up at each resource, so a kind nobody asks for costs as much as one
+    /// that is used.
+    pub(super) fn scan_relations(
+        &self,
+        limit: u64,
+        relations: &BTreeSet<wire::RelationKind>,
+    ) -> Result<Option<Vec<Edge>>> {
+        if relations.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
         let rows = self.raw(
             &format!(
-                "MATCH (s:OmAsset)-[r:{}]->(o:OmAsset) RETURN {} LIMIT $limit",
-                link::edges(&link::KINDS),
+                "MATCH (s:OmAsset)-[r:{}]->(o) RETURN {} LIMIT $limit",
+                link::edges(&Vec::from_iter(relations.iter().copied())),
                 Edge::COLUMNS
             ),
             HashMap::from([("limit".into(), int(limit + 1)?)]),

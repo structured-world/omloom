@@ -329,6 +329,17 @@ pub(super) enum Level {
     Below(owned::Owners),
 }
 
+impl Level {
+    fn placing_relations(&self) -> BTreeSet<wire::RelationKind> {
+        match self {
+            Self::Top(_, child_kinds) => {
+                placing_relations(&ownership_groups(None, &[], child_kinds))
+            }
+            Self::Below(owners) => placing_relations(&owners.groups),
+        }
+    }
+}
+
 /// What is settled for a portion of ordered rows at once rather than for every row of
 /// the selection inside its statement.
 pub(super) struct Portions<'a> {
@@ -376,10 +387,13 @@ fn read_first(
             .map(level::Candidate::read)
             .collect::<Result<Vec<_>>>()?;
         let ended = (rows.len() as u64) < portion;
-        // A large portion is settled faster by the relations of the whole inventory, as
-        // long as there are not many more of them than of its rows.
+        // A large portion is settled faster by the placing relations of the whole inventory,
+        // as long as there are not many more of them than of its rows.
         if offset > 0 && relations.is_none() {
-            relations = tx.scan_relations(rows.len() as u64 * level::SCANNED_PER_CANDIDATE)?;
+            relations = tx.scan_relations(
+                rows.len() as u64 * level::SCANNED_PER_CANDIDATE,
+                &level.placing_relations(),
+            )?;
         }
         match level {
             Level::Top(view, child_kinds) => {

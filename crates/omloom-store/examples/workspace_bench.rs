@@ -582,7 +582,9 @@ fn projection_cases(policy: &Policy, context: &Context) -> Result<(), Box<dyn Er
                 );
             }
         }
-        for index in 0..if wide { 25 } else { 2 } {
+        // Enough placed resources for a probe that reads them all per candidate to show.
+        let parents = if wide { 25 } else { 64 };
+        for index in 0..parents {
             let mut changes = vec![field("name", format!("device-{index:02}"))];
             if wide {
                 changes.extend(
@@ -643,7 +645,7 @@ fn projection_cases(policy: &Policy, context: &Context) -> Result<(), Box<dyn Er
             let Some(Reply::Page(page)) = response.result else {
                 return Err("Expected page".into());
             };
-            assert_eq!(page.total, if wide { 25 } else { 2 });
+            assert_eq!(page.total, parents);
         }
         samples.sort_unstable();
         println!(

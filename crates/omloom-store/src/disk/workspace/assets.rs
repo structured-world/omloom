@@ -96,6 +96,15 @@ fn parameter(values: &mut HashMap<String, Value>, value: Value) -> String {
 /// kind of the owner.
 type OwnershipGroups = BTreeMap<(wire::RelationKind, bool, i32), Vec<i32>>;
 
+/// The resource bound to `a`, as a probe inside `EXISTS` must name it. A probe that starts
+/// from `(a)` itself reads the whole inventory for every candidate.
+const PROBED: &str = "(probed:OmAsset {asset_id:a.asset_id})";
+
+/// The kinds of relations by which these groups place a resource in its owner.
+fn placing_relations(groups: &OwnershipGroups) -> BTreeSet<wire::RelationKind> {
+    groups.keys().map(|(relation, _, _)| *relation).collect()
+}
+
 // An empty kind list leaves that side unrestricted.
 fn ownership_groups(
     reverse_only: Option<bool>,
@@ -1109,7 +1118,7 @@ impl Store {
                         ));
                     } else {
                         let owner = parameter(&mut values, text(asset_key(*owner)));
-                        selected.push(format!("(a.kind={} AND {member_visible} AND EXISTS {{ MATCH (a)-[:MEMBER_OF]->(prefix:OmAsset) WHERE prefix.asset_id={owner} }})", wire::AssetKind::AddressReference as i32));
+                        selected.push(format!("(a.kind={} AND {member_visible} AND EXISTS {{ MATCH {PROBED}-[:MEMBER_OF]->(prefix) WHERE prefix.asset_id={owner} }})", wire::AssetKind::AddressReference as i32));
                     }
                 }
                 let space = match scope {
@@ -1276,8 +1285,8 @@ impl Store {
             ));
             // Only what the conditions above left is probed for a placement.
             clauses = vec![
-                "NOT EXISTS { MATCH (a)-[:INSTALLED_IN]->(holder:OmAsset) }".into(),
-                "NOT EXISTS { MATCH (a)<-[:`CONTAINS`|HAS_PORT]-(holder:OmAsset) }".into(),
+                format!("NOT EXISTS {{ MATCH {PROBED}-[:INSTALLED_IN]->(holder) }}"),
+                format!("NOT EXISTS {{ MATCH {PROBED}<-[:`CONTAINS`|HAS_PORT]-(holder) }}"),
             ];
         }
         // Separate MATCH clauses make the key equality an indexed correlated

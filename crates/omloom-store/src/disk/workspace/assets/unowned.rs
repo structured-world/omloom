@@ -40,7 +40,7 @@ pub(super) fn root_filters(
         let edges = ownership_edges(&groups, &[]);
         let owner = browse_clause(context, values, Some(reverse), &[], child_kinds);
         checks.push(format!(
-            " WITH a WHERE NOT EXISTS {{ MATCH (a){left}[r:{edges}]{right}(p:OmAsset) WHERE {owner}{grouping} }}"
+            " WITH a WHERE NOT EXISTS {{ MATCH {PROBED}{left}[r:{edges}]{right}(p) WHERE {owner}{grouping} }}"
         ));
     }
     checks
@@ -57,7 +57,10 @@ impl Tx<'_> {
     ) -> Result<Vec<Candidate>> {
         let mut candidates = self.candidates(read, entry, read.values.clone(), |_| true)?;
         let scanned = candidates.iter().filter(|c| c.readable).count() as u64;
-        let relations = self.scan_relations(scanned * SCANNED_PER_CANDIDATE)?;
+        let relations = self.scan_relations(
+            scanned * SCANNED_PER_CANDIDATE,
+            &placing_relations(&ownership_groups(None, &[], child_kinds)),
+        )?;
         self.drop_owned(
             read.context,
             &mut candidates,
@@ -69,8 +72,8 @@ impl Tx<'_> {
     }
 
     /// Drops the candidates that a permitted owner claims and marks the remaining ones that
-    /// claimed any of them. Without `scanned`, which holds every relation, only the relations
-    /// of the candidates are read.
+    /// claimed any of them. Without `scanned`, which holds every relation that can place a
+    /// resource, only the relations of the candidates are read.
     pub(super) fn drop_owned(
         &self,
         context: &Context,
@@ -105,8 +108,7 @@ impl Tx<'_> {
                         .filter(|(_, index)| undecided(**index, &owned))
                         .map(|(asset, _)| text(*asset))
                         .collect();
-                    let relations = groups.keys().map(|(relation, _, _)| *relation).collect();
-                    found = self.find_relations(children, reverse, &relations)?;
+                    found = self.find_relations(children, reverse, &placing_relations(&groups))?;
                     found.as_slice()
                 }
             };

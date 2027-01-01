@@ -54,7 +54,7 @@ pub(super) fn child_sources(
 /// resources in them.
 pub(super) struct Owners {
     by_asset: HashMap<String, wire::AssetKind>,
-    groups: OwnershipGroups,
+    pub(super) groups: OwnershipGroups,
 }
 
 /// Each child with the kinds its relation to an owner allows it to have.
