@@ -1184,7 +1184,7 @@ Current field claims move with their original source IDs and individual freshnes
 windows, separately from intended-field choices. Moving or reversing them requires
 read and write access to each affected field on both identities. Conflicting claims
 at the same source/field key are refused rather than silently overwritten.
-Manual or unresolved legacy namespace collisions require a reviewed rename.
+A collision of manually named or unresolved namespaces requires a reviewed rename.
 Neither source relocation nor an address change rewrites literal service binds,
 routes, firewall policy or VLAN/VRF membership. No grants, secrets, account control
 or operation targets transfer. Explicit responsibility and external-effect

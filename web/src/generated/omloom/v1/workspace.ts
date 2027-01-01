@@ -302,7 +302,7 @@ export interface VmPlacementReview {
      */
     current?: Relation;
     /**
-     * Independently permitted actual old host, including a legacy device host.
+     * Independently permitted host the VM is placed on now.
      *
      * @generated from protobuf field: optional omloom.workspace.v1.Item current_host = 4
      */
@@ -1749,7 +1749,7 @@ export interface AddressObservation {
     value?: CurrentAddress;
     /**
      * Exact source observation time for this value, Unix milliseconds; never freshened by omission.
-     * Absent for migrated partial collections whose old format lost individual dates.
+     * The server sets it on every observation it returns.
      *
      * @generated from protobuf field: optional uint64 observed_at = 2
      */
@@ -1778,7 +1778,7 @@ export interface InterfaceAddressView {
      */
     sourceId: string;
     /**
-     * True when legacy facts could not be attributed to one reviewed native binding.
+     * True when these facts could not be attributed to one reviewed native binding.
      *
      * @generated from protobuf field: bool binding_unresolved = 4
      */
@@ -1870,7 +1870,7 @@ export interface HostNetworkView {
      */
     sourceId: string;
     /**
-     * True when migrated current facts have unresolved native source provenance.
+     * True when these facts could not be attributed to one reviewed native binding.
      *
      * @generated from protobuf field: bool binding_unresolved = 5
      */
