@@ -817,10 +817,10 @@ fn saved_plan_list_is_personal_bounded_and_read_only() -> TestResult {
 // Geometry cannot admit a placement whose sourced aggregate mass exceeds its enclosure limit.
 #[test]
 fn reservation_enforces_declared_mass_power_and_cooling_limits() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
     for axis in 0..3 {
-        let dir = tempfile::tempdir()?;
-        let store = Store::open(dir.path(), policy())?;
-        let actor = operator();
         let rack = create(&store, &actor, K::Rack, "Capacity-limited rack")?;
         let item = create(&store, &actor, K::Device, "Demanding equipment")?;
         equipment_dimensions(&store, &actor, &item)?;
@@ -1901,6 +1901,9 @@ pub(super) fn install_component(
 // One typed transition preserves position identity across optics, disks, PSUs, NICs and line cards.
 #[test]
 fn component_replacement_preserves_position_and_does_not_merge_part_identity() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
     for kind in [
         api::PhysicalComponentKind::Transceiver,
         api::PhysicalComponentKind::Disk,
@@ -1908,9 +1911,6 @@ fn component_replacement_preserves_position_and_does_not_merge_part_identity() -
         api::PhysicalComponentKind::NetworkAdapter,
         api::PhysicalComponentKind::LineCard,
     ] {
-        let dir = tempfile::tempdir()?;
-        let store = Store::open(dir.path(), policy())?;
-        let actor = operator();
         let owner = create(&store, &actor, K::Device, "Owning chassis")?;
         let position = position_fixture(&store, &actor, owner, "slot/1", kind)?;
         let old = create(

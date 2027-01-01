@@ -235,9 +235,8 @@ fn navigator_pages_read_a_bounded_number_of_keys() -> TestResult {
     }
     // Most resources are in racks that do not matter here, as in any real inventory.
     let other = create(&store, &actor, K::Rack, "R99")?;
-    for index in 0..300 {
-        child(&store, &actor, &other, K::Device, &format!("host-{index}"))?;
-    }
+    let hosts = (0..300).map(|index| format!("host-{index}"));
+    create_many(&store, &actor, Some(&other), K::Device, hosts, "")?;
     static PORTION: AtomicI64 = AtomicI64::new(0);
     static NEXT: AtomicI64 = AtomicI64::new(0);
     static WIDE: OnceLock<String> = OnceLock::new();
@@ -313,9 +312,8 @@ fn a_sparse_level_is_found_across_portions() -> TestResult {
     let store = Store::open(dir.path(), policy())?;
     let actor = operator();
     let rack = create(&store, &actor, K::Rack, "m rack")?;
-    for index in 0..300 {
-        child(&store, &actor, &rack, K::Device, &format!("a{index:03}"))?;
-    }
+    let first = (0..300).map(|index| format!("a{index:03}"));
+    create_many(&store, &actor, Some(&rack), K::Device, first, "")?;
     for index in 0..20 {
         create(&store, &actor, K::Device, &format!("a{index:03} loose"))?;
         child(&store, &actor, &rack, K::Device, &format!("z{index:03}"))?;
@@ -385,9 +383,8 @@ fn a_level_of_several_owners_lists_each_child_once() -> TestResult {
     };
     compare(13)?;
     // Among many others these owners are read through their own relations instead.
-    for index in 0..150 {
-        create(&store, &actor, K::Device, &format!("other {index}"))?;
-    }
+    let others = (0..150).map(|index| format!("other {index}"));
+    create_many(&store, &actor, None, K::Device, others, "")?;
     compare(13)?;
 
     // A service is contained in its installation and runs on a guest, so the relations of
@@ -902,9 +899,8 @@ fn a_wide_neighbour_does_not_hide_what_others_own() -> TestResult {
     let narrow = child(&store, &actor, &rack, K::Device, "edge-08")?;
     let empty = child(&store, &actor, &rack, K::Device, "edge-09")?;
     child(&store, &actor, &narrow, K::Port, "1")?;
-    for index in 0..300 {
-        child(&store, &actor, &wide, K::Port, &format!("{index:03}"))?;
-    }
+    let ports = (0..300).map(|index| format!("{index:03}"));
+    create_many(&store, &actor, Some(&wide), K::Port, ports, "")?;
     let page = browse(
         &store,
         &actor,
@@ -934,16 +930,8 @@ fn hidden_resources_do_not_crowd_out_a_visible_one() -> TestResult {
     let actor = operator();
     let rack = create(&store, &actor, K::Rack, "R07")?;
     let wide = child(&store, &actor, &rack, K::Device, "edge-07")?;
-    let mut ports = Vec::new();
-    for index in 0..300 {
-        ports.push(child(
-            &store,
-            &actor,
-            &wide,
-            K::Port,
-            &format!("{index:03}"),
-        )?);
-    }
+    let names = (0..300).map(|index| format!("{index:03}"));
+    let ports = create_many(&store, &actor, Some(&wide), K::Port, names, "")?;
     let childless = |port: Option<&wire::AssetRef>| -> Result<bool, Box<dyn std::error::Error>> {
         let mut restricted = operator();
         restricted.grants[0].scope = Scope::Targets(

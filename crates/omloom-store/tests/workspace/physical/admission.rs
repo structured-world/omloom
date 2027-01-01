@@ -553,10 +553,10 @@ fn rack_replacement_completion_rechecks_current_envelope() -> TestResult {
 }
 
 fn assert_rack_replacement_readmission(change: &str) -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
     for actual_state in [false, true] {
-        let dir = tempfile::tempdir()?;
-        let store = Store::open(dir.path(), policy())?;
-        let actor = operator();
         let replacement = rack_replacement_fixture(&store, &actor)?;
         let old = replacement.previous.clone().ok_or(Error::Corrupt)?;
         let previous = binding(&store, &old)?;
@@ -636,10 +636,10 @@ fn assert_rack_replacement_readmission(change: &str) -> TestResult {
 // Changed mounting or usable space cannot be bypassed by completing a reserved slot replacement.
 #[test]
 fn component_completion_rechecks_current_mounting_and_envelope() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
     for change in ["mounting", "envelope"] {
-        let dir = tempfile::tempdir()?;
-        let store = Store::open(dir.path(), policy())?;
-        let actor = operator();
         let owner = create(&store, &actor, K::Device, "Enclosure")?;
         let (position, item) = mountable_component_fixture(&store, &actor, owner, "drive")?;
         let old = binding(&store, &item)?;

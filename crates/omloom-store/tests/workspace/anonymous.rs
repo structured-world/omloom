@@ -277,10 +277,8 @@ fn descriptive_candidates_are_explained_paged_scoped_and_read_only() -> TestResu
         ..Default::default()
     };
     let before = store.usage()?;
-    let started = std::time::Instant::now();
     #[cfg(feature = "diagnostics")]
     let mut store = store;
-    #[cfg(feature = "diagnostics")]
     #[cfg(feature = "diagnostics")]
     static PROBED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     #[cfg(feature = "diagnostics")]
@@ -332,10 +330,6 @@ fn descriptive_candidates_are_explained_paged_scoped_and_read_only() -> TestResu
         candidates(&store, &limited, finding.clone(), None)?
             .items
             .is_empty()
-    );
-    eprintln!(
-        "descriptive fleet: coverage=30/30, automatic bindings=0, pages=2, elapsed={:?}",
-        started.elapsed()
     );
     assert_eq!(
         store.usage()?,
@@ -547,9 +541,8 @@ fn clones_reinstall_and_moved_interfaces_remain_explained_candidates() -> TestRe
 fn an_accepted_name_is_matched_beyond_one_page_without_writes() -> TestResult {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path(), policy())?;
-    for index in 0..129 {
-        create(&store, &operator(), K::Device, &format!("Existing {index}"))?;
-    }
+    let names = (0..129).map(|index| format!("Existing {index}"));
+    create_many(&store, &operator(), None, K::Device, names, "")?;
     let before = store.usage()?;
     let finding = api::HostFinding {
         key: "hardware".into(),

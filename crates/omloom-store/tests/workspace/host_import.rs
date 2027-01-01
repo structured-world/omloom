@@ -2718,9 +2718,9 @@ fn host_preview_rechecks_the_commit_revision() -> TestResult {
 // nested report cannot require committing its parents before the preview.
 #[test]
 fn each_selected_parent_prefix_can_be_previewed() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
     for count in 1..=3 {
-        let dir = tempfile::tempdir()?;
-        let store = Store::open(dir.path(), policy())?;
         let mut request = draft();
         request.selection.truncate(count);
         let result = preview(&store, request);

@@ -6,7 +6,10 @@ use omloom_contracts::{
 use omloom_store::*;
 use prost::Message;
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
+/// Every test opens its store with this policy, so this is also where the process gives up
+/// the flush of the drive's cache.
 pub fn policy() -> Policy {
+    skip_diagnostic_drive_cache_flush();
     Policy {
         classes: [Budget {
             rows: 20_000,

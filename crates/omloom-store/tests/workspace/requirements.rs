@@ -101,7 +101,6 @@ fn shared_fact_bulk_is_atomic_and_writes_only_changed_fields() -> TestResult {
             ROOT_READS.fetch_add(1, Ordering::Relaxed);
         }
     });
-    let start = std::time::Instant::now();
     let changed = store.workspace(
         &actor,
         batch(targets.clone(), before.revision, zero.clone()),
@@ -110,11 +109,9 @@ fn shared_fact_bulk_is_atomic_and_writes_only_changed_fields() -> TestResult {
     let Reply::Mutation(changed) = changed.result.ok_or("bulk result")? else {
         return Err("bulk mutation".into());
     };
-    let elapsed = start.elapsed();
     assert_eq!(changed.targets, targets);
     assert_eq!(changed.revision, before.revision + 1);
     assert_eq!(ROOT_READS.load(Ordering::Relaxed), 1);
-    eprintln!("Ten reviewed device writes, one context lookup, {elapsed:?}");
     for (i, target) in targets.iter().enumerate() {
         let asset = store.asset(AssetRef::try_from(target)?)?;
         assert!(
@@ -227,7 +224,6 @@ fn selected_facts_share_bounded_indexed_reads() -> TestResult {
         }
     });
     let before = store.usage()?;
-    let start = std::time::Instant::now();
     let result = evaluate(&store, &actor, &targets[0], nodes.clone(), 20)?;
     assert_eq!(result.results.len(), 21);
     for (i, row) in result.results[..20].iter().enumerate() {
@@ -247,17 +243,12 @@ fn selected_facts_share_bounded_indexed_reads() -> TestResult {
         );
     }
     let queries = QUERIES.load(Ordering::Relaxed);
-    eprintln!(
-        "Ten selected devices, twenty conditions: {queries} queries, {:?}",
-        start.elapsed()
-    );
     assert!(
         queries <= 6,
         "selected facts require bounded batches, got {queries}"
     );
     assert_eq!(store.usage()?, before);
     QUERIES.store(0, Ordering::Relaxed);
-    let start = std::time::Instant::now();
     let selected = store
         .workspace(
             &actor,
@@ -282,10 +273,6 @@ fn selected_facts_share_bounded_indexed_reads() -> TestResult {
     };
     assert_eq!(selected, result);
     let queries = QUERIES.load(Ordering::Relaxed);
-    eprintln!(
-        "Including ten explicit context roots: {queries} queries, {:?}",
-        start.elapsed()
-    );
     assert!(
         queries <= 6,
         "context admission repeated point reads: {queries}"
@@ -413,14 +400,6 @@ fn focused_fact_read_is_selective_authorized_and_read_only() -> TestResult {
         }
     );
     assert_eq!(store.usage()?, before);
-    let start = std::time::Instant::now();
-    for _ in 0..50 {
-        let Reply::Detail(next) = call(&store, &actor, Command::Read(request.clone()))? else {
-            return Err("detail".into());
-        };
-        assert_eq!(next, detail);
-    }
-    eprintln!("50 indexed focused reads: {:?}", start.elapsed());
     let mut limited = actor.clone();
     limited.grants[0].read = Fields::Selected(vec!["name".into()]);
     assert!(matches!(
@@ -814,7 +793,6 @@ fn large_selected_evidence_fits_the_transport() -> TestResult {
         result: Some(Reply::RequirementEvaluation(evaluation.clone())),
     };
     let bytes = prost::Message::encoded_len(&response);
-    eprintln!("Large selected evidence reply: {bytes} bytes");
     assert!(
         bytes <= omloom_store::workspace::MAX_REPLY_BYTES,
         "reply exceeds transport: {bytes}"
@@ -920,7 +898,6 @@ fn conflicting_sources_preserve_every_source_value() -> TestResult {
         60,
     )?;
     let before = store.usage()?;
-    let started = std::time::Instant::now();
     for value in ["A", "B", "C"] {
         let mut node = condition(&target, "model", wire::field::Value::Text(value.into()));
         let Some(api::requirement_node::Expression::Field(field)) = &mut node.expression else {
@@ -928,11 +905,6 @@ fn conflicting_sources_preserve_every_source_value() -> TestResult {
         };
         field.layer = api::RequirementLayer::Observed as i32;
         let result = evaluate(&store, &actor, &target, vec![node], 0)?;
-        eprintln!(
-            "Three-source conflict: {} evidence entries, {} encoded bytes",
-            result.results[0].evidence.len(),
-            prost::Message::encoded_len(&result)
-        );
         assert_eq!(result.reason, api::RequirementReason::Conflict as i32);
         assert_eq!(result.results[0].evidence.len(), 3);
         for (source, value) in sources.iter().zip(["A", "B", "C"]) {
@@ -946,7 +918,6 @@ fn conflicting_sources_preserve_every_source_value() -> TestResult {
             );
         }
     }
-    eprintln!("Three evaluations: {:?}", started.elapsed());
     assert_eq!(store.usage()?, before);
     Ok(())
 }

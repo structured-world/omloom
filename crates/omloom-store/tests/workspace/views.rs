@@ -211,7 +211,6 @@ fn definition_cleanup_progresses_past_retained_fields() -> TestResult {
         )?;
     }
     let before = store.usage()?;
-    let started = std::time::Instant::now();
     let mut removed = 0;
     let first = store.workspace_cleanup_definitions(16, None)?;
     assert_eq!(first.pinned, 16);
@@ -225,12 +224,6 @@ fn definition_cleanup_progresses_past_retained_fields() -> TestResult {
         cursor = page.cursor;
     }
     let after = store.usage()?;
-    eprintln!(
-        "definition cleanup: {:?}, inventory bytes {} -> {}, removed {removed}",
-        started.elapsed(),
-        before.bytes[0],
-        after.bytes[0]
-    );
     assert_eq!(
         removed, 2,
         "retained first page starved eligible definitions"

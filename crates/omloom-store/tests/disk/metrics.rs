@@ -6,19 +6,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Debug, PartialEq, Eq)]
-struct DiskState {
-    logical: u64,
-    allocated: Option<u64>,
-    files: BTreeMap<PathBuf, [u8; 32]>,
-}
-
-fn disk_state(root: &Path) -> Result<DiskState, Box<dyn std::error::Error>> {
-    let mut pending = vec![root.to_path_buf()];
+/// The digest of every journal file.
+fn journal(root: &Path) -> Result<BTreeMap<PathBuf, [u8; 32]>, Box<dyn std::error::Error>> {
+    let mut pending = vec![root.join("oplog")];
     let mut files = BTreeMap::new();
-    let mut logical = 0u64;
-    #[cfg(unix)]
-    let mut allocated = 0u64;
     while let Some(directory) = pending.pop() {
         for entry in std::fs::read_dir(directory)? {
             let entry = entry?;
@@ -28,13 +19,6 @@ fn disk_state(root: &Path) -> Result<DiskState, Box<dyn std::error::Error>> {
                 continue;
             }
             assert!(kind.is_file(), "fixture must not contain links");
-            let metadata = entry.metadata()?;
-            logical += metadata.len();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                allocated += metadata.blocks() * 512;
-            }
             let mut file = std::fs::File::open(entry.path())?;
             let mut hash = Sha256::new();
             let mut buffer = [0; 8192];
@@ -51,15 +35,7 @@ fn disk_state(root: &Path) -> Result<DiskState, Box<dyn std::error::Error>> {
             );
         }
     }
-    #[cfg(unix)]
-    let allocated = Some(allocated);
-    #[cfg(not(unix))]
-    let allocated = None;
-    Ok(DiskState {
-        logical,
-        allocated,
-        files,
-    })
+    Ok(files)
 }
 
 // Observe actual writes and journal bytes, independently of asynchronous SST maintenance.
@@ -80,17 +56,13 @@ fn reads_and_exact_replay_do_not_write_partitions_or_journal() -> TestResult {
             .tap_writes(*partition)?;
         taps.push(tap);
     }
-    let before = disk_state(directory.path())?;
+    let before = journal(directory.path())?;
     let syncs = store.diagnostic_database().engine().journal_syncs();
     let usage = store.usage()?;
-    let mut times = Vec::with_capacity(200);
-    for _ in 0..200 {
-        let start = std::time::Instant::now();
+    for _ in 0..2 {
         store.asset(target)?;
-        times.push(start.elapsed());
         store.save_asset(&record, Some(1), "admin", 2)?;
     }
-    let after_reads = disk_state(directory.path())?;
     for tap in &taps {
         assert_eq!(
             tap.take(),
@@ -100,32 +72,9 @@ fn reads_and_exact_replay_do_not_write_partitions_or_journal() -> TestResult {
         );
     }
     assert_eq!(store.diagnostic_database().engine().journal_syncs(), syncs);
-    let journal = |state: &DiskState| {
-        state
-            .files
-            .iter()
-            .filter(|(path, _)| path.starts_with("oplog"))
-            .map(|(path, hash)| (path.clone(), *hash))
-            .collect::<BTreeMap<_, _>>()
-    };
-    assert!(
-        !journal(&before).is_empty(),
-        "the fixture must use a real journal"
-    );
-    assert_eq!(journal(&after_reads), journal(&before));
+    assert!(!before.is_empty(), "the fixture must use a real journal");
+    assert_eq!(journal(directory.path())?, before);
     assert_eq!(store.usage()?, usage);
-    times.sort_unstable();
-    eprintln!(
-        "read diagnostics (development build): p50={:?}, p95={:?}, p99={:?}; logical={} -> {} bytes, allocated={:?} -> {:?} bytes; partition writes=0, journal changes=0, journal syncs=0; physical files unchanged={}",
-        times[100],
-        times[190],
-        times[198],
-        before.logical,
-        after_reads.logical,
-        before.allocated,
-        after_reads.allocated,
-        before == after_reads
-    );
     let mut edited = asset;
     edited.intended[0].field = Some(text_field("name", "meaningful-change"));
     store.save_asset(&admit(record::Body::Asset(edited)), Some(1), "admin", 3)?;
@@ -134,13 +83,6 @@ fn reads_and_exact_replay_do_not_write_partitions_or_journal() -> TestResult {
             .any(|tap| tap.take() != coordinode_storage::engine::tap::Tapped::Keys(Vec::new())),
         "the write observer must detect an accepted edit"
     );
-    let after = disk_state(directory.path())?;
-    assert_ne!(after.files, before.files);
-    assert_ne!(journal(&after), journal(&before));
-    eprintln!(
-        "one accepted edit: logical file growth={} bytes; application charge delta={} bytes",
-        i128::from(after.logical) - i128::from(before.logical),
-        store.usage()?.bytes.iter().sum::<u64>() - usage.bytes.iter().sum::<u64>()
-    );
+    assert_ne!(journal(directory.path())?, before);
     Ok(())
 }

@@ -114,6 +114,91 @@ fn create(store: &Store, context: &Context, kind: K, name: &str) -> Result<wire:
     };
     m.targets.into_iter().next().ok_or(Error::Corrupt)
 }
+/// Resources of one kind, in the order of their names, created by a few imports instead
+/// of a command each: for tests that need many neighbours, not many commands.
+fn create_many(
+    store: &Store,
+    context: &Context,
+    parent: Option<&wire::AssetRef>,
+    kind: K,
+    names: impl IntoIterator<Item = String>,
+    description: &str,
+) -> Result<Vec<wire::AssetRef>, Error> {
+    let names = names.into_iter();
+    if description.is_empty() {
+        let rows: Vec<_> = names.collect();
+        import_rows(store, context, parent, kind, &["name"], &rows)
+    } else {
+        let rows: Vec<_> = names.map(|name| format!("{name},{description}")).collect();
+        let fields = ["name", "description"];
+        import_rows(store, context, parent, kind, &fields, &rows)
+    }
+}
+/// Imports new resources whose comma-separated values follow the order of `fields`.
+fn import_rows(
+    store: &Store,
+    context: &Context,
+    parent: Option<&wire::AssetRef>,
+    kind: K,
+    fields: &[&str],
+    rows: &[String],
+) -> Result<Vec<wire::AssetRef>, Error> {
+    use api::{reply::Result as Reply, request::Command};
+    let mut created = Vec::with_capacity(rows.len());
+    for rows in rows.chunks(MAX_IMPORT / 2) {
+        let mut csv = format!("external_id,{}\n", fields.join(","));
+        for row in rows {
+            let id = omloom_contracts::ids::AuthorityId::generate();
+            csv += &format!("{id},{row}\n");
+        }
+        let import = |import: api::Import| {
+            store
+                .workspace(
+                    context,
+                    api::Request {
+                        command: Some(Command::Import(api::Import {
+                            parent: parent.cloned(),
+                            kind: kind as i32,
+                            source: "fixture".into(),
+                            ..import
+                        })),
+                        working: Some(api::WorkingContext {
+                            focus: parent.cloned(),
+                            expected: Some(store.usage()?.revision),
+                            ..Default::default()
+                        }),
+                    },
+                    100,
+                )?
+                .result
+                .ok_or(Error::Corrupt)
+        };
+        let Reply::Preview(preview) = import(api::Import {
+            csv,
+            mappings: fields
+                .iter()
+                .map(|field| api::Mapping {
+                    source: (*field).into(),
+                    field: (*field).into(),
+                })
+                .collect(),
+            ..Default::default()
+        })?
+        else {
+            return Err(Error::Corrupt);
+        };
+        assert!(preview.id.is_some(), "{:?}", preview.rows);
+        let Reply::Mutation(accepted) = import(api::Import {
+            preview: preview.id,
+            ..Default::default()
+        })?
+        else {
+            return Err(Error::Corrupt);
+        };
+        created.extend(accepted.targets);
+    }
+    Ok(created)
+}
 fn query() -> api::Query {
     api::Query {
         limit: 20,
@@ -446,20 +531,8 @@ fn csv_export_overflow_reports_limit() -> TestResult {
     let store = Store::open(dir.path(), policy())?;
     let actor = operator();
     let long = "x".repeat(2048);
-    for i in 0..128 {
-        let target = create(&store, &actor, K::Device, &format!("Export {i}"))?;
-        call(
-            &store,
-            &actor,
-            api::request::Command::Write(api::Write {
-                target: Some(target),
-                expected: Some(1),
-                kind: K::Device as i32,
-                changes: vec![text_field("description", &long)],
-                ..Default::default()
-            }),
-        )?;
-    }
+    let names = (0..128).map(|i| format!("Export {i}"));
+    create_many(&store, &actor, None, K::Device, names, &long)?;
     let before = store.usage()?;
     let mut q = query();
     q.columns = vec!["name".into(), "description".into()];

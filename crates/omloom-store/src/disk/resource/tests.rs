@@ -75,7 +75,7 @@ fn every_kind_has_the_type_declared_under_its_number() {
             Some(resource.table.label)
         );
     }
-    let next = i32::try_from(RESOURCES.len()).unwrap() + 1;
+    let next = RESOURCES.len() as i32 + 1;
     assert!(K::try_from(next).is_err(), "a delivered kind has no type");
     for unknown in [0, -1, next, i32::MIN, i32::MAX] {
         assert!(of(unknown).is_none());

@@ -71,24 +71,11 @@ fn scoped_plan_context_batches_allocation_visibility()
     store.set_diagnostic_query_check(|_, _| {
         QUERIES.fetch_add(1, Ordering::Relaxed);
     });
-    let mut elapsed = Vec::with_capacity(5);
-    let mut queries = 0;
-    for _ in 0..5 {
-        QUERIES.store(0, Ordering::Relaxed);
-        let started = std::time::Instant::now();
-        let mut tx = store.begin()?;
-        tx.admit_plan_operands(&actor, &id, &scoped)?;
-        elapsed.push(started.elapsed());
-        queries = QUERIES.load(Ordering::Relaxed);
-        assert_eq!(tx.physical_operands.len(), 64);
-        assert_eq!(scoped.roots.len(), 1);
-    }
-    elapsed.sort_unstable();
-    eprintln!(
-        "64 allocations: {queries} statements, median {:?}, {} stored bytes",
-        elapsed[2],
-        before.bytes.iter().sum::<u64>()
-    );
+    let mut tx = store.begin()?;
+    tx.admit_plan_operands(&actor, &id, &scoped)?;
+    let queries = QUERIES.load(Ordering::Relaxed);
+    assert_eq!(tx.physical_operands.len(), 64);
+    drop(tx);
     assert_eq!(store.usage()?, before);
     // Five fixed context/plan reads plus one allocation metadata batch.
     assert!(

@@ -422,11 +422,8 @@ fn source_options_and_refresh_do_not_cross_hidden_ownership_edges() -> TestResul
             || statement.starts_with("UNWIND $keys AS key MATCH (n:OmRow {key:key})")
         {
             let plan = db.explain_cypher(statement).expect("source lookup plan");
-            eprintln!("source lookup plan: {plan}");
-            assert!(
-                plan.contains("IndexScan"),
-                "source lookups must start from indexed selected keys"
-            );
+            // Source lookups must start from indexed selected keys.
+            assert!(plan.contains("IndexScan"), "{plan}");
         }
     });
     actor.grants[0].read = Fields::Selected(vec![

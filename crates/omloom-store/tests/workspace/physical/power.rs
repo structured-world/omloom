@@ -411,8 +411,8 @@ fn power_requirements_share_the_discovered_node_budget() -> TestResult {
     let b = create(&store, &actor, K::PowerFeed, "Other input")?;
     let c = create(&store, &actor, K::PowerFeed, "Separate C")?;
     let d = create(&store, &actor, K::PowerFeed, "Separate D")?;
-    for index in 0..127 {
-        let parent = create(&store, &actor, K::PowerFeed, &format!("Upstream {index}"))?;
+    let parents = (0..127).map(|index| format!("Upstream {index}"));
+    for parent in create_many(&store, &actor, None, K::PowerFeed, parents, "")? {
         supply(&store, &actor, &a, &parent)?;
     }
     for source in [&c, &d] {

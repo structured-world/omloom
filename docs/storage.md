@@ -223,3 +223,7 @@ certification or production deployment support matrix is claimed.
 Run `sh scripts/check-contracts.sh` for generation, builds, storage/contract
 tests, doc tests, bare-metal policy checks and browser contract interoperability.
 Browser contract checks do not demonstrate an installed application UI.
+
+Tests prove results and never measure time. Read latency limits are checked by
+`cargo run --release -p omloom-store --all-features --example workspace_bench -- 1000 128`
+(inventory size, statement memory in MiB), which fails when a page exceeds its limit.

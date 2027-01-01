@@ -1,19 +1,4 @@
+# A test proves that a result is correct, on as little data as that takes; one that needs
+# longer is defective. Speed and capacity are measured by the benchmarks.
 [profile.default]
-slow-timeout = { period = "30s", terminate-after = 2 }
-
-# Measure retrieval without competing fixture creation in this test run.
-[[profile.default.overrides]]
-filter = 'test(/^projections::level_browse_(small_estate_has_bounded_latency|hundred_hosts_only_projects_one_page)$/)'
-threads-required = "num-test-threads"
-
-# Its two thousand fixture writes take most of the time, not the page that it reads.
-[[profile.default.overrides]]
-filter = 'test(/^paths::separate_deep_roots_and_a_focus_fit_one_page$/)'
-slow-timeout = { period = "120s", terminate-after = 2 }
-
-[[profile.default.overrides]]
-filter = 'test(/^responsibility::responsibility_reads_and_parent_changes_are_bounded$/)'
-threads-required = "num-test-threads"
-# Fixture writes and 100 samples have a separate total budget; each read retains
-# the asserted two-second P99 ceiling.
-slow-timeout = { period = "120s", terminate-after = 2 }
+slow-timeout = { period = "10s", terminate-after = 1 }

@@ -26,16 +26,11 @@ fn identical_input_reads_and_reopen() -> TestResult {
     }
     assert_eq!(store.usage()?, before);
     let plan = store.query_plan()?;
-    eprintln!("{plan}");
-    assert!(plan.contains("Index"), "current identity must use index");
+    assert!(plan.contains("Index"), "{plan}");
     let children = store.diagnostic_database().explain_cypher(
         "MATCH (n:OmRow) WHERE n.parent='asset/example' RETURN properties(n) AS p LIMIT 2049",
     )?;
-    eprintln!("children: {children}");
-    assert!(
-        children.contains("IndexScan"),
-        "current fields must use parent index"
-    );
+    assert!(children.contains("IndexScan"), "{children}");
     drop(store);
     let reopened = Store::open(dir.path(), policy())?;
     assert_eq!(reopened.asset(target)?.intended, asset.intended);
@@ -135,8 +130,8 @@ fn stale_revision_and_concurrent_writers() -> TestResult {
             .map(|h| h.join().expect("test worker"))
             .collect::<Vec<_>>()
     });
-    eprintln!("concurrent outcomes: {results:?}");
-    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    let accepted = results.iter().filter(|r| r.is_ok()).count();
+    assert_eq!(accepted, 1, "{results:?}");
     assert!(results.iter().any(|r| matches!(r, Err(Error::Conflict))));
     assert_eq!(store.asset(target(&original))?.revision, 2);
     Ok(())
@@ -1072,7 +1067,10 @@ fn cleanup_after_idle_resumes_without_a_historical_snapshot() -> TestResult {
     for _ in 0..5 {
         store.save_asset(&admit(record::Body::Asset(asset())), None, "admin", 1)?;
     }
-    std::thread::sleep(std::time::Duration::from_millis(1200));
+    // No past snapshot stays readable, as after an idle time longer than the window.
+    store
+        .diagnostic_database()
+        .set_retention_window(std::time::Duration::ZERO);
     let mut cursor = None;
     let mut removed = 0;
     let mut pages = 0;

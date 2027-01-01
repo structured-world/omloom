@@ -9,10 +9,11 @@ repository.workspace = true
 [features]
 default = ["std"]
 std = ["dep:coordinode-embed", "dep:coordinode-core", "dep:omloom-contracts", "dep:sha2", "dep:base16ct", "dep:prost", "dep:csv", "dep:ipnet", "dep:serde", "dep:serde_json", "dep:structured-email-address", "dep:structured-public-domains", "dep:phonenumber", "dep:idna", "dep:url"]
-diagnostics = ["std"]
+diagnostics = ["std", "dep:coordinode-storage"]
 
 [dependencies]
 coordinode-embed = { version = "0.21", optional = true }
+coordinode-storage = { version = "0.21", optional = true }
 coordinode-core = { version = "0.21", optional = true }
 omloom-contracts = { path = "../omloom-contracts", optional = true }
 sha2 = { version = "0.11", optional = true }

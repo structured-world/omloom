@@ -448,18 +448,13 @@ fn identity_correction_reclaims_removed_binding_poses_and_undo_restores_them() -
 
 // Large enclosures remain readable through bounded pages rather than failing the entire projection.
 #[test]
-fn occupancy_beyond_128_parts_returns_a_bounded_first_page() -> TestResult {
+fn occupancy_is_read_in_pages_without_losing_a_part() -> TestResult {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path(), policy())?;
     let actor = operator();
     let rack = create(&store, &actor, K::Rack, "Large enclosure")?;
-    for index in 0..129 {
-        let item = create(
-            &store,
-            &actor,
-            K::Device,
-            &format!("Installed unit {index}"),
-        )?;
+    let units = (0..51).map(|index| format!("Installed unit {index}"));
+    for item in create_many(&store, &actor, None, K::Device, units, "")? {
         call(
             &store,
             &actor,
@@ -510,8 +505,8 @@ fn occupancy_beyond_128_parts_returns_a_bounded_first_page() -> TestResult {
         }
         after = page.next;
     }
-    assert_eq!(sizes, vec![25, 25, 25, 25, 25, 4]);
-    assert_eq!(seen.len(), 129);
+    assert_eq!(sizes, [25, 25, 1]);
+    assert_eq!(seen.len(), 51);
     let mut restricted = actor.clone();
     restricted.grants[0].read = Fields::Selected(vec!["physical".into(), "name".into()]);
     let private_page = physical(

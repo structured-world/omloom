@@ -3,10 +3,10 @@ use super::*;
 // Shared enclosures admit distinct replacements; single-occupant slots and part identities stay exclusive.
 #[test]
 fn distinct_replacements_share_enclosures_without_reusing_slots_or_parts() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
     for kind in [K::Rack, K::Location, K::Site] {
-        let dir = tempfile::tempdir()?;
-        let store = Store::open(dir.path(), policy())?;
-        let actor = operator();
         let enclosure = create(&store, &actor, kind, "Shared replacement scope")?;
         let mut definition = define(enclosure.clone());
         definition

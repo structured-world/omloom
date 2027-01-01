@@ -123,6 +123,38 @@ pub struct Store {
 #[cfg(feature = "diagnostics")]
 type QueryInputsCheck = fn(&str, Option<&HashMap<String, Value>>);
 
+#[cfg(feature = "diagnostics")]
+static SKIPS_DRIVE_CACHE_FLUSH: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(cfg!(test));
+
+/// Stores opened by this process from now on keep acknowledged writes across a crash of the
+/// process, not across a power loss. For tests: flushing the drive's cache on every commit
+/// queues parallel tests behind one another, and no test can cut the power.
+#[cfg(feature = "diagnostics")]
+pub fn skip_diagnostic_drive_cache_flush() {
+    SKIPS_DRIVE_CACHE_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn open_database(path: &Path) -> Result<Database> {
+    #[cfg(feature = "diagnostics")]
+    if SKIPS_DRIVE_CACHE_FLUSH.load(std::sync::atomic::Ordering::Relaxed) {
+        use coordinode_storage::engine::config::{
+            Durability, EndpointConfig, Media, StorageConfig, SyncMethod, Tier,
+        };
+        // The same store as `Database::open` lays out, apart from the journal's sync.
+        let mut config = StorageConfig::with_endpoints(vec![EndpointConfig::new(
+            "default",
+            path,
+            Media::Hdd,
+            Durability::Durable,
+            Tier::Warm,
+        )]);
+        config.oplog_sync_method = SyncMethod::Fsync;
+        return Ok(Database::open_with_config(config)?);
+    }
+    Ok(Database::open(path)?)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AssetSummary {
     pub target: AssetRef,
@@ -378,7 +410,7 @@ impl Store {
         if !policy.valid() {
             return Err(Error::Invalid);
         }
-        let mut db = Database::open(path)?;
+        let mut db = open_database(path)?;
         db.set_max_interactive_txn_bytes(16 * 1_048_576);
         db.set_query_memory_limit(bytes)
             .map_err(|_| Error::Invalid)?;

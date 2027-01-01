@@ -219,18 +219,8 @@ fn responsibility_source_picker_does_not_enumerate_children() -> TestResult {
     let store = Store::open(dir.path(), policy())?;
     let actor = operator();
     let server = create(&store, &actor, K::Device, "Server with many components")?;
-    for index in 0..129 {
-        call(
-            &store,
-            &actor,
-            Command::Write(api::Write {
-                kind: K::Interface as i32,
-                parent: Some(server.clone()),
-                changes: vec![text_field("name", &format!("NIC {index}"))],
-                ..Default::default()
-            }),
-        )?;
-    }
+    let interfaces = (0..129).map(|index| format!("NIC {index}"));
+    create_many(&store, &actor, Some(&server), K::Interface, interfaces, "")?;
     let before = store.usage()?;
     let Reply::Responsibility(state) = call(
         &store,
@@ -1078,7 +1068,6 @@ fn responsibility_global_filter_excludes_unselected_hosting_sources() -> TestRes
     )?;
     connect(&store, &guest, &second, wire::RelationKind::RunsOn)?;
     let before = store.usage()?;
-    let start = std::time::Instant::now();
     let result = call(
         &store,
         &actor,
@@ -1090,11 +1079,6 @@ fn responsibility_global_filter_excludes_unselected_hosting_sources() -> TestRes
             }),
             ..query()
         }),
-    );
-    eprintln!(
-        "global selected-source query: {:?}, logical bytes {}",
-        start.elapsed(),
-        before.bytes.iter().sum::<u64>()
     );
     let Reply::Page(page) = result? else {
         panic!("page");
@@ -1150,63 +1134,26 @@ fn responsibility_global_filter_excludes_unselected_hosting_sources() -> TestRes
     Ok(())
 }
 
-fn physical_bytes(
-    root: &std::path::Path,
-) -> Result<(u64, Option<u64>), Box<dyn std::error::Error>> {
-    let mut pending = vec![root.to_path_buf()];
-    let mut apparent = 0;
-    #[cfg(unix)]
-    let mut allocated = 0;
-    while let Some(directory) = pending.pop() {
-        for entry in std::fs::read_dir(directory)? {
-            let entry = entry?;
-            let metadata = entry.metadata()?;
-            if metadata.is_dir() {
-                pending.push(entry.path());
-            } else {
-                assert!(metadata.is_file(), "fixture contains only regular files");
-                apparent += metadata.len();
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    allocated += metadata.blocks() * 512;
-                }
-            }
-        }
-    }
-    #[cfg(unix)]
-    let allocated = Some(allocated);
-    #[cfg(not(unix))]
-    let allocated = None;
-    Ok((apparent, allocated))
-}
-
-// Qualify a real 100-server estate: current reads write nothing and a parent edit never rewrites descendants.
+// Interfaces inherit the owner of their server when they are read. Reading writes nothing,
+// and changing a server costs the same with and without interfaces below it.
 #[test]
-fn responsibility_reads_and_parent_changes_are_bounded() -> TestResult {
-    let qualification_started = std::time::Instant::now();
+fn inherited_responsibility_is_read_and_never_copied() -> TestResult {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path(), policy())?;
     let actor = operator();
-    let mut parents = Vec::new();
+    let mut servers = Vec::new();
     let mut children = Vec::new();
-    for index in 0..100 {
-        let server = create(&store, &actor, K::Device, &format!("Server {index:03}"))?;
-        responsibility(
-            &store,
-            &actor,
-            &server,
-            Action::Apply,
-            vec![owner(if index % 2 == 0 { "even" } else { "odd" })],
-        )?;
-        for port in 0..4 {
+    for (name, interfaces) in [("populated", 3), ("bare", 0)] {
+        let server = create(&store, &actor, K::Device, name)?;
+        responsibility(&store, &actor, &server, Action::Apply, vec![owner(name)])?;
+        for port in 0..interfaces {
             let Reply::Mutation(created) = call(
                 &store,
                 &actor,
                 Command::Write(api::Write {
                     kind: K::Interface as i32,
                     parent: Some(server.clone()),
-                    changes: vec![text_field("name", &format!("NIC {index:03}-{port}"))],
+                    changes: vec![text_field("name", &format!("NIC {port}"))],
                     ..Default::default()
                 }),
             )?
@@ -1215,13 +1162,8 @@ fn responsibility_reads_and_parent_changes_are_bounded() -> TestResult {
             };
             children.push(created.targets[0].clone());
         }
-        parents.push(server);
+        servers.push(server);
     }
-    store.diagnostic_database().persist()?;
-    eprintln!(
-        "responsibility fixture ready after {:?}",
-        qualification_started.elapsed()
-    );
     let mut taps = Vec::new();
     for partition in coordinode_storage::engine::partition::Partition::all() {
         let (tap, _) = store
@@ -1231,46 +1173,31 @@ fn responsibility_reads_and_parent_changes_are_bounded() -> TestResult {
         taps.push(tap);
     }
     let before = store.usage()?;
-    let physical_before = physical_bytes(dir.path())?;
-    assert!(
-        physical_before.0 > 0,
-        "qualification needs actual disk files"
-    );
     let syncs = store.diagnostic_database().engine().journal_syncs();
-    let filtered = api::Query {
-        limit: 25,
-        include_context: true,
-        responsibility: Some(api::ResponsibilityFilter {
-            facet: Facet::ClaimedOwner as i32,
-            issuer: "company.example".into(),
-            subject: "even".into(),
-        }),
-        ..query()
-    };
-    let mut samples = Vec::new();
-    for sample in 0..100 {
-        let start = std::time::Instant::now();
-        let Reply::Page(page) = call(&store, &actor, Command::Query(filtered.clone()))? else {
-            panic!("page");
+    let owned_by = |subject: &str| -> Result<(u64, usize), Error> {
+        let filtered = api::Query {
+            limit: 2,
+            include_context: true,
+            responsibility: Some(api::ResponsibilityFilter {
+                facet: Facet::ClaimedOwner as i32,
+                issuer: "company.example".into(),
+                subject: subject.into(),
+            }),
+            ..query()
         };
-        samples.push(start.elapsed());
-        assert_eq!(page.total, 250);
-        assert_eq!(page.items.len(), 25);
-        if sample % 10 == 0 {
-            eprintln!(
-                "responsibility sample {sample}: {:?}; total elapsed {:?}",
-                samples.last().ok_or("sample")?,
-                qualification_started.elapsed()
-            );
+        match call(&store, &actor, Command::Query(filtered))? {
+            Reply::Page(page) => Ok((page.total, page.items.len())),
+            _ => Err(Error::Corrupt),
         }
-    }
+    };
+    assert_eq!(owned_by("populated")?, (4, 2));
+    assert_eq!(owned_by("bare")?, (1, 1));
     let Reply::ResponsibilityTransfer(page) = call(
         &store,
         &actor,
         Command::ResponsibilityTransfer(api::ResponsibilityTransfer {
             entries: children
                 .iter()
-                .take(100)
                 .map(|target| api::Responsibility {
                     target: Some(target.clone()),
                     action: Action::Read as i32,
@@ -1282,82 +1209,46 @@ fn responsibility_reads_and_parent_changes_are_bounded() -> TestResult {
     else {
         panic!("transfer");
     };
-    assert_eq!(page.entries.len(), 100);
+    assert_eq!(page.entries.len(), children.len());
     assert_eq!(store.usage()?, before);
-    let after_syncs = store.diagnostic_database().engine().journal_syncs();
-    eprintln!("read journal syncs: {syncs:?} -> {after_syncs:?}");
     for tap in &taps {
-        let writes = tap.take();
-        eprintln!("read partition {:?}: {writes:?}", tap.partition());
         assert_eq!(
-            writes,
+            tap.take(),
             coordinode_storage::engine::tap::Tapped::Keys(Vec::new()),
             "read wrote partition {:?}",
             tap.partition()
         );
     }
-    assert_eq!(after_syncs, syncs);
-    let physical_after_reads = physical_bytes(dir.path())?;
-    eprintln!(
-        "database files including indexes/journal (apparent, allocated): before={physical_before:?}; after reads={physical_after_reads:?}"
+    assert_eq!(
+        store.diagnostic_database().engine().journal_syncs(),
+        syncs,
+        "a read synced the journal"
     );
-    samples.sort_unstable();
-    eprintln!(
-        "responsibility qualification: 100 servers + 400 interfaces, owner filter+context p50={:?} p95={:?} p99={:?}; logical bytes={}; read partition writes=0, journal syncs=0",
-        samples[49],
-        samples[94],
-        samples[98],
-        before.bytes.iter().sum::<u64>()
-    );
-    assert!(
-        samples[98] < std::time::Duration::from_secs(2),
-        "owner-filter p99 {:?} exceeds the retrieval gate",
-        samples[98]
-    );
-    responsibility(
-        &store,
-        &actor,
-        &parents[0],
-        Action::Apply,
-        vec![owner("changed")],
-    )?;
+    let mut written = Vec::new();
+    for server in &servers {
+        responsibility(
+            &store,
+            &actor,
+            server,
+            Action::Apply,
+            vec![owner("changed")],
+        )?;
+        let mut keys = 0;
+        for tap in &taps {
+            let coordinode_storage::engine::tap::Tapped::Keys(touched) = tap.take() else {
+                panic!("write observer exceeded its bound");
+            };
+            keys += touched.len();
+        }
+        written.push(keys);
+    }
+    assert!(written[0] > 0);
+    assert_eq!(written[0], written[1], "interfaces must not be rewritten");
     assert_eq!(
         store.usage()?.rows[omloom_store::Class::Inventory as usize],
         before.rows[omloom_store::Class::Inventory as usize]
     );
-    let mut written = 0;
-    for tap in &taps {
-        let coordinode_storage::engine::tap::Tapped::Keys(keys) = tap.take() else {
-            panic!("write observer exceeded its bound");
-        };
-        written += keys.len();
-    }
-    assert!(
-        written < children.len(),
-        "parent edit touched {written} partition keys for {} children",
-        children.len()
-    );
-    eprintln!(
-        "one parent change: partition key writes={written}; inventory row growth=0; inherited values change without descendant copies"
-    );
-    eprintln!(
-        "database files after parent change (apparent, allocated): {:?}",
-        physical_bytes(dir.path())?
-    );
-    let Reply::Page(changed) = call(
-        &store,
-        &actor,
-        Command::Query(api::Query {
-            responsibility: Some(api::ResponsibilityFilter {
-                subject: "changed".into(),
-                ..filtered.responsibility.ok_or("filter")?
-            }),
-            ..query()
-        }),
-    )?
-    else {
-        panic!("page");
-    };
-    assert_eq!(changed.total, 5);
+    assert_eq!(owned_by("populated")?, (0, 0));
+    assert_eq!(owned_by("changed")?, (5, 2));
     Ok(())
 }

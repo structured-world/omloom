@@ -87,11 +87,11 @@ fn fixture(
 // Unpositioned devices still consume shared weight, power and cooling budgets.
 #[test]
 fn unpositioned_replacements_include_retained_loads() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
     for kind in [K::Site, K::Location] {
         for axis in 0..3 {
-            let dir = tempfile::tempdir()?;
-            let store = Store::open(dir.path(), policy())?;
-            let actor = operator();
             let (replacement, retained) = fixture(&store, &actor, kind, axis)?;
             let plan = replacement_plan(&store, &actor, vec![replacement])?;
             let before = store.usage()?;

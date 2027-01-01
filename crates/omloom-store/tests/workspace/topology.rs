@@ -175,18 +175,8 @@ fn neighborhood_pages_preserve_exact_peers_and_authorized_links() -> TestResult 
     store.set_diagnostic_query_check(|_, _| {});
     assert_eq!(first.edges.len(), 25);
     assert!(first.neighbors.iter().all(|peer| peer.outside_scope));
-    let mut samples = Vec::with_capacity(30);
-    for _ in 0..30 {
-        let start = std::time::Instant::now();
-        let page = neighborhood(&store, &actor, next.clone(), api::WorkingContext::default())?;
-        samples.push(start.elapsed());
-        assert_eq!(page, first);
-    }
-    samples.sort_unstable();
-    println!(
-        "Neighborhood with 27 recorded memberships: 25-link page, 30 reads, p95 {:?}, p99 {:?}",
-        samples[28], samples[29]
-    );
+    let repeated = neighborhood(&store, &actor, next.clone(), api::WorkingContext::default())?;
+    assert_eq!(repeated, first);
     next.cursor = first.next;
     assert!(next.cursor.is_some());
     let last = neighborhood(&store, &actor, next.clone(), api::WorkingContext::default())?;
@@ -498,12 +488,10 @@ fn topology_scope_accepts_shared_workloads_across_a_wide_frontier() -> TestResul
     let store = Store::open(dir.path(), policy())?;
     let actor = operator();
     let site = create(&store, &actor, K::Site, "Site")?;
-    let hosts = (0..17)
-        .map(|index| child(&store, &actor, &site, K::Device, &format!("Host {index}")))
-        .collect::<Result<Vec<_>, _>>()?;
-    let services = (0..121)
-        .map(|index| create(&store, &actor, K::Service, &format!("Service {index}")))
-        .collect::<Result<Vec<_>, _>>()?;
+    let hosts = (0..17).map(|index| format!("Host {index}"));
+    let hosts = create_many(&store, &actor, Some(&site), K::Device, hosts, "")?;
+    let services = (0..121).map(|index| format!("Service {index}"));
+    let services = create_many(&store, &actor, None, K::Service, services, "")?;
     // Seed only the rows and adjacency needed by this read-path regression.
     for host in &hosts {
         let rows = services
@@ -560,9 +548,8 @@ fn topology_unplaced_narrow_query_ignores_unrelated_sites() -> TestResult {
     let host = child(&store, &actor, &site, K::Device, "Located host")?;
     child(&store, &actor, &host, K::Interface, "Needle located")?;
     let expected = create(&store, &actor, K::Interface, "Needle unplaced")?;
-    for index in 0..128 {
-        create(&store, &actor, K::Site, &format!("Unrelated {index}"))?;
-    }
+    let sites = (0..128).map(|index| format!("Unrelated {index}"));
+    create_many(&store, &actor, None, K::Site, sites, "")?;
     let mut selector = graph_query();
     selector.kinds = vec![K::Interface as i32];
     selector.search = "Needle".into();
@@ -721,34 +708,20 @@ fn topology_caps_dense_pages_and_keeps_parallel_links() -> TestResult {
             );
         }
     });
-    graph(&store, &actor, selection.clone())?;
-    store.set_diagnostic_query_check(|_, _| {});
-    let mut times = Vec::new();
-    let mut payload = 0;
-    for _ in 0..30 {
-        let start = std::time::Instant::now();
-        let page = graph(&store, &actor, selection.clone())?;
-        times.push(start.elapsed());
-        assert_eq!(page.total, 25);
-        payload = page.encoded_len();
-        assert!(payload < 32 * 1024);
-        let topology = page.topology.ok_or("topology")?;
-        assert_eq!(topology.edges.len(), 128);
-        assert!(topology.more_edges);
-        assert_eq!(
-            topology
-                .edges
-                .iter()
-                .map(|edge| &edge.relation_id)
-                .collect::<std::collections::BTreeSet<_>>()
-                .len(),
-            128
-        );
-    }
-    times.sort_unstable();
-    println!(
-        "Dense topology 25 nodes, 144 relations, {payload} bytes, 30 native debug reads: p95 {:?}, p99 {:?}",
-        times[28], times[29]
+    let page = graph(&store, &actor, selection)?;
+    assert_eq!(page.total, 25);
+    assert!(page.encoded_len() < 32 * 1024);
+    let topology = page.topology.ok_or("topology")?;
+    assert_eq!(topology.edges.len(), 128);
+    assert!(topology.more_edges);
+    assert_eq!(
+        topology
+            .edges
+            .iter()
+            .map(|edge| &edge.relation_id)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        128
     );
     assert_eq!(store.usage()?, before);
     Ok(())
