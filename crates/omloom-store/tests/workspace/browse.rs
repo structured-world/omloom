@@ -778,6 +778,157 @@ fn equal_hosts_of_one_rack_carry_their_descriptions() -> TestResult {
     Ok(())
 }
 
+// One address is used in two spaces of one name. Its rows carry the space, and the description
+// of the space where the name repeats. What may not be read about a space, or about the
+// address being in it, leaves only the address; a bare reference never gets a space.
+#[test]
+fn addresses_and_prefixes_carry_their_address_space() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let mut spaces = Vec::new();
+    let mut rows = Vec::new();
+    for (name, description) in [
+        ("Production", "Customer traffic"),
+        ("Production", "Management"),
+        ("Laboratory", "The only one of its name"),
+    ] {
+        let write = api::Write {
+            kind: K::AddressSpace as i32,
+            changes: vec![
+                text_field("name", name),
+                text_field("description", description),
+            ],
+            ..Default::default()
+        };
+        let Reply::Mutation(space) = call(&store, &actor, Command::Write(write))? else {
+            panic!("space");
+        };
+        let space = space.targets[0].clone();
+        for (kind, name, cidr) in [
+            (K::Prefix, "lan", "192.0.2.0/24"),
+            (K::IpAddress, "192.0.2.21", "192.0.2.21/32"),
+        ] {
+            let network = api::Network {
+                kind: kind as i32,
+                name: name.into(),
+                cidr: cidr.into(),
+                address_space: Some(space.clone()),
+                sharing: api::SharedUse::Exclusive as i32,
+                ..Default::default()
+            };
+            let Reply::Mutation(created) = call(&store, &actor, Command::Network(network))? else {
+                panic!("network");
+            };
+            rows.push(created.targets[0].clone());
+        }
+        spaces.push(space);
+    }
+    let bare = api::Address {
+        address: Some("192.0.2.77".into()),
+        ..Default::default()
+    };
+    let unassigned = api::Network {
+        kind: K::Prefix as i32,
+        cidr: "198.51.100.0/24".into(),
+        sharing: api::SharedUse::Exclusive as i32,
+        ..Default::default()
+    };
+    for command in [Command::Address(bare), Command::Network(unassigned)] {
+        let Reply::Mutation(created) = call(&store, &actor, command)? else {
+            panic!("resource of no known space");
+        };
+        rows.push(created.targets[0].clone());
+    }
+
+    // What each row, in the order of creation, says about the space that it is in.
+    let told = |actor: &Context, query: &api::Query| -> Result<Vec<Vec<String>>, Error> {
+        let page = browse(&store, actor, query.clone())?;
+        Ok(rows
+            .iter()
+            .filter_map(|row| {
+                let context = page
+                    .contexts
+                    .iter()
+                    .find(|context| context.target.as_ref() == Some(row))?;
+                assert!(context.host_place.is_empty() && context.alternative_owners.is_empty());
+                let owners = context.owners.iter();
+                Some(
+                    owners
+                        .map(|owner| {
+                            assert_eq!(owner.kind, K::AddressSpace as i32);
+                            assert!(spaces.contains(owner.target.as_ref().expect("target")));
+                            format!("{}: {}", owner.name, owner.description)
+                        })
+                        .collect(),
+                )
+            })
+            .collect())
+    };
+    let everywhere = api::Query {
+        include_context: true,
+        ..query()
+    };
+    let none = Vec::<String>::new;
+    let space = |text: &str| vec![text.to_owned()];
+    let customer = || space("Production: Customer traffic");
+    let management = || space("Production: Management");
+    let laboratory = || space("Laboratory: ");
+    assert_eq!(
+        told(&actor, &everywhere)?,
+        [
+            customer(),
+            customer(),
+            management(),
+            management(),
+            laboratory(),
+            laboratory(),
+            none(),
+            none()
+        ]
+    );
+    // The space that the list is in still names itself, as any other owner does.
+    let level = api::Query {
+        view: api::View::Network as i32,
+        level_only: true,
+        focus: Some(spaces[2].clone()),
+        ..everywhere.clone()
+    };
+    let inside = told(&actor, &level)?;
+    assert!(!inside.is_empty() && inside.iter().all(|told| *told == laboratory()));
+
+    // A hidden space says nothing, and the name of the other one no longer repeats.
+    let mut restricted = operator();
+    restricted.grants[0].scope = Scope::Targets(
+        rows.iter()
+            .chain(&spaces[1..])
+            .map(AssetRef::try_from)
+            .collect::<Result<_, _>>()?,
+    );
+    assert_eq!(
+        told(&restricted, &everywhere)?,
+        [
+            none(),
+            none(),
+            space("Production: "),
+            space("Production: "),
+            laboratory(),
+            laboratory(),
+            none(),
+            none()
+        ]
+    );
+    // Without the right to read which space an address is in, no row names one.
+    let mut unplaced = operator();
+    unplaced.grants[0].read = Fields::Selected(vec!["name".into(), "cidr".into()]);
+    assert_eq!(told(&unplaced, &everywhere)?, vec![none(); 8]);
+    // Without the right to read names, the space itself stays unnamed and so unmentioned.
+    let mut unnamed = operator();
+    unnamed.grants[0].read = Fields::Selected(vec!["cidr".into(), "address_space".into()]);
+    assert_eq!(told(&unnamed, &everywhere)?, vec![none(); 8]);
+    Ok(())
+}
+
 // An empty resource is known before its level is opened. Neither a filter nor a view makes
 // one of a resource that owns something, and a hidden child does not betray itself.
 #[test]
@@ -1153,6 +1304,76 @@ fn a_text_lists_each_permitted_match_once() -> TestResult {
     assert!(!present(&actor, "edge 127.0.0.1")?);
     assert!(present(&actor, "edge 192.0.2.7")?);
     assert!(PROBES.load(Ordering::Relaxed) > 0);
+    Ok(())
+}
+
+// A search of everything marks what is outside the current scope by reading the same page
+// again within that scope. This only holds when the narrower page, continued from a row that
+// can itself be outside, lists exactly those rows of the wider one that are inside.
+#[test]
+fn a_page_within_a_scope_lists_the_rows_of_the_wider_page_that_are_inside() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let mut sites = Vec::new();
+    for site in ["edge east", "edge west"] {
+        let site = create(&store, &actor, K::Site, site)?;
+        let rack = child(&store, &actor, &site, K::Rack, "edge rack")?;
+        // Equal names share their place in the order, so only the identity continues it.
+        for name in ["edge", "edge", "Edge 1", "edge 2", "spine"] {
+            child(&store, &actor, &rack, K::Device, name)?;
+        }
+        sites.push((site, rack));
+    }
+    create(&store, &actor, K::Device, "edge nowhere")?;
+    let (site, rack) = &sites[1];
+    let sited = api::NetworkSelection {
+        sites: vec![site.clone()],
+        ..Default::default()
+    };
+    let scopes = [
+        (vec![rack.clone()], None),
+        (vec![site.clone()], None),
+        (Vec::new(), Some(Box::new(sited))),
+    ];
+    for (roots, network) in scopes {
+        for limit in [1, 2, 3, 25] {
+            let wide = api::Query {
+                search: "edge".into(),
+                limit,
+                ..query()
+            };
+            let narrow = api::Query {
+                roots: roots.clone(),
+                network: network.clone(),
+                ..wide.clone()
+            };
+            let inside: BTreeSet<_> = browsed_ids(&browse_all(&store, &actor, &narrow)?)
+                .into_iter()
+                .collect();
+            let mut after = None;
+            let (mut within, mut without) = (0, 0);
+            for page in browse_all(&store, &actor, &wide)? {
+                let scoped = browse_after(&store, &actor, narrow.clone(), after)?;
+                let scoped = browsed_ids(from_ref(&scoped));
+                let listed = browsed_ids(from_ref(&page));
+                for id in &listed {
+                    assert_eq!(scoped.contains(id), inside.contains(id), "{limit}");
+                }
+                within += listed.iter().filter(|id| inside.contains(*id)).count();
+                without += listed.iter().filter(|id| !inside.contains(*id)).count();
+                after = last_shown(&page);
+            }
+            assert_eq!(within, inside.len(), "every match of the scope is found");
+            assert!(within > 0 && without > 0);
+            if let [root] = roots.as_slice() {
+                assert!(
+                    inside.contains(&root.asset_id),
+                    "a root is in its own scope"
+                );
+            }
+        }
+    }
     Ok(())
 }
 

@@ -435,6 +435,7 @@ impl Tx<'_> {
                 }
             }
         }
+        self.add_address_spaces(context, rows, &stops, &mut shown, &mut parents)?;
         self.describe_equal_owners(context, &mut shown, &parents)?;
         let mut occupants = self.position_occupants(context, rows)?;
         let owner = |resource: &AssetRef| shown.get(resource).ok_or(Error::Corrupt);
@@ -689,6 +690,62 @@ impl Tx<'_> {
         .iter()
         .map(|row| Ok((stored::resource(row)?, string(row, "description")?)))
         .collect()
+    }
+
+    /// Makes the permitted address space of each listed address and prefix its owner. They
+    /// name it in a field of their own, not in a relation that the walk above follows.
+    fn add_address_spaces(
+        &self,
+        context: &Context,
+        rows: &[Properties],
+        stops: &BTreeSet<AssetRef>,
+        shown: &mut BTreeMap<AssetRef, api::OwnerContext>,
+        parents: &mut BTreeMap<AssetRef, BTreeSet<AssetRef>>,
+    ) -> Result<()> {
+        let space_kind = wire::AssetKind::AddressSpace as i32;
+        let mut members: BTreeMap<AssetRef, Vec<AssetRef>> = BTreeMap::new();
+        for row in rows {
+            let kind = number(row, "kind")? as i32;
+            if ![
+                wire::AssetKind::IpAddress as i32,
+                wire::AssetKind::Prefix as i32,
+            ]
+            .contains(&kind)
+                || !resource::of_row(row)?.holds_facts(row)
+            {
+                continue;
+            }
+            // The space of a recorded prefix or address can still be unknown.
+            let Some(space) = row.get("address_space") else {
+                continue;
+            };
+            let space = network::groups::reference(space.as_str().ok_or(Error::Corrupt)?)?;
+            let member = stored::resource(row)?;
+            if !stops.contains(&member)
+                && context.field(member, kind, "address_space", false)
+                && context.field(space, space_kind, "name", false)
+            {
+                members.entry(space).or_default().push(member);
+            }
+        }
+        if members.is_empty() {
+            return Ok(());
+        }
+        for row in self.resources_by_id(members.keys().copied())?.values() {
+            let space = stored::resource(row)?;
+            if number(row, "adoption")? != wire::Adoption::Adopted as u64 {
+                continue;
+            }
+            // A space that took the place of the named one has another identity and no members.
+            let Some(members) = members.get(&space) else {
+                continue;
+            };
+            shown.insert(space, related(space, row)?);
+            for member in members {
+                parents.entry(*member).or_default().insert(space);
+            }
+        }
+        Ok(())
     }
 
     /// What the listed physical positions currently hold, read for the whole page at once.

@@ -1505,6 +1505,7 @@ export interface ItemContext {
     /**
      * Authorized containment path from the enclosing host, or for the host itself from its
      * outermost known place, to the immediate owner. It ends at the requested root or focus.
+     * For an address or a prefix it is the address space, which tells equal ones apart.
      * A missing upper part means only that nothing further is disclosable.
      *
      * @generated from protobuf field: repeated omloom.workspace.v1.OwnerContext owners = 2
