@@ -1,6 +1,31 @@
 use super::*;
+use crate::disk::{
+    stored::INCARNATION,
+    table::{Column, Table, Type, table},
+};
 
-fn position_key(owner: AssetRef, structural: &str) -> Result<String> {
+/// What an enclosure says about one of its positions. The position itself is a resource.
+pub(in crate::disk) static POSITION: Table = table!(
+    "OmStructuralPosition",
+    "asset_id",
+    |_| Ok(Class::Inventory),
+    &[
+        INCARNATION,
+        OWNER,
+        PLACE,
+        // The class of part it takes.
+        Column::new("component_kind", Type::Int).required(),
+        Column::new("revision", Type::Int).required(),
+        // Somebody looked and found nothing there. Absent means nobody said so.
+        Column::new("reported_empty", Type::Flag),
+    ],
+);
+/// The exact enclosure.
+const OWNER: Column = Column::new("owner", Type::Text).required().indexed();
+/// The enclosure and the structural key in it, which together name one position.
+const PLACE: Column = Column::new("place", Type::Text).required().indexed();
+
+fn place(owner: AssetRef, structural: &str) -> Result<String> {
     if structural.is_empty()
         || structural.len() > 128
         || !structural
@@ -9,23 +34,53 @@ fn position_key(owner: AssetRef, structural: &str) -> Result<String> {
     {
         return Err(Error::Invalid);
     }
-    Ok(format!(
-        "position-key/{}/{structural}",
-        network::identity(owner)
-    ))
+    Ok(format!("{}/{structural}", network::identity(owner)))
 }
 fn position(row: &Properties, owner: AssetRef) -> Result<api::PhysicalPosition> {
-    let kind = i32::try_from(number(row, "vint")?).map_err(|_| Error::Corrupt)?;
+    let kind = i32::try_from(number(row, "component_kind")?).map_err(|_| Error::Corrupt)?;
     api::PhysicalComponentKind::try_from(kind).map_err(|_| Error::Corrupt)?;
     Ok(api::PhysicalPosition {
-        target: Some(target_wire(target(row)?)),
+        target: Some(target_wire(stored::resource(row)?)),
         owner: Some(target_wire(owner)),
-        structural_key: string(row, "basis")?,
+        structural_key: string(row, PLACE.name)?
+            .strip_prefix(&network::identity(owner))
+            .and_then(|rest| rest.strip_prefix('/'))
+            .ok_or(Error::Corrupt)?
+            .into(),
         component_kind: kind,
         revision: number(row, "revision")?,
     })
 }
 impl Tx<'_> {
+    pub(super) fn structural_position(&self, target: AssetRef) -> Result<Option<Properties>> {
+        let Some(row) = self.find(&POSITION, &asset_key(target))? else {
+            return Ok(None);
+        };
+        Ok((stored::resource(&row)? == target).then_some(row))
+    }
+    /// Records whether somebody found the position empty.
+    pub(super) fn report_position(&mut self, old: &Properties, empty: bool) -> Result<()> {
+        let mut row = old.clone();
+        if empty {
+            row.insert("reported_empty".into(), Value::Bool(true));
+        } else {
+            row.remove("reported_empty");
+        }
+        row.insert(
+            "revision".into(),
+            int(number(&self.root, "revision")?
+                .checked_add(1)
+                .ok_or(Error::Limit)?)?,
+        );
+        self.save_against(&POSITION, &string(old, "asset_id")?, row, Some(old))?;
+        Ok(())
+    }
+    /// The enclosure of a position, as it was declared with it.
+    pub(in crate::disk) fn position_owner(&self, target: AssetRef) -> Result<Option<AssetRef>> {
+        self.structural_position(target)?
+            .map(|row| network::groups::reference(&string(&row, OWNER.name)?))
+            .transpose()
+    }
     pub(super) fn save_physical_position(
         &mut self,
         context: &Context,
@@ -36,12 +91,13 @@ impl Tx<'_> {
         let owner = parse_target(value.owner.as_ref())?;
         self.physical_access(context, owner, working, true)?;
         api::PhysicalComponentKind::try_from(value.component_kind).map_err(|_| Error::Invalid)?;
-        let lookup = position_key(owner, &value.structural_key)?;
-        let existing = self.get(&lookup)?.map(|row| target(&row)).transpose()?;
-        let prior = existing
-            .map(|target| self.get(&format!("position/{}", network::identity(target))))
-            .transpose()?
-            .flatten();
+        let place = place(owner, &value.structural_key)?;
+        let mut stored = self.find_by(&POSITION, &PLACE, &place)?;
+        if stored.len() > 1 {
+            return Err(Error::Corrupt);
+        }
+        let prior = stored.pop();
+        let existing = prior.as_ref().map(stored::resource).transpose()?;
         if prior
             .as_ref()
             .map(|row| number(row, "revision"))
@@ -50,15 +106,12 @@ impl Tx<'_> {
         {
             return Err(Error::Conflict);
         }
-        if existing.is_some() && prior.is_none() {
-            return Err(Error::Corrupt);
-        }
         if let Some(target) = existing {
             self.physical_access(context, target, working, true)?;
             if let Some(prior) = &prior {
                 let root = self.asset(target)?;
                 if root.get("name").and_then(Value::as_str) == Some(value.name.as_str())
-                    && number(prior, "vint")? == value.component_kind as u64
+                    && number(prior, "component_kind")? == value.component_kind as u64
                 {
                     return position(prior, owner);
                 }
@@ -89,27 +142,17 @@ impl Tx<'_> {
         let revision = number(&self.root, "revision")?
             .checked_add(1)
             .ok_or(Error::Limit)?;
-        let mut row = prior.unwrap_or_else(|| target_props(target));
-        operations::strip_envelope(&mut row);
-        row.remove("enclosure");
+        let mut row = prior
+            .clone()
+            .unwrap_or_else(|| stored::resource_props(target));
         row.extend(props([
-            ("basis", text(value.structural_key)),
-            ("vint", int(value.component_kind as u64)?),
+            (OWNER.name, text(network::identity(owner))),
+            (PLACE.name, text(place)),
+            ("component_kind", int(value.component_kind as u64)?),
             ("revision", int(revision)?),
         ]));
-        self.put(
-            &format!("position/{}", network::identity(target)),
-            &format!("positions/{}", network::identity(owner)),
-            Class::Inventory,
-            row.clone(),
-        )?;
+        self.save_against(&POSITION, &asset_key(target), row.clone(), prior.as_ref())?;
         if existing.is_none() {
-            self.put(
-                &lookup,
-                "position-keys",
-                Class::Inventory,
-                target_props(target),
-            )?;
             self.attach_created(
                 context,
                 target,
@@ -144,21 +187,18 @@ impl Tx<'_> {
             return Err(Error::Invalid);
         }
         let mut values = HashMap::from([
-            (
-                "parent".into(),
-                text(format!("positions/{}", network::identity(owner))),
-            ),
+            ("owner".into(), text(network::identity(owner))),
             ("after".into(), text(after)),
             ("limit".into(), int(u64::from(limit) + 1)?),
         ]);
         let visible = assets::visible_clause_for(context, Some("physical"), &mut values, "a");
-        let rows=self.query(&format!("MATCH (p:OmRow {{parent:$parent}}) MATCH (a:OmAsset {{asset_id:p.asset}}) WHERE a.incarnation=p.incarnation AND p.key>$after AND {visible} RETURN properties(p) AS p ORDER BY p.key LIMIT $limit"),Some(values))?;
+        let rows=self.query(&format!("MATCH (p:OmStructuralPosition {{owner:$owner}}) MATCH (a:OmAsset {{asset_id:p.asset_id}}) WHERE a.incarnation=p.incarnation AND p.asset_id>$after AND {visible} RETURN properties(p) AS p ORDER BY p.asset_id LIMIT $limit"),Some(values))?;
         let mut output = Vec::with_capacity(rows.len().min(limit as usize));
         for row in rows.iter().take(limit as usize) {
             output.push(position(row, owner)?);
         }
         let next = if rows.len() > limit as usize {
-            Some(string(&rows[limit as usize - 1], "key")?)
+            Some(string(&rows[limit as usize - 1], "asset_id")?)
         } else {
             None
         };

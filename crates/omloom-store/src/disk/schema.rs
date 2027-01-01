@@ -25,7 +25,10 @@ static TABLES: [&Table; 15] = [
 ];
 
 fn tables() -> impl Iterator<Item = &'static Table> {
-    TABLES.into_iter().chain(workspace::TABLES)
+    TABLES
+        .into_iter()
+        .chain(workspace::TABLES)
+        .chain(workspace::PHYSICAL)
 }
 
 /// The type a retained inverse names.

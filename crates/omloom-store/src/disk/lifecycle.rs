@@ -67,7 +67,7 @@ impl Store {
         if !policy.valid() || max_backup_bytes == 0 || image.len() as u64 > max_backup_bytes {
             return Err(Error::Limit);
         }
-        let mut db = Database::open(path)?;
+        let mut db = open_database(path)?;
         let rows = db.execute_cypher("MATCH (n) RETURN id(n) AS id LIMIT 1")?;
         if !rows.is_empty() {
             return Err(Error::Conflict);
@@ -337,7 +337,7 @@ static DETAIL: [(&str, &Table); 2] = [
 ];
 
 fn detail() -> impl Iterator<Item = (&'static str, &'static Table)> {
-    DETAIL.into_iter().chain(workspace::DETAILS)
+    DETAIL.into_iter().chain(workspace::details())
 }
 
 /// Values go before the candidates they belong to: a value left behind by an

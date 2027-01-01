@@ -36,6 +36,7 @@ mod views;
 mod vm_placement;
 mod working;
 
+pub(super) use physical::{Hold, TABLES as PHYSICAL};
 pub(super) use software::runtime::CONTAINER_RUNTIME;
 
 /// The record types of the modules above.
@@ -70,7 +71,11 @@ pub(super) static REVIEWS: [(&str, &table::Table); 2] = [
 ];
 
 /// Settled work kept for its retention window.
-pub(super) static DETAILS: [(&str, &table::Table); 1] = [("correction", &correction::CORRECTION)];
+pub(super) fn details() -> impl Iterator<Item = (&'static str, &'static table::Table)> {
+    [("correction", &correction::CORRECTION)]
+        .into_iter()
+        .chain(physical::DETAILS)
+}
 
 pub const MAX_PAGE: usize = 100;
 /// Maximum protobuf reply bytes, shared with the host transport ceiling.

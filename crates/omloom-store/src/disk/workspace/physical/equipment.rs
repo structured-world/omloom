@@ -175,19 +175,11 @@ impl Tx<'_> {
         if items.len() > 2048 {
             return Err(Error::Limit);
         }
-        let mut profiles = BTreeMap::new();
-        if (needed[1] || needed[2]) && !items.is_empty() {
-            let keys = items
-                .iter()
-                .map(|item| text(format!("physical/{}", network::identity(*item))))
-                .collect();
-            for row in self.query(
-                "UNWIND $keys AS key MATCH (p:OmRow {key:key}) RETURN properties(p) AS p LIMIT 2048",
-                params([("keys", Value::Array(keys))]),
-            )? {
-                profiles.insert(target(&row)?, row);
-            }
-        }
+        let profiles = if needed[1] || needed[2] {
+            self.profiles(items.iter().copied())?
+        } else {
+            BTreeMap::new()
+        };
         let weights = if needed[0] && !items.is_empty() {
             self.accepted_weights(items)?
         } else {

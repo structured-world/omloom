@@ -84,52 +84,21 @@ fn require_coverage(
     Ok(())
 }
 
-#[derive(Default)]
-pub(super) struct Claims {
-    pub(super) parts: BTreeSet<AssetRef>,
-    positions: BTreeSet<AssetRef>,
-    pub(super) ends: BTreeSet<String>,
-}
-
 impl Tx<'_> {
-    // The claims were checked in this same transaction; namespace CAS protects final admission.
-    pub(super) fn acquire_physical_claims(&mut self, claims: Claims, owner: &str) -> Result<()> {
-        for key in claims.ends {
-            let parent = key.rsplit_once('/').ok_or(Error::Corrupt)?.0;
-            self.put(
-                &key,
-                parent,
-                Class::Pending,
-                props([("owner", text(owner))]),
-            )?;
-        }
-        for (targets, prefix, parent) in [
-            (claims.parts, "physical-lock", "physical-locks"),
-            (claims.positions, "physical-slot", "physical-slots"),
-        ] {
-            for target in targets {
-                self.put(
-                    &format!("{prefix}/{}", network::identity(target)),
-                    parent,
-                    Class::Pending,
-                    props([("owner", text(owner))]),
-                )?;
-            }
-        }
-        Ok(())
-    }
+    /// Decides whether the plan can be carried out now and names what it has to hold
+    /// for that. The installation CAS keeps the answer true until this commit.
     pub(super) fn assess_physical(
         &self,
         context: &Context,
         plan: &api::PhysicalPlan,
         working: &api::WorkingContext,
-    ) -> core::result::Result<Claims, Failure> {
+    ) -> core::result::Result<BTreeSet<Hold>, Failure> {
         if plan.steps.is_empty() {
             return Err(Error::Incomplete.into());
         }
         let mut claims = self.check_replacement_capacity(context, plan, working)?;
         for allocation in plan.materials.iter().flat_map(|m| &m.allocations) {
-            claims.parts.insert(parse_target(allocation.item.as_ref())?);
+            claims.insert(Hold::Part(parse_target(allocation.item.as_ref())?));
         }
         let graph = flow::analysis(&plan.steps)?;
         self.assess_wiring(context, plan, working, &graph, &mut claims)?;
@@ -155,7 +124,7 @@ impl Tx<'_> {
                 return Err(Error::Denied.into());
             }
             if let Some(item) = item {
-                claims.parts.insert(item);
+                claims.insert(Hold::Part(item));
                 let reference = p.reference(&plan.materials)?;
                 if !self.installed_bindings(item)?.is_empty()
                     && !replacement_steps(plan).any(|r| r.previous.as_ref() == reference)
@@ -338,12 +307,11 @@ impl Tx<'_> {
                 }
             }
         }
-        for part in &claims.parts {
-            self.require_no_pending_operations(*part)?;
-            self.check_physical_lock("physical-lock", *part, plan.id.as_deref())?;
-        }
-        for position in &claims.positions {
-            self.check_physical_lock("physical-slot", *position, plan.id.as_deref())?;
+        for claim in &claims {
+            if let Hold::Part(part) = claim {
+                self.require_no_pending_operations(*part)?;
+            }
+            self.require_not_held(claim, plan.id.as_deref())?;
         }
         Ok(claims)
     }
@@ -362,34 +330,7 @@ impl Tx<'_> {
             }
             selected.insert(parse_target(placement.enclosure.as_ref())?);
         }
-        if selected.is_empty() {
-            return Ok(BTreeMap::new());
-        }
-        let keys = selected
-            .iter()
-            .map(|target| text(format!("physical/{}", network::identity(*target))))
-            .collect();
-        let rows=self.query("UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation,mounting:n.mounting,counts:n.counts} AS p LIMIT 128",params([("keys",Value::Array(keys))]))?;
-        let mut values = BTreeMap::new();
-        for row in rows {
-            values.insert(target(&row)?, row);
-        }
-        Ok(values)
-    }
-
-    pub(in crate::disk) fn check_physical_lock(
-        &self,
-        prefix: &str,
-        target: AssetRef,
-        owner: Option<&str>,
-    ) -> Result<()> {
-        if let Some(row) = self.get(&format!("{prefix}/{}", network::identity(target)))? {
-            let actual = string(&row, "owner")?;
-            if Some(actual.as_str()) != owner {
-                return Err(Error::Conflict);
-            }
-        }
-        Ok(())
+        self.profiles(selected)
     }
 
     fn check_replacement_capacity(
@@ -397,8 +338,8 @@ impl Tx<'_> {
         context: &Context,
         plan: &api::PhysicalPlan,
         working: &api::WorkingContext,
-    ) -> core::result::Result<Claims, Failure> {
-        let mut claims = Claims::default();
+    ) -> core::result::Result<BTreeSet<Hold>, Failure> {
+        let mut claims = BTreeSet::new();
         let mut mass_limits = Vec::new();
         let removed: BTreeSet<_> = replacement_steps(plan)
             .filter_map(|replacement| replacement.previous_binding.as_deref())
@@ -433,9 +374,9 @@ impl Tx<'_> {
                 && destination_kind == wire::AssetKind::PhysicalPosition
             {
                 let position = self
-                    .get(&format!("position/{}", network::identity(destination)))?
+                    .structural_position(destination)?
                     .ok_or(Error::Incomplete)?;
-                if position.get("vflag") != Some(&Value::Bool(true)) {
+                if position.get("reported_empty") != Some(&Value::Bool(true)) {
                     return Err(Error::Incomplete.into());
                 }
             }
@@ -500,10 +441,10 @@ impl Tx<'_> {
             .into_iter()
             .flatten()
             {
-                claims.parts.insert(parse_target(Some(part))?);
+                claims.insert(Hold::Part(parse_target(Some(part))?));
             }
             if destination_kind == wire::AssetKind::PhysicalPosition {
-                claims.positions.insert(destination);
+                claims.insert(Hold::Position(destination));
             }
             if let Some(source) = &replacement.source_position {
                 let source = parse_target(Some(source))?;
@@ -511,7 +452,7 @@ impl Tx<'_> {
                     && number(&self.asset(source)?, "kind")?
                         == wire::AssetKind::PhysicalPosition as u64
                 {
-                    claims.positions.insert(source);
+                    claims.insert(Hold::Position(source));
                 }
             }
         }
@@ -525,9 +466,9 @@ impl Tx<'_> {
         incoming: i32,
     ) -> core::result::Result<(), Failure> {
         let position = self
-            .get(&format!("position/{}", network::identity(destination)))?
+            .structural_position(destination)?
             .ok_or(Error::Corrupt)?;
-        let expected = number(&position, "vint")?;
+        let expected = number(&position, "component_kind")?;
         if expected == api::PhysicalComponentKind::Unspecified as u64
             || incoming == api::PhysicalComponentKind::Unspecified as i32
         {

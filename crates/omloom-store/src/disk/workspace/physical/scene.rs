@@ -27,9 +27,7 @@ impl Tx<'_> {
         }
         let body = edit.volume.ok_or(Error::Invalid)?;
         volume(&body)?;
-        let before = self.get(&current::pose_key(&binding.relation_id))?;
-        self.store_physical_pose(&binding, &body, &context.actor)?;
-        if self.get(&current::pose_key(&binding.relation_id))? != before {
+        if self.store_physical_pose(&binding, &body, &context.actor)? {
             self.audit(
                 &binding.relation_id,
                 &context.actor,
@@ -151,25 +149,14 @@ impl Tx<'_> {
                 accepted.push(binding.wire());
             }
         }
-        let pose_keys = accepted
-            .iter()
-            .map(|r| text(current::pose_key(&r.relation_id)))
-            .collect();
-        let poses = self.query(
-            "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 256",
-            params([("keys", Value::Array(pose_keys))]),
-        )?;
-        let poses = poses
-            .into_iter()
-            .map(|row| Ok((string(&row, "key")?, row)))
-            .collect::<Result<BTreeMap<_, _>>>()?;
+        let poses = self.find_all(&POSE, accepted.iter().map(|r| r.relation_id.clone()))?;
         for binding in accepted {
             let (item, enclosure) = if binding.kind == wire::RelationKind::HasPort as i32 {
                 (binding.to.clone(), binding.from.clone())
             } else {
                 (binding.from.clone(), binding.to.clone())
             };
-            let pose = poses.get(&current::pose_key(&binding.relation_id));
+            let pose = poses.get(&binding.relation_id);
             view.occupancy.push(api::PhysicalOccupancy {
                 placement: Some(api::PhysicalPlacement {
                     item,
@@ -240,7 +227,6 @@ impl Tx<'_> {
             )]),
         )?;
         let mut allowed = BTreeMap::new();
-        let mut parents = Vec::new();
         for row in rows {
             let cable = stored::resource(&row)?;
             let kind = wire::AssetKind::Cable as i32;
@@ -251,9 +237,7 @@ impl Tx<'_> {
                 && context.field(cable, kind, "physical", false)
                 && context.field(cable, kind, "relations", false)
             {
-                let parent = format!("cable-ends/{}", network::identity(cable));
-                parents.push(text(parent.clone()));
-                allowed.insert(parent, cable);
+                allowed.insert(asset_key(cable), cable);
                 if !view
                     .items
                     .iter()
@@ -280,44 +264,42 @@ impl Tx<'_> {
                 }
             }
         }
-        let rows=self.query("UNWIND $parents AS parent MATCH (e:OmRow {parent:parent}) RETURN properties(e) AS p LIMIT 257",params([("parents",Value::Array(parents))]))?;
+        let rows = self.query(
+            "UNWIND $cables AS cable MATCH (e:OmCableEnd {cable_id:cable}) RETURN properties(e) AS p LIMIT 257",
+            params([(
+                "cables",
+                Value::Array(allowed.keys().map(text).collect()),
+            )]),
+        )?;
         if rows.len() > 256 {
             return Err(Error::Limit);
         }
         let mut end_counts = BTreeMap::new();
         for row in &rows {
-            *end_counts.entry(string(row, "parent")?).or_insert(0usize) += 1;
+            *end_counts.entry(string(row, "cable_id")?).or_insert(0usize) += 1;
         }
         for row in rows {
-            if row.get("state") != Some(&Value::Int(1)) {
-                continue;
-            }
-            let Some(id) = row.get("binding").and_then(Value::as_str) else {
+            let Some(binding) = cables::connection(&row)?.and_then(|id| bindings.get(id)) else {
                 continue;
             };
-            let Some(binding) = bindings.get(id) else {
-                continue;
-            };
-            if binding.revision != number(&row, "expected")? {
+            if binding.revision != number(&row, "binding_revision")? {
                 continue;
             }
-            let parent = string(&row, "parent")?;
-            let Some(cable) = allowed.get(&parent) else {
+            let Some(cable) = allowed.get(&string(&row, "cable_id")?) else {
                 continue;
             };
             let port = cables::attached_port(binding, *cable)?;
             if kinds.get(&port) == Some(&(wire::AssetKind::Port as i32)) {
-                let key = string(&row, "key")?;
                 view.scene_connections.push(api::PhysicalSceneConnection {
                     cable: Some(target_wire(*cable)),
                     port: Some(target_wire(port)),
-                    end_key: key.rsplit('/').next().ok_or(Error::Corrupt)?.into(),
+                    end_key: string(&row, "end_key")?,
                 });
             }
         }
-        for (parent, cable) in allowed {
+        for (id, cable) in allowed {
             let cable = target_wire(cable);
-            if end_counts.get(&parent) == Some(&2)
+            if end_counts.get(&id) == Some(&2)
                 && view
                     .scene_connections
                     .iter()

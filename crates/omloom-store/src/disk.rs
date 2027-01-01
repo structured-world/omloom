@@ -339,20 +339,6 @@ fn asset_key(target: AssetRef) -> String {
 fn operation_key(id: OperationId) -> String {
     format!("operation/{id}")
 }
-fn target_props(target: AssetRef) -> Properties {
-    props([
-        ("asset", text(target.asset.to_string())),
-        ("incarnation", text(target.incarnation.to_string())),
-    ])
-}
-fn target(p: &Properties) -> Result<AssetRef> {
-    Ok(AssetRef {
-        asset: string(p, "asset")?.parse().map_err(|_| Error::Corrupt)?,
-        incarnation: string(p, "incarnation")?
-            .parse()
-            .map_err(|_| Error::Corrupt)?,
-    })
-}
 
 fn unpack(rows: Vec<Properties>) -> Result<Vec<Properties>> {
     rows.into_iter()

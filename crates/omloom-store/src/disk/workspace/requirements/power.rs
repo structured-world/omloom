@@ -250,10 +250,9 @@ impl Tx<'_> {
                 }
             }
         } else if eligible(kind) {
-            let key = format!("physical/{}", network::identity(anchor));
             choices.complete = self
-                .get(&key)?
-                .is_some_and(|row| matches!(row.get("approved"), Some(Value::Bool(true))));
+                .physical_definition(anchor)?
+                .is_some_and(|definition| definition.power_sources_complete);
         } else {
             return Ok(choices);
         }
@@ -407,21 +406,9 @@ impl Tx<'_> {
             if partial.decision.state == core::State::Failed {
                 return recorded.assessment(partial, response);
             }
-            let keys = recorded.nodes[start..end]
-                .iter()
-                .map(|&n| text(format!("physical/{}", network::identity(n))))
-                .collect();
-            for row in self.query(
-                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation,approved:n.approved} AS p LIMIT 128",
-                params([("keys", Value::Array(keys))]),
-            )? {
-                let asset = target(&row)?;
+            for (asset, profile) in self.profiles(recorded.nodes[start..end].iter().copied())? {
                 let &index = recorded.indices.get(&asset).ok_or(Error::Corrupt)?;
-                recorded.complete[index] = match row.get("approved") {
-                    None | Some(Value::Null) => false,
-                    Some(Value::Bool(v)) => *v,
-                    _ => return Err(Error::Corrupt),
-                };
+                recorded.complete[index] = physical::power_sources_complete(&profile)?;
             }
             let keys = recorded.nodes[start..end]
                 .iter()

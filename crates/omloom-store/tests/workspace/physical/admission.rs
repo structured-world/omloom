@@ -850,13 +850,10 @@ fn actual_component_report_preserves_a_conflicting_future_reservation() -> TestR
     let held = store
         .diagnostic_database()
         .execute_cypher_shared(
-            "MATCH (n:OmRow {key:$key}) RETURN n.owner AS owner",
+            "MATCH (n:OmPositionHold {asset_id:$position}) RETURN n.plan_id AS plan",
             Some(std::collections::HashMap::from([(
-                "key".into(),
-                coordinode_core::graph::types::Value::String(format!(
-                    "physical-slot/{}/{}",
-                    position.asset_id, position.incarnation
-                )),
+                "position".into(),
+                coordinode_core::graph::types::Value::String(position.asset_id.clone()),
             )])),
             None,
             None,
@@ -866,7 +863,7 @@ fn actual_component_report_preserves_a_conflicting_future_reservation() -> TestR
     assert_eq!(held.len(), 1);
     assert_eq!(
         held[0]
-            .get("owner")
+            .get("plan")
             .and_then(coordinode_core::graph::types::Value::as_str),
         future.id.as_deref()
     );

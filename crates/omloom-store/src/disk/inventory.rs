@@ -1,10 +1,10 @@
 use super::{
     evidence::{Evidence, Layer},
     link::Link,
+    workspace::Hold,
     *,
 };
 use omloom_contracts::ids::RelationId;
-use prost::Message;
 
 #[derive(Clone, Copy)]
 enum RelationEdit<'a> {
@@ -49,69 +49,6 @@ pub(super) fn prefix_allocation_matches(
         return Err(Error::Conflict);
     }
     Ok(())
-}
-
-pub(super) fn field_props(field: &wire::Field) -> Result<Properties> {
-    let (kind, name, value) = match field.value.as_ref().ok_or(Error::Invalid)? {
-        field::Value::Text(v) => (1, "vtext", text(v)),
-        field::Value::Integer(v) => (2, "vint", Value::Int(*v)),
-        field::Value::Flag(v) => (3, "vflag", Value::Bool(*v)),
-        field::Value::Clear(_) => (4, "vtext", Value::Null),
-        field::Value::Equipment(v) => (
-            5,
-            "payload",
-            Value::Binary(omloom_contracts::equipment::encode(v).map_err(|_| Error::Invalid)?),
-        ),
-    };
-    Ok(props([
-        ("field", text(&field.name)),
-        ("vtype", Value::Int(kind)),
-        (name, value),
-    ]))
-}
-
-pub(super) fn read_field(p: &Properties) -> Result<wire::Field> {
-    let value = match number(p, "vtype")? {
-        1 => field::Value::Text(string(p, "vtext")?),
-        2 => field::Value::Integer(
-            p.get("vint")
-                .and_then(Value::as_int)
-                .ok_or(Error::Corrupt)?,
-        ),
-        3 => field::Value::Flag(
-            p.get("vflag")
-                .and_then(Value::as_bool)
-                .ok_or(Error::Corrupt)?,
-        ),
-        4 => field::Value::Clear(0),
-        5 => {
-            let bytes = p
-                .get("payload")
-                .and_then(|v| {
-                    if let Value::Binary(b) = v {
-                        Some(b.as_slice())
-                    } else {
-                        None
-                    }
-                })
-                .ok_or(Error::Corrupt)?;
-            omloom_contracts::equipment::check_encoded(bytes).map_err(|_| Error::Corrupt)?;
-            let value = wire::EquipmentClaim::decode(bytes).map_err(|_| Error::Corrupt)?;
-            omloom_contracts::equipment::validate_field(
-                p.get("field")
-                    .and_then(Value::as_str)
-                    .ok_or(Error::Corrupt)?,
-                &value,
-            )
-            .map_err(|_| Error::Corrupt)?;
-            field::Value::Equipment(value)
-        }
-        _ => return Err(Error::Corrupt),
-    };
-    Ok(wire::Field {
-        name: string(p, "field")?,
-        value: Some(value),
-    })
 }
 
 /// A resource as its callers see it: `custom` are its accepted values of defined
@@ -459,10 +396,9 @@ impl Tx<'_> {
             .flatten()
         {
             let target = AssetRef::try_from(endpoint).map_err(|_| Error::Invalid)?;
-            let identity = format!("{}/{}", target.asset, target.incarnation);
             if relation.kind == wire::RelationKind::Contains as i32
                 && relation.to.as_ref() == Some(endpoint)
-                && self.get(&format!("position/{identity}"))?.is_some()
+                && self.position_owner(target)?.is_some()
             {
                 return Err(Error::Conflict);
             }
@@ -692,15 +628,10 @@ impl Tx<'_> {
             _ => None,
         };
         if let Some((child, parent)) = placement {
-            if number(&self.asset(child)?, "kind")? == wire::AssetKind::PhysicalPosition as u64 {
-                let position = self
-                    .get(&format!("position/{}/{}", child.asset, child.incarnation))?
-                    .ok_or(Error::Incomplete)?;
-                if string(&position, "parent")?
-                    != format!("positions/{}/{}", parent.asset, parent.incarnation)
-                {
-                    return Err(Error::Conflict);
-                }
+            if number(&self.asset(child)?, "kind")? == wire::AssetKind::PhysicalPosition as u64
+                && self.position_owner(child)?.ok_or(Error::Incomplete)? != parent
+            {
+                return Err(Error::Conflict);
             }
             if !matches!(edit, RelationEdit::Created) {
                 self.check_physical_parent(child, parent, id)?;
@@ -714,11 +645,11 @@ impl Tx<'_> {
                     plan,
                     actual: false,
                 } => {
-                    self.check_physical_lock("physical-slot", to, Some(plan))?;
+                    self.require_not_held(&Hold::Position(to), Some(plan))?;
                 }
                 // A report of performed work preserves the future hold for reconciliation.
                 RelationEdit::Physical { actual: true, .. } => {}
-                _ => self.check_physical_lock("physical-slot", to, None)?,
+                _ => self.require_not_held(&Hold::Position(to), None)?,
             }
             let occupied = self.query(
                 "MATCH (p:OmAsset {asset_id:$position})<-[r:INSTALLED_IN]-(item:OmAsset) WHERE r.relation_id<>$id RETURN {} AS p LIMIT 1",

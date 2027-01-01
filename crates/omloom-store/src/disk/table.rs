@@ -102,14 +102,15 @@ pub(in crate::disk) struct Statements {
     pub(in crate::disk) remove: &'static str,
 }
 
-/// Declares a [`Table`]: its type, its key, the class of its records, its columns.
+/// Declares a [`Table`]: its type, its key, the class of its records, its columns in
+/// one or more groups.
 macro_rules! table {
-    ($label:literal, $key:literal, $class:expr, $columns:expr $(,)?) => {
+    ($label:literal, $key:literal, $class:expr, $($columns:expr),+ $(,)?) => {
         $crate::disk::table::Table {
             label: $label,
             key: $key,
             class: $class,
-            columns: &[$columns],
+            columns: &[$($columns),+],
             statements: $crate::disk::table::Statements {
                 find: concat!(
                     "MATCH (n:",

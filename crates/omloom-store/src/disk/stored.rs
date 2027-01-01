@@ -9,7 +9,7 @@ use super::{
 use crate::Class;
 use coordinode_core::graph::types::Value;
 use omloom_contracts::ids::AssetRef;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// What a record costs the budget it is admitted to.
 pub(in crate::disk) type Charge = (Class, u64);
@@ -46,6 +46,28 @@ impl Tx<'_> {
         Ok(self
             .query(table.statements.find, params([("key", text(key))]))?
             .pop())
+    }
+
+    /// The stored ones of the records under these keys, by key.
+    pub(in crate::disk) fn find_all(
+        &self,
+        table: &Table,
+        keys: impl IntoIterator<Item = String>,
+    ) -> Result<BTreeMap<String, Properties>> {
+        let keys: BTreeSet<_> = keys.into_iter().collect();
+        if keys.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        self.query(
+            &format!(
+                "UNWIND $keys AS key MATCH (n:{} {{{}:key}}) RETURN properties(n) AS p",
+                table.label, table.key
+            ),
+            params([("keys", Value::Array(keys.into_iter().map(text).collect()))]),
+        )?
+        .into_iter()
+        .map(|row| Ok((string(&row, table.key)?, row)))
+        .collect()
     }
 
     /// Records naming one owner in an indexed property. More than one

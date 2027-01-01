@@ -334,7 +334,7 @@ fn identity_correction_reclaims_removed_binding_poses_and_undo_restores_them() -
         let original_bindings = [binding(&store, &first)?, binding(&store, &second)?];
         let poses = || {
             store.diagnostic_database().execute_cypher_shared(
-            "MATCH (n:OmRow {parent:'physical-poses'}) RETURN n.key AS key, n.x_length AS x, n.y_length AS y, n.z_length AS z, n.actor AS actor ORDER BY n.key LIMIT 8", None, None, None, None
+            "MATCH (n:OmPhysicalPose) RETURN n.relation_id AS relation, n.x_length AS x, n.y_length AS y, n.z_length AS z, n.actor AS actor ORDER BY n.relation_id LIMIT 8", None, None, None, None
         )
         };
         let before = poses()?.rows;
@@ -397,8 +397,8 @@ fn identity_correction_reclaims_removed_binding_poses_and_undo_restores_them() -
         let survivor = binding(&store, &retained)?;
         if retained_installed {
             assert_eq!(
-                current[0].get("key").and_then(|v| v.as_str()),
-                Some(format!("physical-pose/{}", survivor.relation_id).as_str())
+                current[0].get("relation").and_then(|v| v.as_str()),
+                Some(survivor.relation_id.as_str())
             );
             assert!(before.contains(&current[0]));
         }

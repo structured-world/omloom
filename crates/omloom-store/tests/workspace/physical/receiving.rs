@@ -425,9 +425,11 @@ fn cancelled_receipt_rolls_back_staged_device_creation() -> TestResult {
         store
             .diagnostic_database()
             .query_registry()
-            .top_by_impact(64)
+            .top_by_impact(usize::MAX)
             .iter()
-            .any(|query| query.canonical_query.starts_with("CREATE (n:OmRow") && query.count > 0),
+            .any(
+                |query| query.canonical_query.starts_with("CREATE (:OmDevice ") && query.count > 0
+            ),
         "Device rows must have been staged before the refusal"
     );
     assert_eq!(store.usage()?, before);

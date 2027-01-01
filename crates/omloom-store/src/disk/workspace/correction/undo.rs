@@ -1,6 +1,6 @@
 use super::super::source_layout::Family;
 use super::*;
-use crate::disk::link::ADDRESS;
+use crate::disk::{link::ADDRESS, workspace::physical::POSE};
 #[cfg(test)]
 mod tests;
 
@@ -157,13 +157,10 @@ impl Store {
             }
         }
         for (key, before) in &inverse.rows {
-            if key.starts_with("physical-pose/") {
-                continue;
-            }
             tx.restore_correction_row(key, before)?;
         }
         for (label, records) in &inverse.records {
-            if label == ADDRESS.label {
+            if label == ADDRESS.label || label == POSE.label {
                 continue;
             }
             let table = schema::table(label).ok_or(Error::Corrupt)?;
@@ -188,9 +185,12 @@ impl Store {
             tx.rebind_responsibility(context, &original, &restored)?;
         }
         // Rebinding invalidates geometry, so restore dependent poses after their exact bindings.
-        for (key, before) in &inverse.rows {
-            if key.starts_with("physical-pose/") {
-                tx.restore_correction_row(key, before)?;
+        for (relation, before) in inverse.records.get(POSE.label).into_iter().flatten() {
+            match before {
+                Some(before) => {
+                    tx.save(&POSE, relation, before.clone())?;
+                }
+                None => tx.remove(&POSE, relation)?,
             }
         }
         // Validate the fully restored topology, including retired roots, before

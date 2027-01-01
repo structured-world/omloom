@@ -1,4 +1,4 @@
-//! Six current margins use the existing typed numeric-array column; expanded geometry is never persisted.
+//! Only the six declared margins are stored; expanded geometry is never persisted.
 use super::*;
 use crate::physical::Region;
 
@@ -13,14 +13,14 @@ pub(super) fn write(row: &mut Properties, value: Option<&api::PhysicalClearance>
             v.after_z_um,
         ];
         row.insert(
-            "counts".into(),
+            "clearance".into(),
             Value::Array(values.into_iter().map(int).collect::<Result<Vec<_>>>()?),
         );
     }
     Ok(())
 }
 pub(super) fn read(row: &Properties) -> Result<Option<api::PhysicalClearance>> {
-    let values = match row.get("counts") {
+    let values = match row.get("clearance") {
         None | Some(Value::Null) => return Ok(None),
         Some(Value::Array(values)) if values.len() == 6 => values,
         _ => return Err(Error::Corrupt),
@@ -72,13 +72,9 @@ impl Tx<'_> {
             return Err(Error::Limit);
         }
         let mut margins = BTreeMap::new();
-        if !items.is_empty() {
-            let keys = items
-                .iter()
-                .map(|item| text(format!("physical/{}", network::identity(*item))))
-                .collect();
-            for row in self.query("UNWIND $keys AS key MATCH (n:OmRow {key:key}) WHERE n.counts IS NOT NULL RETURN {asset:n.asset,incarnation:n.incarnation,counts:n.counts} AS p LIMIT 2048",params([("keys",Value::Array(keys))]))?{
-                if let Some(value)=read(&row)?{margins.insert(target(&row)?,value);}
+        for (item, profile) in self.profiles(items.iter().copied())? {
+            if let Some(value) = read(&profile)? {
+                margins.insert(item, value);
             }
         }
         bodies

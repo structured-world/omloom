@@ -5019,17 +5019,6 @@ export interface PhysicalDefinition {
     channels: number[];
 }
 /**
- * @generated from protobuf message omloom.workspace.v1.PhysicalChannelSet
- */
-export interface PhysicalChannelSet {
-    /**
-     * Bounded canonical channel set consumed as one physical definition.
-     *
-     * @generated from protobuf field: repeated uint32 channels = 1
-     */
-    channels: number[];
-}
-/**
  * @generated from protobuf message omloom.workspace.v1.PhysicalRackGrid
  */
 export interface PhysicalRackGrid {
@@ -11120,18 +11109,6 @@ class PhysicalDefinition$Type extends MessageType<PhysicalDefinition> {
  * @generated MessageType for protobuf message omloom.workspace.v1.PhysicalDefinition
  */
 export const PhysicalDefinition = new PhysicalDefinition$Type();
-// @generated message type with reflection information, may provide speed optimized methods
-class PhysicalChannelSet$Type extends MessageType<PhysicalChannelSet> {
-    constructor() {
-        super("omloom.workspace.v1.PhysicalChannelSet", [
-            { no: 1, name: "channels", kind: "scalar", repeat: 1 /*RepeatType.PACKED*/, T: 13 /*ScalarType.UINT32*/ }
-        ]);
-    }
-}
-/**
- * @generated MessageType for protobuf message omloom.workspace.v1.PhysicalChannelSet
- */
-export const PhysicalChannelSet = new PhysicalChannelSet$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class PhysicalRackGrid$Type extends MessageType<PhysicalRackGrid> {
     constructor() {

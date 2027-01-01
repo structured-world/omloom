@@ -2461,7 +2461,6 @@ impl Tx<'_> {
         if self.is_linked(target)? {
             return Err(Error::Conflict);
         }
-        let scope = format!("{}/{}", target.asset, target.incarnation);
         self.require_no_ipam_references(number(row, "kind")? as i32, target)?;
         if resource::of_row(row)?.holds_facts(row) {
             if !self.participants(target)?.is_empty() {
@@ -2479,7 +2478,7 @@ impl Tx<'_> {
         }
         self.retire_current_facts(target)?;
         self.remove_physical_offers(target)?;
-        self.delete(&format!("physical/{scope}"))?;
+        self.remove(&physical::DEFINITION, &key)?;
         if number(row, "kind")? == wire::AssetKind::Cable as u64 {
             self.remove_cable_ends(target)?;
         }

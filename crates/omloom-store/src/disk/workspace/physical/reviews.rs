@@ -1,6 +1,26 @@
 //! Current judgments live with their owning plan step. Fixed-window counters
 //! contain no resource identities and expire through ordinary detail cleanup.
 use super::*;
+use crate::disk::table::{Column, Table, Type, table};
+
+/// How often one judgment was made by readers of the same scope in one window. It
+/// counts answers and names no resource.
+pub(super) static QUALITY: Table = table!(
+    "OmReplacementQuality",
+    "bucket",
+    |_| Ok(Class::Detail),
+    &[
+        Column::new("scope", Type::Text).required().indexed(),
+        Column::new("expires", Type::Int).required(),
+        Column::new("rule", Type::Int).required(),
+        Column::new("component_kind", Type::Int).required(),
+        Column::new("strength", Type::Int).required(),
+        Column::new("decision", Type::Int).required(),
+        Column::new("reason", Type::Int).required(),
+        Column::new("occurrences", Type::Int).required(),
+    ],
+    records::SETTLED,
+);
 
 pub(super) fn check_saved_feedback(
     plan: &api::PhysicalPlan,
@@ -64,13 +84,10 @@ fn scope(context: &Context, working: &api::WorkingContext) -> Result<String> {
     }
     Ok(base16ct::lower::encode_string(&hash.finalize()))
 }
-fn parent(scope: &str) -> String {
-    format!("replacement-quality/{scope}")
-}
 fn bucket(value: &api::PhysicalReplacementFeedback) -> String {
     format!(
         "{}/{}/{}/{}/{}/{}/{}",
-        parent(&value.scope),
+        value.scope,
         value.until_ms,
         value.rule,
         value.component_kind,
@@ -175,10 +192,10 @@ impl Tx<'_> {
             return Ok(());
         }
         let key = bucket(value);
-        let old = self.get(&key)?;
+        let old = self.find(&QUALITY, &key)?;
         let count = old
             .as_ref()
-            .map(|p| number(p, "count"))
+            .map(|p| number(p, "occurrences"))
             .transpose()?
             .unwrap_or(0);
         let count = if add {
@@ -188,29 +205,31 @@ impl Tx<'_> {
         }
         .ok_or(Error::Corrupt)?;
         if count == 0 {
-            self.delete(&key)?;
+            if let Some(old) = &old {
+                self.remove_against(&QUALITY, &key, old)?;
+            }
             return Ok(());
         }
         let at = value
             .until_ms
             .checked_sub(self.store.policy.detail_age_ms)
             .ok_or(Error::Corrupt)?;
-        self.put_against(
+        self.save_against(
+            &QUALITY,
             &key,
-            &parent(&value.scope),
-            Class::Detail,
             props([
+                ("scope", text(&value.scope)),
                 ("at", int(at)?),
                 ("expires", int(value.until_ms)?),
-                ("count", int(count)?),
-                ("generation", int(u64::from(value.rule))?),
-                ("kind", int(value.component_kind as u64)?),
+                ("occurrences", int(count)?),
+                ("rule", int(u64::from(value.rule))?),
+                ("component_kind", int(value.component_kind as u64)?),
                 (
-                    "expected",
+                    "strength",
                     int(u64::try_from(value.strength).map_err(|_| Error::Corrupt)?)?,
                 ),
-                ("state", int(value.decision as u64)?),
-                ("vint", int(value.reason as u64)?),
+                ("decision", int(value.decision as u64)?),
+                ("reason", int(value.reason as u64)?),
             ]),
             old.as_ref(),
         )?;
@@ -285,36 +304,27 @@ impl Tx<'_> {
             return Err(Error::Corrupt);
         };
         replacement.feedback = Some(Box::new(feedback));
-        let step_key = format!("plan/{}/{}", key.id, request.step);
-        let old = self.get(&step_key)?.ok_or(Error::Corrupt)?;
-        let mut row = step_row(&plan.steps[request.step as usize])?;
-        let class = if number(&old, "class")? == Class::Detail as u64 {
-            row.insert("at".into(), int(number(&old, "at")?)?);
-            Class::Detail
-        } else {
-            Class::Inventory
-        };
-        self.put_against(
-            &step_key,
-            &format!("plan/{}", key.id),
-            class,
-            row,
-            Some(&old),
-        )?;
-        let header_key = format!("plan/{}", key.id);
-        let old = self.get(&header_key)?.ok_or(Error::Corrupt)?;
-        let mut row = old.clone();
-        let class = if number(&row, "class")? == Class::Detail as u64 {
-            Class::Detail
-        } else {
-            Class::Inventory
-        };
-        operations::strip_envelope(&mut row);
+        let index = request.step as usize;
+        let step = step_id(&key.id, index);
+        let old = self.find(&STEP, &step)?.ok_or(Error::Corrupt)?;
+        let mut row = step_row(&key.id, &plan.steps[index])?;
+        // A judgment about finished work does not make that work current again.
+        for column in records::SETTLED {
+            if let Some(value) = old.get(column.name) {
+                row.insert(column.name.into(), value.clone());
+            }
+        }
+        self.save_against(&STEP, &step, row, Some(&old))?;
+        let old = self.find(&PLAN, &key.id)?.ok_or(Error::Corrupt)?;
         plan.revision = number(&self.root, "revision")?
             .checked_add(1)
             .ok_or(Error::Limit)?;
-        row.insert("revision".into(), int(plan.revision)?);
-        self.put_against(&header_key, "plans", class, row, Some(&old))?;
+        self.amend(
+            &PLAN,
+            &key.id,
+            &old,
+            props([("revision", int(plan.revision)?)]),
+        )?;
         self.audit(
             &key.id,
             &context.actor,
@@ -342,23 +352,29 @@ impl Tx<'_> {
         for root in &working.roots {
             self.visible_asset(context, parse_target(Some(root))?)?;
         }
-        let parent = parent(&scope);
-        let rows = self.query("MATCH (n:OmRow {parent:$parent}) WHERE n.expires>$now AND n.key>$after RETURN properties(n) AS p ORDER BY n.key LIMIT 26",
-            params([("parent",text(parent)),("now",int(now)?),("after",text(request.after.as_deref().unwrap_or("")))]))?;
+        let rows = self.query(
+            "MATCH (n:OmReplacementQuality {scope:$scope}) WHERE n.expires>$now AND n.bucket>$after RETURN properties(n) AS p ORDER BY n.bucket LIMIT 26",
+            params([
+                ("scope", text(scope)),
+                ("now", int(now)?),
+                ("after", text(request.after.as_deref().unwrap_or(""))),
+            ]),
+        )?;
         let next = if rows.len() > 25 {
-            Some(string(&rows[24], "key")?)
+            Some(string(&rows[24], QUALITY.key)?)
         } else {
             None
         };
         let mut output = Vec::with_capacity(rows.len().min(25));
         for row in rows.iter().take(25) {
             output.push(api::PhysicalReplacementQuality {
-                component_kind: i32::try_from(number(row, "kind")?).map_err(|_| Error::Corrupt)?,
-                rule: u32::try_from(number(row, "generation")?).map_err(|_| Error::Corrupt)?,
-                strength: i32::try_from(number(row, "expected")?).map_err(|_| Error::Corrupt)?,
-                decision: i32::try_from(number(row, "state")?).map_err(|_| Error::Corrupt)?,
-                reason: i32::try_from(number(row, "vint")?).map_err(|_| Error::Corrupt)?,
-                count: number(row, "count")?,
+                component_kind: i32::try_from(number(row, "component_kind")?)
+                    .map_err(|_| Error::Corrupt)?,
+                rule: u32::try_from(number(row, "rule")?).map_err(|_| Error::Corrupt)?,
+                strength: i32::try_from(number(row, "strength")?).map_err(|_| Error::Corrupt)?,
+                decision: i32::try_from(number(row, "decision")?).map_err(|_| Error::Corrupt)?,
+                reason: i32::try_from(number(row, "reason")?).map_err(|_| Error::Corrupt)?,
+                count: number(row, "occurrences")?,
                 until_ms: number(row, "expires")?,
             });
         }

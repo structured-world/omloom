@@ -134,25 +134,17 @@ impl Tx<'_> {
     ) -> Result<()> {
         self.selection(context, working, false)?;
         PlanId::parse(id).map_err(|_| Error::Invalid)?;
-        let row = self.get(&format!("plan/{id}"))?.ok_or(Error::Missing)?;
+        let row = self.find(&PLAN, id)?.ok_or(Error::Missing)?;
         if string(&row, "actor")? != context.actor {
             return Err(Error::Denied);
-        }
-        if string(&row, "action")? != "physical" {
-            return Err(Error::Invalid);
         }
         if working.roots.is_empty() && working.focus.is_none() {
             return Ok(());
         }
-        let count = row
-            .get("material_count")
-            .map(|_| number(&row, "material_count"))
-            .transpose()?
-            .unwrap_or(0);
         let materials = self.load_materials(
-            &format!("plan/{id}"),
-            usize::try_from(count).map_err(|_| Error::Corrupt)?,
-            number(&row, "class")? == Class::Detail as u64,
+            id,
+            usize::try_from(number(&row, "material_count")?).map_err(|_| Error::Corrupt)?,
+            settled(&row),
         )?;
         let mut allocations = BTreeSet::new();
         for allocation in materials.iter().flat_map(|m| &m.allocations) {
