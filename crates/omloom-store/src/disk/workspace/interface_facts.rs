@@ -9,9 +9,6 @@ fn source_parent(target: AssetRef) -> String {
         target.incarnation
     )
 }
-pub(super) fn source_key(target: AssetRef, source: &str) -> String {
-    current_facts::source_key(&source_parent(target), source)
-}
 pub(super) fn address_layer(target: AssetRef) -> String {
     format!(
         "interface-address/{}/{}",
@@ -192,7 +189,7 @@ impl Tx<'_> {
         if let Some(binding) = binding {
             metadata.insert("binding".into(), text(binding));
         }
-        self.put_projection(&key, &parent, Class::Inventory, metadata, old.as_ref())?;
+        self.put_against(&key, &parent, Class::Inventory, metadata, old.as_ref())?;
         Ok(())
     }
 

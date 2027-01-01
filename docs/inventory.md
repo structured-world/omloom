@@ -331,12 +331,10 @@ syntax and number validity. URL validation rejects embedded credentials and neve
 fetches the address. Syntax does not establish delivery, ownership or account control.
 Provider namespaces, provider identities, login labels and resource names stay opaque.
 
-An unspecified type preserves an opaque route or constraint, including existing
-values. Selecting a type is explicit; the server never guesses or silently converts
-old data. The discriminator shares its value's read/write permissions and is hidden
-with it. Format 13 adds optional discriminator columns on open and restore, without
-creating route history or rewriting existing contact payloads. Unchanged submissions
-do not create new records or advance the inventory revision.
+An unspecified type preserves an opaque route or constraint. Selecting a type is
+explicit; the server never guesses or silently converts a value. The discriminator
+shares its value's read/write permissions and is hidden with it. Unchanged
+submissions do not create new records or advance the inventory revision.
 
 For a personal account without delegation, the card says **Account owner action
 required**. A company approver cannot acquire that account. A request retains
@@ -576,11 +574,8 @@ per-fact dates and basis, source coverage and labels needed for its listeners.
 The inspector replaces its current evidence page; counts and filters apply to
 that page. Reading or continuing does not write history or freshness metadata.
 
-The on-disk migration preserves existing observations. Earlier partial
-interface collections did not retain individual dates; migrated values show
-an unknown observation time until explicitly reobserved. Their collection
-checkpoint is preserved separately. Archiving a resource reclaims its current
-network facts, retaining the existing identity/replay fences.
+Archiving a resource reclaims its current network facts, retaining the existing
+identity/replay fences.
 
 Resource kinds and Columns open checkbox selections with Apply and Cancel;
 changing a draft choice does not change the query. At least one data column is
@@ -845,12 +840,11 @@ preflight before protobuf decoding. No search/read access counters or result
 snapshots are persisted.
 
 The fixture storage profile has finite per-class and total admission budgets.
-If a format upgrade cannot fit its derived projections, the trusted host can
+If an installation has filled its budgets, the trusted host can
 explicitly call `Store::open_with_capacity_increase` with the exact previous
 policy and larger admission ceilings. Ordinary open still rejects policy changes.
-This operation cannot reduce ceilings or change retention, preserves restore
-fences, and commits the new policy before resumable migration work. After an
-interruption, normal open with that new policy resumes the upgrade.
+This operation cannot reduce ceilings or change retention, and preserves restore
+fences.
 Previews live for 30 minutes; inventory audit detail lives for 7 days. These are
 development data lifetimes, not production retention recommendations. One owned
 maintenance task processes bounded pages every 30 seconds, retaining its cursor
@@ -1022,7 +1016,6 @@ execution context, not a unique host ID, physical installed RAM certification or
 capacity reservation. Missing values remain absent. Selected current fields are
 probed independently through the existing index; there is no combined fingerprint,
 similarity table, candidate history or writes caused by opening a comparison.
-Current field projections are rebuilt resumably on upgrade.
 
 For a host already imported, open its device or VM card and choose **Load
 observation package**. Select an existing compatible source and confirm that the

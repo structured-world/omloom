@@ -142,21 +142,18 @@ impl Tx<'_> {
         for (identity, data) in facts {
             let key = format!("fact/{}", digest(format!("{parent}/{identity}").as_bytes()));
             let previous = existing.remove(&key);
-            self.put_projection(&key, parent, Class::Inventory, data, previous.as_ref())?;
-            let fresh = format!("{key}/freshness");
-            let old = self.get(&fresh)?;
-            self.put_projection(
-                &fresh,
+            self.put_against(&key, parent, Class::Inventory, data, previous.as_ref())?;
+            self.put(
+                &format!("{key}/freshness"),
                 &key,
                 Class::Inventory,
                 props([("observed", int(observed)?), ("scan", text(basis))]),
-                old.as_ref(),
             )?;
         }
         if complete {
             for key in existing.keys() {
-                self.delete_projection(&format!("{key}/freshness"))?;
-                self.delete_projection(key)?;
+                self.delete(&format!("{key}/freshness"))?;
+                self.delete(key)?;
             }
         }
         let current = self.fact_rows(parent, limit)?;

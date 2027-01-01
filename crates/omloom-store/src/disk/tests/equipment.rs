@@ -2,9 +2,8 @@ use super::*;
 use prost::Message;
 
 #[test]
-fn format_thirteen_keeps_definite_fields_without_hypothesis_rows()
+fn accepted_values_survive_reopening_and_reading_writes_nothing()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
-    // The format marker advances once; definite values and their current rows survive.
     let dir = tempfile::tempdir()?;
     let policy = Policy {
         classes: [crate::Budget {
@@ -59,10 +58,6 @@ fn format_thirteen_keeps_definite_fields_without_hypothesis_rows()
     )?;
     store.save_asset(&record, None, "fixture", 100)?;
     let expected = store.asset(identity)?;
-    let mut tx = store.begin()?;
-    tx.root.insert("schema".into(), int(13)?);
-    tx.changed = true;
-    tx.commit()?;
     let rows = store.usage()?.rows[Class::Inventory as usize];
     drop(store);
     let store = Store::open(dir.path(), policy)?;

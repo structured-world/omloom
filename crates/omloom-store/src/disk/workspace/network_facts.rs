@@ -437,14 +437,11 @@ impl Tx<'_> {
         coverage.block_all = None;
         coverage.allow_builtin_signed = None;
         coverage.allow_downloaded_signed = None;
-        let body_key = format!("{key}/coverage");
-        let body = self.get(&body_key)?;
-        self.put_projection(
-            &body_key,
+        self.put(
+            &format!("{key}/coverage"),
             &key,
             Class::Inventory,
             props([("payload", Value::Binary(coverage.encode_to_vec()))]),
-            body.as_ref(),
         )?;
         let complete = [
             value.sockets_complete,
@@ -486,7 +483,7 @@ impl Tx<'_> {
         if let Some(binding) = binding {
             metadata.insert("binding".into(), text(binding));
         }
-        self.put_projection(&key, &parent, Class::Inventory, metadata, old.as_ref())?;
+        self.put_against(&key, &parent, Class::Inventory, metadata, old.as_ref())?;
         Ok(())
     }
 
@@ -714,80 +711,5 @@ impl Store {
         }
         tx.accept_network(&value)?;
         Ok(mutation(tx.commit()?, vec![target_wire(target)]))
-    }
-}
-
-pub(super) fn migrate_network_row(tx: &mut Tx<'_>, row: &Properties) -> Result<()> {
-    let mut value =
-        api::HostNetwork::decode(binary(row, "payload")?).map_err(|_| Error::Corrupt)?;
-    let target = parse_target(value.installation.as_ref())?;
-    let key = format!("{}/host-network", asset_key(target));
-    if value.observed_at == 0 {
-        value.observed_at = number(&tx.get(&key)?.ok_or(Error::Corrupt)?, "observed")?;
-    }
-    tx.accept_network(&value)?;
-    // Consume the selected legacy row even when its key differs from the payload owner.
-    tx.delete_projection(&string(row, "key")?)?;
-    tx.delete_projection(&key)?;
-    tx.delete_projection(&format!("{key}-body"))?;
-    Ok(())
-}
-
-pub(in crate::disk) fn upgrade(store: &Store) -> Result<()> {
-    loop {
-        let mut tx = store.begin()?;
-        let old=tx.query("MATCH (n:OmRow) WHERE n.layer='host-network' OR (n.payload IS NOT NULL AND n.key ENDS WITH '/host-network') RETURN properties(n) AS p LIMIT 1",None)?;
-        if let Some(row) = old.first() {
-            migrate_network_row(&mut tx, row)?;
-            tx.commit()?;
-            continue;
-        }
-        let old=tx.query("MATCH (n:OmRow) WHERE n.key ENDS WITH '/current-addresses' RETURN properties(n) AS p LIMIT 1",None)?;
-        if let Some(meta) = old.first() {
-            let parent = string(meta, "parent")?;
-            let owner = tx.get(&parent)?.ok_or(Error::Corrupt)?;
-            let rows=tx.query("MATCH (n:OmRow {parent:$parent}) WHERE n.layer='interface-address' RETURN properties(n) AS p LIMIT 65",params([("parent",text(&parent))]))?;
-            if rows.len() > 64 {
-                return Err(Error::Limit);
-            }
-            let value = api::InterfaceAddresses {
-                interface: Some(target_wire(target(&owner)?)),
-                source: string(meta, "vtext")?,
-                observed_at: number(meta, "observed")?,
-                complete: flag(meta, "vflag")?,
-                addresses: rows
-                    .iter()
-                    .map(|r| {
-                        api::CurrentAddress::decode(binary(r, "payload")?)
-                            .map_err(|_| Error::Corrupt)
-                    })
-                    .collect::<Result<_>>()?,
-            };
-            tx.accept_addresses(&value)?;
-            if !value.complete {
-                // The old shared checkpoint cannot establish omitted facts' exact dates.
-                let source = interface_facts::source_key(target(&owner)?, &value.source);
-                for fact in tx.fact_rows(&format!("{source}/values"), 64)? {
-                    let key = string(&fact, "key")?;
-                    let fresh = format!("{key}/freshness");
-                    let prior = tx.get(&fresh)?;
-                    tx.put_projection(
-                        &fresh,
-                        &key,
-                        Class::Inventory,
-                        props([("scan", text("legacy-partial"))]),
-                        prior.as_ref(),
-                    )?;
-                }
-            }
-            for row in rows {
-                tx.delete_projection(&string(&row, "key")?)?;
-            }
-            tx.delete_projection(&string(meta, "key")?)?;
-            tx.commit()?;
-            continue;
-        }
-        tx.commit()?;
-        return Ok(());
     }
 }

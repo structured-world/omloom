@@ -30,12 +30,10 @@ reads do not save occupancy snapshots or maintain a second capacity inventory.
 Declared physical clearance retains six current integer margins in the existing
 typed array column. Expanded service regions are derived in bounded batches
 for admission and selected availability, without another geometry inventory.
-Format 16 records an explicitly surveyed occupancy region as six current
-coordinates in the existing typed array layout. Older data acquires no assumed
-empty-space evidence during migration. This independent current assertion can
+An explicitly surveyed occupancy region is six current coordinates in the
+existing typed array layout. This independent current assertion can
 cover less than the usable enclosure; increasing dimensions cannot extend it.
-Older hosts reject the new format instead of ignoring its admission semantics.
-Format 17 adds one current sourced assertion per physical profile that its
+A physical profile can carry one current sourced assertion that its
 upstream power dependencies are completely recorded. Missing remains unqualified.
 The existing typed relationship graph owns those dependencies; no second topology,
 path cache or evaluation history is stored. Requirement evaluation reads selected
@@ -83,10 +81,6 @@ values keep their existing representation. A changed assertion replaces only
 that current field; deletion and required audit detail follow existing lifecycle
 and retention. Physical reclamation remains subject to the backend's separately
 qualified guarantees.
-
-Format 14 adds this value representation. Opening format 13 preserves definite
-inventory without creating hypothesis rows and advances the format marker
-transactionally. Older binaries reject format 14 rather than misread new values.
 
 Resource responsibility adds at most five current assignment rows per asset.
 Only explicit assignments have an issuer/subject lookup digest, used by the
@@ -166,36 +160,29 @@ envelope, but are **application accounting**, not total filesystem allocation.
 Pinned detail and unresolved work count against their budgets. Admission fails
 atomically when it cannot fit; it does not evict safety state.
 
-This unreleased storage format uses schema version 23. Supported versions 2
-through 22 upgrade in bounded restartable batches, including asset name/sort
-projections from accepted intent, normalized IP
-ordering and source-scoped current observation facts with separate freshness
-and accounting. No inventory history is added. The upgrade keeps restore fences
-and admission accounting. Earlier experimental layouts are refused with
-`SchemaVersion`, never silently overwritten. See the
-[observation contract](inventory.md#current-network-observations) for migration
-of previously unavailable per-fact dates.
-Version 23 supports an explicit current endpoint broadcast and bounded reviewed
-creation outcomes. Outcomes retain the actor, request digest and resulting
+The storage layout is unreleased and has no upgrade path: a database declared
+by another build is refused with `SchemaVersion` before anything is written to
+it, so the build that created it can still open it.
+An endpoint can carry an explicit current broadcast address, and a reviewed
+creation keeps a bounded outcome. Outcomes retain the actor, request digest and resulting
 identities under the existing detail lifecycle, rather than request payloads or
 inventory snapshots. Their purpose is recovery after a lost creation/import
 reply; after reclamation, the old application revision rejects another admission.
 An unresolved prefix uses the existing current network record without a namespace
 or allocation index entry. Refinement admits that same identity into the real
 namespace under the normal uniqueness checks.
-Version 10 also identifies the software/workload kinds and immutable runtime
-namespace/uniqueness records. A container owns at most one namespace fence and
+Immutable runtime namespace and uniqueness records identify containers. A container owns at most one namespace fence and
 one fully qualified instance claim. Explicit inventory removal reclaims both;
 unlinking a runtime cannot relabel the container's lifetime. These records are
 current identity safety state, not a container history stream.
-Version 11 adds current source-scoped host identity evidence. Each selected
+Host identity evidence is current and source-scoped. Each selected
 subject has at most 32 claims across sources. Claims retain their observation
 and boot basis, are protected by the `identity_evidence` field right, and are
 removed with their subject. A missing claim does not refresh older evidence.
 These claims support explicit comparison, never automatic identity or access
 decisions. Pair comparison reads only two selected subjects and writes nothing.
 
-Version 12 indexes typed identity claims for scoped, explicit candidate lookup.
+Typed identity claims are indexed for scoped, explicit candidate lookup.
 Native current observations use their accepted importer/configuration/subject
 binding rather than a display label. This binding survives an approved identity
 correction. The next ingestion qualifies a legacy source only when its original

@@ -67,62 +67,6 @@ fn delimited_bytes(len: usize) -> usize {
     1 + prost::length_delimiter_len(len) + len
 }
 
-pub(super) fn upgrade_asset_names(store: &Store) -> Result<()> {
-    let mut after = String::new();
-    loop {
-        let mut tx = store.begin()?;
-        let rows = tx.query("MATCH (n:OmRow {parent:'assets'}) WHERE n.key>$after RETURN properties(n) AS p ORDER BY n.key LIMIT 128", params([("after", text(&after))]))?;
-        if rows.is_empty() {
-            tx.commit()?;
-            return Ok(());
-        }
-        for old in &rows {
-            let key = string(old, "key")?;
-            if let Some(field) = tx.get(&format!("{key}/intent/name"))?
-                && let Some(field::Value::Text(name)) = inventory::read_field(&field)?.value
-            {
-                let mut data = old.clone();
-                operations::strip_envelope(&mut data);
-                data.insert("name_sort".into(), text(name.to_lowercase()));
-                data.insert("name".into(), text(name));
-                // Rebuild only derived columns, preserving domain revisions and restore fences.
-                tx.put_projection(&key, "assets", Class::Inventory, data, Some(old))?;
-            }
-            after = key;
-        }
-        tx.commit()?;
-    }
-}
-
-pub(super) fn upgrade_network_order(store: &Store) -> Result<()> {
-    loop {
-        let mut tx = store.begin()?;
-        let rows = tx.query("MATCH (n:OmRow {parent:'networks'}) WHERE n.cidr IS NOT NULL AND n.ip_order IS NULL RETURN properties(n) AS p LIMIT 128",None)?;
-        if rows.is_empty() {
-            tx.commit()?;
-            return Ok(());
-        }
-        for old in rows {
-            let block: ipnet::IpNet = string(&old, "cidr")?.parse().map_err(|_| Error::Corrupt)?;
-            let mut data = old.clone();
-            super::operations::strip_envelope(&mut data);
-            data.insert(
-                "ip_order".into(),
-                text(network::address_order(block.addr())),
-            );
-            data.insert("prefix_len".into(), int(u64::from(block.prefix_len()))?);
-            tx.put_projection(
-                &string(&old, "key")?,
-                "networks",
-                Class::Inventory,
-                data,
-                Some(&old),
-            )?;
-        }
-        tx.commit()?;
-    }
-}
-
 #[derive(Debug, Clone)]
 pub enum Scope {
     All,

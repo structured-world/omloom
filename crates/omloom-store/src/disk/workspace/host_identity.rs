@@ -8,29 +8,6 @@ const FIELD: &str = "identity_evidence";
 fn lookup(claim: &api::HostIdentityClaim) -> String {
     format!("{}/{}/{}", claim.kind, claim.namespace, claim.digest)
 }
-pub(in crate::disk) fn upgrade(store: &Store) -> Result<()> {
-    let mut after = String::new();
-    loop {
-        let mut tx = store.begin()?;
-        let rows=tx.query("MATCH (n:OmRow {class:0}) WHERE n.key>$after AND n.parent ENDS WITH '/identity-evidence' RETURN properties(n) AS p ORDER BY n.key LIMIT 128",params([("after",text(&after))]))?;
-        if rows.is_empty() {
-            tx.commit()?;
-            return Ok(());
-        }
-        for old in rows {
-            let key = string(&old, "key")?;
-            let parent = string(&old, "parent")?;
-            let claim = api::HostIdentityClaim::decode(binary(&old, "payload")?)
-                .map_err(|_| Error::Corrupt)?;
-            let mut data = old.clone();
-            operations::strip_envelope(&mut data);
-            data.insert("claim".into(), text(lookup(&claim)));
-            tx.put_projection(&key, &parent, Class::Inventory, data, Some(&old))?;
-            after = key;
-        }
-        tx.commit()?;
-    }
-}
 
 pub(super) fn parent(target: AssetRef) -> String {
     format!(
@@ -140,7 +117,7 @@ impl Tx<'_> {
                 ("payload", Value::Binary(payload)),
                 ("claim", text(lookup(claim))),
             ]));
-            self.put_projection(&key, &parent, Class::Inventory, data, old.as_ref())?;
+            self.put_against(&key, &parent, Class::Inventory, data, old.as_ref())?;
         }
         Ok(())
     }

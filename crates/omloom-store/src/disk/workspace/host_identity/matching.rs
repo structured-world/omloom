@@ -65,36 +65,6 @@ pub(in crate::disk) fn descriptor(field: &wire::Field) -> Option<String> {
     ))
 }
 
-pub(in crate::disk) fn upgrade(store: &Store) -> Result<()> {
-    let mut after = String::new();
-    loop {
-        let mut tx = store.begin()?;
-        let rows = tx.query(
-            "MATCH (n:OmRow) WHERE n.key>$after AND n.layer IN ['intent','observed','imported'] AND n.field IN $fields AND n.vtype IN [1,2] MATCH (a:OmRow {key:n.parent}) WHERE a.parent='assets' AND a.kind IN $kinds RETURN properties(n) AS p ORDER BY n.key LIMIT 128",
-            params([("after", text(&after)), ("fields", Value::Array(DESCRIPTORS.iter().map(|v| text(*v)).collect())), ("kinds", Value::Array([wire::AssetKind::Device, wire::AssetKind::VirtualMachine, wire::AssetKind::SoftwareInstallation, wire::AssetKind::Interface].into_iter().map(|v| Value::Int(v as i32 as i64)).collect()))]),
-        )?;
-        if rows.is_empty() {
-            return Ok(());
-        }
-        for old in rows {
-            let key = string(&old, "key")?;
-            if let Some(probe) = descriptor(&inventory::read_field(&old)?) {
-                let mut data = old.clone();
-                operations::strip_envelope(&mut data);
-                data.insert("claim".into(), text(probe));
-                let class = match number(&old, "class")? {
-                    0 => Class::Inventory,
-                    1 => Class::Evidence,
-                    _ => return Err(Error::Corrupt),
-                };
-                tx.put_projection(&key, &string(&old, "parent")?, class, data, Some(&old))?;
-            }
-            after = key;
-        }
-        tx.commit()?;
-    }
-}
-
 impl Store {
     pub(super) fn workspace_descriptive_candidates(
         &self,

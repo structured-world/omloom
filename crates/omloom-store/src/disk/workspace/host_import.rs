@@ -227,7 +227,7 @@ impl Tx<'_> {
                 return Err(Error::Limit);
             }
         }
-        self.put_projection(key, &parent, Class::Inventory, data, old)?;
+        self.put_against(key, &parent, Class::Inventory, data, old)?;
         Ok(())
     }
 

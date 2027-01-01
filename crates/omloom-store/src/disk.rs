@@ -22,7 +22,6 @@ use std::{
 type Properties = BTreeMap<String, Value>;
 type Result<T> = std::result::Result<T, Error>;
 const ROOT: &str = "installation";
-const SCHEMA_VERSION: u64 = 24;
 const PHYSICAL_TEXT: &[&str] = &["basis", "mounting", "item", "enclosure", "old_item"];
 const PHYSICAL_NUMBERS: &[&str] = &[
     "material_count",
@@ -332,7 +331,7 @@ fn unpack(rows: Vec<Properties>) -> Result<Vec<Properties>> {
 }
 
 impl Store {
-    /// Explicitly increases admission ceilings before a resumable format migration.
+    /// Explicitly increases the admission ceilings of an existing installation.
     /// Retention and maintenance semantics remain fixed; `previous` must match disk.
     pub fn open_with_capacity_increase(
         path: &Path,
@@ -489,7 +488,6 @@ impl Store {
             schema.add_property(PropertyDef::new(name, PropertyType::String));
         }
         for name in [
-            "schema",
             "contact_kind",
             "sender_kind",
             "recovery_route_kind",
@@ -565,140 +563,21 @@ impl Store {
             "kinds",
             PropertyType::Array(Box::new(PropertyType::Int)),
         ));
-        let mut intent = Intent::Ensure;
-        if let Some(current) = db.label_schemas()?.into_iter().find(|s| s.name == "OmRow")
-            && current.properties != schema.properties
+        // Another build's database is refused before anything is declared in it.
+        if db
+            .label_schemas()?
+            .iter()
+            .any(|current| current.name == "OmRow" && current.properties != schema.properties)
         {
-            let root = db.execute_cypher_shared(
-                "MATCH (n:OmRow {key:'installation'}) RETURN n.`schema` AS version",
-                None,
-                None,
-                None,
-                None,
-            )?;
-            let previous_version = root.rows.first().and_then(|row| row.get("version"));
-            if !matches!(
-                root.rows.first().and_then(|row| row.get("version")),
-                Some(Value::Int(version)) if (2..SCHEMA_VERSION as i64).contains(version)
-            ) || current.mode != schema.mode
-                || current.placement != schema.placement
-                || current.temporal != schema.temporal
-                || current
-                    .properties
-                    .iter()
-                    .any(|(key, value)| schema.properties.get(key) != Some(value))
-                || schema
-                    .properties
-                    .keys()
-                    .filter(|key| !current.properties.contains_key(*key))
-                    .any(|key| {
-                        if key == "broadcast" || key == "targets" {
-                            return false;
-                        }
-                        if PHYSICAL_TEXT.contains(&key.as_str())
-                            || PHYSICAL_NUMBERS.contains(&key.as_str())
-                        {
-                            return false;
-                        }
-                        if [
-                            "issuer",
-                            "subject",
-                            "contact",
-                            "contact_kind",
-                            "sender_kind",
-                            "recovery_route_kind",
-                            "source_relation",
-                            "facet",
-                            "mode",
-                            "party_kind",
-                            "source_binding_revision",
-                            "request_account",
-                            "login",
-                            "sender",
-                            "credential_binding_id",
-                            "recovery_route",
-                            "account_kind",
-                            "delegation",
-                            "link_kind",
-                            "account_revision",
-                            "approved",
-                            "owner_reported",
-                            "party_lookup",
-                        ]
-                        .contains(&key.as_str())
-                        {
-                            return false;
-                        }
-                        if key == "count" || key == "bytes" {
-                            return false;
-                        }
-                        if previous_version == Some(&Value::Int(6)) {
-                            return true;
-                        }
-                        if previous_version == Some(&Value::Int(3)) {
-                            return key != "payload" && key != "virtualization_role";
-                        }
-                        if matches!(previous_version, Some(Value::Int(4 | 5))) {
-                            return key != "virtualization_role";
-                        }
-                        ![
-                            // Additive properties absent from the complete version-2 catalog.
-                            "name",
-                            "name_sort",
-                            "description",
-                            "search_term",
-                            "asset_key",
-                            "workspace_kind",
-                            "label",
-                            "help",
-                            "owner",
-                            "namespace",
-                            "cidr",
-                            "address_space",
-                            "link_scope",
-                            "routing_context",
-                            "sharing",
-                            "group",
-                            "definition_type",
-                            "generation",
-                            "vrid",
-                            "priority",
-                            "prefix_len",
-                            "family",
-                            "vlan_id",
-                            "searchable",
-                            "retired",
-                            "query",
-                            "choices",
-                            "audiences",
-                            "editors",
-                            "columns",
-                            "kinds",
-                            "address",
-                            "meaning",
-                            "zone",
-                            "binding",
-                            "ip_order",
-                            "prefix_length",
-                            "working",
-                            "payload",
-                            "virtualization_role",
-                            "count",
-                            "bytes",
-                        ]
-                        .contains(&key.as_str())
-                    })
-            {
-                return Err(Error::SchemaVersion);
-            }
-            intent = Intent::Change {
-                expected_revision: current.schema_revision,
-            };
+            return Err(Error::SchemaVersion);
         }
         let publication = db.publish_schema(SchemaPackage {
-            labels: core::iter::once(LabelDeclaration { schema, intent })
-                .chain(schema::labels())
-                .collect(),
+            labels: core::iter::once(LabelDeclaration {
+                schema,
+                intent: Intent::Ensure,
+            })
+            .chain(schema::labels())
+            .collect(),
             edge_types: vec![
                 EdgeTypeDeclaration {
                     schema: EdgeTypeSchema::new("OmRelationFrom"),
@@ -781,13 +660,8 @@ impl Store {
             )?;
         }
         let root = store.read(ROOT)?.ok_or(Error::Corrupt)?;
-        let version = number(&root, "schema")?;
-        if !(2..=SCHEMA_VERSION).contains(&version) {
-            return Err(Error::SchemaVersion);
-        }
         if let Some(previous) = previous {
-            // The installation revision fences concurrent policy changes. Commit
-            // the new ceiling first so an interrupted migration resumes normally.
+            // The installation revision fences concurrent policy changes.
             let mut tx = store.begin()?;
             if string(&tx.root, "policy")? != Self::encode_policy(previous) {
                 return Err(Error::PolicyChanged);
@@ -801,30 +675,6 @@ impl Store {
             tx.commit()?;
         } else if string(&root, "policy")? != store.policy_identity() {
             return Err(Error::PolicyChanged);
-        }
-        if version == 2 {
-            workspace::upgrade_network_order(&store)?;
-        }
-        if version < 7 {
-            workspace::network_facts::upgrade(&store)?;
-        }
-        if version < 8 {
-            workspace::upgrade_asset_names(&store)?;
-        }
-        if version < 12 {
-            workspace::host_identity::upgrade(&store)?;
-        }
-        if version < 24 {
-            workspace::host_identity::matching::upgrade(&store)?;
-        }
-        if version < SCHEMA_VERSION {
-            // Publish the format only after all resumable projections are ready.
-            let mut tx = store.begin()?;
-            if number(&tx.root, "schema")? < SCHEMA_VERSION {
-                tx.root.insert("schema".into(), int(SCHEMA_VERSION)?);
-                tx.changed = true;
-            }
-            tx.commit()?;
         }
         // CoordiNode stores a member-local recovery guard before an index's
         // first use. Prepare our fixed indexes before exposing a ready store.
@@ -878,7 +728,6 @@ impl Store {
     fn new_root(&self) -> Result<Properties> {
         Ok(props([
             ("key", text(ROOT)),
-            ("schema", int(SCHEMA_VERSION)?),
             ("revision", int(1)?),
             ("policy", text(self.policy_identity())),
             ("restored", Value::Bool(false)),
@@ -1136,28 +985,7 @@ impl Tx<'_> {
         if self.root.get("restored") == Some(&Value::Bool(true)) {
             return Err(Error::RecoveryRequired);
         }
-        self.put_projection(key, parent, class, data, old)
-    }
-    /// Format migration can rebuild derived columns while the restored
-    /// installation remains fenced against domain mutations and dispatch.
-    fn put_projection(
-        &mut self,
-        key: &str,
-        parent: &str,
-        class: Class,
-        data: Properties,
-        old: Option<&Properties>,
-    ) -> Result<bool> {
         let data = charged_row(key, parent, class, data)?;
-        self.put_charged_projection(key, class, data, old)
-    }
-    fn put_charged_projection(
-        &mut self,
-        key: &str,
-        class: Class,
-        data: Properties,
-        old: Option<&Properties>,
-    ) -> Result<bool> {
         if old == Some(&data) {
             return Ok(false);
         }
@@ -1182,9 +1010,6 @@ impl Tx<'_> {
         if self.root.get("restored") == Some(&Value::Bool(true)) {
             return Err(Error::RecoveryRequired);
         }
-        self.delete_projection(key)
-    }
-    fn delete_projection(&mut self, key: &str) -> Result<()> {
         if let Some(old) = self.get(key)? {
             if let Some(capture) = &mut self.inverse {
                 capture.record(key, Some(&old), Class::Inventory)?;
