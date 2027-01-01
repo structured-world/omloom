@@ -159,6 +159,27 @@ fn devices_of_one_model_keep_their_own_bays_and_parts() -> TestResult {
     Ok(())
 }
 
+// A card lists facts as the server sends them: the name leads, and neither the alphabet nor
+// the order in which the facts were entered moves it.
+#[test]
+fn a_card_lists_the_name_before_the_other_facts() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let device = create(&store, &actor, K::Device, "Edge router")?;
+    for (field, value) in [
+        ("serial", "S-1"),
+        ("manufacturer", "Maker"),
+        ("description", "Spare"),
+    ] {
+        write(&store, &actor, &device, vec![text_field(field, value)])?;
+    }
+    let item = read(&store, &actor, &device)?.item.ok_or("item")?;
+    let names: Vec<_> = item.fields.iter().map(|field| &*field.name).collect();
+    assert_eq!(names, ["name", "description", "manufacturer", "serial"]);
+    Ok(())
+}
+
 #[test]
 fn partial_equipment_refinement_keeps_identity_current_only_and_reopenable() -> TestResult {
     // Different classification axes and twelve visible bays never instantiate disks.

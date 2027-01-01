@@ -98,7 +98,7 @@ impl Tx<'_> {
         )
     }
 
-    /// The values accepted for a resource the caller asks for, by field name.
+    /// The values accepted for a resource the caller asks for, in the order of `accepted`.
     pub(in crate::disk) fn accepted_fields(
         &self,
         target: AssetRef,
@@ -263,8 +263,9 @@ impl Tx<'_> {
     }
 }
 
-/// Accepted values of a stored resource by field name: its built-in ones and `custom`,
-/// its values of defined fields. One the caller does not ask for is never decoded.
+/// Accepted values of a stored resource: the built-in ones in the order its kind declares
+/// them, which starts with the name, then `custom`, its values of defined fields, by
+/// definition. One the caller does not ask for is never decoded.
 pub(in crate::disk) fn accepted(
     row: &Properties,
     custom: &[Properties],
@@ -274,12 +275,13 @@ pub(in crate::disk) fn accepted(
         field.field.as_ref().map(|field| field.name.as_str())
     }
     let mut fields = resource::accepted_values(row, &include)?;
+    let built_in = fields.len();
     for value in custom {
         let definition = value.get(DEFINITION_ID.name).and_then(Value::as_str);
         if include(definition.ok_or(Error::Corrupt)?) {
             fields.push(read(value)?);
         }
     }
-    fields.sort_by(|a, b| name(a).cmp(&name(b)));
+    fields[built_in..].sort_by(|a, b| name(a).cmp(&name(b)));
     Ok(fields)
 }

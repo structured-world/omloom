@@ -42,7 +42,7 @@ fn a_value_nobody_asked_for_is_never_decoded() -> Result<()> {
         Err(Error::Corrupt)
     ));
     let seen = accepted(&row, &values, |name| name != "b-defined")?;
-    assert_eq!(names(&seen), ["m-defined", "name", "serial"]);
+    assert_eq!(names(&seen), ["name", "serial", "m-defined"]);
     let seen = accepted(&row, &values, |name| name == "serial")?;
     assert_eq!(names(&seen), ["serial"]);
     assert!(accepted(&row, &values, |_| false)?.is_empty());
