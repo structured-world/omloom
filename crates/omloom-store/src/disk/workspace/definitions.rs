@@ -466,15 +466,12 @@ impl Store {
         } else {
             None
         };
+        let reported = tx.reported_fields(&rows)?;
         let mut removed = 0;
         let mut pinned = 0;
         for row in rows {
             let id = string(&row, "definition_id")?;
-            let claimed = tx.query(
-                "MATCH (n:OmRow) WHERE n.field=$field RETURN {} AS p LIMIT 1",
-                params([("field", text(&id))]),
-            )?;
-            if claimed.is_empty() && tx.values_of_definition(&id, 0)?.is_empty() {
+            if !reported.contains(&id) && tx.values_of_definition(&id, 0)?.is_empty() {
                 tx.remove_against(&DEFINITION, &id, &row)?;
                 removed += 1;
             } else {
@@ -491,6 +488,32 @@ impl Store {
 }
 
 impl Tx<'_> {
+    /// Which of the definitions a source or a candidate under review still has a
+    /// value for. No index serves this rare question, so one scan answers it for all.
+    fn reported_fields(&self, definitions: &[Properties]) -> Result<BTreeSet<String>> {
+        let mut reported = BTreeSet::new();
+        if definitions.is_empty() {
+            return Ok(reported);
+        }
+        let ids = definitions
+            .iter()
+            .map(|row| row.get(DEFINITION.key).cloned().ok_or(Error::Corrupt))
+            .collect::<Result<Vec<_>>>()?;
+        for table in [&evidence::SOURCE_CLAIM, &scans::CANDIDATE_VALUE] {
+            let fields = self.query(
+                &format!(
+                    "MATCH (n:{}) WHERE n.field IN $ids WITH DISTINCT n.field AS field RETURN {{field:field}} AS p",
+                    table.label
+                ),
+                params([("ids", Value::Array(ids.clone()))]),
+            )?;
+            for field in &fields {
+                reported.insert(string(field, "field")?);
+            }
+        }
+        Ok(reported)
+    }
+
     fn require_definition_capacity(&self, next: &api::Definition) -> Result<()> {
         let size = next.encoded_len();
         let mut bytes = 1 + prost::length_delimiter_len(size) + size;

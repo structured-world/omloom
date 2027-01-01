@@ -144,6 +144,88 @@ fn saved_view_admission_preserves_metadata_reply_budget() -> TestResult {
     Ok(())
 }
 
+// A retired definition stays while a source still reports the field or a candidate under
+// review still carries it: their values would otherwise lose their meaning.
+#[test]
+fn definition_cleanup_keeps_what_sources_still_report() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let define = |name: &str, known: Option<api::Definition>| -> Result<api::Definition, Error> {
+        let change = known.map_or_else(
+            || api::Definition {
+                name: name.into(),
+                kinds: vec![K::Device as i32],
+                ..Default::default()
+            },
+            |known| api::Definition {
+                retired: true,
+                ..known
+            },
+        );
+        let api::reply::Result::Definitions(result) =
+            call(&store, &actor, api::request::Command::Definition(change))?
+        else {
+            return Err(Error::Corrupt);
+        };
+        result
+            .items
+            .into_iter()
+            .find(|definition| definition.name == name)
+            .ok_or(Error::Corrupt)
+    };
+    let reported = define("Reported", None)?;
+    let reviewed = define("Reviewed", None)?;
+    let unused = define("Unused", None)?;
+    let mut device = asset();
+    device.observed = vec![observation(
+        &omloom_contracts::ids::SourceId::generate().to_string(),
+        100,
+        vec![text_field(&reported.id, "seen")],
+    )];
+    store.save_asset(
+        &admit(wire::record::Body::Asset(device)),
+        None,
+        "operator",
+        100,
+    )?;
+    let connection = omloom_contracts::ids::ConnectionId::generate();
+    let scan = store.start_scan(connection, None)?;
+    store.ingest_scan(
+        &admit(wire::record::Body::Scan(wire::ScanBatch {
+            scan_id: scan.scan.to_string(),
+            connection_id: connection.to_string(),
+            cursor: "page".into(),
+            completeness: wire::ScanCompleteness::Partial as i32,
+            candidates: vec![wire::ScanCandidate {
+                candidate_id: omloom_contracts::ids::CandidateId::generate().to_string(),
+                source: Some(wire::SourceObject {
+                    object_kind: "device".into(),
+                    object_id: "one".into(),
+                    ..Default::default()
+                }),
+                kind: K::Device as i32,
+                evidence: observation(
+                    &omloom_contracts::ids::SourceId::generate().to_string(),
+                    100,
+                    vec![text_field(&reviewed.id, "found")],
+                )
+                .evidence,
+            }],
+            ..Default::default()
+        })),
+        100,
+    )?;
+    for definition in [reported, reviewed, unused] {
+        let name = definition.name.clone();
+        define(&name, Some(definition))?;
+    }
+    let swept = store.workspace_cleanup_definitions(16, None)?;
+    assert_eq!((swept.removed, swept.pinned), (1, 2));
+    assert!(swept.cursor.is_none());
+    Ok(())
+}
+
 // Retained definitions cannot starve eligible later cleanup pages or cause idle writes.
 #[test]
 fn definition_cleanup_progresses_past_retained_fields() -> TestResult {

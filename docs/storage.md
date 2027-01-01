@@ -91,8 +91,10 @@ transaction-local indexed batches. Editing a parent does not rewrite children.
 These current rows live with the resource and follow its explicit retirement;
 they are not time-series observations or a party directory.
 
-Selected account metadata, bounded resource bindings and a source-identity
-uniqueness mapping also use current inventory rows. They contain no credentials.
+An account keeps one record of its selected provider metadata and one record per
+bound resource, at most 32. One subject of one issuer belongs to one account at a
+time; removing, archiving or retyping the account frees it. None of these records
+contain credentials.
 Owner-action requests reuse operation intent, retry checkpoints and attributed
 operation evidence. They have no work outbox entry and remain protected pending
 state until resolved through an appropriate verification workflow. Expiring a

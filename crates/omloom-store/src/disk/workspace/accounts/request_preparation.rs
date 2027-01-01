@@ -130,7 +130,9 @@ impl Store {
             {
                 return Err(Error::Denied);
             }
-            let metadata = tx.get(&account_key(account))?.ok_or(Error::Incomplete)?;
+            let metadata = tx
+                .find(&ACCOUNT, &asset_key(account))?
+                .ok_or(Error::Incomplete)?;
             if number(&metadata, "delegation")? != api::AccountDelegation::OwnerOnly as u64 {
                 return Err(Error::Incomplete);
             }
@@ -244,13 +246,7 @@ impl Tx<'_> {
         if !account_allowed(context, account) || !target_allowed(context, target, kind) {
             return Err(Error::Denied);
         }
-        let binding = self
-            .get(&link_key(account, LinkKind::ManagedResource, target))?
-            .ok_or(Error::Missing)?;
-        if super::super::super::target(&binding)? != target {
-            return Err(Error::Conflict);
-        }
-        Ok(())
+        self.require_managed(account, target)
     }
 
     fn request_binding_choices(
@@ -273,7 +269,7 @@ impl Tx<'_> {
         let query = if let Some(account) = account {
             values.insert("anchor".into(), text(asset_key(account)));
             format!(
-                "MATCH (l:OmRow {{parent:$anchor}}) MATCH (a:OmAsset {{asset_id:l.asset}}) WHERE l.link_kind=$kind AND l.incarnation=a.incarnation AND a.adoption=$adopted AND a.asset_id>$after AND {binding} AND {readable} AND {writable} RETURN properties(a) AS p ORDER BY a.asset_id LIMIT 33"
+                "MATCH (l:OmAccountLink {{account_id:$anchor}}) MATCH (a:OmAsset {{asset_id:l.asset_id}}) WHERE l.link_kind=$kind AND l.incarnation=a.incarnation AND a.adoption=$adopted AND a.asset_id>$after AND {binding} AND {readable} AND {writable} RETURN properties(a) AS p ORDER BY a.asset_id LIMIT 33"
             )
         } else {
             let target = target.ok_or(Error::Invalid)?;
@@ -290,7 +286,7 @@ impl Tx<'_> {
             let delegation =
                 assets::visible_clause_for(context, Some("delegation"), &mut values, "a");
             format!(
-                "MATCH (l:OmRow {{asset:$asset}}) MATCH (a:OmAsset {{asset_id:l.parent}}) MATCH (m:OmRow {{key:a.asset_id+'/account'}}) WHERE l.link_kind=$kind AND l.incarnation=$incarnation AND a.kind=$account_kind AND a.adoption=$adopted AND m.delegation=$owner_only AND a.asset_id>$after AND {binding} AND {readable} AND {writable} AND {delegation} RETURN properties(a) AS p ORDER BY a.asset_id LIMIT 33"
+                "MATCH (l:OmAccountLink {{asset_id:$asset}}) MATCH (a:OmAsset {{asset_id:l.account_id}}) MATCH (m:OmExternalAccount {{asset_id:l.account_id}}) WHERE l.link_kind=$kind AND l.incarnation=$incarnation AND a.kind=$account_kind AND a.adoption=$adopted AND m.delegation=$owner_only AND a.asset_id>$after AND {binding} AND {readable} AND {writable} AND {delegation} RETURN properties(a) AS p ORDER BY a.asset_id LIMIT 33"
             )
         };
         let rows = self.query(&query, Some(values))?;

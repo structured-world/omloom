@@ -673,7 +673,7 @@ impl Tx<'_> {
             if layer != "intent" {
                 return Ok(core::Decision::unknown(core::Reason::Unconfigured));
             }
-            let Some(metadata) = self.get(&format!("{}/account", asset_key(target)))? else {
+            let Some(metadata) = self.find(&accounts::ACCOUNT, &asset_key(target))? else {
                 return Ok(core::Decision::unknown(core::Reason::Missing));
             };
             let delegation =

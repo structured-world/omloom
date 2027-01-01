@@ -39,7 +39,9 @@ mod working;
 pub(super) use software::runtime::CONTAINER_RUNTIME;
 
 /// The record types of the modules above.
-pub(super) static TABLES: [&table::Table; 19] = [
+pub(super) static TABLES: [&table::Table; 21] = [
+    &accounts::ACCOUNT,
+    &accounts::ACCOUNT_LINK,
     &CONTAINER_RUNTIME,
     &responsibility::RESPONSIBILITY,
     &host_identity::IDENTITY_CLAIM,

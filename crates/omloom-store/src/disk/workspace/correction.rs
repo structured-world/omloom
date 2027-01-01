@@ -112,7 +112,7 @@ impl Tx<'_> {
         }
         // Declarations are not transferred: explicit conflicts must first be
         // resolved in the responsibility editor.
-        if self.declares_responsibility(from)? || !self.children(&asset_key(from))?.is_empty() {
+        if self.declares_responsibility(from)? {
             return Err(Error::Conflict);
         }
         if used.len() != choices.len() {

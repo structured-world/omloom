@@ -1,7 +1,51 @@
 use super::*;
+use crate::disk::table::{Column, Table, Type, table};
 use api::{AccountCapability as Capability, AccountLinkKind as LinkKind};
 
 mod request_preparation;
+
+/// Equal for one subject of one issuer, which only one account may describe.
+const IDENTITY: Column = Column::new("identity", Type::Text).required().indexed();
+
+/// What is known about an account at its provider. Secrets stay with the credential
+/// provider; only the reference to a binding is kept.
+pub(in crate::disk) static ACCOUNT: Table = table!(
+    "OmExternalAccount",
+    "asset_id",
+    |_| Ok(Class::Inventory),
+    &[
+        stored::INCARNATION,
+        IDENTITY,
+        Column::new("issuer", Type::Text).required(),
+        Column::new("subject", Type::Text).required(),
+        Column::new("account_kind", Type::Int).required(),
+        Column::new("delegation", Type::Int).required(),
+        Column::new("login", Type::Text),
+        Column::new("sender", Type::Text),
+        Column::new("sender_kind", Type::Int),
+        Column::new("credential_binding_id", Type::Text),
+        Column::new("recovery_route", Type::Text),
+        Column::new("recovery_route_kind", Type::Int),
+    ],
+);
+
+const ACCOUNT_ID: Column = Column::new("account_id", Type::Text).required().indexed();
+const LINK_KIND: Column = Column::new("link_kind", Type::Int).required();
+
+/// A resource an account serves, is reached through, or manages.
+pub(in crate::disk) static ACCOUNT_LINK: Table = table!(
+    "OmAccountLink",
+    "link_id",
+    |_| Ok(Class::Inventory),
+    &[
+        ACCOUNT_ID,
+        LINK_KIND,
+        stored::ASSET_ID.indexed(),
+        stored::INCARNATION,
+    ],
+);
+
+const MAX_LINKS: usize = 32;
 
 const METADATA_FIELDS: [&str; 8] = [
     "issuer",
@@ -31,19 +75,10 @@ fn permitted(context: &Context, account: AssetRef, field: &str, write: bool) -> 
         write,
     )
 }
-fn account_key(account: AssetRef) -> String {
-    format!("{}/account", asset_key(account))
+fn link_id(account: AssetRef, kind: LinkKind, target: AssetRef) -> String {
+    format!("{}/{}/{}", account.asset, kind as i32, target.asset)
 }
-fn link_key(account: AssetRef, kind: LinkKind, target: AssetRef) -> String {
-    format!(
-        "{}/account-link/{}/{}/{}",
-        asset_key(account),
-        kind as i32,
-        target.asset,
-        target.incarnation
-    )
-}
-fn metadata_props(metadata: &api::AccountMetadata) -> Result<Properties> {
+fn metadata_props(account: AssetRef, metadata: &api::AccountMetadata) -> Result<Properties> {
     if !matches!(
         api::LocatorKind::try_from(metadata.sender_kind),
         Ok(api::LocatorKind::Unspecified | api::LocatorKind::Email | api::LocatorKind::Domain)
@@ -73,12 +108,14 @@ fn metadata_props(metadata: &api::AccountMetadata) -> Result<Properties> {
     {
         return Err(Error::Invalid);
     }
-    let mut data = props([
+    let mut data = stored::resource_props(account);
+    data.extend(props([
+        (IDENTITY.name, text(identity(metadata))),
         ("issuer", text(&metadata.issuer)),
         ("subject", text(&metadata.subject)),
         ("account_kind", int(metadata.kind as u64)?),
         ("delegation", int(metadata.delegation as u64)?),
-    ]);
+    ]));
     if metadata.sender_kind != api::LocatorKind::Unspecified as i32 {
         data.insert("sender_kind".into(), int(metadata.sender_kind as u64)?);
     }
@@ -106,16 +143,13 @@ fn metadata_props(metadata: &api::AccountMetadata) -> Result<Properties> {
     }
     Ok(data)
 }
-fn identity_key(metadata: &api::AccountMetadata) -> String {
+fn identity(metadata: &api::AccountMetadata) -> String {
     let mut hash = Sha256::new();
     for value in [&metadata.issuer, &metadata.subject] {
         hash.update((value.len() as u64).to_be_bytes());
         hash.update(value);
     }
-    format!(
-        "account-identity/{:x}",
-        base16ct::HexDisplay(&hash.finalize())
-    )
+    base16ct::lower::encode_string(&hash.finalize())
 }
 
 impl Store {
@@ -154,41 +188,34 @@ impl Store {
             return Err(Error::Denied);
         }
         if !request.add.is_empty() {
-            let rows=tx.query("MATCH (n:OmRow {parent:$key}) WHERE n.link_kind IS NOT NULL RETURN {key:n.key} AS p LIMIT 33",params([("key",text(asset_key(account)))]))?;
-            if rows.len() > 32 {
-                return Err(Error::Limit);
-            }
-            let mut keys = rows
+            let mut keys = tx
+                .account_links(account)?
                 .iter()
-                .map(|row| string(row, "key"))
+                .map(|row| string(row, ACCOUNT_LINK.key))
                 .collect::<Result<BTreeSet<_>>>()?;
             for link in &request.remove {
                 let kind = LinkKind::try_from(link.kind).map_err(|_| Error::Invalid)?;
                 if kind == LinkKind::Unspecified {
                     return Err(Error::Invalid);
                 }
-                keys.remove(&link_key(
-                    account,
-                    kind,
-                    parse_target(link.target.as_ref())?,
-                ));
+                keys.remove(&link_id(account, kind, parse_target(link.target.as_ref())?));
             }
             for link in &request.add {
                 let kind = LinkKind::try_from(link.kind).map_err(|_| Error::Invalid)?;
                 if kind == LinkKind::Unspecified {
                     return Err(Error::Invalid);
                 }
-                keys.insert(link_key(account, kind, parse_target(link.target.as_ref())?));
+                keys.insert(link_id(account, kind, parse_target(link.target.as_ref())?));
             }
-            if keys.len() > 32 {
+            if keys.len() > MAX_LINKS {
                 return Err(Error::Limit);
             }
         }
         let mut changed = false;
         if let Some(metadata) = &request.metadata {
-            let data = metadata_props(metadata)?;
-            let key = account_key(account);
-            let old = tx.get(&key)?;
+            let data = metadata_props(account, metadata)?;
+            let key = asset_key(account);
+            let old = tx.find(&ACCOUNT, &key)?;
             for field in METADATA_FIELDS {
                 let discriminator = match field {
                     "sender" => Some("sender_kind"),
@@ -209,32 +236,18 @@ impl Store {
                     return Err(Error::Denied);
                 }
             }
-            if let Some(old) = &old
-                && (old.get("issuer") != data.get("issuer")
-                    || old.get("subject") != data.get("subject"))
-            {
+            // The installation admits one change at a time, so an identity found
+            // free here is still free when this transaction commits.
+            let taken = match &old {
+                Some(old) => old.get(IDENTITY.name) != data.get(IDENTITY.name),
+                None => !tx
+                    .find_by(&ACCOUNT, &IDENTITY, string(&data, IDENTITY.name)?)?
+                    .is_empty(),
+            };
+            if taken {
                 return Err(Error::Conflict);
             }
-            let identity = identity_key(metadata);
-            if let Some(existing) = tx.get(&identity)? {
-                if super::super::target(&existing)? != account {
-                    return Err(Error::Conflict);
-                }
-            } else {
-                tx.put(
-                    &identity,
-                    &asset_key(account),
-                    Class::Inventory,
-                    target_props(account),
-                )?;
-            }
-            changed |= tx.put_against(
-                &key,
-                &asset_key(account),
-                Class::Inventory,
-                data,
-                old.as_ref(),
-            )?;
+            changed |= tx.save_against(&ACCOUNT, &key, data, old.as_ref())?;
         }
         let mut edited = BTreeSet::new();
         for (links, removing) in [(&request.add, false), (&request.remove, true)] {
@@ -276,23 +289,20 @@ impl Store {
                 if !valid {
                     return Err(Error::Invalid);
                 }
-                let key = link_key(account, kind, target);
-                let old = tx.get(&key)?;
+                let key = link_id(account, kind, target);
+                let old = tx.find(&ACCOUNT_LINK, &key)?;
                 if removing {
-                    if old.is_some() {
-                        tx.delete(&key)?;
+                    if let Some(old) = old {
+                        tx.remove_against(&ACCOUNT_LINK, &key, &old)?;
                         changed = true;
                     }
                 } else {
-                    let mut data = target_props(target);
-                    data.insert("link_kind".into(), int(link.kind as u64)?);
-                    changed |= tx.put_against(
-                        &key,
-                        &asset_key(account),
-                        Class::Inventory,
-                        data,
-                        old.as_ref(),
-                    )?;
+                    let mut data = stored::resource_props(target);
+                    data.extend(props([
+                        (ACCOUNT_ID.name, text(asset_key(account))),
+                        (LINK_KIND.name, int(link.kind as u64)?),
+                    ]));
+                    changed |= tx.save_against(&ACCOUNT_LINK, &key, data, old.as_ref())?;
                 }
             }
         }
@@ -407,13 +417,10 @@ impl Store {
                     &request.arguments,
                 )?;
             }
-            let binding = tx
-                .get(&link_key(account, LinkKind::ManagedResource, target))?
-                .ok_or(Error::Missing)?;
-            if super::super::target(&binding)? != target {
-                return Err(Error::Conflict);
-            }
-            let metadata = tx.get(&account_key(account))?.ok_or(Error::Incomplete)?;
+            tx.require_managed(account, target)?;
+            let metadata = tx
+                .find(&ACCOUNT, &asset_key(account))?
+                .ok_or(Error::Incomplete)?;
             if number(&metadata, "delegation")? != api::AccountDelegation::OwnerOnly as u64 {
                 return Err(Error::Incomplete);
             }
@@ -618,12 +625,48 @@ impl Store {
 impl Tx<'_> {
     pub(in super::super) fn require_no_account_references(&self, target: AssetRef) -> Result<()> {
         self.require_no_account_request(target)?;
-        let references=self.query("MATCH (n:OmRow {asset:$asset}) WHERE n.incarnation=$incarnation AND n.link_kind IS NOT NULL RETURN properties(n) AS p LIMIT 1",params([("asset",text(target.asset.to_string())),("incarnation",text(target.incarnation.to_string()))]))?;
+        let references = self.query(
+            "MATCH (n:OmAccountLink {asset_id:$asset}) RETURN {} AS p LIMIT 1",
+            params([("asset", text(asset_key(target)))]),
+        )?;
         if !references.is_empty() {
             return Err(Error::Conflict);
         }
         Ok(())
     }
+
+    pub(in super::super) fn account_links(&self, account: AssetRef) -> Result<Vec<Properties>> {
+        let links = self.find_by(&ACCOUNT_LINK, &ACCOUNT_ID, asset_key(account))?;
+        if links.len() > MAX_LINKS {
+            return Err(Error::Limit);
+        }
+        Ok(links)
+    }
+
+    /// Whether the account currently manages the resource.
+    fn require_managed(&self, account: AssetRef, target: AssetRef) -> Result<()> {
+        let link = self
+            .find(
+                &ACCOUNT_LINK,
+                &link_id(account, LinkKind::ManagedResource, target),
+            )?
+            .ok_or(Error::Missing)?;
+        if stored::resource(&link)? != target {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    }
+
+    /// Lets go of what a resource held as an account: its links, and the provider
+    /// identity, which another account may describe from now on.
+    pub(in super::super) fn retire_account(&mut self, account: AssetRef) -> Result<()> {
+        for link in self.account_links(account)? {
+            self.remove_against(&ACCOUNT_LINK, &string(&link, ACCOUNT_LINK.key)?, &link)?;
+        }
+        self.remove(&ACCOUNT, &asset_key(account))?;
+        Ok(())
+    }
+
     fn account_state(
         &self,
         context: &Context,
@@ -632,7 +675,7 @@ impl Tx<'_> {
     ) -> Result<api::ExternalAccountState> {
         let row = self.asset(account)?;
         let mut metadata = None;
-        if let Some(data) = self.get(&account_key(account))? {
+        if let Some(data) = self.find(&ACCOUNT, &asset_key(account))? {
             let mut visible = api::AccountMetadata::default();
             if permitted(context, account, "issuer", false) {
                 visible.issuer = string(&data, "issuer")?;
@@ -673,13 +716,10 @@ impl Tx<'_> {
         let mut links = Vec::new();
         let mut related = Vec::new();
         if permitted(context, account, "account.bindings", false) {
-            let rows = self.query("MATCH (n:OmRow {parent:$key}) WHERE n.link_kind IS NOT NULL RETURN properties(n) AS p LIMIT 33", params([("key", text(asset_key(account)))]))?;
-            if rows.len() > 32 {
-                return Err(Error::Limit);
-            }
+            let rows = self.account_links(account)?;
             let keys = rows
                 .iter()
-                .map(|row| super::super::target(row).map(|t| text(asset_key(t))))
+                .map(|row| row.get("asset_id").cloned().ok_or(Error::Corrupt))
                 .collect::<Result<Vec<_>>>()?;
             let targets = self.query(
                 "UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN properties(n) AS p",
@@ -690,7 +730,7 @@ impl Tx<'_> {
                 .map(|row| stored::resource(&row).map(|t| (t, row)))
                 .collect::<Result<BTreeMap<_, _>>>()?;
             for link in rows {
-                let target = super::super::target(&link)?;
+                let target = stored::resource(&link)?;
                 let Some(row) = targets.get(&target) else {
                     continue;
                 };
@@ -703,7 +743,7 @@ impl Tx<'_> {
                     )
                 {
                     links.push(api::AccountLink {
-                        kind: number(&link, "link_kind")? as i32,
+                        kind: number(&link, LINK_KIND.name)? as i32,
                         target: Some(target_wire(target)),
                     });
                     let fields =
@@ -755,14 +795,15 @@ impl Tx<'_> {
                 after = parts[3].into();
             }
             let mut values = HashMap::from([
-                ("account".into(), text(network::identity(account))),
+                ("account".into(), text(asset_key(account))),
+                ("incarnation".into(), text(account.incarnation.to_string())),
                 ("after".into(), text(&after)),
             ]);
             let visible =
                 assets::visible_clause_for(context, Some("account.requests"), &mut values, "a");
-            let rows = self.query(&format!("MATCH (n:OmRow {{request_account:$account}}) MATCH (a:OmAsset {{asset_id:n.asset}}) WHERE a.incarnation=n.incarnation AND a.adoption={} AND n.key>$after AND {visible} RETURN properties(n) AS p ORDER BY n.key LIMIT 21", wire::Adoption::Adopted as i32), Some(values))?;
+            let rows = self.query(&format!("MATCH (n:OmOperation {{request_account_id:$account}}) MATCH (a:OmAsset {{asset_id:n.asset_id}}) WHERE n.request_account_incarnation=$incarnation AND a.incarnation=n.incarnation AND a.adoption={} AND n.operation_id>$after AND {visible} RETURN properties(n) AS p ORDER BY n.operation_id LIMIT 21", wire::Adoption::Adopted as i32), Some(values))?;
             for operation in rows {
-                let key = string(&operation, "key")?;
+                let id = string(&operation, operations::OPERATION.key)?;
                 if requests.len() == 20 {
                     next = Some(format!(
                         "{revision}:{fingerprint}:{}:{after}",
@@ -770,10 +811,10 @@ impl Tx<'_> {
                     ));
                     break;
                 }
-                after = key;
-                let target = super::super::target(&operation)?;
+                after.clone_from(&id);
+                let target = stored::resource(&operation)?;
                 requests.push(wire::Operation {
-                    operation_id: string(&operation, "operation")?,
+                    operation_id: id,
                     target: Some(target_wire(target)),
                     inventory_revision: number(&operation, "inventory_revision")?,
                     plan_digest: stored_digest(&operation)?.to_vec(),

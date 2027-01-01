@@ -218,13 +218,10 @@ impl Store {
             // archival or retyping; hidden endpoints would strand those records.
             tx.require_no_ipam_state(target)?;
             tx.require_no_account_references(target)?;
-            if tx
-                .children(&key)?
-                .iter()
-                .any(|row| row.contains_key("link_kind"))
-            {
+            if !tx.account_links(target)?.is_empty() {
                 return Err(Error::Conflict);
             }
+            tx.retire_account(target)?;
             let attached = tx.query(
                 &format!(
                     "MATCH (a:OmAsset {{asset_id:$asset}})-[r:{}]-(other:OmAsset) RETURN {{}} AS p LIMIT 1",
@@ -249,9 +246,6 @@ impl Store {
             tx.retire_evidence(target.asset)?;
             tx.retire_responsibility(target)?;
             tx.remove(&workspace::CONTAINER_RUNTIME, &key)?;
-            for row in tx.children(&key)? {
-                tx.delete(&string(&row, "key")?)?;
-            }
             let revision = number(old, "revision")?
                 .checked_add(1)
                 .ok_or(Error::Limit)?;

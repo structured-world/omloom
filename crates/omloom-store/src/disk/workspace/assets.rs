@@ -2628,10 +2628,8 @@ impl Tx<'_> {
         }
         self.retire_evidence(target.asset)?;
         self.retire_responsibility(target)?;
+        self.retire_account(target)?;
         self.remove(&CONTAINER_RUNTIME, &key)?;
-        for child in self.children(&key)? {
-            self.delete(&string(&child, "key")?)?;
-        }
         for value in self.custom_values(target.asset)? {
             self.replace_custom_value(&value, None)?;
         }

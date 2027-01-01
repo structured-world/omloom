@@ -501,19 +501,10 @@ impl Store {
             "zone",
             "binding",
             "ip_order",
-            "issuer",
-            "subject",
-            "request_account",
-            "login",
-            "sender",
-            "credential_binding_id",
-            "recovery_route",
         ] {
             schema.add_property(PropertyDef::new(name, PropertyType::String));
         }
         for name in [
-            "sender_kind",
-            "recovery_route_kind",
             "revision",
             "class",
             "size",
@@ -529,8 +520,6 @@ impl Store {
             "until",
             "vtype",
             "vint",
-            "settlement_rows",
-            "settlement_bytes",
             "definition_type",
             "generation",
             "vrid",
@@ -542,10 +531,6 @@ impl Store {
             "count",
             "bytes",
             "source_binding_revision",
-            "account_kind",
-            "delegation",
-            "link_kind",
-            "account_revision",
         ] {
             schema.add_property(PropertyDef::new(name, PropertyType::Int));
         }
@@ -557,7 +542,6 @@ impl Store {
             "searchable",
             "retired",
             "approved",
-            "owner_reported",
         ] {
             schema.add_property(PropertyDef::new(name, PropertyType::Bool));
         }
