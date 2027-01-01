@@ -88,7 +88,7 @@ fn candidate_probes(
     }
     if !descriptors.is_empty() {
         entries.push(
-            "UNWIND $descriptors AS claim MATCH (n:OmRow {claim:claim}) MATCH (a:OmAsset {asset_id:n.parent})"
+            "UNWIND $descriptors AS descriptor MATCH (n:OmSourceClaim {descriptor:descriptor}) MATCH (a:OmAsset {asset_id:n.asset_id})"
                 .to_owned(),
         );
     }
@@ -97,7 +97,7 @@ fn candidate_probes(
         let visible = assets::visible_clause_for(context, Some(name), values, "a");
         values.insert(format!("probe{index}"), text(probe));
         let mut reported = format!(
-            "EXISTS {{ MATCH (o:OmRow {{parent:a.asset_id}}) WHERE o.layer IN ['observed','imported'] AND o.claim=$probe{index} }}"
+            "EXISTS {{ MATCH (o:OmSourceClaim {{asset_id:a.asset_id}}) WHERE o.descriptor=$probe{index} }}"
         );
         let mut labels = resource::candidate_labels(kinds, name).peekable();
         if labels.peek().is_some() {
@@ -333,44 +333,44 @@ impl Store {
             values.insert("after".into(), text(string(last, "asset_id")?));
         }
         let more = rows.len() > 25;
-        let mut parents = Vec::with_capacity(50);
+        let mut subjects = Vec::with_capacity(25);
         let mut shown = Vec::with_capacity(25);
         for row in rows.iter().take(25) {
             let target = stored::resource(row)?;
             shown.push(text(asset_key(target)));
-            for parent in [asset_key(target), parent(target)] {
-                parents.push(Value::Map(BTreeMap::from([
-                    ("parent".into(), text(parent)),
-                    ("asset_key".into(), text(asset_key(target))),
-                ])));
-            }
+            subjects.push(Value::Map(props([
+                ("parent", text(parent(target))),
+                ("asset", text(asset_key(target))),
+            ])));
         }
         let resources = tx
             .query(
                 "UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key}) RETURN properties(a) AS p",
-                params([("keys", Value::Array(shown))]),
+                params([("keys", Value::Array(shown.clone()))]),
             )?
             .into_iter()
             .map(|row| Ok((stored::resource(&row)?, row)))
             .collect::<Result<BTreeMap<_, _>>>()?;
-        let mut fact_values = HashMap::from([
-            ("parents".into(), Value::Array(parents)),
-            (
-                "fields".into(),
-                Value::Array(DESCRIPTORS.iter().map(|v| text(*v)).collect()),
-            ),
-        ]);
-        let identity = assets::visible_clause_for(context, Some(FIELD), &mut fact_values, "a");
-        let mut allowed_fields = Vec::with_capacity(DESCRIPTORS.len());
-        for field in DESCRIPTORS {
-            let allowed = assets::visible_clause_for(context, Some(field), &mut fact_values, "a");
-            allowed_fields.push(format!("(n.field='{field}' AND {allowed})"));
-        }
-        let facts = tx.query(
-            &format!("UNWIND $parents AS subject MATCH (n:OmRow {{parent:subject.parent}}) MATCH (a:OmAsset {{asset_id:subject.asset_key}}) WHERE (n.layer IN ['observed','imported'] AND n.field IN $fields AND ({})) OR (n.parent ENDS WITH '/identity-evidence' AND {identity}) RETURN properties(n) AS p LIMIT 2049", allowed_fields.join(" OR ")),
-            Some(fact_values),
+        let mut values = HashMap::from([("subjects".into(), Value::Array(subjects))]);
+        let allowed = assets::visible_clause_for(context, Some(FIELD), &mut values, "a");
+        let identities = tx.query(
+            &format!("UNWIND $subjects AS subject MATCH (n:OmRow {{parent:subject.parent}}) MATCH (a:OmAsset {{asset_id:subject.asset}}) WHERE {allowed} RETURN properties(n) AS p LIMIT {}", MAX_CHILDREN + 1),
+            Some(values),
         )?;
-        if facts.len() > MAX_CHILDREN {
+        let mut values = HashMap::from([("keys".into(), Value::Array(shown))]);
+        let allowed_fields = DESCRIPTORS
+            .iter()
+            .map(|field| {
+                let allowed = assets::visible_clause_for(context, Some(field), &mut values, "a");
+                format!("(n.field='{field}' AND {allowed})")
+            })
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let claims = tx.query(
+            &format!("UNWIND $keys AS key MATCH (n:OmSourceClaim {{asset_id:key}}) MATCH (a:OmAsset {{asset_id:key}}) WHERE {allowed_fields} RETURN properties(n) AS p LIMIT {}", MAX_CHILDREN + 1),
+            Some(values),
+        )?;
+        if identities.len() + claims.len() > MAX_CHILDREN {
             return Err(Error::Limit);
         }
         let mut items = Vec::with_capacity(rows.len().min(25));
@@ -396,20 +396,21 @@ impl Store {
             };
             let mut identity = Vec::with_capacity(MAX_CLAIMS * current_facts::MAX_SOURCES);
             let mut observations = Vec::new();
-            for fact in &facts {
-                if fact.get("parent").and_then(Value::as_str) == Some(&identity_parent)
-                    && context.field(target, kind, FIELD, false)
-                {
-                    identity.push(
-                        api::HostIdentityClaim::decode(binary(fact, "payload")?)
-                            .map_err(|_| Error::Corrupt)?,
-                    );
-                } else if fact.get("parent").and_then(Value::as_str) == Some(&asset) {
-                    let name = string(fact, "field")?;
-                    if !context.field(target, kind, &name, false) {
-                        continue;
+            if context.field(target, kind, FIELD, false) {
+                for fact in &identities {
+                    if fact.get("parent").and_then(Value::as_str) == Some(&identity_parent) {
+                        identity.push(
+                            api::HostIdentityClaim::decode(binary(fact, "payload")?)
+                                .map_err(|_| Error::Corrupt)?,
+                        );
                     }
-                    observations.push((inventory::read_field(fact)?, string(fact, "source")?));
+                }
+            }
+            for claim in &claims {
+                if claim.get(stored::ASSET_ID.name).and_then(Value::as_str) == Some(&asset)
+                    && context.field(target, kind, &string(claim, value::FIELD.name)?, false)
+                {
+                    observations.push((value::read(claim)?, string(claim, "source")?));
                 }
             }
             let mut explanation = api::IdentityCandidateExplanation::default();

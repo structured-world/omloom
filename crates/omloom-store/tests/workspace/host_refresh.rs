@@ -138,8 +138,8 @@ fn equal_and_partial_refresh_keep_current_only_field_windows() -> TestResult {
     host_import::accept(&store, &host_import::preview(&store, request.clone())?)?;
     let evidence = read(&store, &accepted.targets[2])?;
     let source = &evidence.observed[0].evidence.as_ref().unwrap().source_id;
-    let value_key = format!("{}/observed/{source}/name", accepted.targets[2].asset_id);
-    let value_version = row_version(&store, &value_key)?;
+    let interface = &accepted.targets[2].asset_id;
+    let value_version = observed_version(&store, interface, source, "name")?;
     let before = store.usage()?;
     assert!(matches!(
         call(&store, &operator(), Command::HostImport(request.clone()))?,
@@ -169,7 +169,7 @@ fn equal_and_partial_refresh_keep_current_only_field_windows() -> TestResult {
     assert_eq!(window("name"), 300);
     assert_eq!(window("description"), 200);
     assert_eq!(
-        row_version(&store, &value_key)?,
+        observed_version(&store, interface, source, "name")?,
         value_version,
         "freshening an equal value must not rewrite its row"
     );

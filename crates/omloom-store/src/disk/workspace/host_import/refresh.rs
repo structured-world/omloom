@@ -1,4 +1,4 @@
-use super::*;
+use super::{evidence::Layer, *};
 
 impl Tx<'_> {
     pub(super) fn refresh_source(
@@ -109,33 +109,7 @@ impl Tx<'_> {
             return Ok((None, Vec::new()));
         }
         let source = source.get_or_insert_with(|| SourceId::generate().to_string());
-        let asset = asset_key(target);
-        let children = self.children(&asset)?;
-        let additional = node
-            .fields
-            .iter()
-            .filter(|field| {
-                let key = format!("{asset}/observed/{source}/{}", field.name);
-                !children
-                    .iter()
-                    .any(|row| row.get("key").and_then(Value::as_str) == Some(key.as_str()))
-            })
-            .count()
-            * 2;
-        if children.len() + additional > MAX_CHILDREN {
-            return Err(Error::Limit);
-        }
-        let by_key = children
-            .iter()
-            .map(|row| {
-                Ok((
-                    row.get("key")
-                        .and_then(Value::as_str)
-                        .ok_or(Error::Corrupt)?,
-                    row,
-                ))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
+        let known = self.evidence(target.asset)?;
         let observation = wire::Observation {
             evidence: Some(wire::Evidence {
                 source_id: source.clone(),
@@ -149,17 +123,24 @@ impl Tx<'_> {
         };
         let mut previous = Vec::new();
         for field in &node.fields {
-            let key = format!("{asset}/observed/{source}/{}", field.name);
-            if let Some(row) = by_key.get(key.as_str()) {
-                previous.push(super::super::super::inventory::read_field(row)?);
+            let id = evidence::claim_id(target.asset, Layer::Observed, source, &field.name);
+            if let Some(claim) = known.get(&id) {
+                previous.push(claim.value()?);
             }
         }
         let update = wire::Asset {
             observed: vec![observation],
             ..Default::default()
         };
-        super::super::super::inventory::validate_evidence(&update, &children, &by_key)?;
-        self.put_observations(&asset, kind, &update.observed, "observed", false, &by_key)?;
+        known.admit(&update)?;
+        self.record_observations(
+            target.asset,
+            kind,
+            Layer::Observed,
+            &update.observed,
+            false,
+            &known,
+        )?;
         Ok((Some(source.clone()), previous))
     }
 }

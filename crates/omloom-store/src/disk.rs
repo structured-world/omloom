@@ -42,6 +42,7 @@ const MAX_CHILDREN: usize = 2048;
 mod audit;
 mod custom;
 mod deltas;
+mod evidence;
 mod field_violation;
 mod inventory;
 mod lifecycle;
@@ -470,10 +471,6 @@ impl Store {
             "incarnation",
             "layer",
             "authority",
-            "connection",
-            "object_kind",
-            "object_id",
-            "lifetime",
             "field",
             "source",
             "claim",
@@ -532,7 +529,6 @@ impl Store {
             "kind",
             "adoption",
             "observed",
-            "valid",
             "inventory_revision",
             "state",
             "outcome",
@@ -720,7 +716,7 @@ impl Store {
         for query in [
             "MATCH (n:OmRow {parent:'relations'}) RETURN n.key AS key LIMIT 1",
             &class_probe,
-            "MATCH (n:OmRow {layer:'mapping'}) RETURN n.key AS key LIMIT 1",
+            "MATCH (n:OmRow {layer:'probe'}) RETURN n.key AS key LIMIT 1",
             "MATCH (n:OmRow {asset:'probe'}) RETURN n.key AS key LIMIT 1",
             "MATCH (n:OmRow {to_asset:'probe'}) RETURN n.key AS key LIMIT 1",
             "MATCH (n:OmRow {group:'probe'}) RETURN n.key AS key LIMIT 1",

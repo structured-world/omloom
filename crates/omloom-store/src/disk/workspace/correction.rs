@@ -78,8 +78,12 @@ impl Tx<'_> {
         now: u64,
     ) -> Result<()> {
         let (from, to) = pair(mapping)?;
-        let rows = self.children(&asset_key(from))?;
-        self.move_correction_observations(context, from, to, kind, &rows)?;
+        // Current claims and their windows move together under their original
+        // source IDs, independently of intended-field choices.
+        self.move_correction_observations(context, from, to, kind)?;
+        if !self.source_mappings(from.asset)?.is_empty() {
+            return Err(Error::Conflict);
+        }
         let choices: BTreeMap<_, _> = mapping
             .fields
             .iter()
@@ -106,15 +110,8 @@ impl Tx<'_> {
                 changes.push(field);
             }
         }
-        for row in rows {
-            if matches!(
-                row.get("layer").and_then(Value::as_str),
-                Some("observed" | "imported" | "freshness")
-            ) {
-                // Current claims and their windows move together under their
-                // original source IDs, independently of intended-field choices.
-                continue;
-            } else if row.contains_key("facet") {
+        for row in self.children(&asset_key(from))? {
+            if row.contains_key("facet") {
                 // Declarations are not transferred. An inherited binding is
                 // recomputed through its changed relation; explicit conflicts
                 // must first be resolved in the responsibility editor.

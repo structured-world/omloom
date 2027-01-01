@@ -1089,15 +1089,19 @@ fn requirements_observation_expiry_and_field_rights_preserve_unknown() -> TestRe
     let mut store = Store::open(dir.path(), policy())?;
     let actor = operator();
     let target = create(&store, &actor, K::Device, "Dated measurement")?;
+    static EXPLAINED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     store.set_diagnostic_query_check(|db, statement| {
-        if statement.contains("n.layer='observed'") || statement.contains("n.layer='freshness'") {
+        if statement.contains("AS lookup MATCH (n:OmSourceClaim")
+            || statement.contains("AS id MATCH (n:OmClaimFreshness")
+        {
+            EXPLAINED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let plan = db
                 .explain_plan(statement, None)
                 .expect("selected evidence plan")
                 .explain();
             assert!(
                 plan.contains("IndexScan"),
-                "selected evidence must use its parent index: {plan}"
+                "selected evidence must be found through an index: {plan}"
             );
         }
     });
@@ -1129,6 +1133,7 @@ fn requirements_observation_expiry_and_field_rights_preserve_unknown() -> TestRe
     field.layer = api::RequirementLayer::Observed as i32;
     let before = store.usage()?;
     let result = evaluate(&store, &actor, &target, vec![node.clone()], 0)?;
+    assert_eq!(EXPLAINED.load(std::sync::atomic::Ordering::Relaxed), 2);
     assert_eq!(result.reason, api::RequirementReason::Stale as i32);
     assert!(
         !result.results[0]
@@ -1246,7 +1251,7 @@ fn requirements_many_sources_use_two_bounded_evidence_queries() -> TestResult {
         60,
     )?;
     store.set_diagnostic_query_check(|_, statement| {
-        if statement.contains("n.layer='observed'") || statement.contains("n.layer='freshness'") {
+        if statement.contains("n:OmSourceClaim") || statement.contains("n:OmClaimFreshness") {
             QUERIES.fetch_add(1, Ordering::Relaxed);
         }
     });

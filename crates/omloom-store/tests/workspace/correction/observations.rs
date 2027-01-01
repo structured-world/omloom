@@ -76,6 +76,56 @@ fn ordered(mut values: Vec<wire::Observation>) -> Vec<wire::Observation> {
     values
 }
 
+// A connection still tracks its object under the duplicate, so merging that duplicate
+// away would leave the object without a resource.
+#[test]
+fn a_duplicate_adopted_from_a_connection_is_not_merged() -> TestResult {
+    use omloom_contracts::ids::ConnectionId;
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let accepted = refreshed(&store, 'a')?;
+    let retained = &accepted[0];
+    let authority = store.asset(AssetRef::try_from(retained)?)?.intended[0]
+        .authority_id
+        .clone();
+    let mut duplicate = asset();
+    duplicate.kind = store.asset(AssetRef::try_from(retained)?)?.kind;
+    duplicate.intended[0].authority_id = authority;
+    let target = duplicate.target.clone().ok_or("target")?;
+    let save = |asset: &wire::Asset, expected| {
+        store.save_asset(
+            &admit(wire::record::Body::Asset(asset.clone())),
+            expected,
+            "operator",
+            300,
+        )
+    };
+    duplicate.sources = vec![wire::SourceIdentity {
+        connection_id: ConnectionId::generate().to_string(),
+        object: Some(wire::SourceObject {
+            object_kind: "qemu".into(),
+            object_id: "100".into(),
+            incarnation_evidence: Some("first".into()),
+        }),
+    }];
+    save(&duplicate, None)?;
+    let before = store.usage()?;
+    let attempt = || {
+        prepare(
+            &store,
+            vec![mapping(&target, retained)],
+            api::IdentityDecision::DuplicateInstallation,
+        )
+    };
+    assert!(matches!(attempt(), Err(Error::Conflict)));
+    assert_eq!(store.usage()?, before);
+    // Without that connection nothing else stands in the way.
+    duplicate.sources.clear();
+    save(&duplicate, Some(1))?;
+    attempt()?;
+    Ok(())
+}
+
 // Correcting refreshed duplicates must preserve both source identities and
 // partial freshness windows in both evidence layers. Reversal rechecks every
 // observed field's rights.

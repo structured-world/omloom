@@ -727,22 +727,14 @@ impl Tx<'_> {
                 .get(&name)
                 .into_iter()
                 .flatten()
-                .map(|row| {
-                    let key = row
-                        .get("key")
-                        .and_then(Value::as_str)
-                        .ok_or(Error::Corrupt)?;
-                    let fresh = inputs.freshness.get(key).ok_or(Error::Corrupt)?;
+                .map(|claim| {
                     Ok(api::RequirementEvidence {
-                        source: string(row, "source")?,
-                        revision: fresh
-                            .get("source_revision")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned),
-                        observed_at_ms: Some(number(fresh, "observed")?),
-                        valid_until_ms: Some(number(fresh, "valid")?),
-                        scan_id: fresh.get("scan").and_then(Value::as_str).map(str::to_owned),
-                        value: Some(inventory::read_field(row)?),
+                        source: claim.source.clone(),
+                        revision: claim.source_revision().map(str::to_owned),
+                        observed_at_ms: Some(claim.observed_at()?),
+                        valid_until_ms: Some(claim.valid_until()?),
+                        scan_id: claim.scan_id().map(str::to_owned),
+                        value: Some(claim.value()?),
                     })
                 })
                 .collect::<Result<_>>()?

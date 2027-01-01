@@ -6,8 +6,7 @@ pub(super) struct Inputs {
     pub assets: BTreeMap<String, Properties>,
     /// Accepted values by resource and field name.
     pub accepted: BTreeMap<(String, String), wire::IntendedField>,
-    pub observed: BTreeMap<(String, String), Vec<Properties>>,
-    pub freshness: BTreeMap<String, Properties>,
+    pub observed: BTreeMap<(String, String), Vec<evidence::Claim>>,
 }
 
 impl Inputs {
@@ -68,45 +67,15 @@ impl Inputs {
             }
         }
         input.accepted = tx.accepted_selected(&input.assets, accepted)?;
-        if observed.is_empty() {
-            return Ok(input);
-        }
-        let lookups = observed
-            .iter()
-            .map(|(parent, field)| {
-                Value::Map(props([("parent", text(parent)), ("field", text(field))]))
-            })
-            .collect();
-        let rows = tx.query("UNWIND $lookups AS lookup MATCH (n:OmRow {parent:lookup.parent}) WHERE n.layer='observed' AND n.field=lookup.field RETURN properties(n) AS p LIMIT 2049",
-            params([("lookups", Value::Array(lookups))]))?;
-        if rows.len() > 2048 {
-            return Err(Error::Limit);
-        }
-        let mut claims = Vec::with_capacity(rows.len());
-        let mut parents = BTreeSet::new();
-        for row in rows {
-            let parent = string(&row, "parent")?;
-            let field = string(&row, "field")?;
-            if !observed.contains(&(parent.clone(), field.clone())) {
-                return Err(Error::Corrupt);
-            }
-            parents.insert(parent.clone());
-            claims.push(text(string(&row, "key")?));
-            let values = input.observed.entry((parent, field)).or_default();
+        for (asset, claim) in tx.observed_selected(&observed, 2048)? {
+            let values = input
+                .observed
+                .entry((asset, claim.field.clone()))
+                .or_default();
             if values.len() == 32 {
                 return Err(Error::Limit);
             }
-            values.push(row);
-        }
-        if !claims.is_empty() {
-            let windows = tx.query("UNWIND $parents AS parent MATCH (n:OmRow {parent:parent}) WHERE n.layer='freshness' AND n.claim IN $keys RETURN properties(n) AS p LIMIT 2049",
-                params([("parents", Value::Array(parents.iter().map(text).collect())), ("keys", Value::Array(claims))]))?;
-            if windows.len() > 2048 {
-                return Err(Error::Limit);
-            }
-            for row in windows {
-                input.freshness.insert(string(&row, "claim")?, row);
-            }
+            values.push(claim);
         }
         Ok(input)
     }

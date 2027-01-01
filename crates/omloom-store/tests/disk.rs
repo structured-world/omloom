@@ -27,10 +27,14 @@ fn identical_input_reads_and_reopen() -> TestResult {
     assert_eq!(store.usage()?, before);
     let plan = store.query_plan()?;
     assert!(plan.contains("Index"), "{plan}");
-    let children = store.diagnostic_database().explain_cypher(
-        "MATCH (n:OmRow) WHERE n.parent='asset/example' RETURN properties(n) AS p LIMIT 2049",
-    )?;
-    assert!(children.contains("IndexScan"), "{children}");
+    for statement in [
+        "MATCH (n:OmSourceClaim {asset_id:'example'}) RETURN properties(n) AS p LIMIT 2049",
+        "MATCH (n:OmClaimFreshness {asset_id:'example'}) RETURN properties(n) AS p LIMIT 2049",
+        "MATCH (n:OmSourceMapping {asset_id:'example'}) RETURN properties(n) AS p LIMIT 2049",
+    ] {
+        let plan = store.diagnostic_database().explain_cypher(statement)?;
+        assert!(plan.contains("IndexScan"), "{plan}");
+    }
     drop(store);
     let reopened = Store::open(dir.path(), policy())?;
     assert_eq!(reopened.asset(target)?.intended, asset.intended);
@@ -58,8 +62,7 @@ fn independent_partial_freshness_and_conflicting_sources() -> TestResult {
         100,
     )?;
     asset.observed = vec![observation(&source, 200, vec![text_field("b", "current")])];
-    let value_key = format!("{}/observed/{source}/b", target.asset);
-    let before = row_version(&store, &value_key)?;
+    let before = observed_version(&store, target.asset, &source, "b")?;
     assert_eq!(
         store.refresh_asset(
             &admit(record::Body::Asset(asset.clone())),
@@ -70,7 +73,10 @@ fn independent_partial_freshness_and_conflicting_sources() -> TestResult {
         )?,
         1
     );
-    assert_eq!(row_version(&store, &value_key)?, before);
+    assert_eq!(
+        observed_version(&store, target.asset, &source, "b")?,
+        before
+    );
     asset.observed = vec![observation(
         &SourceId::generate().to_string(),
         250,
@@ -894,6 +900,74 @@ fn archive_reclaims_claims_without_releasing_unknown_effects() -> TestResult {
     ));
     let activity = store.activity(&target.asset.to_string(), 10)?;
     assert_eq!(activity[0].action, "inventory.archived");
+    Ok(())
+}
+
+// An object of a source belongs to one resource. Its replacement under the same name is
+// another object, and archival does not free it to be adopted again unnoticed.
+#[test]
+fn a_source_object_is_adopted_once_and_survives_archival() -> TestResult {
+    use omloom_contracts::wire::{Adoption, SourceIdentity, SourceObject};
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let connection = ConnectionId::generate().to_string();
+    let source = |lifetime: &str| SourceIdentity {
+        connection_id: connection.clone(),
+        object: Some(SourceObject {
+            object_kind: "qemu".into(),
+            object_id: "100".into(),
+            incarnation_evidence: Some(lifetime.into()),
+        }),
+    };
+    let mut first = asset();
+    first.sources = vec![source("first")];
+    let owner = target(&first);
+    store.save_asset(&admit(record::Body::Asset(first.clone())), None, "admin", 1)?;
+    assert_eq!(store.asset(owner)?.sources, first.sources);
+    let before = store.usage()?;
+    store.save_asset(
+        &admit(record::Body::Asset(first.clone())),
+        Some(1),
+        "admin",
+        2,
+    )?;
+    assert_eq!(
+        store.usage()?,
+        before,
+        "an exact repeat must change nothing"
+    );
+
+    let mut replaced = first.clone();
+    replaced.sources = vec![source("second")];
+    assert!(matches!(
+        store.save_asset(&admit(record::Body::Asset(replaced)), Some(1), "admin", 3),
+        Err(Error::Conflict)
+    ));
+    let mut other = asset();
+    other.sources = first.sources.clone();
+    let other = admit(record::Body::Asset(other));
+    assert!(matches!(
+        store.save_asset(&other, None, "admin", 4),
+        Err(Error::Conflict)
+    ));
+
+    first.adoption = Adoption::Archived as i32;
+    store.save_asset(
+        &admit(record::Body::Asset(first.clone())),
+        Some(1),
+        "admin",
+        5,
+    )?;
+    assert_eq!(store.asset(owner)?.sources, first.sources);
+    let usage = store.usage()?;
+    assert_eq!(usage.rows[Class::Checkpoint as usize], 1);
+    drop(store);
+    let store = Store::open(dir.path(), policy())?;
+    assert!(matches!(
+        store.save_asset(&other, None, "admin", 6),
+        Err(Error::Conflict)
+    ));
+    assert_eq!(store.usage()?, usage);
     Ok(())
 }
 

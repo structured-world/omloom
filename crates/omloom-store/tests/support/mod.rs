@@ -83,8 +83,18 @@ pub fn plan<'a>(target: AssetRef, arguments: &'a [wire::Field]) -> Plan<'a> {
         expires_at_ms: 100_000,
     }
 }
-pub fn row_version(store: &Store, key: &str) -> Result<Option<u64>, Box<dyn std::error::Error>> {
-    record_version(store, "MATCH (n:OmRow {key:$key}) RETURN id(n) AS id", key)
+/// Version of the value one source observed, apart from the window it was seen in.
+pub fn observed_version(
+    store: &Store,
+    asset: impl std::fmt::Display,
+    source: &str,
+    field: &str,
+) -> Result<Option<u64>, Box<dyn std::error::Error>> {
+    record_version(
+        store,
+        "MATCH (n:OmSourceClaim {claim_id:$key}) RETURN id(n) AS id",
+        &format!("{asset}/observed/{source}/{field}"),
+    )
 }
 /// Version of the one record the statement finds by `$key`.
 pub fn record_version(

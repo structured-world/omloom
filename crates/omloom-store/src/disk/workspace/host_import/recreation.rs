@@ -1144,12 +1144,9 @@ impl Tx<'_> {
             return Err(Error::Corrupt);
         }
         if let Some(source) = row.get("authority").and_then(Value::as_str) {
-            let key = asset_key(workload);
-            let prefix = format!("{key}/observed/{source}/");
-            for entry in self.children(&key)? {
-                let observed = string(&entry, "key")?;
-                if observed.starts_with(&prefix) {
-                    self.delete(&observed)?;
+            for (id, claim) in self.evidence(workload.asset)?.iter() {
+                if claim.layer == evidence::Layer::Observed && claim.source == source {
+                    self.remove_claim(id, claim)?;
                 }
             }
         }

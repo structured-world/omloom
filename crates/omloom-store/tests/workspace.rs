@@ -1465,8 +1465,7 @@ fn editing_preserves_partial_source_evidence_without_writes() -> TestResult {
         vec![text_field("description", "source value")],
     )];
     store.save_asset(&admit(record::Body::Asset(original)), None, "operator", 50)?;
-    let evidence_key = format!("{}/observed/{source}/description", target.asset);
-    let before = row_version(&store, &evidence_key)?;
+    let before = observed_version(&store, target.asset, &source, "description")?;
     call(
         &store,
         &operator(),
@@ -1481,7 +1480,10 @@ fn editing_preserves_partial_source_evidence_without_writes() -> TestResult {
             parent: None,
         }),
     )?;
-    assert_eq!(row_version(&store, &evidence_key)?, before);
+    assert_eq!(
+        observed_version(&store, target.asset, &source, "description")?,
+        before
+    );
     let current = store.asset(target)?;
     assert_eq!(
         current.observed[0]

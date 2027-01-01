@@ -88,15 +88,15 @@ impl Store {
                     }
                 }
             }
-            let observation_parent = text(asset_key(from));
-            for before in inverse.rows.values().flatten() {
-                if before.get("parent") == Some(&observation_parent)
-                    && matches!(
-                        before.get("layer").and_then(Value::as_str),
-                        Some("observed" | "imported")
-                    )
-                {
-                    let field = string(before, "field")?;
+            let owner = text(asset_key(from));
+            for before in inverse
+                .records
+                .get(evidence::SOURCE_CLAIM.label)
+                .into_iter()
+                .flat_map(|claims| claims.values().flatten())
+            {
+                if before.get(stored::ASSET_ID.name) == Some(&owner) {
+                    let field = string(before, value::FIELD.name)?;
                     for target in [from, to] {
                         if !context.field(target, kind, &field, false)
                             || !context.field(target, kind, &field, true)

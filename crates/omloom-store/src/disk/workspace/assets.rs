@@ -1868,7 +1868,7 @@ impl Store {
             target,
             &row,
             &tx.custom_values(target.asset)?,
-            &tx.children(&asset_key(target))?,
+            &tx.evidence(target.asset)?,
             |name| context.field(target, kind, name, false),
         )?;
         let mut fields: Vec<_> = asset.intended.into_iter().filter_map(|f| f.field).collect();
@@ -2679,21 +2679,9 @@ impl Tx<'_> {
                 &mapping,
             )?;
         }
+        self.retire_evidence(target.asset)?;
         for child in self.children(&key)? {
-            let child_key = string(&child, "key")?;
-            if child.get("layer") == Some(&text("mapping")) {
-                let mut checkpoint = child.clone();
-                super::super::operations::strip_envelope(&mut checkpoint);
-                self.put_against(
-                    &child_key,
-                    &key,
-                    Class::Checkpoint,
-                    checkpoint,
-                    Some(&child),
-                )?;
-            } else {
-                self.delete(&child_key)?;
-            }
+            self.delete(&string(&child, "key")?)?;
         }
         for value in self.custom_values(target.asset)? {
             self.replace_custom_value(&value, None)?;

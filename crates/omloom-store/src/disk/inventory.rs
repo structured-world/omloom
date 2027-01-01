@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    evidence::{Evidence, Layer},
+    *,
+};
 use prost::Message;
 
 #[derive(Clone, Copy)]
@@ -64,15 +67,6 @@ pub(super) fn field_props(field: &wire::Field) -> Result<Properties> {
     ]))
 }
 
-pub(super) fn subject_field_props(kind: i32, field: &wire::Field) -> Result<Properties> {
-    let mut properties = field_props(field)?;
-    if workspace::host_identity::matching::subject_kind(kind)
-        && let Some(probe) = workspace::host_identity::matching::descriptor(field)
-    {
-        properties.insert("claim".into(), text(probe));
-    }
-    Ok(properties)
-}
 pub(super) fn read_field(p: &Properties) -> Result<wire::Field> {
     let value = match number(p, "vtype")? {
         1 => field::Value::Text(string(p, "vtext")?),
@@ -117,41 +111,17 @@ pub(super) fn read_field(p: &Properties) -> Result<wire::Field> {
     })
 }
 
-pub(super) fn field_matches(field: &wire::Field, p: &Properties) -> bool {
-    match field.value.as_ref() {
-        Some(field::Value::Text(value)) => {
-            p.get("vtype").and_then(Value::as_int) == Some(1)
-                && p.get("vtext").and_then(Value::as_str) == Some(value.as_str())
-        }
-        Some(field::Value::Integer(value)) => {
-            p.get("vtype").and_then(Value::as_int) == Some(2)
-                && p.get("vint").and_then(Value::as_int) == Some(*value)
-        }
-        Some(field::Value::Flag(value)) => {
-            p.get("vtype").and_then(Value::as_int) == Some(3)
-                && p.get("vflag").and_then(Value::as_bool) == Some(*value)
-        }
-        Some(field::Value::Clear(0)) => p.get("vtype").and_then(Value::as_int) == Some(4),
-        Some(field::Value::Equipment(value)) => {
-            p.get("vtype").and_then(Value::as_int) == Some(5)
-                && omloom_contracts::equipment::encode(value)
-                    .is_ok_and(|b| p.get("payload") == Some(&Value::Binary(b)))
-        }
-        _ => false,
-    }
-}
-
-type EvidenceWindow<'a> = (Option<&'a str>, Option<&'a str>, u64, u64);
 /// A resource as its callers see it: `custom` are its accepted values of defined
-/// fields, `rows` the evidence and source identities recorded beside it.
+/// fields, `evidence` what sources say about it. The source objects it was
+/// adopted from are left to the caller that shows them.
 pub(super) fn asset_projection(
     target: AssetRef,
     root: &Properties,
     custom: &[Properties],
-    rows: &[Properties],
+    evidence: &Evidence,
     include: impl Fn(&str) -> bool,
 ) -> Result<wire::Asset> {
-    let mut output = wire::Asset {
+    Ok(wire::Asset {
         target: Some(wire::AssetRef {
             asset_id: target.asset.to_string(),
             incarnation: target.incarnation.to_string(),
@@ -160,217 +130,10 @@ pub(super) fn asset_projection(
         adoption: number(root, "adoption")? as i32,
         revision: number(root, "revision")?,
         intended: custom::accepted(root, custom, &include)?,
+        imported: evidence.observations(Layer::Imported, &include)?,
+        observed: evidence.observations(Layer::Observed, &include)?,
         ..Default::default()
-    };
-    let by_key: BTreeMap<&str, &Properties> = rows
-        .iter()
-        .map(|p| {
-            Ok((
-                p.get("key").and_then(Value::as_str).ok_or(Error::Corrupt)?,
-                p,
-            ))
-        })
-        .collect::<Result<_>>()?;
-    for p in rows {
-        let Some(Value::String(layer)) = p.get("layer") else {
-            continue;
-        };
-        if matches!(layer.as_str(), "observed" | "imported")
-            && !include(
-                p.get("field")
-                    .and_then(Value::as_str)
-                    .ok_or(Error::Corrupt)?,
-            )
-        {
-            continue;
-        }
-        match layer.as_str() {
-            "mapping" => output.sources.push(wire::SourceIdentity {
-                connection_id: string(p, "connection")?,
-                object: Some(wire::SourceObject {
-                    object_kind: string(p, "object_kind")?,
-                    object_id: string(p, "object_id")?,
-                    incarnation_evidence: Some(string(p, "lifetime")?),
-                }),
-            }),
-            "observed" | "imported" => {
-                let fresh_key = format!("{}/freshness", string(p, "key")?);
-                let fresh = by_key.get(fresh_key.as_str()).ok_or(Error::Corrupt)?;
-                let evidence = wire::Evidence {
-                    source_id: string(p, "source")?,
-                    source_revision: fresh
-                        .get("source_revision")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    observed_at_ms: number(fresh, "observed")?,
-                    valid_until_ms: number(fresh, "valid")?,
-                    fields: vec![read_field(p)?],
-                };
-                let scan_id = fresh.get("scan").and_then(Value::as_str).map(str::to_owned);
-                let groups = if layer == "observed" {
-                    &mut output.observed
-                } else {
-                    &mut output.imported
-                };
-                if let Some(group) = groups.iter_mut().find(|o| {
-                    o.scan_id == scan_id
-                        && o.evidence.as_ref().is_some_and(|e| {
-                            e.source_id == evidence.source_id
-                                && e.source_revision == evidence.source_revision
-                                && e.observed_at_ms == evidence.observed_at_ms
-                                && e.valid_until_ms == evidence.valid_until_ms
-                        })
-                }) {
-                    group
-                        .evidence
-                        .as_mut()
-                        .ok_or(Error::Corrupt)?
-                        .fields
-                        .extend(evidence.fields);
-                } else {
-                    groups.push(wire::Observation {
-                        scan_id,
-                        evidence: Some(evidence),
-                    });
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(output)
-}
-pub(super) fn validate_evidence(
-    asset: &wire::Asset,
-    children: &[Properties],
-    by_key: &BTreeMap<&str, &Properties>,
-) -> Result<()> {
-    fn borrow<'a>(p: &'a Properties, k: &str) -> Result<&'a str> {
-        p.get(k).and_then(Value::as_str).ok_or(Error::Corrupt)
-    }
-    let mut claims: BTreeMap<(&str, &str, &str), EvidenceWindow<'_>> = BTreeMap::new();
-    for p in children {
-        let Some(Value::String(layer)) = p.get("layer") else {
-            continue;
-        };
-        if layer != "observed" && layer != "imported" {
-            continue;
-        }
-        let fresh_key = format!("{}/freshness", borrow(p, "key")?);
-        let fresh = by_key.get(fresh_key.as_str()).ok_or(Error::Corrupt)?;
-        claims.insert(
-            (layer, borrow(p, "source")?, borrow(p, "field")?),
-            (
-                fresh.get("source_revision").and_then(Value::as_str),
-                fresh.get("scan").and_then(Value::as_str),
-                number(fresh, "observed")?,
-                number(fresh, "valid")?,
-            ),
-        );
-    }
-    for (layer, observations) in [("imported", &asset.imported), ("observed", &asset.observed)] {
-        for observation in observations {
-            let evidence = observation.evidence.as_ref().ok_or(Error::Invalid)?;
-            for field in &evidence.fields {
-                claims.insert(
-                    (layer, &evidence.source_id, &field.name),
-                    (
-                        evidence.source_revision.as_deref(),
-                        observation.scan_id.as_deref(),
-                        evidence.observed_at_ms,
-                        evidence.valid_until_ms,
-                    ),
-                );
-            }
-        }
-    }
-    if claims.len() * 2 + asset.intended.len() + asset.sources.len() > MAX_CHILDREN {
-        return Err(Error::Limit);
-    }
-    let mut per_source = BTreeMap::new();
-    let mut groups = std::collections::BTreeSet::new();
-    for ((layer, source, _), window) in claims {
-        let count = per_source.entry((layer, source)).or_insert(0usize);
-        *count += 1;
-        if *count > 256 {
-            return Err(Error::Limit);
-        }
-        groups.insert((layer, source, window));
-    }
-    for layer in ["observed", "imported"] {
-        if per_source.keys().filter(|(l, _)| *l == layer).count() > 32
-            || groups.iter().filter(|(l, _, _)| *l == layer).count() > 256
-        {
-            return Err(Error::Limit);
-        }
-    }
-    Ok(())
-}
-
-impl Tx<'_> {
-    pub(super) fn put_observations(
-        &mut self,
-        key: &str,
-        kind: i32,
-        observations: &[wire::Observation],
-        layer: &str,
-        kind_changed: bool,
-        by_key: &BTreeMap<&str, &Properties>,
-    ) -> Result<bool> {
-        let mut changed_any = false;
-        for observation in observations {
-            let evidence = observation.evidence.as_ref().ok_or(Error::Invalid)?;
-            for field in &evidence.fields {
-                let child = format!("{key}/{layer}/{}/{}", evidence.source_id, field.name);
-                let previous = by_key.get(child.as_str()).copied();
-                let changed = !previous.is_some_and(|p| field_matches(field, p));
-                self.validate_equipment_change(kind, field, kind_changed || changed)?;
-                if changed {
-                    let mut value = subject_field_props(kind, field)?;
-                    value.extend(props([
-                        ("layer", text(layer)),
-                        ("source", text(&evidence.source_id)),
-                    ]));
-                    changed_any |=
-                        self.put_against(&child, key, Class::Evidence, value, previous)?;
-                }
-                // Reattestation changes only this field's small evidence window.
-                let fresh_key = format!("{child}/freshness");
-                let prior = by_key.get(fresh_key.as_str()).copied();
-                if prior.is_some_and(|p| {
-                    p.get("source_revision").and_then(Value::as_str)
-                        == evidence.source_revision.as_deref()
-                        && p.get("scan").and_then(Value::as_str) == observation.scan_id.as_deref()
-                        && p.get("observed").and_then(Value::as_int)
-                            == i64::try_from(evidence.observed_at_ms).ok()
-                        && p.get("valid").and_then(Value::as_int)
-                            == i64::try_from(evidence.valid_until_ms).ok()
-                }) {
-                    continue;
-                }
-                changed_any |= self.put_against(
-                    &fresh_key,
-                    key,
-                    Class::Evidence,
-                    props([
-                        ("layer", text("freshness")),
-                        ("claim", text(&child)),
-                        (
-                            "source_revision",
-                            evidence.source_revision.as_ref().map_or(Value::Null, text),
-                        ),
-                        (
-                            "scan",
-                            observation.scan_id.as_ref().map_or(Value::Null, text),
-                        ),
-                        ("observed", int(evidence.observed_at_ms)?),
-                        ("valid", int(evidence.valid_until_ms)?),
-                    ]),
-                    prior,
-                )?;
-            }
-        }
-        Ok(changed_any)
-    }
+    })
 }
 
 impl Store {
@@ -436,7 +199,6 @@ impl Store {
                 return Err(Error::Invalid);
             }
         }
-        let children = tx.children(&key)?;
         if asset.kind != wire::AssetKind::Container as i32
             && old.as_ref().is_some_and(|p| {
                 p.get("kind").and_then(Value::as_int) == Some(wire::AssetKind::Container as i64)
@@ -453,7 +215,11 @@ impl Store {
             // archival or retyping; hidden endpoints would strand those records.
             tx.require_no_ipam_state(target)?;
             tx.require_no_account_references(target)?;
-            if children.iter().any(|row| row.contains_key("link_kind")) {
+            if tx
+                .children(&key)?
+                .iter()
+                .any(|row| row.contains_key("link_kind"))
+            {
                 return Err(Error::Conflict);
             }
             let attached=tx.query("MATCH (n:OmRow) WHERE n.parent='relations' AND (n.asset=$asset OR n.to_asset=$asset) RETURN {} AS p LIMIT 1",params([("asset",text(target.asset.to_string()))]))?;
@@ -471,15 +237,9 @@ impl Store {
                 return number(old, "revision");
             }
             tx.retire_current_facts(target)?;
-            for row in children {
-                let child = string(&row, "key")?;
-                if row.get("layer") == Some(&text("mapping")) {
-                    let mut checkpoint = row;
-                    super::operations::strip_envelope(&mut checkpoint);
-                    tx.put(&child, &key, Class::Checkpoint, checkpoint)?;
-                } else {
-                    tx.delete(&child)?;
-                }
+            tx.retire_evidence(target.asset)?;
+            for row in tx.children(&key)? {
+                tx.delete(&string(&row, "key")?)?;
             }
             let revision = number(old, "revision")?
                 .checked_add(1)
@@ -501,16 +261,8 @@ impl Store {
         }) {
             return Err(Error::Conflict);
         }
-        let by_key: BTreeMap<&str, &Properties> = children
-            .iter()
-            .map(|p| {
-                Ok((
-                    p.get("key").and_then(Value::as_str).ok_or(Error::Corrupt)?,
-                    p,
-                ))
-            })
-            .collect::<Result<_>>()?;
-        validate_evidence(asset, &children, &by_key)?;
+        let known = tx.evidence(target.asset)?;
+        known.admit(asset)?;
         tx.validate_full_asset_fields(target, asset)?;
         let kind_changed = old
             .as_ref()
@@ -557,65 +309,21 @@ impl Store {
             intent_changed |= tx.accept_field(target, &mut row, field, &intended.authority_id)?;
         }
         intent_changed |= tx.withdraw_fields(target, &mut row, |name| keep.contains(name))?;
-        let mut mapping_keys = std::collections::BTreeSet::new();
-        for source in &asset.sources {
-            let object = source.object.as_ref().ok_or(Error::Invalid)?;
-            let mapping = format!(
-                "mapping/{}/{}/{}",
-                source.connection_id,
-                hex(object.object_kind.as_bytes()),
-                hex(object.object_id.as_bytes())
-            );
-            mapping_keys.insert(mapping.clone());
-            if let Some(previous) = by_key.get(mapping.as_str()) {
-                if previous.get("lifetime").and_then(Value::as_str)
-                    != object.incarnation_evidence.as_deref()
-                {
-                    return Err(Error::Conflict);
-                }
-                continue;
-            }
-            if tx.get(&mapping)?.is_some() {
-                return Err(Error::Conflict);
-            }
-            let mut p = target_props(target);
-            p.extend(props([
-                ("layer", text("mapping")),
-                ("connection", text(&source.connection_id)),
-                ("object_kind", text(&object.object_kind)),
-                ("object_id", text(&object.object_id)),
-                (
-                    "lifetime",
-                    text(object.incarnation_evidence.as_ref().ok_or(Error::Invalid)?),
-                ),
-            ]));
-            intent_changed |= tx.put_against(&mapping, &key, Class::Inventory, p, None)?;
+        intent_changed |= tx.replace_source_mappings(target, &asset.sources)?;
+        let mut evidence_changed = false;
+        for (layer, observations) in [
+            (Layer::Imported, &asset.imported),
+            (Layer::Observed, &asset.observed),
+        ] {
+            evidence_changed |= tx.record_observations(
+                target.asset,
+                asset.kind,
+                layer,
+                observations,
+                kind_changed,
+                &known,
+            )?;
         }
-        for p in &children {
-            if p.get("layer") == Some(&text("mapping"))
-                && !mapping_keys.contains(&string(p, "key")?)
-            {
-                tx.delete(&string(p, "key")?)?;
-                intent_changed = true;
-            }
-        }
-        let imported_changed = tx.put_observations(
-            &key,
-            asset.kind,
-            &asset.imported,
-            "imported",
-            kind_changed,
-            &by_key,
-        )?;
-        let observed_changed = tx.put_observations(
-            &key,
-            asset.kind,
-            &asset.observed,
-            "observed",
-            kind_changed,
-            &by_key,
-        )?;
-        let evidence_changed = imported_changed || observed_changed;
         if old.is_some() && evidence_changed && projection.is_none() {
             return Err(Error::Conflict);
         }
@@ -643,8 +351,13 @@ impl Store {
         let tx = self.begin()?;
         let root = tx.asset(target)?;
         let custom = tx.custom_values(target.asset)?;
-        let rows = tx.children(&asset_key(target))?;
-        let output = asset_projection(target, &root, &custom, &rows, |_| true)?;
+        let evidence = tx.evidence(target.asset)?;
+        let mut output = asset_projection(target, &root, &custom, &evidence, |_| true)?;
+        output.sources = tx
+            .source_mappings(target.asset)?
+            .iter()
+            .map(evidence::source_identity)
+            .collect::<Result<_>>()?;
         tx.commit()?;
         Ok(output)
     }
