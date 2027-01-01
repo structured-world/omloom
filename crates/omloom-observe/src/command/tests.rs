@@ -103,6 +103,33 @@ async fn oversized_output_refunds_only_unused_pipe_capacity() {
     assert_eq!(runner.remaining, 32);
 }
 
+// A listing that finds nothing, or only some of what it looked for, exits with one and
+// says nothing. Its rows are still evidence; a reported error or another status is not.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_listing_without_some_entries_is_not_a_failure() {
+    let mut runner = Runner::new();
+    for (script, expected) in [
+        ("exit 1", Ok("")),
+        ("printf p17; exit 1", Ok("p17")),
+        ("printf p17", Ok("p17")),
+        ("echo broken >&2; exit 1", Err("Command failed")),
+        ("echo denied >&2; exit 1", Err("Permission denied")),
+        ("exit 2", Err("Command failed")),
+    ] {
+        let outcome = runner.list("/bin/sh", &["-c", script]).await;
+        let outcome = outcome.map(|output| output.text);
+        assert_eq!(
+            outcome.as_deref().map_err(String::as_str),
+            expected,
+            "{script}"
+        );
+    }
+    // Any other command still fails with every status but zero.
+    let refused = runner.run("/bin/sh", &["-c", "exit 1"]).await;
+    assert_eq!(refused.err().as_deref(), Some("Command failed"));
+}
+
 // The same deadline applies during startup, pipe reads and process wait. The
 // owned child must be terminated and reaped before returning the failure.
 #[tokio::test]

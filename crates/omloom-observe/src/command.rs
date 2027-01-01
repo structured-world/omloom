@@ -1,5 +1,8 @@
 use super::Result;
-use std::{process::Stdio, time::Duration};
+use std::{
+    process::{ExitStatus, Stdio},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
@@ -70,6 +73,23 @@ impl Runner {
         (self.calls, self.remaining)
     }
     pub async fn run(&mut self, executable: &str, args: &[&str]) -> Result<Output> {
+        self.execute(executable, args, |status, _| status.success())
+            .await
+    }
+    /// Runs a command that, like `lsof`, also exits with one when something it was asked to
+    /// list does not exist. It explains an error on stderr, so a silent one is an answer.
+    pub async fn list(&mut self, executable: &str, args: &[&str]) -> Result<Output> {
+        self.execute(executable, args, |status, reported| {
+            status.success() || (status.code() == Some(1) && reported.is_empty())
+        })
+        .await
+    }
+    async fn execute(
+        &mut self,
+        executable: &str,
+        args: &[&str],
+        answered: fn(ExitStatus, &[u8]) -> bool,
+    ) -> Result<Output> {
         if self.calls == 128 || self.remaining == 0 || Instant::now() >= self.deadline {
             return Err("Collection execution budget exhausted".into());
         }
@@ -121,7 +141,7 @@ impl Runner {
                             .map_err(|_| "Command wait failed".to_owned())
                     }
                 )?;
-                if !status.success() {
+                if !answered(status, &err) {
                     let denied = err.windows(6).any(|v| v == b"denied")
                         || err.windows(13).any(|v| v == b"not permitted");
                     return Err(if denied {

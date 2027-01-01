@@ -681,7 +681,7 @@ async fn sockets(runner: &mut Runner, report: &mut api::HostReport) -> Result<()
     match report.platform.as_str() {
         "macos" => {
             let output = runner
-                .run(
+                .list(
                     "/usr/sbin/lsof",
                     &["-nP", "-iTCP", "-sTCP:LISTEN", "-iUDP", "-FpcftnT"],
                 )
