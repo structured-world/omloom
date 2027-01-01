@@ -53,10 +53,6 @@ impl Graph {
                     .filter(|(target, _)| !graph.nodes.contains_key(target))
                     .map(|(target, _)| text(asset_key(*target)))
                     .collect();
-                let by_key: BTreeMap<_, _> = chunk
-                    .iter()
-                    .map(|(target, _)| (asset_key(*target), *target))
-                    .collect();
                 for (target, _) in chunk {
                     graph.nodes.entry(*target).or_default();
                 }
@@ -85,18 +81,21 @@ impl Graph {
                         ])
                     };
                     let query = if DETAILS {
-                        "UNWIND $keys AS key MATCH (n:OmRow {parent:key}) WHERE n.facet IS NOT NULL RETURN {parent:n.parent,facet:n.facet,mode:n.mode,issuer:n.issuer,subject:n.subject,party_kind:n.party_kind,name:n.name,contact:n.contact,contact_kind:n.contact_kind,source_relation:n.source_relation,source_binding_revision:n.source_binding_revision} AS p LIMIT $limit"
+                        "UNWIND $keys AS key MATCH (n:OmResponsibility {asset_id:key}) RETURN properties(n) AS p LIMIT $limit"
                     } else {
-                        "UNWIND $keys AS key MATCH (n:OmRow {parent:key}) WHERE n.facet=$facet RETURN {parent:n.parent,facet:n.facet,mode:n.mode,issuer:n.issuer,subject:n.subject,party_kind:n.party_kind,name:n.name,source_relation:n.source_relation,source_binding_revision:n.source_binding_revision} AS p LIMIT $limit"
+                        // A page of owners never loads how to reach them.
+                        "UNWIND $keys AS key MATCH (n:OmResponsibility {asset_id:key}) WHERE n.facet=$facet RETURN {asset_id:n.asset_id,incarnation:n.incarnation,facet:n.facet,mode:n.mode,issuer:n.issuer,subject:n.subject,party_kind:n.party_kind,party_name:n.party_name,source_relation:n.source_relation,source_revision:n.source_revision} AS p LIMIT $limit"
                     };
                     let rows = tx.query(query, values)?;
                     if rows.len() > chunk.len() * per_root {
                         return Err(Error::Corrupt);
                     }
                     for row in rows {
-                        let target = by_key.get(&string(&row, "parent")?).ok_or(Error::Corrupt)?;
+                        // A reference to an earlier life of the resource holds none.
+                        let Some(node) = graph.nodes.get_mut(&stored::resource(&row)?) else {
+                            continue;
+                        };
                         let assignment = read_assignment(&row)?;
-                        let node = graph.nodes.get_mut(target).ok_or(Error::Corrupt)?;
                         if node
                             .assignments
                             .insert(assignment.facet, assignment)
@@ -410,7 +409,7 @@ impl Tx<'_> {
     ) -> Result<Vec<String>> {
         let facet = validate_filter(filter)?;
         let seeds = self.query(
-            "MATCH (n:OmRow {party_lookup:$party}) RETURN {parent:n.parent} AS p LIMIT 4097",
+            "MATCH (n:OmResponsibility {party:$party}) RETURN {asset_id:n.asset_id} AS p LIMIT 4097",
             params([(
                 "party",
                 text(party_lookup(facet, &filter.issuer, &filter.subject)),
@@ -421,7 +420,7 @@ impl Tx<'_> {
         }
         let keys: Vec<_> = seeds
             .iter()
-            .map(|r| r.get("parent").cloned().ok_or(Error::Corrupt))
+            .map(|r| r.get("asset_id").cloned().ok_or(Error::Corrupt))
             .collect::<Result<_>>()?;
         let rows = self.query(
             "UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN {asset_id:n.asset_id,incarnation:n.incarnation} AS p",
@@ -465,17 +464,17 @@ impl Tx<'_> {
                 }
                 let children: BTreeMap<_, _> = relations
                     .iter()
-                    .map(|(_, child, _)| (assignment_key(*child, facet), *child))
+                    .map(|(_, child, _)| (declaration(*child, facet), *child))
                     .collect();
                 if children.len() > MAX_NODES {
                     return Err(Error::Limit);
                 }
                 let keys = children.keys().map(text).collect();
                 let mut selected = BTreeMap::new();
-                for row in self.query("UNWIND $keys AS key MATCH (n:OmRow {key:key}) WHERE n.mode=$mode RETURN {key:n.key,source_relation:n.source_relation} AS p LIMIT 4097", params([
+                for row in self.query("UNWIND $keys AS key MATCH (n:OmResponsibility {declaration_id:key}) WHERE n.mode=$mode RETURN {declaration_id:n.declaration_id,source_relation:n.source_relation} AS p LIMIT 4097", params([
                     ("keys", Value::Array(keys)), ("mode", Value::Int(Mode::Inherit as i64))
                 ]))? {
-                    let child = *children.get(&string(&row, "key")?).ok_or(Error::Corrupt)?;
+                    let child = *children.get(&string(&row, RESPONSIBILITY.key)?).ok_or(Error::Corrupt)?;
                     if let Some(id) = row.get("source_relation").and_then(Value::as_str)
                         && selected.insert(child, id.to_owned()).is_some() {
                         return Err(Error::Corrupt);

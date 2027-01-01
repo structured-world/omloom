@@ -247,6 +247,8 @@ impl Store {
             }
             tx.retire_current_facts(target)?;
             tx.retire_evidence(target.asset)?;
+            tx.retire_responsibility(target)?;
+            tx.remove(&workspace::CONTAINER_RUNTIME, &key)?;
             for row in tx.children(&key)? {
                 tx.delete(&string(&row, "key")?)?;
             }

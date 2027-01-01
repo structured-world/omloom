@@ -503,19 +503,15 @@ impl Store {
             "ip_order",
             "issuer",
             "subject",
-            "contact",
-            "source_relation",
             "request_account",
             "login",
             "sender",
             "credential_binding_id",
             "recovery_route",
-            "party_lookup",
         ] {
             schema.add_property(PropertyDef::new(name, PropertyType::String));
         }
         for name in [
-            "contact_kind",
             "sender_kind",
             "recovery_route_kind",
             "revision",
@@ -545,9 +541,6 @@ impl Store {
             "prefix_length",
             "count",
             "bytes",
-            "facet",
-            "mode",
-            "party_kind",
             "source_binding_revision",
             "account_kind",
             "delegation",
@@ -629,7 +622,6 @@ impl Store {
             ("omloom_asset", "asset"),
             ("omloom_to_asset", "to_asset"),
             ("omloom_group", "group"),
-            ("omloom_party_lookup", "party_lookup"),
         ]
         .map(|(name, property)| {
             (
@@ -702,7 +694,6 @@ impl Store {
             "MATCH (n:OmRow {asset:'probe'}) RETURN n.key AS key LIMIT 1",
             "MATCH (n:OmRow {to_asset:'probe'}) RETURN n.key AS key LIMIT 1",
             "MATCH (n:OmRow {group:'probe'}) RETURN n.key AS key LIMIT 1",
-            "MATCH (n:OmRow {party_lookup:'probe'}) RETURN n.key AS key LIMIT 1",
         ] {
             store
                 .db

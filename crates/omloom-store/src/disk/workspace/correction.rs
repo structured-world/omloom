@@ -110,19 +110,10 @@ impl Tx<'_> {
                 changes.push(field);
             }
         }
-        for row in self.children(&asset_key(from))? {
-            if row.contains_key("facet") {
-                // Declarations are not transferred. An inherited binding is
-                // recomputed through its changed relation; explicit conflicts
-                // must first be resolved in the responsibility editor.
-                if number(&row, "facet")? != api::ResponsibilityFacet::Creator as u64
-                    && number(&row, "mode")? != api::AssignmentMode::Inherit as u64
-                {
-                    return Err(Error::Conflict);
-                }
-            } else {
-                return Err(Error::Conflict);
-            }
+        // Declarations are not transferred: explicit conflicts must first be
+        // resolved in the responsibility editor.
+        if self.declares_responsibility(from)? || !self.children(&asset_key(from))?.is_empty() {
+            return Err(Error::Conflict);
         }
         if used.len() != choices.len() {
             return Err(Error::Invalid);
@@ -312,7 +303,7 @@ impl Tx<'_> {
                 .into_iter()
                 .find(|r| r.from == after.from && r.to == after.to && r.kind == after.kind);
             if let Some(retained) = redundant {
-                self.rebind_correction_responsibility(context, &before, &retained)?;
+                self.rebind_responsibility(context, &before, &retained)?;
                 if before.kind == wire::RelationKind::InstalledIn as i32 {
                     self.remove_physical_pose(&before.relation_id)?;
                 }
@@ -325,7 +316,7 @@ impl Tx<'_> {
             after.revision = before.revision.checked_add(1).ok_or(Error::Limit)?;
             let prior = standing.get(&before.relation_id).ok_or(Error::Corrupt)?;
             self.save_rebound_relation(&after, prior, &context.actor, now)?;
-            self.rebind_correction_responsibility(context, &before, &after)?;
+            self.rebind_responsibility(context, &before, &after)?;
             impacts.push(api::IdentityImpact {
                 before: Some(before),
                 after: Some(after),
@@ -344,7 +335,7 @@ impl Tx<'_> {
                     && r.kind == before.kind
             });
             if let Some(retained) = &retained {
-                self.rebind_correction_responsibility(context, &before, retained)?;
+                self.rebind_responsibility(context, &before, retained)?;
             } else if from != to || before.kind != wire::RelationKind::Contains as i32 {
                 return Err(Error::Corrupt);
             }
@@ -379,44 +370,6 @@ impl Tx<'_> {
         let link = self.link(id)?.ok_or(Error::Corrupt)?;
         self.delete_link(&link)?;
         Ok(link)
-    }
-    fn rebind_correction_responsibility(
-        &mut self,
-        context: &Context,
-        before: &wire::Relation,
-        after: &wire::Relation,
-    ) -> Result<()> {
-        for endpoint in [&before.from, &before.to].into_iter().flatten() {
-            let target = parse_target(Some(endpoint))?;
-            for mut row in self.fact_rows(&asset_key(target), MAX_FIELDS + 5)? {
-                if row.get("source_relation") != Some(&text(&before.relation_id)) {
-                    continue;
-                }
-                if number(&row, "source_binding_revision")? != before.revision {
-                    continue;
-                }
-                let facet = number(&row, "facet")?;
-                let field = match api::ResponsibilityFacet::try_from(facet as i32) {
-                    Ok(api::ResponsibilityFacet::ClaimedOwner) => "claimed_owner",
-                    Ok(api::ResponsibilityFacet::Operator) => "operator",
-                    _ => return Err(Error::Conflict),
-                };
-                if !context.field(
-                    target,
-                    number(&self.asset(target)?, "kind")? as i32,
-                    field,
-                    true,
-                ) {
-                    return Err(Error::Denied);
-                }
-                let key = string(&row, "key")?;
-                row = strip(row);
-                row.insert("source_binding_revision".into(), int(after.revision)?);
-                row.insert("source_relation".into(), text(&after.relation_id));
-                self.put(&key, &asset_key(target), Class::Inventory, row)?;
-            }
-        }
-        Ok(())
     }
 }
 

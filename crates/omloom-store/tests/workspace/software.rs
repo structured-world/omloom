@@ -1726,7 +1726,7 @@ fn workload_page_ownership_is_bounded_redacted_and_read_only() -> TestResult {
                 && !q.canonical_query.contains("contact: n.contact")
                 && q.last_plan
                     .as_ref()
-                    .is_some_and(|p| p.contains("omloom_parent(parent)"))),
+                    .is_some_and(|p| p.contains("omresponsibility_asset_id(asset_id)"))),
         "owner page plans: {:?}",
         plans
             .iter()

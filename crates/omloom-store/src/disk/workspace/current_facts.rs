@@ -243,20 +243,6 @@ impl Tx<'_> {
         self.remove_against(table, &id, row)
     }
 
-    pub(super) fn fact_rows(&self, parent: &str, limit: usize) -> Result<Vec<Properties>> {
-        let rows = self.query(
-            "MATCH (n:OmRow {parent:$parent}) RETURN properties(n) AS p LIMIT $limit",
-            params([
-                ("parent", text(parent)),
-                ("limit", int((limit + 1) as u64)?),
-            ]),
-        )?;
-        if rows.len() > limit {
-            return Err(Error::Limit);
-        }
-        Ok(rows)
-    }
-
     /// The window of every given fact, by its identity. They are written together,
     /// so a fact without one is damage, not a fact of unknown age.
     pub(super) fn fact_windows(&self, rows: &[Properties]) -> Result<BTreeMap<String, Properties>> {

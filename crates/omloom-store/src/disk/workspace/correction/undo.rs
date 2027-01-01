@@ -190,7 +190,7 @@ impl Store {
             let mut restored = original.clone();
             restored.revision = prior.revision.checked_add(1).ok_or(Error::Limit)?;
             tx.save_rebound_relation(&restored, prior, &context.actor, now)?;
-            tx.rebind_correction_responsibility(context, &original, &restored)?;
+            tx.rebind_responsibility(context, &original, &restored)?;
         }
         // Rebinding invalidates geometry, so restore dependent poses after their exact bindings.
         for (key, before) in &inverse.rows {

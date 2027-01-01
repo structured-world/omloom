@@ -36,8 +36,12 @@ mod views;
 mod vm_placement;
 mod working;
 
+pub(super) use software::runtime::CONTAINER_RUNTIME;
+
 /// The record types of the modules above.
-pub(super) static TABLES: [&table::Table; 17] = [
+pub(super) static TABLES: [&table::Table; 19] = [
+    &CONTAINER_RUNTIME,
+    &responsibility::RESPONSIBILITY,
     &host_identity::IDENTITY_CLAIM,
     &mappings::HOST_MAPPING,
     &current_facts::ADDRESS_SOURCE,

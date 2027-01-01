@@ -3,45 +3,15 @@
 use super::*;
 use wire::AssetKind as K;
 mod recording;
+pub(super) mod runtime;
 
 const RELEASE_IDENTITY: [&str; 4] = ["version", "edition", "architecture", "artifact_digest"];
 const CONTAINER_IDENTITY: [&str; 2] = ["runtime_object_id", "runtime_lifetime"];
-
-fn runtime_instance_key(runtime: AssetRef, id: &str, lifetime: &str) -> String {
-    let mut digest = Sha256::new();
-    let asset = runtime.asset.to_string();
-    let incarnation = runtime.incarnation.to_string();
-    for part in [asset.as_str(), incarnation.as_str(), id, lifetime] {
-        digest.update((part.len() as u64).to_be_bytes());
-        digest.update(part);
-    }
-    format!(
-        "runtime-instance/{:x}",
-        base16ct::HexDisplay(&digest.finalize())
-    )
-}
 
 fn is_equipment_field(kind: i32, value: &wire::Field) -> bool {
     matches!(value.value, Some(field::Value::Equipment(_)))
         || (kind == K::Device as i32
             && omloom_contracts::equipment::FIELDS.contains(&value.name.as_str()))
-}
-
-fn stored_reference(row: &Properties, asset: &str, incarnation: &str) -> Result<AssetRef> {
-    Ok(AssetRef {
-        asset: row
-            .get(asset)
-            .and_then(Value::as_str)
-            .ok_or(Error::Corrupt)?
-            .parse()
-            .map_err(|_| Error::Corrupt)?,
-        incarnation: row
-            .get(incarnation)
-            .and_then(Value::as_str)
-            .ok_or(Error::Corrupt)?
-            .parse()
-            .map_err(|_| Error::Corrupt)?,
-    })
 }
 
 #[derive(Clone, Copy)]
@@ -226,77 +196,6 @@ pub(super) fn validate_field(kind: i32, field: &wire::Field) -> Result<()> {
 }
 
 impl Tx<'_> {
-    // One immutable namespace row and, when fully qualified, one uniqueness
-    // claim prevent relabelling after unlink/restart. Both belong to the
-    // container lifecycle and disappear with its explicit removal, not a TTL.
-    pub(in crate::disk) fn bind_container_runtime(
-        &mut self,
-        container: AssetRef,
-        runtime: Option<AssetRef>,
-    ) -> Result<()> {
-        let parent = asset_key(container);
-        let key = format!("{parent}/runtime-basis");
-        let old = self.get(&key)?;
-        let runtime = match (runtime, &old) {
-            (Some(runtime), Some(row))
-                if stored_reference(row, "asset", "incarnation")? != runtime =>
-            {
-                return Err(Error::Conflict);
-            }
-            (Some(runtime), _) => runtime,
-            (None, Some(row)) => stored_reference(row, "asset", "incarnation")?,
-            (None, None) => return Ok(()),
-        };
-        let new_basis = if old.is_none() {
-            let mut basis = target_props(runtime);
-            basis.insert("layer".into(), text("runtime-identity"));
-            Some(basis)
-        } else {
-            None
-        };
-        let stored = self.asset(container)?;
-        let [id, lifetime] =
-            CONTAINER_IDENTITY.map(|name| stored.get(name).and_then(Value::as_str));
-        if let (Some(id), Some(lifetime)) = (id, lifetime) {
-            let claim_key = runtime_instance_key(runtime, id, lifetime);
-            let prior = self.get(&claim_key)?;
-            if let Some(prior) = &prior
-                && stored_reference(prior, "asset", "incarnation")? != container
-            {
-                return Err(Error::Conflict);
-            }
-            if prior.is_none() {
-                let mut claim = target_props(container);
-                claim.insert("layer".into(), text("runtime-claim"));
-                self.put_against(&claim_key, &parent, Class::Inventory, claim, None)?;
-            }
-        }
-        if let Some(basis) = new_basis {
-            self.put_against(&key, &parent, Class::Inventory, basis, None)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn recorded_runtime_instance(
-        &self,
-        runtime: AssetRef,
-        fields: &[wire::Field],
-    ) -> Result<Option<AssetRef>> {
-        let value = |name| match field_value(fields, name) {
-            Some(field::Value::Text(value)) => Some(value.as_str()),
-            _ => None,
-        };
-        let (Some(id), Some(lifetime)) =
-            (value(CONTAINER_IDENTITY[0]), value(CONTAINER_IDENTITY[1]))
-        else {
-            return Ok(None);
-        };
-        self.get(&runtime_instance_key(runtime, id, lifetime))?
-            .as_ref()
-            .map(|row| stored_reference(row, "asset", "incarnation"))
-            .transpose()
-    }
-
     pub(in crate::disk) fn validate_equipment_change(
         &self,
         kind: i32,

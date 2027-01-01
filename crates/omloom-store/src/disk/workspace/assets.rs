@@ -2627,6 +2627,8 @@ impl Tx<'_> {
             )?;
         }
         self.retire_evidence(target.asset)?;
+        self.retire_responsibility(target)?;
+        self.remove(&CONTAINER_RUNTIME, &key)?;
         for child in self.children(&key)? {
             self.delete(&string(&child, "key")?)?;
         }

@@ -1134,6 +1134,57 @@ fn responsibility_global_filter_excludes_unselected_hosting_sources() -> TestRes
     Ok(())
 }
 
+// A resource that leaves the inventory takes its declarations along: nothing keeps
+// counting against the quota or answers for its former owner.
+#[test]
+fn leaving_resources_release_their_declarations() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let remove = |target: &wire::AssetRef| -> TestResult {
+        call(
+            &store,
+            &actor,
+            Command::Bulk(api::Bulk {
+                targets: vec![target.clone()],
+                expected: store.usage()?.revision,
+                remove: true,
+                ..Default::default()
+            }),
+        )?;
+        Ok(())
+    };
+    let archive = |target: &wire::AssetRef| -> TestResult {
+        let mut asset = store.asset(AssetRef::try_from(target)?)?;
+        let revision = asset.revision;
+        asset.adoption = wire::Adoption::Archived as i32;
+        store.save_asset(
+            &admit(wire::record::Body::Asset(asset)),
+            Some(revision),
+            "operator",
+            101,
+        )?;
+        Ok(())
+    };
+    let rows = || -> Result<i64, Error> {
+        let rows = store.usage()?.rows[omloom_store::Class::Inventory as usize];
+        i64::try_from(rows).map_err(|_| Error::Corrupt)
+    };
+    let leave: [&dyn Fn(&wire::AssetRef) -> TestResult; 2] = [&remove, &archive];
+    for leave in leave {
+        let plain = create(&store, &actor, K::Device, "plain")?;
+        let owned = create(&store, &actor, K::Device, "owned")?;
+        let start = rows()?;
+        responsibility(&store, &actor, &owned, Action::Apply, vec![owner("team")])?;
+        assert_eq!(rows()?, start + 1);
+        leave(&plain)?;
+        let change = rows()? - (start + 1);
+        leave(&owned)?;
+        assert_eq!(rows()?, start + 2 * change);
+    }
+    Ok(())
+}
+
 // Interfaces inherit the owner of their server when they are read. Reading writes nothing,
 // and changing a server costs the same with and without interfaces below it.
 #[test]

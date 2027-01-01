@@ -175,10 +175,11 @@ reply; after reclamation, the old application revision rejects another admission
 An unresolved prefix uses the existing current network record without a namespace
 or allocation index entry. Refinement admits that same identity into the real
 namespace under the normal uniqueness checks.
-Immutable runtime namespace and uniqueness records identify containers. A container owns at most one namespace fence and
-one fully qualified instance claim. Explicit inventory removal reclaims both;
-unlinking a runtime cannot relabel the container's lifetime. These records are
-current identity safety state, not a container history stream.
+One record keeps the runtime a container was first placed on and, once its fields
+name it completely, the instance it claims there. No other container can claim
+the same instance. Explicit inventory removal releases both; unlinking a runtime
+cannot relabel the container's lifetime. The record is current identity safety
+state, not a container history stream.
 Host identity evidence is current and source-scoped. Each selected
 subject has at most 32 claims across sources. Claims retain their observation
 and boot basis, are protected by the `identity_evidence` field right, and are
