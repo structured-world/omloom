@@ -36,7 +36,16 @@ mod vm_placement;
 mod working;
 
 /// The record types of the modules above.
-pub(super) static TABLES: [&table::Table; 6] = [
+pub(super) static TABLES: [&table::Table; 15] = [
+    &current_facts::ADDRESS_SOURCE,
+    &current_facts::ADDRESS,
+    &current_facts::NETWORK_SOURCE,
+    &current_facts::NETWORK_COVERAGE,
+    &current_facts::SOCKET,
+    &current_facts::ROUTE,
+    &current_facts::RULE,
+    &current_facts::POLICY,
+    &current_facts::FACT_FRESHNESS,
     &definitions::DEFINITION,
     &views::VIEW,
     &previews::PREVIEW,

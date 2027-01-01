@@ -90,12 +90,7 @@ impl Store {
                 }
             }
             let owner = text(asset_key(from));
-            for before in inverse
-                .records
-                .get(evidence::SOURCE_CLAIM.label)
-                .into_iter()
-                .flat_map(|claims| claims.values().flatten())
-            {
+            for before in inverse.before(&evidence::SOURCE_CLAIM) {
                 if before.get(stored::ASSET_ID.name) == Some(&owner) {
                     let field = string(before, value::FIELD.name)?;
                     for target in [from, to] {
@@ -113,14 +108,6 @@ impl Store {
                     "identity_evidence",
                     format!("{}/host-mappings", asset_key(from)),
                 ),
-                (
-                    "current_addresses",
-                    source_layout::Family::Addresses.parent(from),
-                ),
-                (
-                    "network_evidence",
-                    source_layout::Family::Network.parent(from),
-                ),
             ] {
                 if inverse
                     .rows
@@ -137,6 +124,23 @@ impl Store {
                     }
                 }
             }
+            for family in [
+                source_layout::Family::Addresses,
+                source_layout::Family::Network,
+            ] {
+                if inverse
+                    .before(family.sources())
+                    .any(|source| source.get(stored::ASSET_ID.name) == Some(&owner))
+                {
+                    for target in [from, to] {
+                        for write in [false, true] {
+                            if !context.field(target, kind, family.field(), write) {
+                                return Err(Error::Denied);
+                            }
+                        }
+                    }
+                }
+            }
             let fence = tx
                 .get(&format!("removed/{}", from.asset))?
                 .ok_or(Error::Conflict)?;
@@ -148,20 +152,18 @@ impl Store {
             }
             tx.correction_guard(context, to, &api::WorkingContext::default())?;
         }
-        for before in inverse.rows.values().flatten() {
-            if string(before, "parent")?.ends_with("/sockets") {
-                let bind = api::SocketBind::decode(binary(before, "payload")?)
-                    .map_err(|_| Error::Corrupt)?;
-                let service = parse_target(bind.service.as_ref())?;
-                for write in [false, true] {
-                    if !context.field(
-                        service,
-                        wire::AssetKind::Service as i32,
-                        "network_evidence",
-                        write,
-                    ) {
-                        return Err(Error::Denied);
-                    }
+        for before in inverse.before(&current_facts::SOCKET) {
+            let bind =
+                api::SocketBind::decode(binary(before, "payload")?).map_err(|_| Error::Corrupt)?;
+            let service = parse_target(bind.service.as_ref())?;
+            for write in [false, true] {
+                if !context.field(
+                    service,
+                    wire::AssetKind::Service as i32,
+                    network_facts::FIELD,
+                    write,
+                ) {
+                    return Err(Error::Denied);
                 }
             }
         }

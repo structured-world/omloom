@@ -359,23 +359,24 @@ impl Tx<'_> {
             }
         }
         if !interfaces.is_empty() {
-            let interface_keys: BTreeMap<_, _> = interfaces
+            let keys = interfaces
                 .iter()
-                .map(|t| (interface_facts::address_layer(*t), *t))
+                .map(|interface| text(interface.asset.to_string()))
                 .collect();
-            let rows = self.query("UNWIND $keys AS layer MATCH (n:OmRow {layer:layer}) RETURN properties(n) AS p LIMIT 2049",params([("keys",Value::Array(interface_keys.keys().map(text).collect()))]))?;
+            let rows = self.query("UNWIND $keys AS key MATCH (n:OmInterfaceAddress {asset_id:key}) RETURN properties(n) AS p LIMIT 2049",params([("keys",Value::Array(keys))]))?;
             if rows.len() > MAX_CONTEXT {
                 return Err(Error::Limit);
             }
             for row in rows {
-                let parent = string(&row, "layer")?;
-                let interface = interface_keys.get(&parent).ok_or(Error::Corrupt)?;
-                if !context.field(
-                    *interface,
-                    wire::AssetKind::Interface as i32,
-                    "current_addresses",
-                    false,
-                ) {
+                let interface = &stored::resource(&row)?;
+                if !interfaces.contains(interface)
+                    || !context.field(
+                        *interface,
+                        wire::AssetKind::Interface as i32,
+                        "current_addresses",
+                        false,
+                    )
+                {
                     continue;
                 }
                 let address = api::CurrentAddress::decode(binary(&row, "payload")?)
@@ -391,14 +392,14 @@ impl Tx<'_> {
                 }
             }
         }
-        let layers = rows
+        let services = rows
             .iter()
             .filter(|r| number(r, "kind").ok() == Some(wire::AssetKind::Service as u64))
-            .map(|r| stored::resource(r).map(|t| text(network_facts::socket_layer(t))))
+            .map(|r| r.get("asset_id").cloned().ok_or(Error::Corrupt))
             .collect::<Result<Vec<_>>>()?;
         let mut endpoints: BTreeMap<AssetRef, Vec<api::SocketBind>> = BTreeMap::new();
-        if !layers.is_empty() {
-            let sockets=self.query("UNWIND $layers AS layer MATCH (n:OmRow {layer:layer}) RETURN properties(n) AS p LIMIT 2049",params([("layers",Value::Array(layers))]))?;
+        if !services.is_empty() {
+            let sockets=self.query("UNWIND $services AS service MATCH (n:OmNetworkSocket {service_id:service}) RETURN properties(n) AS p LIMIT 2049",params([("services",Value::Array(services))]))?;
             if sockets.len() > MAX_CONTEXT {
                 return Err(Error::Limit);
             }
@@ -406,7 +407,7 @@ impl Tx<'_> {
                 let socket = api::SocketBind::decode(binary(&row, "payload")?)
                     .map_err(|_| Error::Corrupt)?;
                 let service = parse_target(socket.service.as_ref())?;
-                let installation = target(&row)?;
+                let installation = stored::resource(&row)?;
                 if !network_facts::socket_visible(&socket)
                     || !context.field(
                         service,

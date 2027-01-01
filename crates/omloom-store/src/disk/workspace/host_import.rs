@@ -533,8 +533,8 @@ impl Tx<'_> {
                 )?;
             }
             if node.key == "installation" && report.network.is_some() {
-                // Legacy provenance must match the previous mapping window,
-                // before this report advances the checkpoint below.
+                // A source entered by hand is matched against the previous mapping
+                // window, before this report advances the checkpoint below.
                 for part in &request.network_parts {
                     let suffix = network_suffix(*part)?;
                     self.native_source(

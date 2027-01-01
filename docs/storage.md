@@ -189,9 +189,14 @@ decisions. Pair comparison reads only two selected subjects and writes nothing.
 Typed identity claims are indexed for scoped, explicit candidate lookup.
 Native current observations use their accepted importer/configuration/subject
 binding rather than a display label. This binding survives an approved identity
-correction. The next ingestion qualifies a legacy source only when its original
-mapping and collection window identify it unambiguously. Ambiguous legacy facts
-keep their dates and are marked unresolved, without assignment to a new source.
+correction. A source entered by hand has no such binding. The next collection
+under the same label takes it over only when one mapping and collection window
+identify it unambiguously. Otherwise its facts keep their dates and are marked
+unresolved, without assignment to the collected source.
+
+Interface addresses, sockets, routes, rules and policies are records of their own
+types. Each names its source, and each source holds its coverage and the number
+and size of its facts, so a report is admitted without reading other sources.
 
 An identity correction captures only changed inventory/checkpoint rows, limited
 to 128 rows and 256 KiB, inside the same transaction as its audit and retirement

@@ -475,15 +475,12 @@ impl Store {
                         );
                     }
                 }
-                for (family, field) in [
-                    ("address-sources", "current_addresses"),
-                    ("network-sources", "network_evidence"),
+                for family in [
+                    source_layout::Family::Addresses,
+                    source_layout::Family::Network,
                 ] {
-                    if context.field(target, item.kind, field, false) {
-                        for row in tx.fact_rows(
-                            &format!("{}/{}/{family}", asset_key(target), target.incarnation),
-                            8,
-                        )? {
+                    if context.field(target, item.kind, family.field(), false) {
+                        for row in tx.current_sources(family, target)? {
                             sources.insert(string(&row, "source")?);
                         }
                     }

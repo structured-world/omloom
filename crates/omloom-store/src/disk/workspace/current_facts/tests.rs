@@ -141,11 +141,7 @@ fn native_route_variants_remain_distinct_until_complete_replacement() -> TestRes
     tx.accept_network(&value)?;
     tx.commit()?;
     let tx = store.begin()?;
-    let routes = tx.query(
-        "MATCH (n:OmRow {layer:'network-route'}) RETURN properties(n) AS p",
-        None,
-    )?;
-    assert_eq!(routes.len(), 2);
+    assert_eq!(tx.all(&ROUTE, 8)?.len(), 2);
     tx.commit()?;
     value.observed_at = 200;
     value.routes_complete = true;
@@ -154,11 +150,9 @@ fn native_route_variants_remain_distinct_until_complete_replacement() -> TestRes
     tx.accept_network(&value)?;
     tx.commit()?;
     let tx = store.begin()?;
-    let routes = tx.query(
-        "MATCH (n:OmRow {layer:'network-route'}) RETURN properties(n) AS p",
-        None,
-    )?;
+    let routes = tx.all(&ROUTE, 8)?;
     assert_eq!(routes.len(), 1);
+    assert_eq!(tx.all(&FACT_FRESHNESS, 8)?.len(), 1);
     assert_eq!(
         binary(&routes[0], "payload")?,
         value.routes[0].encode_to_vec()

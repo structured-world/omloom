@@ -140,17 +140,16 @@ impl Tx<'_> {
                 Some(&old),
             )?;
         }
-        for (family, field) in [
-            (Family::Addresses, "current_addresses"),
-            (Family::Network, "network_evidence"),
-        ] {
-            let old_sources = self.fact_rows(&family.parent(from), 8)?;
-            if old_sources.len() + self.fact_rows(&family.parent(to), 8)?.len() > 8 {
+        for family in [Family::Addresses, Family::Network] {
+            let old_sources = self.current_sources(family, from)?;
+            if old_sources.len() + self.current_sources(family, to)?.len()
+                > current_facts::MAX_SOURCES
+            {
                 return Err(Error::Limit);
             }
             for source in old_sources {
-                require(context, from, to, kind, field)?;
-                let old = string(&source, "key")?;
+                require(context, from, to, kind, family.field())?;
+                let old = string(&source, "source_id")?;
                 let name = renamed(mapping, &string(&source, "source")?);
                 let binding = source.get("binding").and_then(Value::as_str);
                 let new = family.key(to, &name, binding);
@@ -167,22 +166,18 @@ impl Tx<'_> {
                     },
                 )?;
             }
-            let summaries = self.fact_rows(&family.parent(to), 8)?;
+            let summaries = self.current_sources(family, to)?;
             let count = summaries.iter().try_fold(0u64, |sum, row| {
-                sum.checked_add(number(row, "count")?).ok_or(Error::Limit)
+                sum.checked_add(number(row, "fact_count")?)
+                    .ok_or(Error::Limit)
             })?;
-            if count
-                > if family == Family::Addresses {
-                    64
-                } else {
-                    current_facts::MAX_FACTS as u64
-                }
-            {
+            if count > family.limit() as u64 {
                 return Err(Error::Limit);
             }
             if family == Family::Network {
                 let bytes = summaries.iter().try_fold(0u64, |sum, row| {
-                    sum.checked_add(number(row, "bytes")?).ok_or(Error::Limit)
+                    sum.checked_add(number(row, "fact_bytes")?)
+                        .ok_or(Error::Limit)
                 })?;
                 if bytes > current_facts::MAX_BYTES as u64 {
                     return Err(Error::Limit);

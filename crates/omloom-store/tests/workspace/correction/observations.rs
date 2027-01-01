@@ -126,6 +126,149 @@ fn a_duplicate_adopted_from_a_connection_is_not_merged() -> TestResult {
     Ok(())
 }
 
+// Undo gives the duplicate back what its sources reported, so it needs every right
+// that covers those facts, the listening service's own right included. Each is
+// withheld alone: with all of them the same undo succeeds.
+#[test]
+fn undo_needs_the_right_to_every_source_it_moves_back() -> TestResult {
+    const RIGHTS: [&str; 8] = [
+        "current_addresses",
+        "network_evidence",
+        "name",
+        "identity_correction",
+        "relations",
+        "remove",
+        "claimed_owner",
+        "operator",
+    ];
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let mut hosts = Vec::new();
+    for name in ["Retained", "Duplicate"] {
+        let device = create(&store, &operator(), K::Device, name)?;
+        let os = child(&store, &device, K::SoftwareInstallation, name)?;
+        let port = child(&store, &os, K::Interface, name)?;
+        hosts.push([device, os, port]);
+    }
+    let [retained, duplicate] = &hosts[..] else {
+        unreachable!("two hosts")
+    };
+    let service = child(&store, &duplicate[1], K::Service, "Listener")?;
+    call(
+        &store,
+        &operator(),
+        Command::InterfaceAddresses(api::InterfaceAddresses {
+            interface: Some(duplicate[2].clone()),
+            source: "Collector".into(),
+            observed_at: 100,
+            complete: true,
+            addresses: vec![api::CurrentAddress {
+                address: "192.0.2.10".into(),
+                ..Default::default()
+            }],
+        }),
+    )?;
+    call(
+        &store,
+        &operator(),
+        Command::HostNetwork(api::HostNetwork {
+            installation: Some(duplicate[1].clone()),
+            source: "Collector".into(),
+            basis: "boot".into(),
+            observed_at: 100,
+            socket_coverage: "verified".into(),
+            route_coverage: "verified".into(),
+            application_coverage: "not collected".into(),
+            packet_filter_coverage: "not collected".into(),
+            sockets: vec![api::SocketBind {
+                service: Some(service.clone()),
+                protocol: "tcp".into(),
+                family: "IPv4".into(),
+                bind: "192.0.2.10".into(),
+                port: 443,
+                ..Default::default()
+            }],
+            routes: vec![api::LocalRoute {
+                destination: "default".into(),
+                family: "IPv4".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    )?;
+    let facts = |target: &wire::AssetRef| -> Result<_, Error> {
+        let detail = read(&store, target)?;
+        Ok((detail.current_addresses, detail.host_network))
+    };
+    let before = [facts(&duplicate[1])?, facts(&duplicate[2])?];
+    assert_eq!(before[0].1[0].observations.len(), 2);
+    let mappings = duplicate
+        .iter()
+        .zip(retained)
+        .map(|(from, to)| mapping(from, to))
+        .collect();
+    let plan = prepare(
+        &store,
+        mappings,
+        api::IdentityDecision::DuplicateInstallation,
+    )?;
+    let applied = apply(&store, &plan.id)?;
+    assert_eq!(facts(&retained[1])?.1[0].observations.len(), 2);
+
+    let hosts: Vec<_> = hosts
+        .iter()
+        .flatten()
+        .map(AssetRef::try_from)
+        .collect::<Result<_, _>>()?;
+    let listener = vec![AssetRef::try_from(&service)?];
+    // Everything is readable; only the given writes are granted on each side.
+    let actor = |on_hosts: Option<&str>, on_service: Option<&str>| {
+        let grant = |targets: &Vec<AssetRef>, withheld: Option<&str>| Grant {
+            scope: Scope::Targets(targets.clone()),
+            read: Fields::All,
+            write: Fields::Selected(
+                RIGHTS
+                    .into_iter()
+                    .filter(|right| Some(*right) != withheld)
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+            writable: true,
+        };
+        let mut actor = operator();
+        actor.grants = vec![grant(&hosts, on_hosts), grant(&listener, on_service)];
+        actor
+    };
+    let undo = |actor: &Context| {
+        call(
+            &store,
+            actor,
+            Command::CorrectIdentity(api::IdentityCorrection {
+                undo: Some(applied.id.clone()),
+                ..Default::default()
+            }),
+        )
+    };
+    let unchanged = store.usage()?;
+    for (on_hosts, on_service) in [
+        (Some("current_addresses"), None),
+        (Some("network_evidence"), None),
+        (None, Some("network_evidence")),
+    ] {
+        let result = undo(&actor(on_hosts, on_service));
+        assert!(
+            matches!(result, Err(Error::Denied)),
+            "{on_hosts:?} {on_service:?}: {result:?}"
+        );
+        assert_eq!(store.usage()?, unchanged);
+    }
+    undo(&actor(None, None))?;
+    assert_eq!([facts(&duplicate[1])?, facts(&duplicate[2])?], before);
+    assert_eq!(facts(&retained[1])?, Default::default());
+    assert_eq!(facts(&retained[2])?, Default::default());
+    Ok(())
+}
+
 // Correcting refreshed duplicates must preserve both source identities and
 // partial freshness windows in both evidence layers. Reversal rechecks every
 // observed field's rights.

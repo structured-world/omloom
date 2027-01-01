@@ -51,6 +51,13 @@ impl Capture {
             .iter()
             .find_map(|resource| self.records.get(resource.table.label)?.get(&key)?.as_ref())
     }
+    /// Records of one type as they were before, without those that are new.
+    pub fn before(&self, table: &Table) -> impl Iterator<Item = &Properties> {
+        self.records
+            .get(table.label)
+            .into_iter()
+            .flat_map(|records| records.values().flatten())
+    }
     fn len(&self) -> usize {
         self.rows.len() + self.records.values().map(BTreeMap::len).sum::<usize>()
     }
