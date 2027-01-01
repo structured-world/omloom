@@ -312,23 +312,12 @@ impl Store {
                     },
                 )));
             }
-            let fence = tx
-                .get(&format!("removed/{}", current.asset))?
-                .ok_or(Error::Missing)?;
-            if !fence.contains_key("to_asset") {
-                return Err(Error::Missing);
-            }
-            if super::super::target(&fence)? != current {
+            let removed = tx.removed(current.asset)?.ok_or(Error::Missing)?;
+            let retained = removed.retained.ok_or(Error::Missing)?;
+            if removed.target != current {
                 return Err(Error::Conflict);
             }
-            current = AssetRef {
-                asset: string(&fence, "to_asset")?
-                    .parse()
-                    .map_err(|_| Error::Corrupt)?,
-                incarnation: string(&fence, "to_incarnation")?
-                    .parse()
-                    .map_err(|_| Error::Corrupt)?,
-            };
+            current = retained;
         }
         Err(Error::Limit)
     }

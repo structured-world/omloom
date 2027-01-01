@@ -180,9 +180,7 @@ impl Store {
         int(now)?;
         let key = asset_key(target);
         let mut tx = self.begin()?;
-        if tx.get(&format!("removed/{}", target.asset))?.is_some() {
-            return Err(Error::Conflict);
-        }
+        tx.require_not_removed(target.asset)?;
         if tx.root.get("restored") == Some(&Value::Bool(true)) {
             return Err(Error::RecoveryRequired);
         }

@@ -49,6 +49,7 @@ mod ipam;
 mod lifecycle;
 mod link;
 mod operations;
+mod removed;
 mod resource;
 mod scans;
 mod schema;
@@ -713,6 +714,11 @@ impl Store {
             ("key", text(ROOT)),
             ("revision", int(1)?),
             ("policy", text(self.policy_identity())),
+            // Names this installation as the source of what is decided in it.
+            (
+                "authority",
+                text(omloom_contracts::ids::AuthorityId::generate().to_string()),
+            ),
             ("restored", Value::Bool(false)),
             ("counts", Value::Array(vec![Value::Int(0); CLASSES])),
             ("sizes", Value::Array(vec![Value::Int(0); CLASSES])),

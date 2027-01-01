@@ -227,10 +227,7 @@ impl Tx<'_> {
             }
         }
         let selection = self.selection(context, working, false)?;
-        let authority = string(
-            &self.get("workspace/authority")?.ok_or(Error::Missing)?,
-            "authority",
-        )?;
+        let authority = self.workspace_authority()?;
         let mut impacts = Vec::new();
         // Remove old attachments before validating the final graph, so an
         // intermediate exclusive-parent conflict cannot choose the result.
@@ -353,12 +350,7 @@ impl Tx<'_> {
             // Native and explicitly selected field state have moved. The
             // generic delete guard still owns all remaining bindings.
             let old = self.asset(from)?;
-            self.workspace_remove(context, from, &old, now)?;
-            let key = format!("removed/{}", from.asset);
-            let mut fence = target_props(from);
-            fence.insert("to_asset".into(), text(to.asset.to_string()));
-            fence.insert("to_incarnation".into(), text(to.incarnation.to_string()));
-            self.put(&key, "removed", Class::Checkpoint, fence)?;
+            self.workspace_remove(context, from, Some(to), &old, now)?;
             self.workspace_advance(to, &context.actor, "identity.corrected", now)?;
         }
         Ok(impacts)

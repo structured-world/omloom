@@ -2050,7 +2050,7 @@ impl Store {
             }
             let row = tx.visible_asset(context, target)?;
             if bulk.remove {
-                tx.workspace_remove(context, target, &row, now)?;
+                tx.workspace_remove(context, target, None, &row, now)?;
             } else {
                 let kind = number(&row, "kind")? as i32;
                 write.target = Some(target_wire(target));
@@ -2334,9 +2334,7 @@ impl Tx<'_> {
         if write.target.is_some() && old.is_none() {
             return Err(Error::Missing);
         }
-        if self.get(&format!("removed/{}", target.asset))?.is_some() {
-            return Err(Error::Conflict);
-        }
+        self.require_not_removed(target.asset)?;
         if old.as_ref().map(|p| number(p, "revision")).transpose()? != write.expected {
             return Err(Error::Conflict);
         }
@@ -2426,25 +2424,16 @@ impl Tx<'_> {
         }
         Ok(changed)
     }
-    pub(super) fn workspace_authority(&mut self) -> Result<String> {
-        match self.get("workspace/authority")? {
-            Some(p) => string(&p, "authority"),
-            None => {
-                let id = AuthorityId::generate().to_string();
-                self.put(
-                    "workspace/authority",
-                    "workspace",
-                    Class::Inventory,
-                    props([("authority", text(&id))]),
-                )?;
-                Ok(id)
-            }
-        }
+    pub(super) fn workspace_authority(&self) -> Result<String> {
+        string(&self.root, "authority")
     }
+    /// Removes a resource nothing refers to any more. As a duplicate it leaves the way to
+    /// the `retained` one.
     pub(super) fn workspace_remove(
         &mut self,
         context: &Context,
         target: AssetRef,
+        retained: Option<AssetRef>,
         row: &Properties,
         now: u64,
     ) -> Result<()> {
@@ -2509,12 +2498,7 @@ impl Tx<'_> {
             self.replace_custom_value(&value, None)?;
         }
         self.remove_resource(target, row)?;
-        self.put(
-            &format!("removed/{}", target.asset),
-            "removed",
-            Class::Checkpoint,
-            target_props(target),
-        )?;
+        self.mark_removed(target, retained)?;
         self.audit(
             &key,
             &context.actor,

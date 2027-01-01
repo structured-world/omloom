@@ -122,13 +122,8 @@ impl Store {
                     }
                 }
             }
-            let fence = tx
-                .get(&format!("removed/{}", from.asset))?
-                .ok_or(Error::Conflict)?;
-            if super::super::super::target(&fence)? != from
-                || string(&fence, "to_asset")? != to.asset.to_string()
-                || string(&fence, "to_incarnation")? != to.incarnation.to_string()
-            {
+            let removed = tx.removed(from.asset)?.ok_or(Error::Conflict)?;
+            if removed.target != from || removed.retained != Some(to) {
                 return Err(Error::Conflict);
             }
             tx.correction_guard(context, to, &api::WorkingContext::default())?;

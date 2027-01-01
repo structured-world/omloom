@@ -437,9 +437,7 @@ impl Tx<'_> {
         if request.target.is_some() {
             self.visible_asset(context, target)?;
         }
-        if self.get(&format!("removed/{}", target.asset))?.is_some() {
-            return Err(Error::Conflict);
-        }
+        self.require_not_removed(target.asset)?;
         if old_root
             .as_ref()
             .map(|r| number(r, "revision"))

@@ -241,11 +241,7 @@ impl Tx<'_> {
         } else {
             BTreeMap::new()
         };
-        let authority = tx
-            .get("workspace/authority")?
-            .as_ref()
-            .map(|row| string(row, "authority"))
-            .transpose()?;
+        let authority = tx.workspace_authority()?;
         for participant in &request.participants {
             let subject = parse_target(participant.subject.as_ref())?;
             let interface = participant
@@ -288,7 +284,7 @@ impl Tx<'_> {
                         return Err(Error::Denied);
                     }
                 }
-                if Some(relation.authority_id.as_str()) != authority.as_deref() {
+                if relation.authority_id != authority {
                     return Err(Error::Conflict);
                 }
                 Some(relation)
@@ -367,7 +363,7 @@ impl Tx<'_> {
                         .and_then(|item| item.target.as_ref()),
                 )?;
                 if let Some(relation) = prior.remove(&source) {
-                    if Some(relation.authority_id.as_str()) != authority.as_deref()
+                    if relation.authority_id != authority
                         || participant
                             .relation
                             .as_ref()

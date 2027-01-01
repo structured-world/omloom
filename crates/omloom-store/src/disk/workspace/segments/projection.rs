@@ -344,14 +344,7 @@ impl Store {
             }
         }
         let subjects = tx.segment_subjects(context, &unknown_sources)?;
-        let authority = if rows.is_empty() {
-            None
-        } else {
-            tx.get("workspace/authority")?
-                .as_ref()
-                .map(|row| string(row, "authority"))
-                .transpose()?
-        };
+        let authority = tx.workspace_authority()?;
         let mut entries = Vec::with_capacity(rows.len().min(25));
         let mut last = None;
         for (key, (a, b, r)) in rows.into_iter().take(25) {
@@ -369,7 +362,7 @@ impl Store {
                     wire::AssetKind::VirtualMachine as i32,
                 ) && context.can_edit_relations(source, number(&a, "kind")? as i32)
                     && context.can_edit_relations(segment, wire::AssetKind::L2Domain as i32)
-                    && authority.as_deref() == Some(relation.authority_id.as_str())
+                    && relation.authority_id == authority
             } else {
                 false
             };
