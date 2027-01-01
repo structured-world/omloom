@@ -90,7 +90,7 @@ impl Store {
             .map_err(Error::Io)?;
         db.restore(BackupFormat::Binary, &image, &RestoreOptions::default())
             .map_err(|e| Error::Restore(Box::new(e)))?;
-        let store = Self::from_database(db, policy)?;
+        let store = Self::from_database_inner(db.into(), policy, None, Absent::Refuse)?;
         store.disable_restored_dispatch()?;
         Ok(store)
     }
@@ -106,7 +106,7 @@ impl Store {
         Ok(())
     }
     pub fn recovery_required(&self) -> Result<bool> {
-        Ok(self.read(ROOT)?.ok_or(Error::Corrupt)?.get("restored") == Some(&Value::Bool(true)))
+        Ok(installation::read(&self.db, None)?.get("restored") == Some(&Value::Bool(true)))
     }
 
     /// Pin recent audit/detail for an admitted recovery consumer. The whole

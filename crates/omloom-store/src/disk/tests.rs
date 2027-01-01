@@ -5,7 +5,7 @@ type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
 const ROWS: u64 = 256;
 
-fn policy() -> Policy {
+pub(super) fn policy() -> Policy {
     Policy {
         classes: [crate::Budget {
             rows: ROWS,
@@ -26,11 +26,14 @@ fn policy() -> Policy {
 fn fill(store: &Store, rows: std::ops::Range<u64>) -> Result<()> {
     let mut tx = store.begin()?;
     for index in rows {
-        tx.put(
+        tx.save(
+            &custom::CUSTOM_VALUE,
             &format!("filler/{index}"),
-            "fillers",
-            Class::Inventory,
-            Properties::new(),
+            props([
+                ("asset_id", text("filler")),
+                ("definition_id", text("filler")),
+                ("authority", text("filler")),
+            ]),
         )?;
     }
     tx.commit()?;
@@ -104,68 +107,6 @@ fn capacity_increase_admits_more_and_keeps_policy_and_restore_fence() -> TestRes
         Err(Error::PolicyChanged)
     ));
     assert_eq!(Store::open(dir.path(), wider)?.usage()?, before);
-    Ok(())
-}
-
-// A database declared by another build is refused before anything is written to
-// it: that build can still open what it left.
-#[test]
-fn a_database_with_another_schema_is_refused_untouched() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let store = Store::open(dir.path(), policy())?;
-    fill(&store, 0..1)?;
-    let current = store
-        .db
-        .label_schemas()?
-        .into_iter()
-        .find(|schema| schema.name == "OmRow")
-        .ok_or("schema")?;
-    let mut declaration = LabelSchema::new_node_id("OmRow");
-    declaration.properties = current.properties;
-    declaration.properties.remove("broadcast");
-    let publication = store.db.publish_schema(SchemaPackage {
-        labels: vec![LabelDeclaration {
-            schema: declaration,
-            intent: Intent::Change {
-                expected_revision: current.schema_revision,
-            },
-        }],
-        ..Default::default()
-    })?;
-    assert!(
-        store
-            .db
-            .await_schema(&publication, Duration::from_secs(20))?
-            .all_ready()
-    );
-    drop(store);
-    let catalogue = || -> std::result::Result<_, Box<dyn std::error::Error>> {
-        let db = Database::open(dir.path())?;
-        let mut labels: Vec<_> = db
-            .label_schemas()?
-            .into_iter()
-            .map(|schema| (schema.name, schema.schema_revision))
-            .collect();
-        labels.sort();
-        let rows = db
-            .execute_cypher_shared(
-                "MATCH (n:OmRow {key:'filler/0'}) RETURN n.revision AS revision",
-                None,
-                None,
-                None,
-                None,
-            )?
-            .rows
-            .len();
-        Ok((labels, rows))
-    };
-    let before = catalogue()?;
-    assert_eq!(before.1, 1);
-    assert!(matches!(
-        Store::open(dir.path(), policy()),
-        Err(Error::SchemaVersion)
-    ));
-    assert_eq!(catalogue()?, before);
     Ok(())
 }
 

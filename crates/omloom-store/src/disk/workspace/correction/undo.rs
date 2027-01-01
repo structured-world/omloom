@@ -5,23 +5,6 @@ use crate::disk::{link::ADDRESS, workspace::physical::POSE};
 mod tests;
 
 impl Tx<'_> {
-    fn restore_correction_row(&mut self, key: &str, before: &Option<Properties>) -> Result<()> {
-        match before {
-            None => self.delete(key)?,
-            Some(before) => {
-                let parent = string(before, "parent")?;
-                let class = match number(before, "class")? {
-                    0 => Class::Inventory,
-                    1 => Class::Evidence,
-                    5 => Class::Checkpoint,
-                    _ => return Err(Error::Corrupt),
-                };
-                self.put(key, &parent, class, strip(before.clone()))?;
-            }
-        }
-        Ok(())
-    }
-
     /// Brings back what a resource was. Its revision goes on instead of returning, so
     /// that an edit prepared before or during the correction is still refused.
     fn restore_corrected_resource(&mut self, before: &Properties) -> Result<()> {
@@ -155,9 +138,6 @@ impl Store {
             if let Some(before) = before {
                 relations.push((Link::read(before)?, current));
             }
-        }
-        for (key, before) in &inverse.rows {
-            tx.restore_correction_row(key, before)?;
         }
         for (label, records) in &inverse.records {
             if label == ADDRESS.label || label == POSE.label {

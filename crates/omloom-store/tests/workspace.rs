@@ -1508,6 +1508,71 @@ fn editing_preserves_partial_source_evidence_without_writes() -> TestResult {
     Ok(())
 }
 
+// The organization stands before the first resource, is no resource itself, and
+// stays the same one when the inventory fills, empties, reopens or is restored.
+#[test]
+fn one_organization_outlives_every_resource() -> TestResult {
+    fn organizations(store: &Store) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        Ok(store
+            .diagnostic_database()
+            .execute_cypher_shared(
+                "MATCH (n:OmOrganization) RETURN n.organization_id AS id",
+                None,
+                None,
+                None,
+                None,
+            )?
+            .rows
+            .iter()
+            .filter_map(|row| row.get("id")?.as_str().map(str::to_owned))
+            .collect())
+    }
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let total = |store: &Store| -> Result<u64, Error> {
+        match call(store, &actor, api::request::Command::Query(query()))? {
+            api::reply::Result::Page(page) => Ok(page.total),
+            _ => Err(Error::Corrupt),
+        }
+    };
+    let organization = organizations(&store)?;
+    assert_eq!(organization.len(), 1);
+    let empty = store.usage()?;
+    assert!(
+        empty.rows.iter().all(|rows| *rows == 0),
+        "charged to nobody"
+    );
+    assert_eq!(total(&store)?, 0);
+    assert_eq!(store.usage()?, empty, "reading created nothing");
+
+    let device = create(&store, &actor, K::Device, "only resource")?;
+    assert_eq!(total(&store)?, 1);
+    call(
+        &store,
+        &actor,
+        api::request::Command::Bulk(api::Bulk {
+            targets: vec![device],
+            expected: store.usage()?.revision,
+            remove: true,
+            ..Default::default()
+        }),
+    )?;
+    assert_eq!(total(&store)?, 0);
+    assert_eq!(organizations(&store)?, organization);
+
+    let mut image = Vec::new();
+    store.export(&mut image)?;
+    drop(store);
+    let store = Store::open(dir.path(), policy())?;
+    assert_eq!(organizations(&store)?, organization);
+    let copy = tempfile::tempdir()?;
+    let restored = Store::restore(copy.path(), &image, policy(), image.len() as u64)?;
+    assert_eq!(organizations(&restored)?, organization);
+    assert!(restored.recovery_required()?);
+    Ok(())
+}
+
 // Removal has its own revision and cannot overwrite the last accepted edit's actor or time.
 #[test]
 fn removal_preserves_the_last_edit_audit() -> TestResult {

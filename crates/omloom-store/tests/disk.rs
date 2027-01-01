@@ -569,7 +569,7 @@ fn terminal_detail_expiry_does_not_reopen_retry() -> TestResult {
     Ok(())
 }
 
-// Pages must be stable or explicitly expired, and migrations must preserve populated data.
+// Pages must be stable or explicitly expired, and reopening must preserve populated data.
 #[test]
 fn pagination_and_populated_schema_reopen() -> TestResult {
     let dir = tempfile::tempdir()?;
@@ -671,11 +671,24 @@ fn current_fields_do_not_scan_activity_history() -> TestResult {
         resources[0].get("name"),
         Some(&Value::String("edit-5".into()))
     );
-    assert!(
-        read("MATCH (n:OmRow) WHERE n.parent=$asset RETURN n.key AS key")?.is_empty(),
-        "retained history must not stand among the current facts"
-    );
+    let queries = || {
+        store
+            .diagnostic_database()
+            .query_registry()
+            .top_by_impact(usize::MAX)
+            .into_iter()
+            .map(|query| query.canonical_query)
+            .collect::<Vec<_>>()
+    };
+    store.diagnostic_database().query_registry().reset();
     assert_eq!(store.asset(target)?.revision, 6);
+    assert!(!queries().iter().any(|query| query.contains("OmAuditEntry")));
+    assert_eq!(
+        store.activity(&target.asset.to_string(), 10)?.len(),
+        6,
+        "the history itself is kept"
+    );
+    assert!(queries().iter().any(|query| query.contains("OmAuditEntry")));
     Ok(())
 }
 

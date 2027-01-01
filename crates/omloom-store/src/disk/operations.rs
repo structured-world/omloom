@@ -739,9 +739,3 @@ impl Store {
         Ok(result)
     }
 }
-
-pub(super) fn strip_envelope(p: &mut Properties) {
-    for key in ["key", "parent", "class", "size"] {
-        p.remove(key);
-    }
-}

@@ -1,12 +1,7 @@
 use crate::{CLASSES, Class, Policy};
-use coordinode_core::{
-    graph::{node::NodeId, types::Value},
-    schema::definition::{ConstraintKind, LabelSchema, PropertyDef, PropertyType},
-};
-use coordinode_embed::{
-    Database, DatabaseError, Intent, LabelDeclaration, PackageConstraint, SchemaPackage,
-    TransactionId,
-};
+use coordinode_core::graph::{node::NodeId, types::Value};
+use coordinode_embed::{Database, DatabaseError, TransactionId};
+use installation::{Absent, INSTALLATION, SINGLETON};
 use omloom_contracts::{
     Record,
     ids::{AssetRef, OperationId},
@@ -21,29 +16,13 @@ use std::{
 
 type Properties = BTreeMap<String, Value>;
 type Result<T> = std::result::Result<T, Error>;
-const ROOT: &str = "installation";
-const PHYSICAL_TEXT: &[&str] = &["basis", "mounting", "item", "enclosure", "old_item"];
-const PHYSICAL_NUMBERS: &[&str] = &[
-    "material_count",
-    "expected",
-    "x_start",
-    "x_length",
-    "y_start",
-    "y_length",
-    "z_start",
-    "z_length",
-    "max_mass_g",
-    "demand_mw",
-    "capacity_mw",
-    "cooling_mw",
-    "cooling_capacity_mw",
-];
 const MAX_CHILDREN: usize = 2048;
 mod audit;
 mod custom;
 mod deltas;
 mod evidence;
 mod field_violation;
+mod installation;
 mod inventory;
 mod ipam;
 mod lifecycle;
@@ -240,31 +219,6 @@ fn props(items: impl IntoIterator<Item = (&'static str, Value)>) -> Properties {
     items.into_iter().map(|(k, v)| (k.into(), v)).collect()
 }
 
-fn property_charge(name: &str, value: &Value, parent: &str) -> u64 {
-    let bytes = match value {
-        // Charge the maximum supported width before dispatching to a recovery owner.
-        Value::String(_) if parent == "leases" && name == "worker" => 256,
-        Value::String(value) => value.len() as u64,
-        Value::Binary(value) => value.len() as u64,
-        _ => 16,
-    };
-    name.len() as u64 + 64 + bytes
-}
-
-fn charged_row(key: &str, parent: &str, class: Class, mut data: Properties) -> Result<Properties> {
-    data.insert("key".into(), text(key));
-    data.insert("parent".into(), text(parent));
-    data.insert("class".into(), int(class as u64)?);
-    let mut size = 128u64;
-    for (name, value) in &data {
-        size = size
-            .checked_add(property_charge(name, value, parent))
-            .ok_or(Error::Limit)?;
-    }
-    data.insert("size".into(), int(size)?);
-    Ok(data)
-}
-
 fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(bytes.len() * 2);
@@ -399,12 +353,18 @@ impl Store {
         db.set_query_memory_limit(bytes)
             .map_err(|_| Error::Invalid)?;
         db.set_retention_window(Duration::from_secs(1));
-        let store = Self::from_database_inner(db.into(), policy, previous)?;
-        if path
+        let restored = path
             .join("RESTORE_REQUIRED")
             .try_exists()
-            .map_err(Error::Io)?
-        {
+            .map_err(Error::Io)?;
+        // A restore that stopped before its data arrived is no empty installation.
+        let absent = if restored || previous.is_some() {
+            Absent::Refuse
+        } else {
+            Absent::Initialize
+        };
+        let store = Self::from_database_inner(db.into(), policy, previous, absent)?;
+        if restored {
             store.disable_restored_dispatch()?;
         }
         Ok(store)
@@ -413,204 +373,29 @@ impl Store {
     /// Attaches inventory to a database owned by trusted host composition.
     /// The host may share the handle with the embedded identity provider.
     pub fn from_database(db: impl Into<std::sync::Arc<Database>>, policy: Policy) -> Result<Self> {
-        Self::from_database_inner(db.into(), policy, None)
+        Self::from_database_inner(db.into(), policy, None, Absent::Initialize)
     }
 
     fn from_database_inner(
         db: std::sync::Arc<Database>,
         policy: Policy,
         previous: Option<&Policy>,
+        absent: Absent,
     ) -> Result<Self> {
         if !policy.valid() {
             return Err(Error::Invalid);
         }
-        let mut schema = LabelSchema::new_node_id("OmRow");
-        schema.add_property(PropertyDef::new("key", PropertyType::String).not_null());
-        for name in PHYSICAL_TEXT {
-            schema.add_property(PropertyDef::new(*name, PropertyType::String));
+        let initialized = installation::inspect(&db)?;
+        if !initialized && absent == Absent::Refuse {
+            return Err(Error::Missing);
         }
-        for name in PHYSICAL_NUMBERS {
-            schema.add_property(PropertyDef::new(*name, PropertyType::Int));
-        }
-        for name in ["candidate", "cursor", "snapshot"] {
-            schema.add_property(PropertyDef::new(name, PropertyType::String));
-        }
-        schema.add_property(PropertyDef::new("broadcast", PropertyType::String));
-        schema.add_property(PropertyDef::new(
-            "targets",
-            PropertyType::Array(Box::new(PropertyType::String)),
-        ));
-        schema.add_property(PropertyDef::new(
-            "virtualization_role",
-            PropertyType::String,
-        ));
-        for name in ["completeness", "review_rows", "review_bytes"] {
-            schema.add_property(PropertyDef::new(name, PropertyType::Int));
-        }
-        for name in [
-            "parent",
-            "policy",
-            "asset",
-            "incarnation",
-            "layer",
-            "authority",
-            "field",
-            "source",
-            "claim",
-            "source_revision",
-            "scan",
-            "operation",
-            "caller",
-            "action",
-            "provider_task",
-            "worker",
-            "actor",
-            "to_asset",
-            "to_incarnation",
-            "vtext",
-            "name",
-            "name_sort",
-            "description",
-            "search_term",
-            "asset_key",
-            "workspace_kind",
-            "label",
-            "help",
-            "owner",
-            "namespace",
-            "cidr",
-            "address_space",
-            "link_scope",
-            "routing_context",
-            "sharing",
-            "group",
-            "address",
-            "meaning",
-            "zone",
-            "binding",
-            "ip_order",
-        ] {
-            schema.add_property(PropertyDef::new(name, PropertyType::String));
-        }
-        for name in [
-            "revision",
-            "class",
-            "size",
-            "kind",
-            "adoption",
-            "observed",
-            "inventory_revision",
-            "state",
-            "outcome",
-            "at",
-            "expires",
-            "epoch",
-            "until",
-            "vtype",
-            "vint",
-            "definition_type",
-            "generation",
-            "vrid",
-            "priority",
-            "prefix_len",
-            "family",
-            "vlan_id",
-            "prefix_length",
-            "count",
-            "bytes",
-            "source_binding_revision",
-        ] {
-            schema.add_property(PropertyDef::new(name, PropertyType::Int));
-        }
-        for name in [
-            "restored",
-            "pinned",
-            "vflag",
-            "settled",
-            "searchable",
-            "retired",
-            "approved",
-        ] {
-            schema.add_property(PropertyDef::new(name, PropertyType::Bool));
-        }
-        for name in ["counts", "sizes"] {
-            schema.add_property(PropertyDef::new(
-                name,
-                PropertyType::Array(Box::new(PropertyType::Int)),
-            ));
-        }
-        schema.add_property(PropertyDef::new("digest", PropertyType::Binary));
-        schema.add_property(PropertyDef::new("query", PropertyType::Binary));
-        schema.add_property(PropertyDef::new("working", PropertyType::Binary));
-        schema.add_property(PropertyDef::new("payload", PropertyType::Binary));
-        for name in ["choices", "audiences", "editors", "columns"] {
-            schema.add_property(PropertyDef::new(
-                name,
-                PropertyType::Array(Box::new(PropertyType::String)),
-            ));
-        }
-        schema.add_property(PropertyDef::new(
-            "kinds",
-            PropertyType::Array(Box::new(PropertyType::Int)),
-        ));
-        // Another build's database is refused before anything is declared in it.
-        if db
-            .label_schemas()?
-            .iter()
-            .any(|current| current.name == "OmRow" && current.properties != schema.properties)
-        {
-            return Err(Error::SchemaVersion);
-        }
-        let publication = db.publish_schema(SchemaPackage {
-            labels: core::iter::once(LabelDeclaration {
-                schema,
-                intent: Intent::Ensure,
-            })
-            .chain(schema::labels())
-            .collect(),
-            edge_types: link::declarations(),
-            constraints: core::iter::once(PackageConstraint {
-                name: Some("omloom_key".into()),
-                label: "OmRow".into(),
-                properties: vec!["key".into()],
-                kind: ConstraintKind::Unique,
-                scope: None,
-                on_duplicate_rename: None,
-            })
-            .chain(schema::constraints())
-            .collect(),
-        })?;
-        if !db
-            .await_schema(&publication, Duration::from_secs(20))?
-            .all_ready()
-        {
-            return Err(Error::SchemaVersion);
-        }
-        for (name, property) in [
-            ("omloom_parent", "parent"),
-            ("omloom_class", "class"),
-            ("omloom_to_asset", "to_asset"),
-        ]
-        .map(|(name, property)| {
-            (
-                name.to_owned(),
-                format!("CREATE INDEX {name} ON :OmRow({property})"),
-            )
-        })
-        .into_iter()
-        .chain(schema::indexes().map(|index| {
-            let statement = index.statement();
-            (index.name, statement)
-        })) {
-            match db.execute_cypher_shared(&property, None, None, None, None) {
-                Ok(_) => {}
-                Err(DatabaseError::CatalogObjectExists {
-                    object: coordinode_embed::CatalogObject::Index,
-                    name: existing,
-                }) if existing == name => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
+        installation::declare(&db)?;
+        installation::index(&db)?;
+        let founded = if initialized {
+            None
+        } else {
+            installation::found(&db, Self::encode_policy(&policy))?
+        };
         let store = Self {
             db,
             policy,
@@ -619,20 +404,7 @@ impl Store {
             #[cfg(feature = "diagnostics")]
             query_inputs_check: None,
         };
-        if store.read(ROOT)?.is_none() {
-            if previous.is_some() {
-                return Err(Error::Missing);
-            }
-            let root = store.new_root()?;
-            store.db.execute_cypher_shared(
-                "CREATE (n:OmRow {key:$key}) SET n += $p",
-                params([("key", text(ROOT)), ("p", Value::Map(root))]),
-                None,
-                None,
-                None,
-            )?;
-        }
-        let root = store.read(ROOT)?.ok_or(Error::Corrupt)?;
+        let root = installation::read(&store.db, founded)?;
         if let Some(previous) = previous {
             // The installation revision fences concurrent policy changes.
             let mut tx = store.begin()?;
@@ -649,30 +421,7 @@ impl Store {
         } else if string(&root, "policy")? != store.policy_identity() {
             return Err(Error::PolicyChanged);
         }
-        // CoordiNode stores a member-local recovery guard before an index's
-        // first use. Prepare our fixed indexes before exposing a ready store.
-        let class_probe = format!(
-            "MATCH (n:OmRow {{class:{}}}) RETURN n.key AS key LIMIT 1",
-            Class::Inventory as usize
-        );
-        for query in [
-            "MATCH (n:OmRow {parent:'probe'}) RETURN n.key AS key LIMIT 1",
-            &class_probe,
-            "MATCH (n:OmRow {to_asset:'probe'}) RETURN n.key AS key LIMIT 1",
-        ] {
-            store
-                .db
-                .execute_cypher_shared(query, None, None, None, None)?;
-        }
-        for index in schema::readable() {
-            store.db.execute_cypher_shared(
-                &index.probe(),
-                params([("value", text(""))]),
-                None,
-                None,
-                None,
-            )?;
-        }
+        installation::arm_indexes(&store.db)?;
         Ok(store)
     }
     fn policy_identity(&self) -> String {
@@ -695,39 +444,14 @@ impl Store {
         }
         encoded
     }
-    fn new_root(&self) -> Result<Properties> {
-        Ok(props([
-            ("key", text(ROOT)),
-            ("revision", int(1)?),
-            ("policy", text(self.policy_identity())),
-            // Names this installation as the source of what is decided in it.
-            (
-                "authority",
-                text(omloom_contracts::ids::AuthorityId::generate().to_string()),
-            ),
-            ("restored", Value::Bool(false)),
-            ("counts", Value::Array(vec![Value::Int(0); CLASSES])),
-            ("sizes", Value::Array(vec![Value::Int(0); CLASSES])),
-        ]))
-    }
-    fn read(&self, key: &str) -> Result<Option<Properties>> {
-        let result = self.db.execute_cypher_shared(
-            "MATCH (n:OmRow {key:$key}) RETURN properties(n) AS p",
-            params([("key", text(key))]),
-            None,
-            None,
-            None,
-        )?;
-        Ok(unpack(result.rows)?.pop())
-    }
     fn begin(&self) -> Result<Tx<'_>> {
         // Read the version before beginning the snapshot. Any intervening commit
         // then fails this guard; a newer version cannot bless an older snapshot.
         let rows = self
             .db
             .execute_cypher_shared(
-                "MATCH (n:OmRow {key:'installation'}) RETURN id(n) AS id",
-                None,
+                "MATCH (n:OmInstallation {singleton:$key}) RETURN id(n) AS id",
+                params([("key", text(SINGLETON))]),
                 None,
                 None,
                 None,
@@ -745,8 +469,8 @@ impl Store {
             self.db.expect_node_version(tx, id, version)?;
             let mut rows = unpack(self.db.execute_in_transaction(
                 tx,
-                "MATCH (n:OmRow {key:'installation'}) RETURN properties(n) AS p",
-                None,
+                INSTALLATION.statements.find,
+                params([("key", text(SINGLETON))]),
             )?)?;
             let root = rows.pop().ok_or(Error::Corrupt)?;
             Ok(Tx {
@@ -764,7 +488,7 @@ impl Store {
         result
     }
     pub fn usage(&self) -> Result<Usage> {
-        usage(&self.read(ROOT)?.ok_or(Error::Corrupt)?)
+        usage(&installation::read(&self.db, None)?)
     }
     pub fn query_plan(&self) -> Result<String> {
         Ok(self
@@ -858,39 +582,6 @@ impl Tx<'_> {
         }
         Ok(rows)
     }
-    fn get(&self, key: &str) -> Result<Option<Properties>> {
-        Ok(self
-            .query(
-                "MATCH (n:OmRow {key:$key}) RETURN properties(n) AS p",
-                params([("key", text(key))]),
-            )?
-            .pop())
-    }
-    fn counters(&mut self, old: Option<&Properties>, new: Option<&Properties>) -> Result<()> {
-        self.set_usage(self.projected_usage(old, new)?)
-    }
-    fn projected_usage(&self, old: Option<&Properties>, new: Option<&Properties>) -> Result<Usage> {
-        let mut usage = usage(&self.root)?;
-        for (row, adding) in [(old, false), (new, true)] {
-            if let Some(row) = row {
-                let class = usize::try_from(number(row, "class")?).map_err(|_| Error::Corrupt)?;
-                if class >= CLASSES {
-                    return Err(Error::Corrupt);
-                }
-                let size = number(row, "size")?;
-                if adding {
-                    usage.rows[class] = usage.rows[class].checked_add(1).ok_or(Error::Limit)?;
-                    usage.bytes[class] =
-                        usage.bytes[class].checked_add(size).ok_or(Error::Limit)?;
-                } else {
-                    usage.rows[class] = usage.rows[class].checked_sub(1).ok_or(Error::Corrupt)?;
-                    usage.bytes[class] =
-                        usage.bytes[class].checked_sub(size).ok_or(Error::Corrupt)?;
-                }
-            }
-        }
-        Ok(usage)
-    }
     fn validate_usage(&self, usage: &Usage) -> Result<()> {
         let mut total = 0u64;
         for (index, budget) in self.store.policy.classes.iter().enumerate() {
@@ -933,62 +624,6 @@ impl Tx<'_> {
         self.changed = true;
         Ok(())
     }
-    fn put(&mut self, key: &str, parent: &str, class: Class, data: Properties) -> Result<bool> {
-        let old = self.get(key)?;
-        self.put_against(key, parent, class, data, old.as_ref())
-    }
-    /// A preimage already read at this transaction's snapshot can be reused:
-    /// the installation CAS guard protects it through the final commit.
-    fn put_against(
-        &mut self,
-        key: &str,
-        parent: &str,
-        class: Class,
-        data: Properties,
-        old: Option<&Properties>,
-    ) -> Result<bool> {
-        if self.root.get("restored") == Some(&Value::Bool(true)) {
-            return Err(Error::RecoveryRequired);
-        }
-        let data = charged_row(key, parent, class, data)?;
-        if old == Some(&data) {
-            return Ok(false);
-        }
-        self.counters(old, Some(&data))?;
-        if let Some(capture) = &mut self.inverse {
-            capture.record(key, old, class)?;
-        }
-        let query = if old.is_some() {
-            "MATCH (n:OmRow {key:$key}) SET n = $p"
-        } else {
-            "CREATE (n:OmRow {key:$key}) SET n = $p"
-        };
-        self.store.db.execute_in_transaction(
-            self.id.ok_or(Error::Corrupt)?,
-            query,
-            params([("key", text(key)), ("p", Value::Map(data))]),
-        )?;
-        self.changed = true;
-        Ok(true)
-    }
-    fn delete(&mut self, key: &str) -> Result<()> {
-        if self.root.get("restored") == Some(&Value::Bool(true)) {
-            return Err(Error::RecoveryRequired);
-        }
-        if let Some(old) = self.get(key)? {
-            if let Some(capture) = &mut self.inverse {
-                capture.record(key, Some(&old), Class::Inventory)?;
-            }
-            self.counters(Some(&old), None)?;
-            self.store.db.execute_in_transaction(
-                self.id.ok_or(Error::Corrupt)?,
-                "MATCH (n:OmRow {key:$key}) DELETE n",
-                params([("key", text(key))]),
-            )?;
-            self.changed = true;
-        }
-        Ok(())
-    }
     fn commit(mut self) -> Result<u64> {
         let mut revision = number(&self.root, "revision")?;
         if self.changed {
@@ -996,8 +631,11 @@ impl Tx<'_> {
             self.root.insert("revision".into(), int(revision)?);
             self.store.db.execute_in_transaction(
                 self.id.ok_or(Error::Corrupt)?,
-                "MATCH (n:OmRow {key:'installation'}) SET n = $p",
-                params([("p", Value::Map(core::mem::take(&mut self.root)))]),
+                INSTALLATION.statements.replace,
+                params([
+                    ("key", text(SINGLETON)),
+                    ("p", Value::Map(core::mem::take(&mut self.root))),
+                ]),
             )?;
             self.store
                 .db

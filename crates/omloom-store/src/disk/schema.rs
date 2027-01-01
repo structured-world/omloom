@@ -1,12 +1,14 @@
 //! Every type this store declares in the database it was given.
 use super::{
-    audit, custom, evidence, ipam, link, operations, removed, resource, scans,
+    audit, custom, evidence, installation, ipam, link, operations, removed, resource, scans,
     table::{ASSET, Index, Table, unique},
     workspace,
 };
 use coordinode_embed::{LabelDeclaration, PackageConstraint};
 
-static TABLES: [&Table; 15] = [
+static TABLES: [&Table; 17] = [
+    &installation::INSTALLATION,
+    &installation::ORGANIZATION,
     &audit::AUDIT,
     &removed::REMOVED,
     &link::ADDRESS,

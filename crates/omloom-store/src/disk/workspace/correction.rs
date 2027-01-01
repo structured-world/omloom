@@ -37,10 +37,6 @@ fn pair(value: &api::IdentityMapping) -> Result<(AssetRef, AssetRef)> {
         parse_target(value.retained.as_ref())?,
     ))
 }
-fn strip(mut value: Properties) -> Properties {
-    operations::strip_envelope(&mut value);
-    value
-}
 impl Tx<'_> {
     fn correction_guard(
         &self,

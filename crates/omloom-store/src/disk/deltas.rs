@@ -8,42 +8,12 @@ pub(super) const BYTES: usize = 256 * 1024;
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Capture {
-    pub rows: BTreeMap<String, Option<Properties>>,
     /// Earlier records by their type and key; `None` did not exist before.
     pub records: BTreeMap<String, BTreeMap<String, Option<Properties>>>,
     #[serde(skip)]
     bytes: usize,
 }
 impl Capture {
-    pub fn record(&mut self, key: &str, old: Option<&Properties>, class: Class) -> Result<()> {
-        let class = old
-            .map(|p| number(p, "class"))
-            .transpose()?
-            .unwrap_or(class as u64);
-        if ![
-            Class::Inventory as u64,
-            Class::Evidence as u64,
-            Class::Checkpoint as u64,
-        ]
-        .contains(&class)
-            || self.rows.contains_key(key)
-        {
-            return Ok(());
-        }
-        let size = old.map(|p| number(p, "size")).transpose()?.unwrap_or(0);
-        let charge = usize::try_from(size)
-            .map_err(|_| Error::Limit)?
-            .checked_mul(6)
-            .and_then(|v| v.checked_add(key.len() + 256))
-            .ok_or(Error::Limit)?;
-        let next = self.bytes.checked_add(charge).ok_or(Error::Limit)?;
-        if self.len() == ROWS || next > BYTES {
-            return Err(Error::Limit);
-        }
-        self.bytes = next;
-        self.rows.insert(key.into(), old.cloned());
-        Ok(())
-    }
     /// The resource as it was before, when the correction changed or removed it.
     pub fn resource(&self, asset: omloom_contracts::ids::AssetId) -> Option<&Properties> {
         let key = asset.to_string();
@@ -59,7 +29,7 @@ impl Capture {
             .flat_map(|records| records.values().flatten())
     }
     fn len(&self) -> usize {
-        self.rows.len() + self.records.values().map(BTreeMap::len).sum::<usize>()
+        self.records.values().map(BTreeMap::len).sum()
     }
     /// Keeps what a record said before its first change here. Work, pending
     /// operations and retained detail are not taken back by an inverse.

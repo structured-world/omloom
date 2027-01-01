@@ -2425,7 +2425,7 @@ impl Tx<'_> {
         Ok(changed)
     }
     pub(super) fn workspace_authority(&self) -> Result<String> {
-        string(&self.root, "authority")
+        string(&self.root, "organization_id")
     }
     /// Removes a resource nothing refers to any more. As a duplicate it leaves the way to
     /// the `retained` one.
