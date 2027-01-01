@@ -229,9 +229,8 @@ impl Tx<'_> {
         // intermediate exclusive-parent conflict cannot choose the result.
         for before in relations.values() {
             let (from, to) = self.check_relationship(context, &selection, before)?;
-            for endpoint in [from, to] {
-                let kind = number(&self.asset(endpoint)?, "kind")? as i32;
-                if !context.field(endpoint, kind, "relations", false) {
+            for (endpoint, kind) in [from, to] {
+                if !context.field(endpoint, kind as i32, "relations", false) {
                     return Err(Error::Denied);
                 }
             }

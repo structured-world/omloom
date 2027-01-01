@@ -35,7 +35,7 @@ impl Store {
         let placement = placements.first();
         if let Some(placement) = placement {
             let relation = placement.wire();
-            let (_, old_host) = tx.check_relationship(context, &selection, &relation)?;
+            let (_, (old_host, _)) = tx.check_relationship(context, &selection, &relation)?;
             let host = tx.placement_item(context, old_host)?;
             if !context.field(old_host, host.kind, "relations", false) {
                 return Err(Error::Denied);

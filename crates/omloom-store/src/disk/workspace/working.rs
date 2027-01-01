@@ -282,12 +282,14 @@ impl Tx<'_> {
         };
         Ok(self.link_between(from, to, kind)?.is_some())
     }
+    /// Admits a change of a relation by what the caller may see and write at both of its
+    /// ends, and returns them, each with its kind.
     pub(super) fn check_relationship(
         &self,
         context: &Context,
         selection: &Selection,
         relation: &wire::Relation,
-    ) -> Result<(AssetRef, AssetRef)> {
+    ) -> Result<((AssetRef, wire::AssetKind), (AssetRef, wire::AssetKind))> {
         let from = parse_target(relation.from.as_ref())?;
         let to = parse_target(relation.to.as_ref())?;
         selection.contains(from, self)?;
@@ -315,7 +317,7 @@ impl Tx<'_> {
                 return Err(Error::Denied);
             }
         }
-        Ok((from, to))
+        Ok(((from, from_kind), (to, to_kind)))
     }
 
     pub(super) fn attach_created(

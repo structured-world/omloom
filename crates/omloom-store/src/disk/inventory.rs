@@ -159,14 +159,7 @@ impl Store {
                 return Err(Error::Conflict);
             }
             tx.retire_account(target)?;
-            let attached = tx.query(
-                &format!(
-                    "MATCH (a:OmAsset {{asset_id:$asset}})-[r:{}]-(other:OmAsset) RETURN {{}} AS p LIMIT 1",
-                    link::edges(&link::KINDS)
-                ),
-                params([("asset", text(target.asset.to_string()))]),
-            )?;
-            if !attached.is_empty() {
+            if tx.is_linked(target)? {
                 return Err(Error::Conflict);
             }
         }
@@ -623,12 +616,12 @@ impl Tx<'_> {
             }
         }
         let placement = match kind {
-            wire::RelationKind::InstalledIn => Some((from, to)),
-            wire::RelationKind::Contains | wire::RelationKind::HasPort => Some((to, from)),
+            wire::RelationKind::InstalledIn => Some((from, from_kind, to)),
+            wire::RelationKind::Contains | wire::RelationKind::HasPort => Some((to, to_kind, from)),
             _ => None,
         };
-        if let Some((child, parent)) = placement {
-            if number(&self.asset(child)?, "kind")? == wire::AssetKind::PhysicalPosition as u64
+        if let Some((child, child_kind, parent)) = placement {
+            if child_kind == wire::AssetKind::PhysicalPosition
                 && self.position_owner(child)?.ok_or(Error::Incomplete)? != parent
             {
                 return Err(Error::Conflict);

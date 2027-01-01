@@ -2225,17 +2225,15 @@ impl Store {
             if existing.revision != relation.revision || existing.authority_id != authority {
                 return Err(Error::Conflict);
             }
-            tx.check_relationship(context, &selection, &existing)?;
+            let ((from, from_kind), _) = tx.check_relationship(context, &selection, &existing)?;
             if request.remove {
-                if existing.kind == wire::RelationKind::RunsOn as i32 {
-                    let guest = parse_target(existing.from.as_ref())?;
-                    if number(&tx.asset(guest)?, "kind")? == wire::AssetKind::VirtualMachine as u64
-                    {
-                        tx.require_no_pending_operations(guest)?;
-                    }
+                if existing.kind == wire::RelationKind::RunsOn as i32
+                    && from_kind == wire::AssetKind::VirtualMachine
+                {
+                    tx.require_no_pending_operations(from)?;
                 }
                 if existing.kind == wire::RelationKind::ReleaseOf as i32
-                    && tx.release_is_installed(parse_target(existing.from.as_ref())?)?
+                    && tx.release_is_installed(from)?
                 {
                     return Err(Error::Conflict);
                 }
@@ -2245,18 +2243,19 @@ impl Store {
             }
         }
         relation.authority_id = authority;
-        let (from, to) = tx.check_relationship(context, &selection, &relation)?;
+        let ((from, from_kind), (to, to_kind)) =
+            tx.check_relationship(context, &selection, &relation)?;
         if relation.kind == wire::RelationKind::MemberOf as i32
-            && number(&tx.asset(from)?, "kind")? == wire::AssetKind::AddressReference as u64
-            && number(&tx.asset(to)?, "kind")? == wire::AssetKind::Prefix as u64
+            && from_kind == wire::AssetKind::AddressReference
+            && to_kind == wire::AssetKind::Prefix
         {
             let fact = tx.network_facts(from)?.ok_or(Error::Missing)?;
             let block = tx.network_facts(to)?.ok_or(Error::Missing)?;
             tx.check_prefix_fact(context, from, &fact, to, &block)?;
         }
         if relation.kind == wire::RelationKind::RunsOn as i32
-            && number(&tx.asset(from)?, "kind")? == wire::AssetKind::VirtualMachine as u64
-            && number(&tx.asset(to)?, "kind")? == wire::AssetKind::SoftwareInstallation as u64
+            && from_kind == wire::AssetKind::VirtualMachine
+            && to_kind == wire::AssetKind::SoftwareInstallation
             && !context.field(
                 to,
                 wire::AssetKind::SoftwareInstallation as i32,
