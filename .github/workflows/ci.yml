@@ -117,4 +117,8 @@ jobs:
       - run: cargo build --locked -p omloom-observe
       - run: cargo clippy --locked -p omloom-observe --all-targets -- -D warnings
       - run: cargo nextest run --locked -p omloom-observe
+      - name: Collect a report from this host
+        run: cargo run --locked -p omloom-observe -- --output host-report
+      - name: Check the collected report
+        run: cargo run --locked -p omloom-observe -- --check host-report
       - run: cargo clean -p omloom-observe
