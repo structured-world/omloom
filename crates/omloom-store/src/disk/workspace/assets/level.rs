@@ -127,14 +127,16 @@ impl Candidate {
     }
 }
 
-/// Reading a resource in sequence costs about a fifth of finding it by its key, and a
-/// placed resource accounts for two inventory rows, itself and its relation. So scanning all resources pays off while
-/// the inventory stays within this many rows for each wanted one.
-pub(super) const SCANNED_ROWS_PER_RESOURCE: u64 = 10;
+/// Reading a resource in sequence costs somewhat less than half of finding it by its key,
+/// and a placed resource accounts for two inventory rows, itself and its relation. So
+/// scanning all resources pays off while the inventory stays within this many rows for
+/// each wanted one.
+pub(super) const SCANNED_ROWS_PER_RESOURCE: u64 = 4;
 
-/// Reading a relation in sequence costs several times less than finding one by its
-/// endpoint, so a scan pays off while it stays within this many relations a candidate.
-pub(super) const SCANNED_PER_CANDIDATE: u64 = 4;
+/// Finding the relations of a candidate at both of its ends costs about three times as
+/// much as reading one relation in sequence, so a scan pays off while it stays within this
+/// many relations a candidate.
+pub(super) const SCANNED_PER_CANDIDATE: u64 = 3;
 
 impl Tx<'_> {
     /// The resources listed in `wanted` by their asset that meet the conditions.
