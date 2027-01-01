@@ -114,6 +114,91 @@ fn create(store: &Store, context: &Context, kind: K, name: &str) -> Result<wire:
     };
     m.targets.into_iter().next().ok_or(Error::Corrupt)
 }
+/// Resources of one kind, in the order of their names, created by a few imports instead
+/// of a command each: for tests that need many neighbours, not many commands.
+fn create_many(
+    store: &Store,
+    context: &Context,
+    parent: Option<&wire::AssetRef>,
+    kind: K,
+    names: impl IntoIterator<Item = String>,
+    description: &str,
+) -> Result<Vec<wire::AssetRef>, Error> {
+    let names = names.into_iter();
+    if description.is_empty() {
+        let rows: Vec<_> = names.collect();
+        import_rows(store, context, parent, kind, &["name"], &rows)
+    } else {
+        let rows: Vec<_> = names.map(|name| format!("{name},{description}")).collect();
+        let fields = ["name", "description"];
+        import_rows(store, context, parent, kind, &fields, &rows)
+    }
+}
+/// Imports new resources whose comma-separated values follow the order of `fields`.
+fn import_rows(
+    store: &Store,
+    context: &Context,
+    parent: Option<&wire::AssetRef>,
+    kind: K,
+    fields: &[&str],
+    rows: &[String],
+) -> Result<Vec<wire::AssetRef>, Error> {
+    use api::{reply::Result as Reply, request::Command};
+    let mut created = Vec::with_capacity(rows.len());
+    for rows in rows.chunks(MAX_IMPORT / 2) {
+        let mut csv = format!("external_id,{}\n", fields.join(","));
+        for row in rows {
+            let id = omloom_contracts::ids::AuthorityId::generate();
+            csv += &format!("{id},{row}\n");
+        }
+        let import = |import: api::Import| {
+            store
+                .workspace(
+                    context,
+                    api::Request {
+                        command: Some(Command::Import(api::Import {
+                            parent: parent.cloned(),
+                            kind: kind as i32,
+                            source: "fixture".into(),
+                            ..import
+                        })),
+                        working: Some(api::WorkingContext {
+                            focus: parent.cloned(),
+                            expected: Some(store.usage()?.revision),
+                            ..Default::default()
+                        }),
+                    },
+                    100,
+                )?
+                .result
+                .ok_or(Error::Corrupt)
+        };
+        let Reply::Preview(preview) = import(api::Import {
+            csv,
+            mappings: fields
+                .iter()
+                .map(|field| api::Mapping {
+                    source: (*field).into(),
+                    field: (*field).into(),
+                })
+                .collect(),
+            ..Default::default()
+        })?
+        else {
+            return Err(Error::Corrupt);
+        };
+        assert!(preview.id.is_some(), "{:?}", preview.rows);
+        let Reply::Mutation(accepted) = import(api::Import {
+            preview: preview.id,
+            ..Default::default()
+        })?
+        else {
+            return Err(Error::Corrupt);
+        };
+        created.extend(accepted.targets);
+    }
+    Ok(created)
+}
 fn query() -> api::Query {
     api::Query {
         limit: 20,
@@ -446,20 +531,8 @@ fn csv_export_overflow_reports_limit() -> TestResult {
     let store = Store::open(dir.path(), policy())?;
     let actor = operator();
     let long = "x".repeat(2048);
-    for i in 0..128 {
-        let target = create(&store, &actor, K::Device, &format!("Export {i}"))?;
-        call(
-            &store,
-            &actor,
-            api::request::Command::Write(api::Write {
-                target: Some(target),
-                expected: Some(1),
-                kind: K::Device as i32,
-                changes: vec![text_field("description", &long)],
-                ..Default::default()
-            }),
-        )?;
-    }
+    let names = (0..128).map(|i| format!("Export {i}"));
+    create_many(&store, &actor, None, K::Device, names, &long)?;
     let before = store.usage()?;
     let mut q = query();
     q.columns = vec!["name".into(), "description".into()];
@@ -952,8 +1025,8 @@ fn replacing_import_preview_reclaims_invalidated_rows_within_owner() -> TestResu
         let usage = store.usage()?;
         assert_eq!(
             usage.rows[Class::Review as usize],
-            4,
-            "only one parent/child pair per importer may remain"
+            2,
+            "only one preview per importer may remain"
         );
         if let Some(bytes) = retained_bytes {
             assert_eq!(
@@ -1013,7 +1086,11 @@ fn replacing_import_preview_reclaims_invalidated_rows_within_owner() -> TestResu
             ..Default::default()
         }),
     )?;
-    assert_eq!(store.usage()?.rows[Class::Review as usize], 2);
+    assert_eq!(
+        store.usage()?.rows[Class::Review as usize],
+        1,
+        "accepting a preview consumes it and leaves the peer's"
+    );
     let assets = store.assets(None, None, 10)?.assets;
     assert_eq!(assets.len(), 1);
     assert!(
@@ -1031,7 +1108,7 @@ fn replacing_import_preview_reclaims_invalidated_rows_within_owner() -> TestResu
 fn import_preview_replacement_rolls_back_when_new_draft_exceeds_budget() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut budget = policy();
-    budget.classes[omloom_store::Class::Review as usize].rows = 2;
+    budget.classes[omloom_store::Class::Review as usize].bytes = 4_096;
     let store = Store::open(dir.path(), budget)?;
     let actor = operator();
     let mut import = api::Import {
@@ -1053,7 +1130,10 @@ fn import_preview_replacement_rolls_back_when_new_draft_exceeds_budget() -> Test
         panic!("preview")
     };
     let before = store.usage()?;
-    import.csv = "external_id,name\none,Replacement\ntwo,Too many rows".into();
+    import.csv = "external_id,name".into();
+    for index in 0..64 {
+        import.csv += &format!("\nedge-{index},Replacement {index} {}", "x".repeat(100));
+    }
     assert!(matches!(
         call(&store, &actor, api::request::Command::Import(import)),
         Err(Error::Limit)
@@ -1385,8 +1465,7 @@ fn editing_preserves_partial_source_evidence_without_writes() -> TestResult {
         vec![text_field("description", "source value")],
     )];
     store.save_asset(&admit(record::Body::Asset(original)), None, "operator", 50)?;
-    let evidence_key = format!("asset/{}/observed/{source}/description", target.asset);
-    let before = row_version(&store, &evidence_key)?;
+    let before = observed_version(&store, target.asset, &source, "description")?;
     call(
         &store,
         &operator(),
@@ -1401,7 +1480,10 @@ fn editing_preserves_partial_source_evidence_without_writes() -> TestResult {
             parent: None,
         }),
     )?;
-    assert_eq!(row_version(&store, &evidence_key)?, before);
+    assert_eq!(
+        observed_version(&store, target.asset, &source, "description")?,
+        before
+    );
     let current = store.asset(target)?;
     assert_eq!(
         current.observed[0]
@@ -1426,6 +1508,71 @@ fn editing_preserves_partial_source_evidence_without_writes() -> TestResult {
     Ok(())
 }
 
+// The organization stands before the first resource, is no resource itself, and
+// stays the same one when the inventory fills, empties, reopens or is restored.
+#[test]
+fn one_organization_outlives_every_resource() -> TestResult {
+    fn organizations(store: &Store) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        Ok(store
+            .diagnostic_database()
+            .execute_cypher_shared(
+                "MATCH (n:OmOrganization) RETURN n.organization_id AS id",
+                None,
+                None,
+                None,
+                None,
+            )?
+            .rows
+            .iter()
+            .filter_map(|row| row.get("id")?.as_str().map(str::to_owned))
+            .collect())
+    }
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let total = |store: &Store| -> Result<u64, Error> {
+        match call(store, &actor, api::request::Command::Query(query()))? {
+            api::reply::Result::Page(page) => Ok(page.total),
+            _ => Err(Error::Corrupt),
+        }
+    };
+    let organization = organizations(&store)?;
+    assert_eq!(organization.len(), 1);
+    let empty = store.usage()?;
+    assert!(
+        empty.rows.iter().all(|rows| *rows == 0),
+        "charged to nobody"
+    );
+    assert_eq!(total(&store)?, 0);
+    assert_eq!(store.usage()?, empty, "reading created nothing");
+
+    let device = create(&store, &actor, K::Device, "only resource")?;
+    assert_eq!(total(&store)?, 1);
+    call(
+        &store,
+        &actor,
+        api::request::Command::Bulk(api::Bulk {
+            targets: vec![device],
+            expected: store.usage()?.revision,
+            remove: true,
+            ..Default::default()
+        }),
+    )?;
+    assert_eq!(total(&store)?, 0);
+    assert_eq!(organizations(&store)?, organization);
+
+    let mut image = Vec::new();
+    store.export(&mut image)?;
+    drop(store);
+    let store = Store::open(dir.path(), policy())?;
+    assert_eq!(organizations(&store)?, organization);
+    let copy = tempfile::tempdir()?;
+    let restored = Store::restore(copy.path(), &image, policy(), image.len() as u64)?;
+    assert_eq!(organizations(&restored)?, organization);
+    assert!(restored.recovery_required()?);
+    Ok(())
+}
+
 // Removal has its own revision and cannot overwrite the last accepted edit's actor or time.
 #[test]
 fn removal_preserves_the_last_edit_audit() -> TestResult {
@@ -1445,7 +1592,7 @@ fn removal_preserves_the_last_edit_audit() -> TestResult {
             ..Default::default()
         }),
     )?;
-    let owner = format!("asset/{}", target.asset_id);
+    let owner = target.asset_id.clone();
     let before = store.activity(&owner, 10)?;
     actor.actor = "remover".into();
     call(

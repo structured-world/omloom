@@ -244,6 +244,51 @@ async fn native_identity_observation_keeps_layers_separate() -> Result<()> {
     Ok(())
 }
 
+fn this_host() -> api::HostReport {
+    api::HostReport {
+        platform: std::env::consts::OS.into(),
+        boot_basis: "this-boot".into(),
+        network: Some(api::HostNetwork::default()),
+        ..Default::default()
+    }
+}
+
+// The interface table of the running system is understood, or is reported as
+// unavailable; output that cannot be parsed is a defect.
+#[tokio::test]
+async fn native_interface_table_is_understood() {
+    let mut report = this_host();
+    let mut excluded = std::collections::BTreeSet::new();
+    match interfaces(&mut Runner::new(), &mut report, &mut excluded).await {
+        Ok(()) => assert!(
+            report
+                .findings
+                .iter()
+                .any(|v| v.kind == wire::AssetKind::Interface as i32)
+        ),
+        Err(error) => assert!(crate::tests::source_unavailable(&error), "{error}"),
+    }
+}
+
+// The same for the sockets of the running system.
+#[tokio::test]
+async fn native_socket_table_is_understood() {
+    let outcome = sockets(&mut Runner::new(), &mut this_host()).await;
+    if let Err(error) = outcome {
+        assert!(crate::tests::source_unavailable(&error), "{error}");
+    }
+}
+
+// The same for its routes. A table that was read is complete.
+#[tokio::test]
+async fn native_route_table_is_understood() {
+    let mut report = this_host();
+    match routes(&mut Runner::new(), &mut report).await {
+        Ok(()) => assert!(report.network.expect("network").routes_complete),
+        Err(error) => assert!(crate::tests::source_unavailable(&error), "{error}"),
+    }
+}
+
 // Unset, denied or placeholder permanent IDs leave a useful anonymous subject,
 // not a hostname/shape-derived replacement ID. A boot fence remains required.
 #[test]

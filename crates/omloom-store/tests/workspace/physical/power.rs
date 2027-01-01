@@ -337,19 +337,22 @@ fn recorded_power_input_choices_are_bounded_and_authorized() -> TestResult {
             remove: false,
         }),
     )?;
+    const READS: [&str; 3] = [
+        "-[r:POWERED_BY]->(o:OmAsset) RETURN",
+        "RETURN {asset_id:d.asset_id,incarnation:d.incarnation,kind:d.kind,adoption:d.adoption}",
+        "adoption:n.adoption,name:n.name",
+    ];
+    static SEEN: [std::sync::atomic::AtomicBool; READS.len()] =
+        [const { std::sync::atomic::AtomicBool::new(false) }; READS.len()];
     store.set_diagnostic_query_check(|db, statement| {
-        if statement.contains("to_incarnation:r.to_incarnation")
-            || statement.contains(
-                "RETURN {asset:d.asset,incarnation:d.incarnation,kind:d.kind,adoption:d.adoption}",
-            )
-            || statement.contains("adoption:n.adoption,name:n.name")
-        {
+        if let Some(read) = READS.iter().position(|read| statement.contains(read)) {
+            SEEN[read].store(true, std::sync::atomic::Ordering::Relaxed);
             let plan = db
                 .explain_plan(statement, None)
                 .expect("bounded power input plan")
                 .explain();
             assert!(
-                plan.contains("IndexScan(") && plan.contains("ON omloom_key(key)"),
+                plan.contains("IndexScan(") && plan.contains("ON omasset_asset_id(asset_id)"),
                 "{plan}"
             );
             assert!(!plan.contains("NodeScan("), "{plan}");
@@ -390,6 +393,9 @@ fn recorded_power_input_choices_are_bounded_and_authorized() -> TestResult {
     let rack_inputs = inputs(&actor, &rack)?;
     assert!(!rack_inputs.complete);
     assert_eq!(rack_inputs.inputs.len(), 2);
+    for (read, seen) in READS.iter().zip(&SEEN) {
+        assert!(seen.load(std::sync::atomic::Ordering::Relaxed), "{read}");
+    }
     let mut restricted = actor.clone();
     restricted.grants[0].scope =
         Scope::Targets(vec![AssetRef::try_from(&device)?, AssetRef::try_from(&a)?]);
@@ -411,8 +417,8 @@ fn power_requirements_share_the_discovered_node_budget() -> TestResult {
     let b = create(&store, &actor, K::PowerFeed, "Other input")?;
     let c = create(&store, &actor, K::PowerFeed, "Separate C")?;
     let d = create(&store, &actor, K::PowerFeed, "Separate D")?;
-    for index in 0..127 {
-        let parent = create(&store, &actor, K::PowerFeed, &format!("Upstream {index}"))?;
+    let parents = (0..127).map(|index| format!("Upstream {index}"));
+    for parent in create_many(&store, &actor, None, K::PowerFeed, parents, "")? {
         supply(&store, &actor, &a, &parent)?;
     }
     for source in [&c, &d] {

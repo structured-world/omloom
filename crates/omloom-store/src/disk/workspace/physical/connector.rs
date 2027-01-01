@@ -20,17 +20,17 @@ pub(super) fn store(row: &mut Properties, value: Option<&api::PhysicalMating>) -
         }
         // The whole small mating declaration is consumed together by one primary-key read.
         // It has no independently indexed fields, samples or version stream.
-        row.insert("payload".into(), Value::Binary(value.encode_to_vec()));
+        row.insert("mating".into(), Value::Binary(value.encode_to_vec()));
     } else {
-        row.remove("payload");
+        row.remove("mating");
     }
     Ok(())
 }
 pub(super) fn read(row: &Properties) -> Result<Option<api::PhysicalMating>> {
-    if !row.contains_key("payload") {
+    if !row.contains_key("mating") {
         return Ok(None);
     }
-    let bytes = binary(row, "payload")?;
+    let bytes = binary(row, "mating")?;
     if bytes.len() > 512 {
         return Err(Error::Corrupt);
     }

@@ -1,24 +1,11 @@
-use super::*;
+use super::{
+    current_facts::{ADDRESS, ADDRESS_SOURCE},
+    source_layout::Family,
+    *,
+};
 
 const FIELD: &str = "current_addresses";
 const LIMIT: usize = 64;
-fn source_parent(target: AssetRef) -> String {
-    format!(
-        "{}/{}/address-sources",
-        asset_key(target),
-        target.incarnation
-    )
-}
-pub(super) fn source_key(target: AssetRef, source: &str) -> String {
-    current_facts::source_key(&source_parent(target), source)
-}
-pub(super) fn address_layer(target: AssetRef) -> String {
-    format!(
-        "interface-address/{}/{}",
-        asset_key(target),
-        target.incarnation
-    )
-}
 
 pub(super) fn validate_address(value: &api::CurrentAddress) -> Result<()> {
     if value.address.len() > 45 {
@@ -69,9 +56,9 @@ impl Tx<'_> {
         if !context.field(target, wire::AssetKind::Interface as i32, FIELD, false) {
             return Ok(None);
         }
-        let key = source_layout::Family::Addresses.key(target, source, binding);
+        let key = Family::Addresses.key(target, source, binding);
         let mut prior = BTreeMap::new();
-        for row in self.fact_rows(&format!("{key}/values"), LIMIT)? {
+        for row in self.current_facts(&ADDRESS, &key, LIMIT)? {
             let value = api::CurrentAddress::decode(binary(&row, "payload")?)
                 .map_err(|_| Error::Corrupt)?;
             prior.insert(value.address.clone(), value);
@@ -111,7 +98,7 @@ impl Tx<'_> {
             &value.source,
             binding,
             binding,
-            source_layout::Family::Addresses,
+            Family::Addresses,
         )?;
         let delta = self.native_address_delta(context, value, binding)?;
         self.accept_addresses_owned(value, Some(binding))?;
@@ -123,11 +110,13 @@ impl Tx<'_> {
         binding: Option<&str>,
     ) -> Result<()> {
         let target = parse_target(value.interface.as_ref())?;
-        let parent = source_parent(target);
-        let key = source_layout::Family::Addresses.key(target, &value.source, binding);
-        let sources = self.fact_rows(&parent, current_facts::MAX_SOURCES)?;
-        let old = self.get(&key)?;
-        if old.is_none() && sources.len() >= current_facts::MAX_SOURCES {
+        let key = Family::Addresses.key(target, &value.source, binding);
+        let (own, others): (Vec<_>, Vec<_>) = self
+            .current_sources(Family::Addresses, target)?
+            .into_iter()
+            .partition(|source| source.get("source_id") == Some(&text(&key)));
+        let old = own.into_iter().next();
+        if old.is_none() && others.len() >= current_facts::MAX_SOURCES {
             return Err(Error::Limit);
         }
         let mut canonical = value.clone();
@@ -143,7 +132,7 @@ impl Tx<'_> {
         }
         let digest = Sha256::digest(canonical.encode_to_vec()).to_vec();
         if let Some(old) = &old {
-            let stamp = number(old, "observed")?;
+            let stamp = number(old, "observed_at")?;
             if stamp > value.observed_at
                 || (stamp == value.observed_at && binary(old, "digest")? != digest)
             {
@@ -154,45 +143,38 @@ impl Tx<'_> {
             .addresses
             .iter()
             .map(|a| {
-                (
-                    a.address.clone(),
-                    props([
-                        ("layer", text(address_layer(target))),
-                        ("payload", Value::Binary(a.encode_to_vec())),
-                        ("owner", text(asset_key(target))),
-                    ]),
-                )
+                let mut row = stored::resource_props(target);
+                row.insert("payload".into(), Value::Binary(a.encode_to_vec()));
+                (a.address.clone(), row)
             })
             .collect();
-        let (count, _) = self.replace_facts(
-            &format!("{key}/values"),
+        let held = self.replace_facts(
+            &ADDRESS,
+            &key,
             facts,
             value.complete,
-            value.observed_at,
-            "",
+            (value.observed_at, None),
             LIMIT,
         )?;
-        let other = sources
-            .iter()
-            .filter(|s| s.get("key") != Some(&text(&key)))
-            .try_fold(0u64, |sum, s| {
-                sum.checked_add(number(s, "count")?).ok_or(Error::Limit)
-            })?;
-        if other + count as u64 > LIMIT as u64 {
+        let other = others.iter().try_fold(0u64, |sum, s| {
+            sum.checked_add(number(s, "fact_count")?)
+                .ok_or(Error::Limit)
+        })?;
+        if other + held.count as u64 > LIMIT as u64 {
             return Err(Error::Limit);
         }
-        let mut metadata = props([
-            ("layer", text("address-source")),
+        let mut metadata = stored::resource_props(target);
+        metadata.extend(props([
             ("source", text(&value.source)),
-            ("observed", int(value.observed_at)?),
-            ("vflag", Value::Bool(value.complete)),
-            ("count", int(count as u64)?),
+            ("observed_at", int(value.observed_at)?),
+            ("complete", Value::Bool(value.complete)),
+            ("fact_count", int(held.count as u64)?),
             ("digest", Value::Binary(digest)),
-        ]);
+        ]));
         if let Some(binding) = binding {
             metadata.insert("binding".into(), text(binding));
         }
-        self.put_projection(&key, &parent, Class::Inventory, metadata, old.as_ref())?;
+        self.save_against(&ADDRESS_SOURCE, &key, metadata, old.as_ref())?;
         Ok(())
     }
 
@@ -206,22 +188,21 @@ impl Tx<'_> {
             return Ok(Vec::new());
         }
         let mut result = Vec::new();
-        for meta in self.fact_rows(&source_parent(target), current_facts::MAX_SOURCES)? {
+        for meta in self.current_sources(Family::Addresses, target)? {
+            let source_id = string(&meta, "source_id")?;
             let mut observations = Vec::new();
-            let rows = self.fact_rows(&format!("{}/values", string(&meta, "key")?), LIMIT)?;
+            let rows = self.current_facts(&ADDRESS, &source_id, LIMIT)?;
             let windows = self.fact_windows(&rows)?;
             for row in rows {
-                let window = windows.get(&string(&row, "key")?).ok_or(Error::Corrupt)?;
+                let window = windows
+                    .get(&string(&row, "fact_id")?)
+                    .ok_or(Error::Corrupt)?;
                 observations.push(api::AddressObservation {
                     value: Some(
                         api::CurrentAddress::decode(binary(&row, "payload")?)
                             .map_err(|_| Error::Corrupt)?,
                     ),
-                    observed_at: if window.contains_key("observed") {
-                        Some(number(window, "observed")?)
-                    } else {
-                        None
-                    },
+                    observed_at: Some(number(window, "observed_at")?),
                 });
             }
             observations.sort_by(|a, b| {
@@ -231,15 +212,14 @@ impl Tx<'_> {
                     .cmp(&b.value.as_ref().map(|a| &a.address))
             });
             result.push(api::InterfaceAddressView {
-                source_id: string(&meta, "key")?,
-                binding_unresolved: meta.get("source_revision")
-                    == Some(&text("unresolved-native-binding")),
+                source_id,
+                binding_unresolved: meta.get("unresolved") == Some(&Value::Bool(true)),
                 coverage: Some(api::InterfaceAddresses {
                     interface: Some(target_wire(target)),
                     source: string(&meta, "source")?,
-                    observed_at: number(&meta, "observed")?,
+                    observed_at: number(&meta, "observed_at")?,
                     addresses: Vec::new(),
-                    complete: flag(&meta, "vflag")?,
+                    complete: flag(&meta, "complete")?,
                 }),
                 observations,
             });

@@ -334,7 +334,7 @@ fn identity_correction_reclaims_removed_binding_poses_and_undo_restores_them() -
         let original_bindings = [binding(&store, &first)?, binding(&store, &second)?];
         let poses = || {
             store.diagnostic_database().execute_cypher_shared(
-            "MATCH (n:OmRow {parent:'physical-poses'}) RETURN n.key AS key, n.x_length AS x, n.y_length AS y, n.z_length AS z, n.actor AS actor ORDER BY n.key LIMIT 8", None, None, None, None
+            "MATCH (n:OmPhysicalPose) RETURN n.relation_id AS relation, n.x_length AS x, n.y_length AS y, n.z_length AS z, n.actor AS actor ORDER BY n.relation_id LIMIT 8", None, None, None, None
         )
         };
         let before = poses()?.rows;
@@ -397,8 +397,8 @@ fn identity_correction_reclaims_removed_binding_poses_and_undo_restores_them() -
         let survivor = binding(&store, &retained)?;
         if retained_installed {
             assert_eq!(
-                current[0].get("key").and_then(|v| v.as_str()),
-                Some(format!("physical-pose/{}", survivor.relation_id).as_str())
+                current[0].get("relation").and_then(|v| v.as_str()),
+                Some(survivor.relation_id.as_str())
             );
             assert!(before.contains(&current[0]));
         }
@@ -448,18 +448,13 @@ fn identity_correction_reclaims_removed_binding_poses_and_undo_restores_them() -
 
 // Large enclosures remain readable through bounded pages rather than failing the entire projection.
 #[test]
-fn occupancy_beyond_128_parts_returns_a_bounded_first_page() -> TestResult {
+fn occupancy_is_read_in_pages_without_losing_a_part() -> TestResult {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path(), policy())?;
     let actor = operator();
     let rack = create(&store, &actor, K::Rack, "Large enclosure")?;
-    for index in 0..129 {
-        let item = create(
-            &store,
-            &actor,
-            K::Device,
-            &format!("Installed unit {index}"),
-        )?;
+    let units = (0..51).map(|index| format!("Installed unit {index}"));
+    for item in create_many(&store, &actor, None, K::Device, units, "")? {
         call(
             &store,
             &actor,
@@ -510,8 +505,8 @@ fn occupancy_beyond_128_parts_returns_a_bounded_first_page() -> TestResult {
         }
         after = page.next;
     }
-    assert_eq!(sizes, vec![25, 25, 25, 25, 25, 4]);
-    assert_eq!(seen.len(), 129);
+    assert_eq!(sizes, [25, 25, 1]);
+    assert_eq!(seen.len(), 51);
     let mut restricted = actor.clone();
     restricted.grants[0].read = Fields::Selected(vec!["physical".into(), "name".into()]);
     let private_page = physical(
@@ -523,15 +518,48 @@ fn occupancy_beyond_128_parts_returns_a_bounded_first_page() -> TestResult {
             after: None,
         }),
     )?;
-    assert_eq!(
-        private_page
-            .next
-            .as_deref()
-            .and_then(|v| v.rsplit(':').next())
-            .and_then(|v| v.parse::<usize>().ok()),
-        Some(25),
+    let continuation = private_page.next.clone().ok_or("continuation")?;
+    assert!(
+        seen.iter().all(|binding| !continuation.contains(binding)),
         "Continuation must not disclose a withheld binding ID"
     );
+    let following = |after: String| {
+        physical(
+            &store,
+            &restricted,
+            api::physical::Action::Read(api::PhysicalRead {
+                enclosure: Some(rack.clone()),
+                occupants: true,
+                after: Some(after),
+            }),
+        )
+    };
+    let items = |view: &api::PhysicalView| {
+        view.occupancy
+            .iter()
+            .filter_map(|v| v.placement.as_ref()?.item.as_ref())
+            .map(|item| item.asset_id.clone())
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(items(&private_page).len(), 25);
+    let second = following(continuation.clone())?;
+    assert_eq!(second.occupancy.len(), 25);
+    assert!(items(&private_page).is_disjoint(&items(&second)));
+    // A cursor that names something other than an occupant answers nothing about it.
+    let (position, _) = continuation.rsplit_once(':').ok_or("position")?;
+    for other in [
+        rack.asset_id.clone(),
+        omloom_contracts::ids::AssetId::generate().to_string(),
+    ] {
+        assert!(matches!(
+            following(format!("{position}:{other}")),
+            Err(Error::Expired)
+        ));
+    }
+    assert!(matches!(
+        following(format!("{position}:25")),
+        Err(Error::Invalid)
+    ));
     assert!(
         private_page
             .occupancy

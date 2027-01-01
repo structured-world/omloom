@@ -931,6 +931,154 @@ fn owner_requests_reuse_durable_operations_without_dispatch() -> TestResult {
     Ok(())
 }
 
+// The account card pages through the requests addressed to this account, and names none
+// whose target the reader may not see.
+#[test]
+fn account_card_pages_its_own_visible_requests() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let (domain, account) = setup(&store)?;
+    let other = create(&store, &actor, K::ProviderAccount, "Other registrar")?;
+    let mut details = metadata(api::ExternalAccountKind::Administration);
+    details.subject = "other".into();
+    account_call(
+        &store,
+        &actor,
+        api::ExternalAccount {
+            target: Some(other.clone()),
+            expected: Some(1),
+            metadata: Some(details),
+            add: vec![api::AccountLink {
+                kind: api::AccountLinkKind::ManagedResource as i32,
+                target: Some(domain.clone()),
+            }],
+            ..Default::default()
+        },
+    )?;
+    let ask = |account: &wire::AssetRef, retry_key: String| -> Result<String, Error> {
+        let state = owner_call(
+            &store,
+            &actor,
+            api::OwnerRequest {
+                action: api::OwnerRequestAction::Create as i32,
+                account: Some(account.clone()),
+                target: Some(domain.clone()),
+                account_revision: Some(2),
+                target_revision: Some(1),
+                change: "set-description".into(),
+                arguments: vec![text_field("description", &retry_key)],
+                retry_key,
+                expires_at_ms: 10_000,
+                ..Default::default()
+            },
+        )?;
+        Ok(state.operation.ok_or(Error::Corrupt)?.operation_id)
+    };
+    let foreign = ask(&other, "other".into())?;
+    let asked = (0..21)
+        .map(|index| ask(&account, format!("request-{index}")))
+        .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+    let page = |actor: &Context, cursor: Option<String>| {
+        account_call(
+            &store,
+            actor,
+            api::ExternalAccount {
+                target: Some(account.clone()),
+                requests_cursor: cursor,
+                ..Default::default()
+            },
+        )
+    };
+    let first = page(&actor, None)?;
+    assert_eq!(first.requests.len(), 20);
+    assert_eq!(first.requests[0].target.as_ref(), Some(&domain));
+    let next = first.requests_next.clone();
+    assert!(next.is_some());
+    let last = page(&actor, next.clone())?;
+    assert_eq!(last.requests.len(), 1);
+    assert!(last.requests_next.is_none());
+    let listed = first
+        .requests
+        .into_iter()
+        .chain(last.requests)
+        .map(|request| request.operation_id)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(listed, asked);
+    assert!(!listed.contains(&foreign));
+
+    let mut elsewhere = operator();
+    elsewhere.grants[0].scope = Scope::Targets(vec![AssetRef::try_from(&account)?]);
+    let hidden = page(&elsewhere, None)?;
+    assert!(hidden.requests.is_empty());
+    assert!(hidden.requests_next.is_none());
+
+    create(&store, &actor, K::Domain, "changed.test")?;
+    assert!(matches!(page(&actor, next), Err(Error::Expired)));
+    Ok(())
+}
+
+// An account that becomes something else or leaves no longer holds its provider identity,
+// so the same person can be recorded again.
+#[test]
+fn a_provider_identity_is_held_only_by_a_live_account() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let describe = |account: &wire::AssetRef| {
+        account_call(
+            &store,
+            &actor,
+            api::ExternalAccount {
+                target: Some(account.clone()),
+                expected: Some(1),
+                metadata: Some(metadata(api::ExternalAccountKind::Administration)),
+                ..Default::default()
+            },
+        )
+    };
+    let replace = |account: &wire::AssetRef, kind: K, adoption: wire::Adoption| -> TestResult {
+        let mut changed = store.asset(AssetRef::try_from(account)?)?;
+        let revision = changed.revision;
+        changed.kind = kind as i32;
+        changed.adoption = adoption as i32;
+        store.save_asset(
+            &admit(wire::record::Body::Asset(changed)),
+            Some(revision),
+            "operator",
+            101,
+        )?;
+        Ok(())
+    };
+    let remove = |account: &wire::AssetRef| -> TestResult {
+        call(
+            &store,
+            &actor,
+            Command::Bulk(api::Bulk {
+                targets: vec![account.clone()],
+                expected: store.usage()?.revision,
+                remove: true,
+                ..Default::default()
+            }),
+        )?;
+        Ok(())
+    };
+    let retype = |account: &wire::AssetRef| replace(account, K::Device, wire::Adoption::Adopted);
+    let archive =
+        |account: &wire::AssetRef| replace(account, K::ProviderAccount, wire::Adoption::Archived);
+    let leave: [&dyn Fn(&wire::AssetRef) -> TestResult; 3] = [&remove, &archive, &retype];
+    for leave in leave {
+        let first = create(&store, &actor, K::ProviderAccount, "First")?;
+        let second = create(&store, &actor, K::ProviderAccount, "Second")?;
+        describe(&first)?;
+        assert!(matches!(describe(&second), Err(Error::Conflict)));
+        leave(&first)?;
+        describe(&second)?;
+        remove(&second)?;
+    }
+    Ok(())
+}
+
 // Owner assertions refine uncertainty but cannot contradict a previously definite effect.
 #[test]
 fn owner_reports_preserve_definite_effect_knowledge() -> TestResult {

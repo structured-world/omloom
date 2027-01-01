@@ -47,90 +47,14 @@ fn typed_locators_validate_syntax_without_normalizing_identity() {
     ));
 }
 
-// Existing format-12 databases and backups acquire optional discriminator
-// columns without reclassifying legacy routes or rewriting their payloads.
+// A route recorded without a kind stays free text; it is never classified by its
+// contents.
 #[test]
-fn typed_values_upgrade_format_twelve_schema_and_backup()
--> std::result::Result<(), Box<dyn std::error::Error>> {
-    let policy = Policy {
-        classes: [crate::Budget {
-            rows: 1000,
-            bytes: 1_048_576,
-        }; CLASSES],
-        total_bytes: 8 * 1_048_576,
-        detail_age_ms: 1000,
-        physical_reservation_max_ms: 1000,
-        review_age_ms: 500,
-        review_per_source: crate::Budget {
-            rows: 128,
-            bytes: 1_048_576,
-        },
-        batch_rows: 128,
-    };
-    let dir = tempfile::tempdir()?;
-    let store = Store::open(dir.path(), policy.clone())?;
-    let mut tx = store.begin()?;
-    tx.put(
-        "legacy-route",
-        "fixture",
-        Class::Inventory,
-        props([("contact", text("Ask the owner"))]),
-    )?;
-    tx.root.insert("schema".into(), int(12)?);
-    tx.changed = true;
-    tx.commit()?;
-    let mut schema = store
-        .db
-        .label_schemas()?
-        .into_iter()
-        .find(|s| s.name == "OmRow")
-        .ok_or("schema")?;
-    for name in ["contact_kind", "sender_kind", "recovery_route_kind"] {
-        schema.properties.remove(name);
-    }
-    let expected_revision = schema.schema_revision;
-    let mut declaration = LabelSchema::new_node_id("OmRow");
-    declaration.properties = schema.properties;
-    let publication = store.db.publish_schema(SchemaPackage {
-        labels: vec![LabelDeclaration {
-            intent: Intent::Change { expected_revision },
-            schema: declaration,
-        }],
-        ..Default::default()
-    })?;
-    assert!(
-        store
-            .db
-            .await_schema(&publication, Duration::from_secs(20))?
-            .all_ready()
+fn a_route_without_a_kind_reads_as_unspecified() -> Result<()> {
+    let route = props([("contact", text("owner@example.test"))]);
+    assert_eq!(
+        read_kind(&route, "contact_kind")?,
+        api::LocatorKind::Unspecified as i32
     );
-    let mut backup = Vec::new();
-    store.export(&mut backup)?;
-    drop(store);
-    let opened = Store::open(dir.path(), policy.clone())?;
-    let restored_dir = tempfile::tempdir()?;
-    let restored = Store::restore(restored_dir.path(), &backup, policy, backup.len() as u64)?;
-    for store in [opened, restored] {
-        assert_eq!(
-            number(&store.read(ROOT)?.ok_or("root")?, "schema")?,
-            SCHEMA_VERSION
-        );
-        let legacy = store.read("legacy-route")?.ok_or("route")?;
-        assert_eq!(string(&legacy, "contact")?, "Ask the owner");
-        assert_eq!(
-            read_kind(&legacy, "contact_kind")?,
-            api::LocatorKind::Unspecified as i32
-        );
-        assert!(!legacy.contains_key("contact_kind"));
-        let schema = store
-            .db
-            .label_schemas()?
-            .into_iter()
-            .find(|s| s.name == "OmRow")
-            .ok_or("schema")?;
-        for name in ["contact_kind", "sender_kind", "recovery_route_kind"] {
-            assert_eq!(schema.properties[name].property_type, PropertyType::Int);
-        }
-    }
     Ok(())
 }

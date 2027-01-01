@@ -643,7 +643,7 @@ impl Tx<'_> {
         let Some(row) = inputs.assets.get(&parent) else {
             return Ok(core::Decision::unknown(core::Reason::Restricted));
         };
-        if crate::disk::target(row)? != target {
+        if stored::resource(row)? != target {
             return Ok(core::Decision::unknown(core::Reason::Restricted));
         }
         let kind = number(row, "kind")? as i32;
@@ -673,7 +673,7 @@ impl Tx<'_> {
             if layer != "intent" {
                 return Ok(core::Decision::unknown(core::Reason::Unconfigured));
             }
-            let Some(metadata) = self.get(&format!("{}/account", asset_key(target)))? else {
+            let Some(metadata) = self.find(&accounts::ACCOUNT, &asset_key(target))? else {
                 return Ok(core::Decision::unknown(core::Reason::Missing));
             };
             let delegation =
@@ -708,57 +708,45 @@ impl Tx<'_> {
             }
             return Ok(decision);
         }
-        let accepted = inputs
-            .accepted
-            .get(&format!("{parent}/intent/{}", expected.name));
-        let rows: &[Properties] = if layer == "intent" {
-            accepted.map_or(&[], std::slice::from_ref)
+        let name = (parent, expected.name.clone());
+        let evidence: Vec<_> = if layer == "intent" {
+            inputs
+                .accepted
+                .get(&name)
+                .map(|accepted| api::RequirementEvidence {
+                    source: accepted.authority_id.clone(),
+                    revision: Some(asset_revision.to_string()),
+                    value: accepted.field.clone(),
+                    ..Default::default()
+                })
+                .into_iter()
+                .collect()
         } else {
             inputs
                 .observed
-                .get(&(parent, expected.name.clone()))
-                .map_or(&[], Vec::as_slice)
+                .get(&name)
+                .into_iter()
+                .flatten()
+                .map(|claim| {
+                    Ok(api::RequirementEvidence {
+                        source: claim.source.clone(),
+                        revision: claim.source_revision().map(str::to_owned),
+                        observed_at_ms: Some(claim.observed_at()?),
+                        valid_until_ms: Some(claim.valid_until()?),
+                        scan_id: claim.scan_id().map(str::to_owned),
+                        value: Some(claim.value()?),
+                    })
+                })
+                .collect::<Result<_>>()?
         };
         let mut result = core::Decision::unknown(core::Reason::Missing);
         let mut known = None;
         let mut conflict = false;
-        let mut current_sources = Vec::with_capacity(rows.len());
-        for row in rows {
-            let (source, revision, at, until, scan_id) = if layer == "intent" {
-                (
-                    string(row, "authority")?,
-                    Some(asset_revision.to_string()),
-                    None,
-                    None,
-                    None,
-                )
-            } else {
-                let key = row
-                    .get("key")
-                    .and_then(Value::as_str)
-                    .ok_or(Error::Corrupt)?;
-                let fresh = inputs.freshness.get(key).ok_or(Error::Corrupt)?;
-                (
-                    string(row, "source")?,
-                    fresh
-                        .get("source_revision")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    Some(number(fresh, "observed")?),
-                    Some(number(fresh, "valid")?),
-                    fresh.get("scan").and_then(Value::as_str).map(str::to_owned),
-                )
-            };
-            let actual = inventory::read_field(row)?;
+        let mut current_sources = Vec::with_capacity(evidence.len());
+        for item in evidence {
+            let (at, until) = (item.observed_at_ms, item.valid_until_ms);
             let source_index = response.evidence.len();
-            response.evidence.push(api::RequirementEvidence {
-                source,
-                revision,
-                observed_at_ms: at,
-                valid_until_ms: until,
-                scan_id,
-                value: Some(actual),
-            });
+            response.evidence.push(item);
             // Later sources cannot clear a conflict, but their permitted values still belong in the review.
             if conflict {
                 continue;

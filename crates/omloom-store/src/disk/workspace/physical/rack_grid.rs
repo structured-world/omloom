@@ -31,15 +31,15 @@ pub(super) fn write(
     }
     // These four integers are consumed together by the selected rack's profile read.
     // No range index or materialized slot inventory is needed.
-    row.insert("working".into(), Value::Binary(value.encode_to_vec()));
+    row.insert("rack_grid".into(), Value::Binary(value.encode_to_vec()));
     Ok(())
 }
 
 pub(super) fn read(row: &Properties) -> Result<Option<api::PhysicalRackGrid>> {
-    if !row.contains_key("working") {
+    if !row.contains_key("rack_grid") {
         return Ok(None);
     }
-    let bytes = binary(row, "working")?;
+    let bytes = binary(row, "rack_grid")?;
     if bytes.len() > 64 {
         return Err(Error::Corrupt);
     }

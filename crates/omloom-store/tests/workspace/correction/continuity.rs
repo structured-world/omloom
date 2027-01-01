@@ -122,7 +122,6 @@ fn candidate_limit_counts_only_current_scope() -> TestResult {
     }
     assert_eq!(targets.len(), 130);
     let before = store.usage()?;
-    let started = std::time::Instant::now();
     let result = store.workspace(
         &operator(),
         api::Request {
@@ -139,11 +138,6 @@ fn candidate_limit_counts_only_current_scope() -> TestResult {
             )),
         },
         100,
-    );
-    eprintln!(
-        "130 matching claims, one scoped candidate: {:?}; inventory usage: {:?}",
-        started.elapsed(),
-        before
     );
     let Some(Reply::IdentityCandidates(value)) = result?.result else {
         return Err("candidates".into());
@@ -245,9 +239,11 @@ fn identity_evidence_never_collapses_reinstall_clone_or_movable_interface() -> T
         .identity
         .clone();
     let before = store.usage()?;
-    let plan=store.diagnostic_database().explain_cypher("UNWIND $claims AS claim MATCH (n:OmRow {claim:claim}) MATCH (a:OmRow {key:'asset/'+n.asset}) WHERE a.kind=$kind RETURN DISTINCT properties(a) AS p LIMIT 129")?;
-    assert!(plan.contains("omloom_claim"), "{plan}");
-    let started = std::time::Instant::now();
+    let plan=store.diagnostic_database().explain_cypher("UNWIND $claims AS claim MATCH (n:OmHostIdentityClaim {identifier:claim}) MATCH (a:OmAsset {asset_id:n.asset_id}) WHERE a.kind=$kind RETURN DISTINCT properties(a) AS p LIMIT 129")?;
+    assert!(
+        plan.contains("omhostidentityclaim_identifier") && plan.contains("omasset_asset_id"),
+        "{plan}"
+    );
     let Reply::IdentityCandidates(candidates) = call(
         &store,
         &operator(),
@@ -261,10 +257,6 @@ fn identity_evidence_never_collapses_reinstall_clone_or_movable_interface() -> T
         return Err("candidates".into());
     };
     assert_eq!(candidates.items.len(), 1);
-    eprintln!(
-        "Scoped native candidate lookup: {:?}; plan: {plan}",
-        started.elapsed()
-    );
     assert_eq!(candidates.items[0].target.as_ref(), Some(&original[0]));
     assert_eq!(store.usage()?, before);
     let mut wrong = api::FindIdentityCandidates {

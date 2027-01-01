@@ -1,6 +1,7 @@
-//! Current physical definitions use scalar indexed inventory rows, not wire blobs.
+//! Physical profiles, plans and what is installed now.
 use super::*;
 use crate::physical::{Span, Volume};
+use records::{PLAN, RESERVATION, STEP, optional, settled, step_id};
 mod admission;
 mod availability;
 mod cables;
@@ -16,11 +17,17 @@ mod materials;
 mod positions;
 mod rack_grid;
 mod receiving;
+mod records;
 mod replacements;
 mod reservations;
 mod reviews;
 mod scene;
 mod wiring;
+
+pub(in crate::disk) use {
+    records::{DEFINITION, DETAILS, POSE, TABLES},
+    reservations::Hold,
+};
 
 #[derive(Clone, Copy)]
 struct Placement<'a> {
@@ -130,26 +137,21 @@ fn replacement_steps(plan: &api::PhysicalPlan) -> impl Iterator<Item = &api::Phy
         _ => None,
     })
 }
-fn step_row(step: &api::PhysicalStep) -> Result<Properties> {
+fn step_row(plan: &str, step: &api::PhysicalStep) -> Result<Properties> {
     let mut row = match step.action.as_ref().ok_or(Error::Invalid)? {
         api::physical_step::Action::Placement(p) => {
             let mut row = props([
                 ("action", text("placement")),
                 (
-                    "enclosure",
+                    "destination",
                     text(network::identity(parse_target(p.enclosure.as_ref())?)),
                 ),
             ]);
             match (&p.item, &p.material) {
-                (Some(item), None) => {
-                    row.insert(
-                        "item".into(),
-                        text(network::identity(parse_target(Some(item))?)),
-                    );
-                }
+                (Some(item), None) => records::write_reference(&mut row, "item", Some(item))?,
                 (None, Some(unit)) => {
-                    row.insert("vint".into(), int(u64::from(unit.material))?);
-                    row.insert("generation".into(), int(u64::from(unit.unit))?);
+                    row.insert("material".into(), int(u64::from(unit.material))?);
+                    row.insert("unit".into(), int(u64::from(unit.unit))?);
                 }
                 _ => return Err(Error::Invalid),
             }
@@ -163,13 +165,16 @@ fn step_row(step: &api::PhysicalStep) -> Result<Properties> {
         }
         api::physical_step::Action::Wiring(w) => wiring::step_row(w)?,
     };
-    row.insert(
-        "state".into(),
-        int(u64::try_from(step.state).map_err(|_| Error::Invalid)?)?,
-    );
+    row.extend(props([
+        (records::PLAN_ID.name, text(plan)),
+        (
+            "state",
+            int(u64::try_from(step.state).map_err(|_| Error::Invalid)?)?,
+        ),
+    ]));
     if let Some(control) = &step.control {
         // The bounded immutable control artifact is consumed whole by plan evaluation.
-        row.insert("query".into(), Value::Binary(control.encode_to_vec()));
+        row.insert("control".into(), Value::Binary(control.encode_to_vec()));
     }
     Ok(row)
 }
@@ -182,29 +187,16 @@ fn read_step(row: &Properties) -> Result<api::PhysicalStep> {
     }
     let action = match string(row, "action")?.as_str() {
         "placement" => api::physical_step::Action::Placement(api::PhysicalPlacement {
-            item: row
-                .get("item")
-                .map(|_| {
-                    string(row, "item")
-                        .and_then(|s| lifecycle::reference(&s))
-                        .map(target_wire)
-                })
-                .transpose()?,
-            material: row
-                .get("vint")
-                .map(|_| -> Result<api::PhysicalMaterialUnit> {
+            item: records::read_reference(row, "item")?,
+            material: optional(row, "material")?
+                .map(|material| -> Result<api::PhysicalMaterialUnit> {
                     Ok(api::PhysicalMaterialUnit {
-                        material: u32::try_from(number(row, "vint")?)
-                            .map_err(|_| Error::Corrupt)?,
-                        unit: u32::try_from(number(row, "generation")?)
-                            .map_err(|_| Error::Corrupt)?,
+                        material: u32::try_from(material).map_err(|_| Error::Corrupt)?,
+                        unit: u32::try_from(number(row, "unit")?).map_err(|_| Error::Corrupt)?,
                     })
                 })
                 .transpose()?,
-            enclosure: Some(target_wire(lifecycle::reference(&string(
-                row,
-                "enclosure",
-            )?)?)),
+            enclosure: Some(records::read_reference(row, "destination")?.ok_or(Error::Corrupt)?),
             volume: read_volume(row)?,
         }),
         "replacement" => {
@@ -217,9 +209,9 @@ fn read_step(row: &Properties) -> Result<api::PhysicalStep> {
         state,
         action: Some(action),
         control: row
-            .get("query")
+            .get("control")
             .map(|_| {
-                let bytes = binary(row, "query")?;
+                let bytes = binary(row, "control")?;
                 if bytes.len() > 65536 {
                     return Err(Error::Corrupt);
                 }
@@ -272,12 +264,8 @@ fn read_volume(data: &Properties) -> Result<Option<api::PhysicalVolume>> {
     Ok(Some(value))
 }
 fn definition_row(value: &api::PhysicalDefinition) -> Result<Properties> {
-    let target = parse_target(value.target.as_ref())?;
     let mut data = definition_facts(value)?;
-    data.extend(props([
-        ("asset", text(target.asset.to_string())),
-        ("incarnation", text(target.incarnation.to_string())),
-    ]));
+    data.extend(stored::resource_props(parse_target(value.target.as_ref())?));
     Ok(data)
 }
 fn definition_kind(kind: wire::AssetKind, value: &api::PhysicalDefinition) -> Result<()> {
@@ -321,22 +309,14 @@ fn definition_facts(value: &api::PhysicalDefinition) -> Result<Properties> {
         return Err(Error::Invalid);
     }
     let mut data = props([("basis", text(&value.basis))]);
-    if !value.channels.is_empty() {
-        if value.channels.len() > 64 {
-            return Err(Error::Limit);
-        }
-        let mut channels = value.channels.clone();
-        cables::normalize_channels(&mut channels)?;
-        data.insert(
-            "query".into(),
-            Value::Binary(api::PhysicalChannelSet { channels }.encode_to_vec()),
-        );
-    }
+    let mut channels = value.channels.clone();
+    cables::normalize_channels(&mut channels)?;
+    cables::write_channels(&mut data, &channels);
     if value.component_kind != api::PhysicalComponentKind::Unspecified as i32 {
-        data.insert("vint".into(), int(value.component_kind as u64)?);
+        data.insert("component_kind".into(), int(value.component_kind as u64)?);
     }
     if value.assembly_kind != api::PhysicalAssemblyKind::Unspecified as i32 {
-        data.insert("vtype".into(), int(value.assembly_kind as u64)?);
+        data.insert("assembly_kind".into(), int(value.assembly_kind as u64)?);
     }
     if let Some(v) = &value.volume {
         write_volume(&mut data, v)?;
@@ -360,61 +340,44 @@ fn definition_facts(value: &api::PhysicalDefinition) -> Result<Properties> {
     coverage::write(&mut data, value.occupancy_coverage.as_deref())?;
     rack_grid::write(&mut data, value.rack_grid.as_deref(), value.volume.as_ref())?;
     if value.power_sources_complete {
-        data.insert("approved".into(), Value::Bool(true));
+        data.insert("power_sources_complete".into(), Value::Bool(true));
     }
     Ok(data)
 }
 fn definition(data: &Properties) -> Result<api::PhysicalDefinition> {
     let mut value = definition_facts_read(data)?;
-    value.target = Some(target_wire(target(data)?));
+    value.target = Some(target_wire(stored::resource(data)?));
     Ok(value)
 }
+/// Absent means the source did not claim to have named every supply.
+pub(super) fn power_sources_complete(data: &Properties) -> Result<bool> {
+    match data.get("power_sources_complete") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        _ => Err(Error::Corrupt),
+    }
+}
 fn definition_facts_read(data: &Properties) -> Result<api::PhysicalDefinition> {
-    let component_kind = if data.contains_key("vint") {
-        i32::try_from(number(data, "vint")?).map_err(|_| Error::Corrupt)?
-    } else {
-        api::PhysicalComponentKind::Unspecified as i32
+    // Zero is the unspecified kind of both.
+    let kind = |name: &str| -> Result<i32> {
+        i32::try_from(optional(data, name)?.unwrap_or_default()).map_err(|_| Error::Corrupt)
     };
+    let component_kind = kind("component_kind")?;
     api::PhysicalComponentKind::try_from(component_kind).map_err(|_| Error::Corrupt)?;
-    let optional = |key: &str| -> Result<Option<u64>> {
-        if data.contains_key(key) {
-            number(data, key).map(Some)
-        } else {
-            Ok(None)
-        }
-    };
+    let assembly_kind = kind("assembly_kind")?;
+    api::PhysicalAssemblyKind::try_from(assembly_kind).map_err(|_| Error::Corrupt)?;
     Ok(api::PhysicalDefinition {
         target: None,
-        channels: data
-            .get("query")
-            .map(|_| -> Result<Vec<u32>> {
-                let bytes = binary(data, "query")?;
-                if bytes.len() > 256 {
-                    return Err(Error::Corrupt);
-                }
-                let mut channels = api::PhysicalChannelSet::decode(bytes)
-                    .map_err(|_| Error::Corrupt)?
-                    .channels;
-                cables::normalize_channels(&mut channels).map_err(|_| Error::Corrupt)?;
-                Ok(channels)
-            })
-            .transpose()?
-            .unwrap_or_default(),
-        assembly_kind: if data.contains_key("vtype") {
-            let kind = i32::try_from(number(data, "vtype")?).map_err(|_| Error::Corrupt)?;
-            api::PhysicalAssemblyKind::try_from(kind).map_err(|_| Error::Corrupt)?;
-            kind
-        } else {
-            api::PhysicalAssemblyKind::Unspecified as i32
-        },
+        channels: cables::read_channels(data)?,
+        assembly_kind,
         volume: read_volume(data)?,
         basis: string(data, "basis")?,
         component_kind,
-        max_mass_g: optional("max_mass_g")?,
-        demand_mw: optional("demand_mw")?,
-        capacity_mw: optional("capacity_mw")?,
-        cooling_mw: optional("cooling_mw")?,
-        cooling_capacity_mw: optional("cooling_capacity_mw")?,
+        max_mass_g: optional(data, "max_mass_g")?,
+        demand_mw: optional(data, "demand_mw")?,
+        capacity_mw: optional(data, "capacity_mw")?,
+        cooling_mw: optional(data, "cooling_mw")?,
+        cooling_capacity_mw: optional(data, "cooling_capacity_mw")?,
         mounting: data
             .get("mounting")
             .map(|_| string(data, "mounting"))
@@ -422,11 +385,7 @@ fn definition_facts_read(data: &Properties) -> Result<api::PhysicalDefinition> {
         mating: connector::read(data)?,
         clearance: clearance::read(data)?.map(Box::new),
         occupancy_coverage: coverage::read(data)?.map(Box::new),
-        power_sources_complete: match data.get("approved") {
-            None => false,
-            Some(Value::Bool(value)) => *value,
-            _ => return Err(Error::Corrupt),
-        },
+        power_sources_complete: power_sources_complete(data)?,
         rack_grid: rack_grid::read(data)?.map(Box::new),
     })
 }
@@ -440,7 +399,7 @@ impl Tx<'_> {
     ) -> Result<wire::AssetKind> {
         self.selection(context, working, write)?
             .contains(target, self)?;
-        let row = self.get(&asset_key(target))?.ok_or(Error::Missing)?;
+        let row = self.resource(target.asset)?.ok_or(Error::Missing)?;
         Self::physical_metadata_access(context, target, &row, write)
     }
     fn physical_metadata_access(
@@ -449,7 +408,7 @@ impl Tx<'_> {
         row: &Properties,
         write: bool,
     ) -> Result<wire::AssetKind> {
-        if target(row)? != expected {
+        if stored::resource(row)? != expected {
             return Err(Error::Conflict);
         }
         if number(row, "adoption")? != wire::Adoption::Adopted as u64 {
@@ -464,11 +423,31 @@ impl Tx<'_> {
         }
         wire::AssetKind::try_from(kind).map_err(|_| Error::Corrupt)
     }
-    fn physical_definition(&self, target: AssetRef) -> Result<Option<api::PhysicalDefinition>> {
-        self.get(&format!("physical/{}", network::identity(target)))?
+    pub(super) fn physical_definition(
+        &self,
+        target: AssetRef,
+    ) -> Result<Option<api::PhysicalDefinition>> {
+        let wanted = Some(target_wire(target));
+        Ok(self
+            .find(&DEFINITION, &asset_key(target))?
             .as_ref()
             .map(definition)
-            .transpose()
+            .transpose()?
+            .filter(|definition| definition.target == wanted))
+    }
+    /// The stored profiles of these resources, without those that have none.
+    pub(super) fn profiles(
+        &self,
+        targets: impl IntoIterator<Item = AssetRef>,
+    ) -> Result<BTreeMap<AssetRef, Properties>> {
+        self.find_all(&DEFINITION, targets.into_iter().map(asset_key))?
+            .into_values()
+            .map(|row| Ok((stored::resource(&row)?, row)))
+            .collect()
+    }
+    fn save_step(&mut self, plan: &str, index: usize, step: &api::PhysicalStep) -> Result<()> {
+        self.save(&STEP, &step_id(plan, index), step_row(plan, step)?)?;
+        Ok(())
     }
 }
 impl Store {
@@ -578,20 +557,24 @@ impl Store {
                     return Err(Error::Invalid);
                 }
                 let after = request.after.as_deref().unwrap_or("");
-                let rows = tx.query("MATCH (n:OmRow {parent:'plans'}) WHERE n.actor=$actor AND n.action='physical' AND n.key>$after RETURN properties(n) AS p ORDER BY n.key LIMIT $limit",params([("actor",text(&context.actor)),("after",text(after)),("limit",int(u64::from(limit)+1)?)]))?;
+                let rows = tx.query(
+                    "MATCH (n:OmPhysicalPlan {actor:$actor}) WHERE n.plan_id>$after RETURN properties(n) AS p ORDER BY n.plan_id LIMIT $limit",
+                    params([
+                        ("actor", text(&context.actor)),
+                        ("after", text(after)),
+                        ("limit", int(u64::from(limit) + 1)?),
+                    ]),
+                )?;
                 for row in rows.iter().take(limit as usize) {
-                    let key = string(row, "key")?;
-                    let id = key.strip_prefix("plan/").ok_or(Error::Corrupt)?;
-                    PlanId::parse(id).map_err(|_| Error::Corrupt)?;
                     view.plans.push(api::PhysicalPlanSummary {
-                        id: id.into(),
+                        id: string(row, "plan_id")?,
                         name: string(row, "name")?,
                         revision: number(row, "revision")?,
                         state: i32::try_from(number(row, "state")?).map_err(|_| Error::Corrupt)?,
                     });
                 }
                 if rows.len() > limit as usize {
-                    view.next = Some(string(&rows[limit as usize - 1], "key")?);
+                    view.next = view.plans.last().map(|plan| plan.id.clone());
                 }
             }
             Action::Read(read) => {
@@ -619,13 +602,7 @@ impl Store {
                 let target = parse_target(value.target.as_ref())?;
                 let kind = tx.physical_access(context, target, working()?, true)?;
                 definition_kind(kind, &value)?;
-                let data = definition_row(&value)?;
-                if tx.put(
-                    &format!("physical/{}", network::identity(target)),
-                    "physical",
-                    Class::Inventory,
-                    data,
-                )? {
+                if tx.save(&DEFINITION, &asset_key(target), definition_row(&value)?)? {
                     tx.audit(
                         &network::identity(target),
                         &context.actor,
@@ -690,17 +667,18 @@ impl Store {
                     Some(id) => PlanId::parse(id).map_err(|_| Error::Invalid)?,
                     None => PlanId::generate(),
                 };
-                let key = format!("plan/{id}");
+                let key = id.to_string();
                 let mut previous_count = 0;
                 let mut previous_material_count = 0;
                 for step in &mut plan.steps {
                     step.state = api::PhysicalStepState::Planned as i32;
                 }
-                if let Some(old) = tx.get(&key)? {
-                    if number(&old, "revision")? != plan.revision {
+                let prior = tx.find(&PLAN, &key)?;
+                if let Some(old) = &prior {
+                    if number(old, "revision")? != plan.revision {
                         return Err(Error::Conflict);
                     }
-                    if string(&old, "actor")? != context.actor {
+                    if string(old, "actor")? != context.actor {
                         return Err(Error::Denied);
                     }
                     let existing = tx.load_physical_plan(
@@ -737,37 +715,23 @@ impl Store {
                 plan.state = api::PhysicalPlanState::Draft as i32;
                 plan.reserved_until_ms = None;
                 plan.revision = view.revision.checked_add(1).ok_or(Error::Limit)?;
-                let mut header = props([
+                let header = props([
                     ("name", text(&plan.name)),
                     ("actor", text(&context.actor)),
-                    ("action", text("physical")),
                     ("state", int(api::PhysicalPlanState::Draft as u64)?),
                     ("revision", int(plan.revision)?),
-                    ("count", int(plan.steps.len() as u64)?),
+                    ("step_count", int(plan.steps.len() as u64)?),
+                    ("material_count", int(plan.materials.len() as u64)?),
                 ]);
-                if !plan.materials.is_empty() {
-                    header.insert("material_count".into(), int(plan.materials.len() as u64)?);
-                }
-                tx.put(&key, "plans", Class::Inventory, header)?;
+                tx.save_against(&PLAN, &key, header, prior.as_ref())?;
                 tx.save_materials(&key, materials, previous_material_count)?;
                 for (i, step) in plan.steps.iter().enumerate() {
-                    tx.put(
-                        &format!("{key}/{i}"),
-                        &key,
-                        Class::Inventory,
-                        step_row(step)?,
-                    )?;
+                    tx.save_step(&key, i, step)?;
                 }
                 for i in plan.steps.len()..previous_count {
-                    tx.delete(&format!("{key}/{i}"))?;
+                    tx.remove(&STEP, &step_id(&key, i))?;
                 }
-                tx.audit(
-                    &id.to_string(),
-                    &context.actor,
-                    "save-plan",
-                    plan.revision,
-                    now,
-                )?;
+                tx.audit(&key, &context.actor, "save-plan", plan.revision, now)?;
                 view.plan = Some(plan);
             }
             Action::Load(key) => {

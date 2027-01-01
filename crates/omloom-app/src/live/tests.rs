@@ -15,6 +15,8 @@ struct Host {
     _data: tempfile::TempDir,
 }
 fn host() -> Host {
+    #[cfg(feature = "diagnostics")]
+    omloom_store::skip_diagnostic_drive_cache_flush();
     let data = tempfile::tempdir().expect("data directory");
     let store = Arc::new(Store::open(data.path(), policy()).expect("store"));
     let revisions = Arc::new(InventoryRevisions::new());

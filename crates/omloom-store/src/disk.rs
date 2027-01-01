@@ -1,12 +1,7 @@
 use crate::{CLASSES, Class, Policy};
-use coordinode_core::{
-    graph::{node::NodeId, types::Value},
-    schema::definition::{ConstraintKind, EdgeTypeSchema, LabelSchema, PropertyDef, PropertyType},
-};
-use coordinode_embed::{
-    Database, DatabaseError, EdgeTypeDeclaration, Intent, LabelDeclaration, PackageConstraint,
-    SchemaPackage, TransactionId,
-};
+use coordinode_core::graph::{node::NodeId, types::Value};
+use coordinode_embed::{Database, DatabaseError, TransactionId};
+use installation::{Absent, INSTALLATION, SINGLETON};
 use omloom_contracts::{
     Record,
     ids::{AssetRef, OperationId},
@@ -21,33 +16,27 @@ use std::{
 
 type Properties = BTreeMap<String, Value>;
 type Result<T> = std::result::Result<T, Error>;
-const ROOT: &str = "installation";
-const SCHEMA_VERSION: u64 = 24;
-const PHYSICAL_TEXT: &[&str] = &["basis", "mounting", "item", "enclosure", "old_item"];
-const PHYSICAL_NUMBERS: &[&str] = &[
-    "material_count",
-    "expected",
-    "x_start",
-    "x_length",
-    "y_start",
-    "y_length",
-    "z_start",
-    "z_length",
-    "max_mass_g",
-    "demand_mw",
-    "capacity_mw",
-    "cooling_mw",
-    "cooling_capacity_mw",
-];
 const MAX_CHILDREN: usize = 2048;
+mod audit;
+mod custom;
 mod deltas;
+mod evidence;
 mod field_violation;
+mod installation;
 mod inventory;
+mod ipam;
 mod lifecycle;
+mod link;
 mod operations;
+mod removed;
+mod resource;
 mod scans;
+mod schema;
+mod stored;
+mod table;
 #[cfg(test)]
 mod tests;
+mod value;
 pub mod workspace;
 pub use field_violation::{FieldReason, FieldViolation};
 pub use lifecycle::{ActivityEntry, Cleanup};
@@ -116,6 +105,44 @@ pub struct Store {
 }
 #[cfg(feature = "diagnostics")]
 type QueryInputsCheck = fn(&str, Option<&HashMap<String, Value>>);
+
+#[cfg(feature = "diagnostics")]
+static SKIPS_DRIVE_CACHE_FLUSH: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(cfg!(test));
+
+/// Stores opened by this process from now on keep acknowledged writes across a crash of the
+/// process, not across a power loss. For tests: flushing the drive's cache on every commit
+/// queues parallel tests behind one another, and no test can cut the power.
+#[cfg(feature = "diagnostics")]
+pub fn skip_diagnostic_drive_cache_flush() {
+    SKIPS_DRIVE_CACHE_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Opens a database for a test to share between the inventory and another host.
+#[cfg(feature = "diagnostics")]
+pub fn open_diagnostic_database(path: &Path) -> Result<Database> {
+    open_database(path)
+}
+
+fn open_database(path: &Path) -> Result<Database> {
+    #[cfg(feature = "diagnostics")]
+    if SKIPS_DRIVE_CACHE_FLUSH.load(std::sync::atomic::Ordering::Relaxed) {
+        use coordinode_storage::engine::config::{
+            Durability, EndpointConfig, Media, StorageConfig, SyncMethod, Tier,
+        };
+        // The same store as `Database::open` lays out, apart from the journal's sync.
+        let mut config = StorageConfig::with_endpoints(vec![EndpointConfig::new(
+            "default",
+            path,
+            Media::Hdd,
+            Durability::Durable,
+            Tier::Warm,
+        )]);
+        config.oplog_sync_method = SyncMethod::Fsync;
+        return Ok(Database::open_with_config(config)?);
+    }
+    Ok(Database::open(path)?)
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AssetSummary {
@@ -198,46 +225,6 @@ fn props(items: impl IntoIterator<Item = (&'static str, Value)>) -> Properties {
     items.into_iter().map(|(k, v)| (k.into(), v)).collect()
 }
 
-fn property_charge(name: &str, value: &Value, parent: &str) -> u64 {
-    let bytes = match value {
-        // Charge the maximum supported width before dispatching to a recovery owner.
-        Value::String(_) if parent == "leases" && name == "worker" => 256,
-        Value::String(value) => value.len() as u64,
-        Value::Binary(value) => value.len() as u64,
-        _ => 16,
-    };
-    name.len() as u64 + 64 + bytes
-}
-
-fn charged_row(key: &str, parent: &str, class: Class, mut data: Properties) -> Result<Properties> {
-    if parent == "relations" {
-        workspace::topology::derive_pair(&mut data)?;
-    }
-    data.insert("key".into(), text(key));
-    data.insert("parent".into(), text(parent));
-    data.insert("class".into(), int(class as u64)?);
-    let mut size = 128u64;
-    for (name, value) in &data {
-        size = size
-            .checked_add(property_charge(name, value, parent))
-            .ok_or(Error::Limit)?;
-    }
-    if parent == "relations" {
-        size = size.checked_add(384).ok_or(Error::Limit)?;
-    }
-    data.insert("size".into(), int(size)?);
-    Ok(data)
-}
-
-fn audit_data(actor: &str, action: &str, revision: u64, now: u64) -> Result<Properties> {
-    Ok(props([
-        ("actor", text(actor)),
-        ("action", text(action)),
-        ("revision", int(revision)?),
-        ("at", int(now)?),
-        ("pinned", Value::Bool(false)),
-    ]))
-}
 fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(bytes.len() * 2);
@@ -305,25 +292,12 @@ fn bounded(s: &str) -> Result<()> {
         Ok(())
     }
 }
+/// How every other record names the resource it belongs to.
 fn asset_key(target: AssetRef) -> String {
-    format!("asset/{}", target.asset)
+    target.asset.to_string()
 }
 fn operation_key(id: OperationId) -> String {
     format!("operation/{id}")
-}
-fn target_props(target: AssetRef) -> Properties {
-    props([
-        ("asset", text(target.asset.to_string())),
-        ("incarnation", text(target.incarnation.to_string())),
-    ])
-}
-fn target(p: &Properties) -> Result<AssetRef> {
-    Ok(AssetRef {
-        asset: string(p, "asset")?.parse().map_err(|_| Error::Corrupt)?,
-        incarnation: string(p, "incarnation")?
-            .parse()
-            .map_err(|_| Error::Corrupt)?,
-    })
 }
 
 fn unpack(rows: Vec<Properties>) -> Result<Vec<Properties>> {
@@ -336,7 +310,7 @@ fn unpack(rows: Vec<Properties>) -> Result<Vec<Properties>> {
 }
 
 impl Store {
-    /// Explicitly increases admission ceilings before a resumable format migration.
+    /// Explicitly increases the admission ceilings of an existing installation.
     /// Retention and maintenance semantics remain fixed; `previous` must match disk.
     pub fn open_with_capacity_increase(
         path: &Path,
@@ -380,17 +354,23 @@ impl Store {
         if !policy.valid() {
             return Err(Error::Invalid);
         }
-        let mut db = Database::open(path)?;
+        let mut db = open_database(path)?;
         db.set_max_interactive_txn_bytes(16 * 1_048_576);
         db.set_query_memory_limit(bytes)
             .map_err(|_| Error::Invalid)?;
         db.set_retention_window(Duration::from_secs(1));
-        let store = Self::from_database_inner(db.into(), policy, previous)?;
-        if path
+        let restored = path
             .join("RESTORE_REQUIRED")
             .try_exists()
-            .map_err(Error::Io)?
-        {
+            .map_err(Error::Io)?;
+        // A restore that stopped before its data arrived is no empty installation.
+        let absent = if restored || previous.is_some() {
+            Absent::Refuse
+        } else {
+            Absent::Initialize
+        };
+        let store = Self::from_database_inner(db.into(), policy, previous, absent)?;
+        if restored {
             store.disable_restored_dispatch()?;
         }
         Ok(store)
@@ -399,362 +379,29 @@ impl Store {
     /// Attaches inventory to a database owned by trusted host composition.
     /// The host may share the handle with the embedded identity provider.
     pub fn from_database(db: impl Into<std::sync::Arc<Database>>, policy: Policy) -> Result<Self> {
-        Self::from_database_inner(db.into(), policy, None)
+        Self::from_database_inner(db.into(), policy, None, Absent::Initialize)
     }
 
     fn from_database_inner(
         db: std::sync::Arc<Database>,
         policy: Policy,
         previous: Option<&Policy>,
+        absent: Absent,
     ) -> Result<Self> {
         if !policy.valid() {
             return Err(Error::Invalid);
         }
-        let mut schema = LabelSchema::new_node_id("OmRow");
-        schema.add_property(PropertyDef::new("key", PropertyType::String).not_null());
-        for name in PHYSICAL_TEXT {
-            schema.add_property(PropertyDef::new(*name, PropertyType::String));
+        let initialized = installation::inspect(&db)?;
+        if !initialized && absent == Absent::Refuse {
+            return Err(Error::Missing);
         }
-        for name in PHYSICAL_NUMBERS {
-            schema.add_property(PropertyDef::new(*name, PropertyType::Int));
-        }
-        for name in ["candidate", "cursor", "snapshot"] {
-            schema.add_property(PropertyDef::new(name, PropertyType::String));
-        }
-        schema.add_property(PropertyDef::new("broadcast", PropertyType::String));
-        schema.add_property(PropertyDef::new(
-            "targets",
-            PropertyType::Array(Box::new(PropertyType::String)),
-        ));
-        schema.add_property(PropertyDef::new(
-            "virtualization_role",
-            PropertyType::String,
-        ));
-        for name in ["completeness", "review_rows", "review_bytes"] {
-            schema.add_property(PropertyDef::new(name, PropertyType::Int));
-        }
-        for name in [
-            "parent",
-            "policy",
-            "asset",
-            "incarnation",
-            "layer",
-            "authority",
-            "connection",
-            "object_kind",
-            "object_id",
-            "lifetime",
-            "field",
-            "source",
-            "claim",
-            "source_revision",
-            "scan",
-            "operation",
-            "caller",
-            "action",
-            "provider_task",
-            "worker",
-            "actor",
-            "to_asset",
-            "to_incarnation",
-            "vtext",
-            "name",
-            "name_sort",
-            "description",
-            "search_term",
-            "asset_key",
-            "workspace_kind",
-            "label",
-            "help",
-            "owner",
-            "namespace",
-            "cidr",
-            "address_space",
-            "link_scope",
-            "routing_context",
-            "sharing",
-            "group",
-            "address",
-            "meaning",
-            "zone",
-            "binding",
-            "ip_order",
-            "issuer",
-            "subject",
-            "contact",
-            "source_relation",
-            "request_account",
-            "login",
-            "sender",
-            "credential_binding_id",
-            "recovery_route",
-            "party_lookup",
-        ] {
-            schema.add_property(PropertyDef::new(name, PropertyType::String));
-        }
-        for name in [
-            "schema",
-            "contact_kind",
-            "sender_kind",
-            "recovery_route_kind",
-            "revision",
-            "class",
-            "size",
-            "kind",
-            "adoption",
-            "observed",
-            "valid",
-            "inventory_revision",
-            "state",
-            "outcome",
-            "at",
-            "expires",
-            "epoch",
-            "until",
-            "vtype",
-            "vint",
-            "settlement_rows",
-            "settlement_bytes",
-            "definition_type",
-            "generation",
-            "vrid",
-            "priority",
-            "prefix_len",
-            "family",
-            "vlan_id",
-            "prefix_length",
-            "count",
-            "bytes",
-            "facet",
-            "mode",
-            "party_kind",
-            "source_binding_revision",
-            "account_kind",
-            "delegation",
-            "link_kind",
-            "account_revision",
-        ] {
-            schema.add_property(PropertyDef::new(name, PropertyType::Int));
-        }
-        for name in [
-            "restored",
-            "pinned",
-            "vflag",
-            "settled",
-            "searchable",
-            "retired",
-            "approved",
-            "owner_reported",
-        ] {
-            schema.add_property(PropertyDef::new(name, PropertyType::Bool));
-        }
-        for name in ["counts", "sizes"] {
-            schema.add_property(PropertyDef::new(
-                name,
-                PropertyType::Array(Box::new(PropertyType::Int)),
-            ));
-        }
-        schema.add_property(PropertyDef::new("digest", PropertyType::Binary));
-        schema.add_property(PropertyDef::new("query", PropertyType::Binary));
-        schema.add_property(PropertyDef::new("working", PropertyType::Binary));
-        schema.add_property(PropertyDef::new("payload", PropertyType::Binary));
-        schema.add_property(PropertyDef::new("topology_pair", PropertyType::Binary));
-        for name in ["choices", "audiences", "editors", "columns"] {
-            schema.add_property(PropertyDef::new(
-                name,
-                PropertyType::Array(Box::new(PropertyType::String)),
-            ));
-        }
-        schema.add_property(PropertyDef::new(
-            "kinds",
-            PropertyType::Array(Box::new(PropertyType::Int)),
-        ));
-        let mut intent = Intent::Ensure;
-        if let Some(current) = db.label_schemas()?.into_iter().find(|s| s.name == "OmRow")
-            && current.properties != schema.properties
-        {
-            let root = db.execute_cypher_shared(
-                "MATCH (n:OmRow {key:'installation'}) RETURN n.`schema` AS version",
-                None,
-                None,
-                None,
-                None,
-            )?;
-            let previous_version = root.rows.first().and_then(|row| row.get("version"));
-            if !matches!(
-                root.rows.first().and_then(|row| row.get("version")),
-                Some(Value::Int(version)) if (2..SCHEMA_VERSION as i64).contains(version)
-            ) || current.mode != schema.mode
-                || current.placement != schema.placement
-                || current.temporal != schema.temporal
-                || current
-                    .properties
-                    .iter()
-                    .any(|(key, value)| schema.properties.get(key) != Some(value))
-                || schema
-                    .properties
-                    .keys()
-                    .filter(|key| !current.properties.contains_key(*key))
-                    .any(|key| {
-                        if key == "broadcast" || key == "targets" {
-                            return false;
-                        }
-                        if PHYSICAL_TEXT.contains(&key.as_str())
-                            || PHYSICAL_NUMBERS.contains(&key.as_str())
-                        {
-                            return false;
-                        }
-                        if [
-                            "issuer",
-                            "subject",
-                            "contact",
-                            "contact_kind",
-                            "sender_kind",
-                            "recovery_route_kind",
-                            "source_relation",
-                            "facet",
-                            "mode",
-                            "party_kind",
-                            "source_binding_revision",
-                            "request_account",
-                            "login",
-                            "sender",
-                            "credential_binding_id",
-                            "recovery_route",
-                            "account_kind",
-                            "delegation",
-                            "link_kind",
-                            "account_revision",
-                            "approved",
-                            "owner_reported",
-                            "party_lookup",
-                        ]
-                        .contains(&key.as_str())
-                        {
-                            return false;
-                        }
-                        if key == "count" || key == "bytes" {
-                            return false;
-                        }
-                        if previous_version == Some(&Value::Int(6)) {
-                            return true;
-                        }
-                        if previous_version == Some(&Value::Int(3)) {
-                            return key != "payload" && key != "virtualization_role";
-                        }
-                        if matches!(previous_version, Some(Value::Int(4 | 5))) {
-                            return key != "virtualization_role";
-                        }
-                        ![
-                            // Additive properties absent from the complete version-2 catalog.
-                            "name",
-                            "name_sort",
-                            "description",
-                            "search_term",
-                            "asset_key",
-                            "workspace_kind",
-                            "label",
-                            "help",
-                            "owner",
-                            "namespace",
-                            "cidr",
-                            "address_space",
-                            "link_scope",
-                            "routing_context",
-                            "sharing",
-                            "group",
-                            "definition_type",
-                            "generation",
-                            "vrid",
-                            "priority",
-                            "prefix_len",
-                            "family",
-                            "vlan_id",
-                            "searchable",
-                            "retired",
-                            "query",
-                            "choices",
-                            "audiences",
-                            "editors",
-                            "columns",
-                            "kinds",
-                            "address",
-                            "meaning",
-                            "zone",
-                            "binding",
-                            "ip_order",
-                            "prefix_length",
-                            "working",
-                            "payload",
-                            "virtualization_role",
-                            "count",
-                            "bytes",
-                        ]
-                        .contains(&key.as_str())
-                    })
-            {
-                return Err(Error::SchemaVersion);
-            }
-            intent = Intent::Change {
-                expected_revision: current.schema_revision,
-            };
-        }
-        let publication = db.publish_schema(SchemaPackage {
-            labels: vec![LabelDeclaration { schema, intent }],
-            edge_types: vec![
-                EdgeTypeDeclaration {
-                    schema: EdgeTypeSchema::new("OmRelationFrom"),
-                    intent: Intent::Ensure,
-                },
-                EdgeTypeDeclaration {
-                    schema: EdgeTypeSchema::new("OmRelationTo"),
-                    intent: Intent::Ensure,
-                },
-            ],
-            constraints: vec![PackageConstraint {
-                name: Some("omloom_key".into()),
-                label: "OmRow".into(),
-                properties: vec!["key".into()],
-                kind: ConstraintKind::Unique,
-                scope: None,
-                on_duplicate_rename: None,
-            }],
-        })?;
-        if !db
-            .await_schema(&publication, Duration::from_secs(20))?
-            .all_ready()
-        {
-            return Err(Error::SchemaVersion);
-        }
-        for (name, property) in [
-            ("omloom_parent", "parent"),
-            ("omloom_class", "class"),
-            ("omloom_layer", "layer"),
-            // Reverse membership lookup and shared-address expansion for visible interface hints.
-            ("omloom_asset", "asset"),
-            // Reverse administrative inheritance follows exact relation endpoints.
-            ("omloom_to_asset", "to_asset"),
-            ("omloom_topology_pair", "topology_pair"),
-            ("omloom_group", "group"),
-            ("omloom_party_lookup", "party_lookup"),
-            ("omloom_request_account", "request_account"),
-            ("omloom_claim", "claim"),
-        ] {
-            match db.execute_cypher_shared(
-                &format!("CREATE INDEX {name} ON :OmRow({property})"),
-                None,
-                None,
-                None,
-                None,
-            ) {
-                Ok(_) => {}
-                Err(DatabaseError::CatalogObjectExists {
-                    object: coordinode_embed::CatalogObject::Index,
-                    name: existing,
-                }) if existing == name => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
+        installation::declare(&db)?;
+        installation::index(&db)?;
+        let founded = if initialized {
+            None
+        } else {
+            installation::found(&db, Self::encode_policy(&policy))?
+        };
         let store = Self {
             db,
             policy,
@@ -763,27 +410,9 @@ impl Store {
             #[cfg(feature = "diagnostics")]
             query_inputs_check: None,
         };
-        if store.read(ROOT)?.is_none() {
-            if previous.is_some() {
-                return Err(Error::Missing);
-            }
-            let root = store.new_root()?;
-            store.db.execute_cypher_shared(
-                "CREATE (n:OmRow {key:$key}) SET n += $p",
-                params([("key", text(ROOT)), ("p", Value::Map(root))]),
-                None,
-                None,
-                None,
-            )?;
-        }
-        let root = store.read(ROOT)?.ok_or(Error::Corrupt)?;
-        let version = number(&root, "schema")?;
-        if !(2..=SCHEMA_VERSION).contains(&version) {
-            return Err(Error::SchemaVersion);
-        }
+        let root = installation::read(&store.db, founded)?;
         if let Some(previous) = previous {
-            // The installation revision fences concurrent policy changes. Commit
-            // the new ceiling first so an interrupted migration resumes normally.
+            // The installation revision fences concurrent policy changes.
             let mut tx = store.begin()?;
             if string(&tx.root, "policy")? != Self::encode_policy(previous) {
                 return Err(Error::PolicyChanged);
@@ -798,58 +427,7 @@ impl Store {
         } else if string(&root, "policy")? != store.policy_identity() {
             return Err(Error::PolicyChanged);
         }
-        if version == 2 {
-            workspace::upgrade_network_order(&store)?;
-        }
-        if version < 7 {
-            workspace::network_facts::upgrade(&store)?;
-        }
-        if version < 8 {
-            workspace::upgrade_asset_names(&store)?;
-        }
-        if version < 12 {
-            workspace::host_identity::upgrade(&store)?;
-        }
-        if version < 24 {
-            workspace::host_identity::matching::upgrade(&store)?;
-        }
-        if version < SCHEMA_VERSION {
-            // Publish the format only after all resumable projections are ready.
-            let mut tx = store.begin()?;
-            if number(&tx.root, "schema")? < SCHEMA_VERSION {
-                tx.root.insert("schema".into(), int(SCHEMA_VERSION)?);
-                tx.changed = true;
-            }
-            tx.commit()?;
-        }
-        // CoordiNode stores a member-local recovery guard before an index's
-        // first use. Prepare our fixed indexes before exposing a ready store.
-        let class_probe = format!(
-            "MATCH (n:OmRow {{class:{}}}) RETURN n.key AS key LIMIT 1",
-            Class::Inventory as usize
-        );
-        for query in [
-            "MATCH (n:OmRow {parent:'assets'}) RETURN n.key AS key LIMIT 1",
-            &class_probe,
-            "MATCH (n:OmRow {layer:'intent'}) RETURN n.key AS key LIMIT 1",
-            "MATCH (n:OmRow {asset:'probe'}) RETURN n.key AS key LIMIT 1",
-            "MATCH (n:OmRow {to_asset:'probe'}) RETURN n.key AS key LIMIT 1",
-            "MATCH (n:OmRow {group:'probe'}) RETURN n.key AS key LIMIT 1",
-            "MATCH (n:OmRow {party_lookup:'probe'}) RETURN n.key AS key LIMIT 1",
-            "MATCH (n:OmRow {request_account:'probe'}) RETURN n.key AS key LIMIT 1",
-            "MATCH (n:OmRow {claim:'probe'}) RETURN n.key AS key LIMIT 1",
-        ] {
-            store
-                .db
-                .execute_cypher_shared(query, None, None, None, None)?;
-        }
-        store.db.execute_cypher_shared(
-            "MATCH (n:OmRow {topology_pair:$pair}) RETURN n.key AS key LIMIT 1",
-            params([("pair", Value::Binary(vec![0; 64]))]),
-            None,
-            None,
-            None,
-        )?;
+        installation::arm_indexes(&store.db)?;
         Ok(store)
     }
     fn policy_identity(&self) -> String {
@@ -872,35 +450,14 @@ impl Store {
         }
         encoded
     }
-    fn new_root(&self) -> Result<Properties> {
-        Ok(props([
-            ("key", text(ROOT)),
-            ("schema", int(SCHEMA_VERSION)?),
-            ("revision", int(1)?),
-            ("policy", text(self.policy_identity())),
-            ("restored", Value::Bool(false)),
-            ("counts", Value::Array(vec![Value::Int(0); CLASSES])),
-            ("sizes", Value::Array(vec![Value::Int(0); CLASSES])),
-        ]))
-    }
-    fn read(&self, key: &str) -> Result<Option<Properties>> {
-        let result = self.db.execute_cypher_shared(
-            "MATCH (n:OmRow {key:$key}) RETURN properties(n) AS p",
-            params([("key", text(key))]),
-            None,
-            None,
-            None,
-        )?;
-        Ok(unpack(result.rows)?.pop())
-    }
     fn begin(&self) -> Result<Tx<'_>> {
         // Read the version before beginning the snapshot. Any intervening commit
         // then fails this guard; a newer version cannot bless an older snapshot.
         let rows = self
             .db
             .execute_cypher_shared(
-                "MATCH (n:OmRow {key:'installation'}) RETURN id(n) AS id",
-                None,
+                "MATCH (n:OmInstallation {singleton:$key}) RETURN id(n) AS id",
+                params([("key", text(SINGLETON))]),
                 None,
                 None,
                 None,
@@ -918,8 +475,8 @@ impl Store {
             self.db.expect_node_version(tx, id, version)?;
             let mut rows = unpack(self.db.execute_in_transaction(
                 tx,
-                "MATCH (n:OmRow {key:'installation'}) RETURN properties(n) AS p",
-                None,
+                INSTALLATION.statements.find,
+                params([("key", text(SINGLETON))]),
             )?)?;
             let root = rows.pop().ok_or(Error::Corrupt)?;
             Ok(Tx {
@@ -937,17 +494,32 @@ impl Store {
         result
     }
     pub fn usage(&self) -> Result<Usage> {
-        usage(&self.read(ROOT)?.ok_or(Error::Corrupt)?)
+        usage(&installation::read(&self.db, None)?)
     }
     pub fn query_plan(&self) -> Result<String> {
         Ok(self
             .db
-            .explain_cypher("MATCH (n:OmRow {key:'asset/example'}) RETURN n")?)
+            .explain_cypher("MATCH (n:OmAsset {asset_id:'example'}) RETURN n")?)
     }
     /// Opt-in inspection for consumer tests; no default-build instrumentation.
     #[cfg(feature = "diagnostics")]
     pub fn diagnostic_database(&self) -> &Database {
         &self.db
+    }
+    /// How often the journal of a store created by this process was made durable. The first
+    /// node has the engine take a spare range of identifiers in the background, and that
+    /// range is waited for, so that two readings differ only by what ran between them.
+    #[cfg(any(test, feature = "diagnostics"))]
+    pub fn diagnostic_journal_syncs(&self) -> Result<Option<u64>> {
+        use coordinode_storage::engine::metadata::node_lease_ceiling;
+        // One range serves the nodes created so far and one is spare.
+        const GRANTED: u64 = 20_000;
+        let engine = self.db.engine();
+        while node_lease_ceiling(engine).map_err(|e| Error::Io(std::io::Error::other(e)))? < GRANTED
+        {
+            std::thread::yield_now();
+        }
+        Ok(engine.journal_syncs())
     }
     /// Inspect actual executed statements without retaining inputs or results.
     #[cfg(feature = "diagnostics")]
@@ -1031,49 +603,6 @@ impl Tx<'_> {
         }
         Ok(rows)
     }
-    fn get(&self, key: &str) -> Result<Option<Properties>> {
-        Ok(self
-            .query(
-                "MATCH (n:OmRow {key:$key}) RETURN properties(n) AS p",
-                params([("key", text(key))]),
-            )?
-            .pop())
-    }
-    fn children(&self, parent: &str) -> Result<Vec<Properties>> {
-        let rows = self.query(
-            "MATCH (n:OmRow) WHERE n.parent=$parent RETURN properties(n) AS p LIMIT 2049",
-            params([("parent", text(parent))]),
-        )?;
-        if rows.len() > MAX_CHILDREN {
-            return Err(Error::Limit);
-        }
-        Ok(rows)
-    }
-    fn counters(&mut self, old: Option<&Properties>, new: Option<&Properties>) -> Result<()> {
-        self.set_usage(self.projected_usage(old, new)?)
-    }
-    fn projected_usage(&self, old: Option<&Properties>, new: Option<&Properties>) -> Result<Usage> {
-        let mut usage = usage(&self.root)?;
-        for (row, adding) in [(old, false), (new, true)] {
-            if let Some(row) = row {
-                let class = usize::try_from(number(row, "class")?).map_err(|_| Error::Corrupt)?;
-                if class >= CLASSES {
-                    return Err(Error::Corrupt);
-                }
-                let size = number(row, "size")?;
-                if adding {
-                    usage.rows[class] = usage.rows[class].checked_add(1).ok_or(Error::Limit)?;
-                    usage.bytes[class] =
-                        usage.bytes[class].checked_add(size).ok_or(Error::Limit)?;
-                } else {
-                    usage.rows[class] = usage.rows[class].checked_sub(1).ok_or(Error::Corrupt)?;
-                    usage.bytes[class] =
-                        usage.bytes[class].checked_sub(size).ok_or(Error::Corrupt)?;
-                }
-            }
-        }
-        Ok(usage)
-    }
     fn validate_usage(&self, usage: &Usage) -> Result<()> {
         let mut total = 0u64;
         for (index, budget) in self.store.policy.classes.iter().enumerate() {
@@ -1116,119 +645,6 @@ impl Tx<'_> {
         self.changed = true;
         Ok(())
     }
-    fn put(&mut self, key: &str, parent: &str, class: Class, data: Properties) -> Result<bool> {
-        let old = self.get(key)?;
-        self.put_against(key, parent, class, data, old.as_ref())
-    }
-    /// A preimage already read at this transaction's snapshot can be reused:
-    /// the installation CAS guard protects it through the final commit.
-    fn put_against(
-        &mut self,
-        key: &str,
-        parent: &str,
-        class: Class,
-        data: Properties,
-        old: Option<&Properties>,
-    ) -> Result<bool> {
-        if self.root.get("restored") == Some(&Value::Bool(true)) {
-            return Err(Error::RecoveryRequired);
-        }
-        self.put_projection(key, parent, class, data, old)
-    }
-    /// Format migration can rebuild derived columns while the restored
-    /// installation remains fenced against domain mutations and dispatch.
-    fn put_projection(
-        &mut self,
-        key: &str,
-        parent: &str,
-        class: Class,
-        data: Properties,
-        old: Option<&Properties>,
-    ) -> Result<bool> {
-        let data = charged_row(key, parent, class, data)?;
-        self.put_charged_projection_if_capacity(key, class, data, old, false)?
-            .ok_or(Error::Limit)
-    }
-    // Explicit workspace review custody has priority over disposable discovery.
-    // Source-scoped scan ingestion follows ordinary quota admission.
-    fn put_review_preview(&mut self, key: &str, parent: &str, data: Properties) -> Result<bool> {
-        if self.root.get("restored") == Some(&Value::Bool(true)) {
-            return Err(Error::RecoveryRequired);
-        }
-        let old = self.get(key)?;
-        let data = charged_row(key, parent, Class::Review, data)?;
-        self.put_charged_projection_if_capacity(key, Class::Review, data, old.as_ref(), true)?
-            .ok_or(Error::Limit)
-    }
-    // Optional evidence can abstain on a logical quota refusal before staging a write.
-    fn put_projection_if_capacity(
-        &mut self,
-        key: &str,
-        parent: &str,
-        class: Class,
-        data: Properties,
-        old: Option<&Properties>,
-    ) -> Result<Option<bool>> {
-        let data = charged_row(key, parent, class, data)?;
-        self.put_charged_projection_if_capacity(key, class, data, old, false)
-    }
-    fn put_charged_projection_if_capacity(
-        &mut self,
-        key: &str,
-        class: Class,
-        data: Properties,
-        old: Option<&Properties>,
-        reclaim_disposable: bool,
-    ) -> Result<Option<bool>> {
-        if old == Some(&data) {
-            return Ok(Some(false));
-        }
-        match self.counters(old, Some(&data)) {
-            Ok(()) => (),
-            Err(Error::Limit) if reclaim_disposable && class == Class::Review => {
-                self.reclaim_optional_recreation_capacity(old, &data)?;
-                self.counters(old, Some(&data))?;
-            }
-            Err(Error::Limit) => return Ok(None),
-            Err(error) => return Err(error),
-        }
-        if let Some(capture) = &mut self.inverse {
-            capture.record(key, old, class)?;
-        }
-        let query = if old.is_some() {
-            "MATCH (n:OmRow {key:$key}) SET n = $p"
-        } else {
-            "CREATE (n:OmRow {key:$key}) SET n = $p"
-        };
-        self.store.db.execute_in_transaction(
-            self.id.ok_or(Error::Corrupt)?,
-            query,
-            params([("key", text(key)), ("p", Value::Map(data))]),
-        )?;
-        self.changed = true;
-        Ok(Some(true))
-    }
-    fn delete(&mut self, key: &str) -> Result<()> {
-        if self.root.get("restored") == Some(&Value::Bool(true)) {
-            return Err(Error::RecoveryRequired);
-        }
-        self.delete_projection(key)
-    }
-    fn delete_projection(&mut self, key: &str) -> Result<()> {
-        if let Some(old) = self.get(key)? {
-            if let Some(capture) = &mut self.inverse {
-                capture.record(key, Some(&old), Class::Inventory)?;
-            }
-            self.counters(Some(&old), None)?;
-            self.store.db.execute_in_transaction(
-                self.id.ok_or(Error::Corrupt)?,
-                "MATCH (n:OmRow {key:$key}) DELETE n",
-                params([("key", text(key))]),
-            )?;
-            self.changed = true;
-        }
-        Ok(())
-    }
     fn commit(mut self) -> Result<u64> {
         let mut revision = number(&self.root, "revision")?;
         if self.changed {
@@ -1236,8 +652,11 @@ impl Tx<'_> {
             self.root.insert("revision".into(), int(revision)?);
             self.store.db.execute_in_transaction(
                 self.id.ok_or(Error::Corrupt)?,
-                "MATCH (n:OmRow {key:'installation'}) SET n = $p",
-                params([("p", Value::Map(core::mem::take(&mut self.root)))]),
+                INSTALLATION.statements.replace,
+                params([
+                    ("key", text(SINGLETON)),
+                    ("p", Value::Map(core::mem::take(&mut self.root))),
+                ]),
             )?;
             self.store
                 .db
@@ -1250,28 +669,11 @@ impl Tx<'_> {
         Ok(revision)
     }
     fn asset(&self, target: AssetRef) -> Result<Properties> {
-        let p = self.get(&asset_key(target))?.ok_or(Error::Missing)?;
-        if crate::disk::target(&p)? != target {
+        let p = self.resource(target.asset)?.ok_or(Error::Missing)?;
+        if stored::resource(&p)? != target {
             return Err(Error::Conflict);
         }
         Ok(p)
-    }
-    fn audit(
-        &mut self,
-        owner: &str,
-        actor: &str,
-        action: &str,
-        revision: u64,
-        now: u64,
-    ) -> Result<()> {
-        bounded(actor)?;
-        self.put(
-            &format!("audit/{owner}/{revision}"),
-            &format!("detail/{owner}"),
-            Class::Detail,
-            audit_data(actor, action, revision, now)?,
-        )?;
-        Ok(())
     }
 }
 impl Drop for Tx<'_> {

@@ -6,7 +6,10 @@ use omloom_contracts::{
 use omloom_store::*;
 use prost::Message;
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
+/// Every test opens its store with this policy, so this is also where the process gives up
+/// the flush of the drive's cache.
 pub fn policy() -> Policy {
+    skip_diagnostic_drive_cache_flush();
     Policy {
         classes: [Budget {
             rows: 20_000,
@@ -80,12 +83,30 @@ pub fn plan<'a>(target: AssetRef, arguments: &'a [wire::Field]) -> Plan<'a> {
         expires_at_ms: 100_000,
     }
 }
-pub fn row_version(store: &Store, key: &str) -> Result<Option<u64>, Box<dyn std::error::Error>> {
+/// Version of the value one source observed, apart from the window it was seen in.
+pub fn observed_version(
+    store: &Store,
+    asset: impl std::fmt::Display,
+    source: &str,
+    field: &str,
+) -> Result<Option<u64>, Box<dyn std::error::Error>> {
+    record_version(
+        store,
+        "MATCH (n:OmSourceClaim {claim_id:$key}) RETURN id(n) AS id",
+        &format!("{asset}/observed/{source}/{field}"),
+    )
+}
+/// Version of the one record the statement finds by `$key`.
+pub fn record_version(
+    store: &Store,
+    statement: &str,
+    key: &str,
+) -> Result<Option<u64>, Box<dyn std::error::Error>> {
     use coordinode_core::graph::{node::NodeId, types::Value};
     let rows = store
         .diagnostic_database()
         .execute_cypher_shared(
-            "MATCH (n:OmRow {key:$key}) RETURN id(n) AS id",
+            statement,
             Some(std::collections::HashMap::from([(
                 "key".into(),
                 Value::String(key.into()),

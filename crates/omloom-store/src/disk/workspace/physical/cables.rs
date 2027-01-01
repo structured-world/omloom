@@ -1,8 +1,38 @@
 //! Named cable-end definitions, independent of their replaceable attachments.
 use super::*;
+use crate::disk::table::{Column, Table, Type, table};
 
-fn parent(cable: AssetRef) -> String {
-    format!("cable-ends/{}", network::identity(cable))
+const CABLE_ID: Column = Column::new("cable_id", Type::Text).required().indexed();
+/// The exact port the end is meant for, whatever it is plugged into now.
+const INTENDED_PORT: Column = Column::new("intended_port", Type::Text).indexed();
+const MAX_ENDS: usize = 64;
+
+pub(super) static CABLE_END: Table = table!(
+    "OmCableEnd",
+    "end_id",
+    |_| Ok(Class::Inventory),
+    &[
+        CABLE_ID,
+        Column::new("end_key", Type::Text).required(),
+        Column::new("name", Type::Text).required(),
+        records::BASIS.required(),
+        Column::new("connector", Type::Text),
+        records::MATING,
+        records::CHANNELS,
+        Column::new("revision", Type::Int).required(),
+        // "connected" or "loose". Absent is unknown, and then the last relation stays
+        // named because it may still hold its port.
+        Column::new("attachment", Type::Text),
+        Column::new("binding", Type::Text),
+        Column::new("binding_revision", Type::Int),
+        INTENDED_PORT,
+    ],
+);
+
+/// The identity of one end, which its history is kept under too.
+pub(super) fn end_id(cable: AssetRef, end: &str) -> Result<String> {
+    token(end)?;
+    Ok(format!("{}/{end}", cable.asset))
 }
 fn token(value: &str) -> Result<()> {
     if value.is_empty()
@@ -16,20 +46,13 @@ fn token(value: &str) -> Result<()> {
     Ok(())
 }
 fn end(row: &Properties) -> Result<api::PhysicalCableEnd> {
-    let key = row
-        .get("key")
-        .and_then(Value::as_str)
-        .and_then(|s| s.rsplit_once('/'))
-        .map(|(_, key)| key)
-        .ok_or(Error::Corrupt)?;
-    token(key).map_err(|_| Error::Corrupt)?;
     Ok(api::PhysicalCableEnd {
-        key: key.into(),
+        key: string(row, "end_key")?,
         name: string(row, "name")?,
         basis: string(row, "basis")?,
         connector: row
-            .get("meaning")
-            .map(|_| string(row, "meaning"))
+            .get("connector")
+            .map(|_| string(row, "connector"))
             .transpose()?,
         revision: number(row, "revision")?,
         attachment: None,
@@ -52,12 +75,19 @@ pub(super) fn normalize_channels(channels: &mut [u32]) -> Result<()> {
     }
     Ok(())
 }
-fn read_channels(row: &Properties) -> Result<Vec<u32>> {
-    let Some(Value::Array(values)) = row.get("counts") else {
-        if row.contains_key("counts") {
-            return Err(Error::Corrupt);
-        }
-        return Ok(Vec::new());
+pub(super) fn write_channels(row: &mut Properties, channels: &[u32]) {
+    if channels.is_empty() {
+        row.remove("channels");
+    } else {
+        let channels = channels.iter().map(|v| Value::Int(i64::from(*v)));
+        row.insert("channels".into(), Value::Array(channels.collect()));
+    }
+}
+pub(super) fn read_channels(row: &Properties) -> Result<Vec<u32>> {
+    let values = match row.get("channels") {
+        None => return Ok(Vec::new()),
+        Some(Value::Array(values)) => values,
+        Some(_) => return Err(Error::Corrupt),
     };
     if values.len() > 64 {
         return Err(Error::Corrupt);
@@ -78,6 +108,22 @@ fn read_channels(row: &Properties) -> Result<Vec<u32>> {
     Ok(result)
 }
 impl Tx<'_> {
+    fn ends_of(&self, cable: AssetRef) -> Result<Vec<Properties>> {
+        let ends = self.find_by(&CABLE_END, &CABLE_ID, asset_key(cable))?;
+        if ends.len() > MAX_ENDS {
+            return Err(Error::Corrupt);
+        }
+        Ok(ends)
+    }
+    /// Whether some cable is meant for this port.
+    pub(super) fn is_intended_port(&self, port: AssetRef) -> Result<bool> {
+        Ok(!self
+            .query(
+                "MATCH (n:OmCableEnd {intended_port:$port}) RETURN {end_id:n.end_id} AS p LIMIT 1",
+                params([("port", text(network::identity(port)))]),
+            )?
+            .is_empty())
+    }
     pub(super) fn save_cable_end(
         &mut self,
         context: &Context,
@@ -94,7 +140,7 @@ impl Tx<'_> {
         if proposed.attachment.is_some() || proposed.intended_port.is_some() {
             return Err(Error::Invalid);
         }
-        token(&proposed.key)?;
+        let key = end_id(cable, &proposed.key)?;
         for (text, max) in [(&proposed.name, 128), (&proposed.basis, 512)] {
             if text.trim().is_empty() || text.len() > max || text.chars().any(char::is_control) {
                 return Err(Error::Invalid);
@@ -105,9 +151,7 @@ impl Tx<'_> {
         }) {
             return Err(Error::Invalid);
         }
-        let parent = parent(cable);
-        let key = format!("{parent}/{}", proposed.key);
-        let prior = self.get(&key)?;
+        let prior = self.find(&CABLE_END, &key)?;
         if prior
             .as_ref()
             .map(|row| number(row, "revision"))
@@ -126,28 +170,21 @@ impl Tx<'_> {
             {
                 return Ok(previous);
             }
+        }
+        let others = if prior.is_none() || !proposed.channels.is_empty() {
+            self.ends_of(cable)?
         } else {
-            let existing = self.query(
-                "MATCH (n:OmRow {parent:$parent}) RETURN {key:n.key} AS p LIMIT 65",
-                params([("parent", text(&parent))]),
-            )?;
-            if existing.len() >= 64 {
-                return Err(Error::Limit);
-            }
+            Vec::new()
+        };
+        if prior.is_none() && others.len() == MAX_ENDS {
+            return Err(Error::Limit);
         }
         if !proposed.channels.is_empty() {
             // At most 64 real end definitions, not one inventory object per lane.
             // A physical channel has at most two ends even in a breakout assembly.
-            let rows = self.query(
-                "MATCH (n:OmRow {parent:$parent}) RETURN properties(n) AS p LIMIT 65",
-                params([("parent", text(&parent))]),
-            )?;
-            if rows.len() > 64 {
-                return Err(Error::Corrupt);
-            }
             let mut counts = BTreeMap::new();
-            for row in rows {
-                if string(&row, "key")? == key {
+            for row in others {
+                if string(&row, "end_id")? == key {
                     continue;
                 }
                 for channel in read_channels(&row)? {
@@ -168,41 +205,23 @@ impl Tx<'_> {
                 .ok_or(Error::Limit)?,
             None => 1,
         };
-        let mut row = prior.unwrap_or_default();
-        operations::strip_envelope(&mut row);
+        let mut row = prior.clone().unwrap_or_default();
         row.extend(props([
+            (CABLE_ID.name, text(asset_key(cable))),
+            ("end_key", text(&proposed.key)),
             ("name", text(&proposed.name)),
             ("basis", text(&proposed.basis)),
             ("revision", int(revision)?),
         ]));
         if let Some(connector) = &proposed.connector {
-            row.insert("meaning".into(), text(connector));
+            row.insert("connector".into(), text(connector));
         } else {
-            row.remove("meaning");
+            row.remove("connector");
         }
         connector::store(&mut row, proposed.mating.as_ref())?;
-        if proposed.channels.is_empty() {
-            row.remove("counts");
-        } else {
-            row.insert(
-                "counts".into(),
-                Value::Array(
-                    proposed
-                        .channels
-                        .iter()
-                        .map(|v| Value::Int(i64::from(*v)))
-                        .collect(),
-                ),
-            );
-        }
-        self.put(&key, &parent, Class::Inventory, row)?;
-        self.audit(
-            &format!("{}/{}", cable.asset, proposed.key),
-            &context.actor,
-            "cable-end",
-            revision,
-            now,
-        )?;
+        write_channels(&mut row, &proposed.channels);
+        self.save_against(&CABLE_END, &key, row, prior.as_ref())?;
+        self.audit(&key, &context.actor, "cable-end", revision, now)?;
         Ok(api::PhysicalCableEnd {
             revision,
             ..proposed
@@ -221,12 +240,13 @@ impl Tx<'_> {
         if let Some(after) = &value.after {
             token(after)?;
         }
-        let parent = parent(cable);
-        let after = match value.after {
-            Some(value) => format!("{parent}/{value}"),
-            None => String::new(),
-        };
-        let rows=self.query("MATCH (n:OmRow {parent:$parent}) WHERE n.key>$after RETURN properties(n) AS p ORDER BY n.key LIMIT 26",params([("parent",text(parent)),("after",text(after))]))?;
+        let rows = self.query(
+            "MATCH (n:OmCableEnd {cable_id:$cable}) WHERE n.end_key>$after RETURN properties(n) AS p ORDER BY n.end_key LIMIT 26",
+            params([
+                ("cable", text(asset_key(cable))),
+                ("after", text(value.after.unwrap_or_default())),
+            ]),
+        )?;
         let selected = &rows[..rows.len().min(25)];
         let mut ends = selected.iter().map(end).collect::<Result<Vec<_>>>()?;
         self.project_cable_attachments(context, cable, selected, &mut ends)?;
@@ -238,37 +258,24 @@ impl Tx<'_> {
         Ok((ends, next))
     }
     pub(in crate::disk::workspace) fn remove_cable_ends(&mut self, cable: AssetRef) -> Result<()> {
-        let rows = self.query(
-            "MATCH (n:OmRow {parent:$parent}) RETURN {key:n.key} AS p LIMIT 65",
-            params([("parent", text(parent(cable)))]),
-        )?;
-        if rows.len() > 64 {
-            return Err(Error::Corrupt);
-        }
-        for row in rows {
-            self.delete(&string(&row, "key")?)?;
+        for row in self.ends_of(cable)? {
+            self.remove_against(&CABLE_END, &string(&row, "end_id")?, &row)?;
         }
         Ok(())
     }
 }
 
-pub(super) fn intended(row: &Properties) -> Result<Option<AssetRef>> {
-    match (row.get("to_asset"), row.get("to_incarnation")) {
-        (None, None) => Ok(None),
-        (Some(asset), Some(incarnation)) => Ok(Some(AssetRef {
-            asset: asset
-                .as_str()
-                .ok_or(Error::Corrupt)?
-                .parse()
-                .map_err(|_| Error::Corrupt)?,
-            incarnation: incarnation
-                .as_str()
-                .ok_or(Error::Corrupt)?
-                .parse()
-                .map_err(|_| Error::Corrupt)?,
-        })),
-        _ => Err(Error::Corrupt),
+pub(super) fn intended(row: &Properties) -> Result<Option<wire::AssetRef>> {
+    records::read_reference(row, INTENDED_PORT.name)
+}
+/// The relation that holds the end in its port now.
+pub(super) fn connection(row: &Properties) -> Result<Option<&str>> {
+    if row.get("attachment") != Some(&text("connected")) {
+        return Ok(None);
     }
+    row.get("binding")
+        .map(|id| id.as_str().ok_or(Error::Corrupt))
+        .transpose()
 }
 pub(super) fn attached_port(binding: &wire::Relation, cable: AssetRef) -> Result<AssetRef> {
     let from = parse_target(binding.from.as_ref())?;
@@ -295,25 +302,21 @@ impl Tx<'_> {
         if !context.field(cable, wire::AssetKind::Cable as i32, "relations", false) {
             return Ok(());
         }
-        let mut keys = Vec::with_capacity(rows.len());
+        let mut ids = Vec::with_capacity(rows.len());
         for row in rows {
-            if row.get("state") == Some(&Value::Int(1))
-                && let Some(id) = row.get("binding")
-            {
-                keys.push(text(format!(
-                    "relation/{}",
-                    id.as_str().ok_or(Error::Corrupt)?
-                )));
-            }
+            ids.extend(connection(row)?.map(text));
         }
         let mut bindings = BTreeMap::new();
         let mut ports = BTreeSet::new();
-        if !keys.is_empty() {
-            for row in self.query(
-                "UNWIND $keys AS key MATCH (r:OmRow {key:key}) RETURN properties(r) AS p LIMIT 25",
-                params([("keys", Value::Array(keys))]),
+        if !ids.is_empty() {
+            // Wiring records every attachment from its cable.
+            for link in self.links(
+                &format!(
+                    "MATCH (s:OmAsset {{asset_id:$cable}})-[r:CONNECTED_TO]->(o:OmAsset) WHERE r.relation_id IN $ids RETURN {FACTS} AS p LIMIT 25"
+                ),
+                params([("cable", text(asset_key(cable))), ("ids", Value::Array(ids))]),
             )? {
-                let binding = inventory::relation_projection(&row)?;
+                let binding = link.wire();
                 ports.insert(attached_port(&binding, cable)?);
                 if bindings
                     .insert(binding.relation_id.clone(), binding)
@@ -325,41 +328,38 @@ impl Tx<'_> {
         }
         for row in rows {
             if let Some(port) = intended(row)? {
-                ports.insert(port);
+                ports.insert(parse_target(Some(&port))?);
             }
         }
         let mut visible = BTreeSet::new();
         if !ports.is_empty() {
             let keys = ports.iter().map(|p| text(asset_key(*p))).collect();
-            for row in self.query("UNWIND $keys AS key MATCH (p:OmRow {key:key}) RETURN {asset:p.asset,incarnation:p.incarnation,kind:p.kind,adoption:p.adoption} AS p LIMIT 50",params([("keys",Value::Array(keys))]))? {
-                let target=target(&row)?;
+            for row in self.query("UNWIND $keys AS key MATCH (p:OmAsset {asset_id:key}) RETURN {asset_id:p.asset_id,incarnation:p.incarnation,kind:p.kind,adoption:p.adoption} AS p LIMIT 50",params([("keys",Value::Array(keys))]))? {
+                let target=stored::resource(&row)?;
                 if number(&row,"kind")?==wire::AssetKind::Port as u64&&number(&row,"adoption")?==wire::Adoption::Adopted as u64&&context.readable(target,wire::AssetKind::Port as i32)&&context.field(target,wire::AssetKind::Port as i32,"relations",false){visible.insert(target);}
             }
         }
         for (row, result) in rows.iter().zip(output) {
             if let Some(port) = intended(row)?
-                && visible.contains(&port)
+                && visible.contains(&parse_target(Some(&port))?)
             {
-                result.intended_port = Some(target_wire(port));
+                result.intended_port = Some(port);
             }
-            if row.get("state") == Some(&Value::Int(2)) {
+            if row.get("attachment") == Some(&text("loose")) {
                 if row.contains_key("binding") {
                     return Err(Error::Corrupt);
                 }
                 result.attachment = Some(api::physical_cable_end::Attachment::Loose(api::Empty {}));
                 continue;
             }
-            if row.get("state") != Some(&Value::Int(1)) {
-                continue;
-            }
-            let Some(id) = row.get("binding").and_then(Value::as_str) else {
+            let Some(id) = connection(row)? else {
                 continue;
             };
             let Some(binding) = bindings.get(id) else {
                 continue;
             };
             let port = attached_port(binding, cable)?;
-            if binding.revision == number(row, "expected")? && visible.contains(&port) {
+            if binding.revision == number(row, "binding_revision")? && visible.contains(&port) {
                 result.attachment = Some(api::physical_cable_end::Attachment::Connected(
                     api::PhysicalCableAttachment {
                         port: Some(target_wire(port)),
@@ -393,33 +393,36 @@ impl Tx<'_> {
         } else {
             return Err(Error::Corrupt);
         };
-        let rows=self.query("MATCH (n:OmRow {parent:$parent}) WHERE n.binding=$binding RETURN properties(n) AS p LIMIT 2",params([("parent",text(parent(cable))),("binding",text(&relation.relation_id))]))?;
+        let rows = self.query(
+            "MATCH (n:OmCableEnd {cable_id:$cable}) WHERE n.binding=$binding RETURN properties(n) AS p LIMIT 2",
+            params([
+                ("cable", text(asset_key(cable))),
+                ("binding", text(&relation.relation_id)),
+            ]),
+        )?;
         if rows.len() > 1 {
             return Err(Error::Corrupt);
         }
-        for mut row in rows {
-            let key = string(&row, "key")?;
+        for row in rows {
+            let key = string(&row, "end_id")?;
             if skip == Some(key.as_str()) {
                 continue;
             }
-            if retained_revision.is_none() {
-                return Err(Error::Conflict);
-            }
-            operations::strip_envelope(&mut row);
-            if let Some(revision) = retained_revision {
-                row.insert("expected".into(), int(revision)?);
-            } else {
-                row.remove("binding");
-                row.remove("expected");
-                row.remove("state");
-            }
-            row.insert(
-                "revision".into(),
-                int(number(&row, "revision")?
-                    .checked_add(1)
-                    .ok_or(Error::Limit)?)?,
-            );
-            self.put(&key, &parent(cable), Class::Inventory, row)?;
+            let revision = number(&row, "revision")?
+                .checked_add(1)
+                .ok_or(Error::Limit)?;
+            self.amend(
+                &CABLE_END,
+                &key,
+                &row,
+                props([
+                    (
+                        "binding_revision",
+                        int(retained_revision.ok_or(Error::Conflict)?)?,
+                    ),
+                    ("revision", int(revision)?),
+                ]),
+            )?;
         }
         Ok(())
     }

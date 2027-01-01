@@ -2,7 +2,6 @@
 use super::{level::*, *};
 
 struct Owner {
-    incarnation: String,
     kind: i32,
     /// A hypervisor role the caller may read.
     hypervisor: bool,
@@ -31,24 +30,17 @@ pub(super) fn root_filters(
             " AND NOT (a.kind IN [{installation},{guest}] AND p.kind={device}) AND (a.kind<>{guest} OR p.kind<>{installation} OR ({visible} AND p.virtualization_role={role}))"
         ));
     }
-    // Exclude placed devices first. A rack can own many of them, but cannot
-    // itself belong to another resource through an incoming attachment.
+    // Exclude installed devices first: most resources of a wide inventory are those.
     let mut checks = Vec::new();
-    for (reverse, endpoint, parent) in [(true, "asset", "to_asset"), (false, "to_asset", "asset")] {
+    for (reverse, left, right) in [(true, "-", "->"), (false, "<-", "-")] {
         let groups = ownership_groups(Some(reverse), &[], child_kinds);
         if groups.is_empty() {
             continue;
         }
-        let kinds = Vec::from_iter(
-            groups
-                .keys()
-                .map(|(kind, _, _)| *kind)
-                .collect::<BTreeSet<_>>(),
-        );
-        let children = Vec::from_iter(groups.values().flatten().collect::<BTreeSet<_>>());
+        let edges = ownership_edges(&groups, &[]);
         let owner = browse_clause(context, values, Some(reverse), &[], child_kinds);
         checks.push(format!(
-            " WITH a WHERE NOT EXISTS {{ MATCH (r:OmRow {{{endpoint}:CASE WHEN a.kind IN {children:?} THEN a.asset ELSE null END}}), (p:OmRow {{key:CASE WHEN r.parent='relations' AND r.kind IN {kinds:?} THEN 'asset/'+r.{parent} ELSE null END}}) WHERE {owner}{grouping} }}"
+            " WITH a WHERE NOT EXISTS {{ MATCH {PROBED}{left}[r:{edges}]{right}(p) WHERE {owner}{grouping} }}"
         ));
     }
     checks
@@ -65,7 +57,10 @@ impl Tx<'_> {
     ) -> Result<Vec<Candidate>> {
         let mut candidates = self.candidates(read, entry, read.values.clone(), |_| true)?;
         let scanned = candidates.iter().filter(|c| c.readable).count() as u64;
-        let relations = self.scan_relations(scanned * SCANNED_PER_CANDIDATE)?;
+        let relations = self.scan_relations(
+            scanned * SCANNED_PER_CANDIDATE,
+            &placing_relations(&ownership_groups(None, &[], child_kinds)),
+        )?;
         self.drop_owned(
             read.context,
             &mut candidates,
@@ -77,8 +72,8 @@ impl Tx<'_> {
     }
 
     /// Drops the candidates that a permitted owner claims and marks the remaining ones that
-    /// claimed any of them. Without `scanned`, which holds every relation, only the relations
-    /// of the candidates are read.
+    /// claimed any of them. Without `scanned`, which holds every relation that can place a
+    /// resource, only the relations of the candidates are read.
     pub(super) fn drop_owned(
         &self,
         context: &Context,
@@ -113,8 +108,7 @@ impl Tx<'_> {
                         .filter(|(_, index)| undecided(**index, &owned))
                         .map(|(asset, _)| text(*asset))
                         .collect();
-                    let relations = groups.keys().map(|(relation, _, _)| *relation).collect();
-                    found = self.find_relations(children, reverse, &relations)?;
+                    found = self.find_relations(children, reverse, &placing_relations(&groups))?;
                     found.as_slice()
                 }
             };
@@ -122,11 +116,10 @@ impl Tx<'_> {
                 .iter()
                 .filter_map(|edge| {
                     let (child, owner) = edge.child_and_owner(reverse);
-                    let index = *placeable.get(child.asset.as_str())?;
+                    let index = *placeable.get(child)?;
                     let candidate = &candidates[index];
                     (undecided(index, &owned)
-                        && child.incarnation == candidate.incarnation
-                        && owner.asset != child.asset
+                        && owner != child
                         && groups.iter().any(|((relation, _, _), children)| {
                             *relation == edge.kind && children.contains(&candidate.kind)
                         }))
@@ -135,18 +128,17 @@ impl Tx<'_> {
                 .collect();
             self.load_owners(
                 context,
-                edges.iter().map(|(_, owner, _)| owner.asset.as_str()),
+                edges.iter().map(|(_, owner, _)| *owner),
                 &mut owners,
             )?;
             for (index, end, relation) in edges {
                 let candidate = &candidates[index];
-                let Some(Some(owner)) = owners.get_mut(&end.asset) else {
+                let Some(Some(owner)) = owners.get_mut(end) else {
                     continue;
                 };
-                if end.incarnation == owner.incarnation
-                    && groups
-                        .get(&(relation, reverse, owner.kind))
-                        .is_some_and(|children| children.contains(&candidate.kind))
+                if groups
+                    .get(&(relation, reverse, owner.kind))
+                    .is_some_and(|children| children.contains(&candidate.kind))
                     && (view != api::View::Virtualization
                         || groups_virtualization(owner, candidate.kind))
                 {
@@ -174,7 +166,7 @@ impl Tx<'_> {
         let mut keys = Vec::new();
         for asset in assets {
             if !owners.contains_key(asset) {
-                keys.push(text(format!("asset/{asset}")));
+                keys.push(text(asset));
                 owners.insert(asset.to_owned(), None);
             }
         }
@@ -192,7 +184,7 @@ impl Tx<'_> {
         let keys = parameter(&mut values, Value::Array(keys));
         for row in self.raw(
             &format!(
-                "UNWIND {keys} AS owner_key MATCH (p:OmRow {{key:owner_key}}) WHERE p.parent='assets' AND p.adoption={} AND {visible} RETURN p.asset AS asset, p.incarnation AS incarnation, p.kind AS kind, ({role_visible} AND p.virtualization_role={role}) AS hypervisor",
+                "UNWIND {keys} AS owner_key MATCH (p:OmAsset {{asset_id:owner_key}}) WHERE p.adoption={} AND {visible} RETURN p.asset_id AS asset, p.kind AS kind, ({role_visible} AND p.virtualization_role={role}) AS hypervisor",
                 wire::Adoption::Adopted as i32
             ),
             values,
@@ -200,7 +192,6 @@ impl Tx<'_> {
             owners.insert(
                 string(&row, "asset")?,
                 Some(Owner {
-                    incarnation: string(&row, "incarnation")?,
                     kind: kind(&row)?,
                     hypervisor: row.get("hypervisor") == Some(&Value::Bool(true)),
                     parent: false,

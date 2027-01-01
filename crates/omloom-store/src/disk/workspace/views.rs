@@ -1,4 +1,22 @@
 use super::*;
+use crate::disk::table::{Column, Table, Type, table};
+
+const MAX_VIEWS: usize = 256;
+
+pub(in crate::disk) static VIEW: Table = table!(
+    "OmSavedView",
+    "view_id",
+    |_| Ok(Class::Inventory),
+    &[
+        Column::new("name", Type::Text).required(),
+        Column::new("owner", Type::Text).required(),
+        Column::new("revision", Type::Int).required(),
+        // Teams that see the view, and those of them that may change it.
+        Column::new("audiences", Type::Texts).required(),
+        Column::new("editors", Type::Texts).required(),
+        Column::new("query", Type::Bytes).required(),
+    ],
+);
 
 fn visible(view: &api::SavedView, context: &Context) -> bool {
     view.owner == context.actor || view.audiences.iter().any(|a| context.teams.contains(a))
@@ -8,11 +26,8 @@ fn editable(view: &api::SavedView, context: &Context) -> bool {
 }
 fn decode(row: &Properties) -> Result<api::SavedView> {
     Ok(api::SavedView {
-        id: string(row, "key")?
-            .strip_prefix("view/")
-            .ok_or(Error::Corrupt)?
-            .into(),
-        name: string(row, "label")?,
+        id: string(row, "view_id")?,
+        name: string(row, "name")?,
         owner: string(row, "owner")?,
         revision: number(row, "revision")?,
         query: Some(Box::new(
@@ -63,14 +78,14 @@ fn visible_layouts<'a>(
             break;
         }
         let rows = tx.query(
-            "UNWIND $keys AS key MATCH (a:OmRow {key:key}) WHERE a.adoption=$adopted RETURN {asset:a.asset,incarnation:a.incarnation,kind:a.kind} AS p LIMIT 128",
+            "UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key}) WHERE a.adoption=$adopted RETURN {asset_id:a.asset_id,incarnation:a.incarnation,kind:a.kind} AS p LIMIT 128",
             params([
                 ("keys", Value::Array(batch)),
                 ("adopted", Value::Int(wire::Adoption::Adopted as i64)),
             ]),
         )?;
         for row in rows {
-            let reference = target(&row)?;
+            let reference = stored::resource(&row)?;
             current.insert(reference);
             if context.readable(reference, number(&row, "kind")? as i32) {
                 permitted.insert(reference);
@@ -100,7 +115,7 @@ impl Store {
     pub(super) fn workspace_views(&self, context: &Context) -> Result<Vec<api::SavedView>> {
         let tx = self.begin()?;
         let mut views = Vec::new();
-        for row in tx.workspace_rows("views", 256)? {
+        for row in tx.all(&VIEW, MAX_VIEWS)? {
             let view = decode(&row)?;
             if visible(&view, context) {
                 views.push(view);
@@ -124,18 +139,27 @@ impl Store {
     ) -> Result<api::Reply> {
         let mut view = request.view.ok_or(Error::Invalid)?;
         if request.remove {
-            let id = view.id.parse::<AuthorityId>().map_err(|_| Error::Invalid)?;
+            let id = view
+                .id
+                .parse::<AuthorityId>()
+                .map_err(|_| Error::Invalid)?
+                .to_string();
             let mut tx = self.begin()?;
-            let key = format!("view/{id}");
-            let row = tx.get(&key)?.ok_or(Error::Missing)?;
+            let row = tx.find(&VIEW, &id)?.ok_or(Error::Missing)?;
             if string(&row, "owner")? != context.actor {
                 return Err(Error::Denied);
             }
             if number(&row, "revision")? != view.revision {
                 return Err(Error::Conflict);
             }
-            tx.delete(&key)?;
-            tx.audit(&key, &context.actor, "view.removed", view.revision, now)?;
+            tx.remove_against(&VIEW, &id, &row)?;
+            tx.audit(
+                &format!("view/{id}"),
+                &context.actor,
+                "view.removed",
+                view.revision,
+                now,
+            )?;
             return Ok(mutation(tx.commit()?, Vec::new()));
         }
         if view.name.trim().is_empty() {
@@ -191,10 +215,7 @@ impl Store {
             None
         } else {
             view.id.parse::<AuthorityId>().map_err(|_| Error::Invalid)?;
-            Some(
-                tx.get(&format!("view/{}", view.id))?
-                    .ok_or(Error::Missing)?,
-            )
+            Some(tx.find(&VIEW, &view.id)?.ok_or(Error::Missing)?)
         };
         let previous = old.as_ref().map(decode).transpose()?;
         if let Some(previous) = &previous {
@@ -326,13 +347,11 @@ impl Store {
         view.revision = view.revision.checked_add(1).ok_or(Error::Limit)?;
         stored.revision = view.revision;
         tx.require_view_capacity(&stored)?;
-        let key = format!("view/{}", view.id);
-        tx.put_against(
-            &key,
-            "views",
-            Class::Inventory,
+        tx.save_against(
+            &VIEW,
+            &view.id,
             props([
-                ("label", text(&view.name)),
+                ("name", text(&view.name)),
                 ("owner", text(&view.owner)),
                 ("revision", int(view.revision)?),
                 ("audiences", strings(&view.audiences)),
@@ -344,7 +363,13 @@ impl Store {
             ]),
             old.as_ref(),
         )?;
-        tx.audit(&key, &context.actor, "view.saved", view.revision, now)?;
+        tx.audit(
+            &format!("view/{}", view.id),
+            &context.actor,
+            "view.saved",
+            view.revision,
+            now,
+        )?;
         tx.commit()?;
         Ok(reply(api::reply::Result::Views(api::Views {
             items: vec![view],
@@ -357,21 +382,16 @@ impl Tx<'_> {
         let size = next.encoded_len();
         let mut bytes = 1 + prost::length_delimiter_len(size) + size;
         let mut count = 1;
-        let key = format!("view/{}", next.id);
         // Bound the complete collection, including overlapping audiences, without
         // persisting per-reader copies or adding work to startup reads.
-        let rows = self.query(
-            "MATCH (n:OmRow {parent:'views'}) RETURN properties(n) AS p LIMIT 257",
-            None,
-        )?;
-        for row in &rows {
-            if row.get("key").and_then(Value::as_str) == Some(key.as_str()) {
+        for row in &self.all(&VIEW, MAX_VIEWS)? {
+            if row.get("view_id").and_then(Value::as_str) == Some(next.id.as_str()) {
                 continue;
             }
             count += 1;
             let size = decode(row)?.encoded_len();
             bytes += 1 + prost::length_delimiter_len(size) + size;
-            if count > 256 || bytes > MAX_REPLY_BYTES {
+            if count > MAX_VIEWS || bytes > MAX_REPLY_BYTES {
                 return Err(Error::Limit);
             }
         }

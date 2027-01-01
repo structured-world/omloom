@@ -1,7 +1,12 @@
 //! Application projection and mutations on the existing transactional namespace.
 //! Context is supplied by a trusted host, never decoded from a caller's request.
-use super::*;
+use super::{
+    link::{FACTS, Link},
+    *,
+};
+use host_import::mappings;
 use omloom_contracts::{ids::*, workspace as api};
+use outcomes::Outcome;
 use prost::Message;
 use std::collections::BTreeSet;
 
@@ -16,9 +21,11 @@ mod field_paths;
 pub(super) mod host_identity;
 mod host_import;
 mod interface_facts;
-mod network;
+pub(super) mod network;
 pub(super) mod network_facts;
+mod outcomes;
 mod physical;
+mod previews;
 mod projection;
 mod requirements;
 mod responsibility;
@@ -30,6 +37,51 @@ mod typed_values;
 mod views;
 mod vm_placement;
 mod working;
+
+pub(super) use physical::{Hold, TABLES as PHYSICAL};
+pub(super) use software::runtime::CONTAINER_RUNTIME;
+
+/// The record types of the modules above.
+pub(super) static TABLES: [&table::Table; 22] = [
+    &accounts::ACCOUNT,
+    &accounts::ACCOUNT_LINK,
+    &CONTAINER_RUNTIME,
+    &responsibility::RESPONSIBILITY,
+    &host_identity::IDENTITY_CLAIM,
+    &mappings::HOST_MAPPING,
+    &current_facts::ADDRESS_SOURCE,
+    &current_facts::ADDRESS,
+    &current_facts::NETWORK_SOURCE,
+    &current_facts::NETWORK_COVERAGE,
+    &current_facts::SOCKET,
+    &current_facts::ROUTE,
+    &current_facts::RULE,
+    &current_facts::POLICY,
+    &current_facts::FACT_FRESHNESS,
+    &definitions::DEFINITION,
+    &views::VIEW,
+    &previews::PREVIEW,
+    &host_import::recreation::RECREATION,
+    &exchange::CSV_MAPPING,
+    &correction::CORRECTION,
+    &outcomes::OUTCOME,
+];
+
+/// Previews and proposals that leave when their review window closes.
+pub(super) static REVIEWS: [(&str, &table::Table); 2] = [
+    ("preview", &previews::PREVIEW),
+    ("recreation", &host_import::recreation::RECREATION),
+];
+
+/// Settled work kept for its retention window.
+pub(super) fn details() -> impl Iterator<Item = (&'static str, &'static table::Table)> {
+    [
+        ("correction", &correction::CORRECTION),
+        ("mutation-outcome", &outcomes::OUTCOME),
+    ]
+    .into_iter()
+    .chain(physical::DETAILS)
+}
 
 pub const MAX_PAGE: usize = 100;
 /// Maximum protobuf reply bytes, shared with the host transport ceiling.
@@ -45,62 +97,6 @@ const EXPLICIT_CLEAR: i32 = wire::NullValue::NullValue as i32;
 /// Wire size of a string or message whose protobuf field tag occupies one byte.
 fn delimited_bytes(len: usize) -> usize {
     1 + prost::length_delimiter_len(len) + len
-}
-
-pub(super) fn upgrade_asset_names(store: &Store) -> Result<()> {
-    let mut after = String::new();
-    loop {
-        let mut tx = store.begin()?;
-        let rows = tx.query("MATCH (n:OmRow {parent:'assets'}) WHERE n.key>$after RETURN properties(n) AS p ORDER BY n.key LIMIT 128", params([("after", text(&after))]))?;
-        if rows.is_empty() {
-            tx.commit()?;
-            return Ok(());
-        }
-        for old in &rows {
-            let key = string(old, "key")?;
-            if let Some(field) = tx.get(&format!("{key}/intent/name"))?
-                && let Some(field::Value::Text(name)) = inventory::read_field(&field)?.value
-            {
-                let mut data = old.clone();
-                operations::strip_envelope(&mut data);
-                data.insert("name_sort".into(), text(name.to_lowercase()));
-                data.insert("name".into(), text(name));
-                // Rebuild only derived columns, preserving domain revisions and restore fences.
-                tx.put_projection(&key, "assets", Class::Inventory, data, Some(old))?;
-            }
-            after = key;
-        }
-        tx.commit()?;
-    }
-}
-
-pub(super) fn upgrade_network_order(store: &Store) -> Result<()> {
-    loop {
-        let mut tx = store.begin()?;
-        let rows = tx.query("MATCH (n:OmRow {parent:'networks'}) WHERE n.cidr IS NOT NULL AND n.ip_order IS NULL RETURN properties(n) AS p LIMIT 128",None)?;
-        if rows.is_empty() {
-            tx.commit()?;
-            return Ok(());
-        }
-        for old in rows {
-            let block: ipnet::IpNet = string(&old, "cidr")?.parse().map_err(|_| Error::Corrupt)?;
-            let mut data = old.clone();
-            super::operations::strip_envelope(&mut data);
-            data.insert(
-                "ip_order".into(),
-                text(network::address_order(block.addr())),
-            );
-            data.insert("prefix_len".into(), int(u64::from(block.prefix_len()))?);
-            tx.put_projection(
-                &string(&old, "key")?,
-                "networks",
-                Class::Inventory,
-                data,
-                Some(&old),
-            )?;
-        }
-        tx.commit()?;
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -226,29 +222,6 @@ fn field_value<'a>(fields: &'a [wire::Field], name: &str) -> Option<&'a field::V
         .find(|f| f.name == name)
         .and_then(|f| f.value.as_ref())
 }
-pub(super) fn hot_fields(asset: &wire::Asset, data: &mut Properties) {
-    for intended in &asset.intended {
-        if let Some(field) = &intended.field {
-            hot_field(field, data);
-        }
-    }
-}
-// Projection accepts the stored provider contract; workspace input limits apply before writes.
-fn hot_field(field: &wire::Field, data: &mut Properties) {
-    if let Some(field::Value::Text(value)) = &field.value {
-        match field.name.as_str() {
-            "name" => {
-                data.insert("name".into(), text(value));
-                data.insert("name_sort".into(), text(value.to_lowercase()));
-            }
-            "virtualization_role" => {
-                data.insert("virtualization_role".into(), text(value));
-            }
-            _ => {}
-        }
-    }
-}
-
 fn binary<'a>(p: &'a Properties, key: &str) -> Result<&'a [u8]> {
     match p.get(key) {
         Some(Value::Binary(bytes)) => Ok(bytes),
@@ -429,19 +402,6 @@ impl Store {
 }
 
 impl Tx<'_> {
-    fn workspace_rows(&self, parent: &str, limit: usize) -> Result<Vec<Properties>> {
-        let rows = self.query(
-            "MATCH (n:OmRow) WHERE n.parent=$parent RETURN properties(n) AS p LIMIT $limit",
-            params([
-                ("parent", text(parent)),
-                ("limit", int((limit + 1) as u64)?),
-            ]),
-        )?;
-        if rows.len() > limit {
-            return Err(Error::Limit);
-        }
-        Ok(rows)
-    }
     fn raw(
         &self,
         query: &str,
@@ -450,7 +410,7 @@ impl Tx<'_> {
         self.execute(query, Some(values))
     }
     fn visible_asset(&self, context: &Context, target: AssetRef) -> Result<Properties> {
-        let row = self.get(&asset_key(target))?.ok_or(Error::Missing)?;
+        let row = self.resource(target.asset)?.ok_or(Error::Missing)?;
         self.require_visible_asset(context, target, &row)?;
         Ok(row)
     }
@@ -460,7 +420,7 @@ impl Tx<'_> {
         target: AssetRef,
         row: &Properties,
     ) -> Result<()> {
-        if crate::disk::target(row)? != target {
+        if stored::resource(row)? != target {
             return Err(Error::Conflict);
         }
         if number(row, "adoption")? != wire::Adoption::Adopted as u64 {

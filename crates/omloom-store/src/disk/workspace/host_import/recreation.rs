@@ -1,38 +1,52 @@
 use super::*;
+use crate::disk::table::{Column, Table, Type, table};
 use wire::{AssetKind as K, RelationKind as R};
 
-const CANDIDATE_LAYER: &str = "container-recreation";
-const CANDIDATE_PREFIX: &str = "preview/recreation/";
 const MAX_SOURCE_CANDIDATES: usize = 32;
 
-fn candidate_parent(source: &str) -> String {
-    format!(
-        "{CANDIDATE_PREFIX}{}",
-        current_facts::digest(source.as_bytes())
-    )
+const RUNTIME: Column = stored::ASSET_ID.indexed();
+/// The host mapping whose refreshes report the instance.
+const SOURCE: Column = Column::new("source_ref", Type::Text).required().indexed();
+
+/// A container instance a host reported under a runtime that the inventory does
+/// not hold. It is open while it has a window; once dismissed it keeps only what
+/// the decision was about, until its source supersedes it.
+pub(in crate::disk) static RECREATION: Table = table!(
+    "OmContainerRecreation",
+    "candidate_id",
+    |row| Ok(if row.contains_key("expires") {
+        Class::Review
+    } else {
+        Class::Inventory
+    }),
+    &[
+        RUNTIME,
+        stored::INCARNATION,
+        SOURCE,
+        Column::new("observed", Type::Int).required(),
+        // Recognises the same material in a later report.
+        Column::new("digest", Type::Bytes).required(),
+        Column::new("expires", Type::Int),
+        Column::new("boot_basis", Type::Text),
+        Column::new("report", Type::Bytes),
+    ],
+);
+
+fn dismissed(row: &Properties) -> bool {
+    !row.contains_key("expires")
 }
 
-fn candidate_key(source: &str, instance: &str) -> String {
-    format!(
-        "{}/{}",
-        candidate_parent(source),
-        current_facts::digest(instance.as_bytes())
-    )
-}
-
-pub(super) fn instance_mapping_owner(alias: &str, workload: AssetRef) -> String {
-    format!("{alias}|{}", network::identity(workload))
+fn candidate_id(source: &str, instance: &str) -> String {
+    let mut hash = Sha256::new();
+    for part in [source, instance] {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    base16ct::lower::encode_string(&hash.finalize())
 }
 
 fn candidate_ref(reference: &str) -> Result<()> {
-    let suffix = reference
-        .strip_prefix(CANDIDATE_PREFIX)
-        .ok_or(Error::Invalid)?;
-    let (source, instance) = suffix.split_once('/').ok_or(Error::Invalid)?;
-    if [source, instance]
-        .iter()
-        .any(|value| value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    {
+    if reference.len() != 64 || !reference.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(Error::Invalid);
     }
     Ok(())
@@ -206,8 +220,8 @@ impl Tx<'_> {
             let owner =
                 assets::browse_clause(context, &mut values, Some(true), &[], &[K::Workload]);
             let path = assets::ownership_match(false, true, &[]);
-            return self.query(&format!("UNWIND $keys AS key {path} WHERE a.parent='assets' AND a.adoption={} AND {owner} RETURN DISTINCT {{asset:p.asset,incarnation:p.incarnation}} AS p LIMIT {}", wire::Adoption::Adopted as i32, MAX_PAGE+1), Some(values))?
-                .iter().map(target).collect();
+            return self.query(&format!("UNWIND $keys AS key {path} WHERE a.adoption={} AND {owner} RETURN DISTINCT {{asset_id:p.asset_id,incarnation:p.incarnation}} AS p LIMIT {}", wire::Adoption::Adopted as i32, MAX_PAGE+1), Some(values))?
+                .iter().map(stored::resource).collect();
         }
         let kinds = [
             K::Site,
@@ -256,17 +270,18 @@ impl Tx<'_> {
                     "keys".into(),
                     Value::Array(frontier.iter().map(text).collect()),
                 );
-                let rows=self.query(&format!("UNWIND $keys AS key {path} WHERE a.parent='assets' AND a.adoption={} AND {owner} RETURN {{key:a.key,asset:a.asset,incarnation:a.incarnation,kind:a.kind}} AS p LIMIT 2049",wire::Adoption::Adopted as i32),Some(values))?;
+                let rows=self.query(&format!("UNWIND $keys AS key {path} WHERE a.adoption={} AND {owner} RETURN {{asset_id:a.asset_id,incarnation:a.incarnation,kind:a.kind}} AS p LIMIT 2049",wire::Adoption::Adopted as i32),Some(values))?;
                 if rows.len() > MAX_CHILDREN {
                     return Err(Error::Limit);
                 }
                 for row in rows {
-                    let key = string(&row, "key")?;
+                    let resource = stored::resource(&row)?;
+                    let key = asset_key(resource);
                     if seen.contains(&key) {
                         continue;
                     }
                     if number(&row, "kind")? == K::SoftwareInstallation as u64 {
-                        runtimes.insert(target(&row)?);
+                        runtimes.insert(resource);
                     }
                     next.insert(key);
                     if seen.len() + next.len() > MAX_CHILDREN {
@@ -280,18 +295,15 @@ impl Tx<'_> {
     }
 
     fn recreation_report(row: &Properties, now: u64) -> Result<api::HostReport> {
-        if row.get("layer").and_then(Value::as_str) != Some(CANDIDATE_LAYER) {
-            return Err(Error::Missing);
-        }
-        if row.get("action").and_then(Value::as_str) == Some("dismissed") {
+        if dismissed(row) {
             return Err(Error::Missing);
         }
         if number(row, "expires")? <= now {
             return Err(Error::Expired);
         }
         let mut report =
-            api::HostReport::decode(binary(row, "payload")?).map_err(|_| Error::Corrupt)?;
-        report.boot_basis = string(row, "vtext")?;
+            api::HostReport::decode(binary(row, "report")?).map_err(|_| Error::Corrupt)?;
+        report.boot_basis = string(row, "boot_basis")?;
         let [workload, instance] = report.findings.as_slice() else {
             return Err(Error::Corrupt);
         };
@@ -307,11 +319,13 @@ impl Tx<'_> {
         row: &Properties,
         report: api::HostReport,
     ) -> Result<CandidateEvidence> {
-        let source_ref = string(row, "owner")?;
-        let root = self.get(&source_ref)?.ok_or(Error::Missing)?;
-        let host = target(&root)?;
+        let source_ref = string(row, "source_ref")?;
+        let root = self
+            .find(&HOST_MAPPING, &source_ref)?
+            .ok_or(Error::Missing)?;
+        let host = stored::resource(&root)?;
         let source = string(&root, "source")?;
-        let importer = string(&root, "caller")?;
+        let importer = mappings::importer(&root).ok_or(Error::Corrupt)?.to_owned();
         let host_row = self.visible_asset(context, host)?;
         let host_kind = number(&host_row, "kind")? as i32;
         if !context.field(host, host_kind, "identity_evidence", false)
@@ -319,20 +333,18 @@ impl Tx<'_> {
         {
             return Err(Error::Denied);
         }
-        let runtime = target(row)?;
+        let runtime = stored::resource(row)?;
         let runtime_key = report.findings[1]
             .runtime
             .as_deref()
             .ok_or(Error::Corrupt)?;
         let mapped = self
-            .get(&mapping(
-                &importer,
-                &source,
-                &report.source_basis,
-                runtime_key,
-            ))?
+            .find(
+                &HOST_MAPPING,
+                &mapping(&importer, &source, &report.source_basis, runtime_key),
+            )?
             .ok_or(Error::Missing)?;
-        if target(&mapped)? != runtime {
+        if stored::resource(&mapped)? != runtime {
             return Err(Error::Conflict);
         }
         self.visible_asset(context, runtime)?;
@@ -430,7 +442,7 @@ impl Tx<'_> {
             {
                 continue;
             }
-            let instance = target(&child)?;
+            let instance = stored::resource(&child)?;
             // Retirement requires reviewing the current lifecycle as well as
             // the identity. Exclude unreadable lifecycle uniformly.
             if Some(instance) == existing
@@ -438,18 +450,7 @@ impl Tx<'_> {
             {
                 continue;
             }
-            items.insert(
-                asset_key(instance),
-                (
-                    instance,
-                    api::Item {
-                        target: Some(target_wire(instance)),
-                        kind: K::Container as i32,
-                        revision: number(&child, "revision")?,
-                        fields: Vec::new(),
-                    },
-                ),
-            );
+            items.insert(asset_key(instance), (instance, child));
         }
         if items.is_empty()
             || !context.field(runtime, K::SoftwareInstallation as i32, "relations", false)
@@ -457,24 +458,20 @@ impl Tx<'_> {
             return Ok(Vec::new());
         }
         let runtime_bindings = self.query(
-            "UNWIND $keys AS key MATCH (a:OmRow {key:key})-[:OmRelationFrom]->(r:OmRow)-[:OmRelationTo]->(p:OmRow {key:$runtime}) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT $limit",
+            "UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key})-[r:RUNS_ON]->(p:OmAsset) WHERE p.asset_id=$runtime RETURN {asset_id:a.asset_id, incarnation:a.incarnation} AS p LIMIT $limit",
             params([
                 ("keys", Value::Array(items.keys().map(text).collect())),
                 ("runtime", text(asset_key(runtime))),
-                ("kind", int(R::RunsOn as u64)?),
                 ("limit", int((items.len() + 1) as u64)?),
             ]),
         )?;
         if runtime_bindings.len() > items.len() {
             return Err(Error::Conflict);
         }
-        let mut bound = BTreeSet::new();
-        for row in runtime_bindings {
-            let relation = inventory::relation_projection(&row)?;
-            if parse_target(relation.to.as_ref())? == runtime {
-                bound.insert(parse_target(relation.from.as_ref())?);
-            }
-        }
+        let bound = runtime_bindings
+            .iter()
+            .map(stored::resource)
+            .collect::<Result<BTreeSet<_>>>()?;
         items.retain(|_, (instance, _)| bound.contains(instance));
         let fields = [
             "name",
@@ -483,36 +480,28 @@ impl Tx<'_> {
             "image_digest",
             "lifecycle",
         ];
-        let keys = items
-            .iter()
-            .flat_map(|(key, (instance, _))| {
-                fields
-                    .iter()
-                    .filter(move |name| context.field(*instance, K::Container as i32, name, false))
-                    .map(move |name| text(format!("{key}/intent/{name}")))
-            })
-            .collect::<Vec<_>>();
-        if !keys.is_empty() {
-            let rows = self.query(
-                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT $limit",
-                params([("limit", int((keys.len() + 1) as u64)?), ("keys", Value::Array(keys))]),
-            )?;
-            for row in rows {
-                let (_, item) = items
-                    .get_mut(&string(&row, "parent")?)
-                    .ok_or(Error::Corrupt)?;
-                item.fields.push(inventory::read_field(&row)?);
-            }
-        }
         let mut instances = Vec::new();
-        for (_, item) in items.into_values() {
+        for (instance, row) in items.into_values() {
+            let mut known = Vec::with_capacity(fields.len());
+            for name in fields {
+                if context.field(instance, K::Container as i32, name, false) {
+                    known.extend(
+                        resource::accepted_value(&row, name)?.and_then(|accepted| accepted.field),
+                    );
+                }
+            }
             if matches!(
-                field_text(&item.fields, "lifecycle").and_then(wire::AssetLifecycle::from_str_name),
+                field_text(&known, "lifecycle").and_then(wire::AssetLifecycle::from_str_name),
                 Some(wire::AssetLifecycle::Retired | wire::AssetLifecycle::Disposed)
             ) {
                 continue;
             }
-            instances.push(item);
+            instances.push(api::Item {
+                target: Some(target_wire(instance)),
+                kind: K::Container as i32,
+                revision: number(&row, "revision")?,
+                fields: known,
+            });
             if instances.len() > 25 {
                 return Err(Error::Limit);
             }
@@ -532,7 +521,7 @@ impl Tx<'_> {
         let report = Self::recreation_report(row, now)?;
         let workloads = match self.candidate_workloads(
             context,
-            target(row)?,
+            stored::resource(row)?,
             &report.findings[0],
             AssociationScope::Branch(&working.roots),
             cached,
@@ -604,7 +593,7 @@ impl Tx<'_> {
         }
         let dismiss_allowed = evidence.dismiss_allowed && !associations.is_empty();
         Ok(Some(api::ContainerRecreationCandidate {
-            id: string(row, "key")?,
+            id: string(row, "candidate_id")?,
             observed_at: number(row, "observed")?,
             runtime: Some(runtime),
             fields: evidence.report.findings[1].fields.clone(),
@@ -629,7 +618,7 @@ impl Tx<'_> {
                 let report = Self::recreation_report(row, now)?;
                 let mut workloads = self.candidate_workloads(
                     context,
-                    target(row)?,
+                    stored::resource(row)?,
                     &report.findings[0],
                     AssociationScope::Workloads(&working.roots),
                     &mut cached,
@@ -670,7 +659,7 @@ impl Tx<'_> {
             return Err(Error::Invalid);
         }
         candidate_ref(reference)?;
-        let row = self.get(reference)?.ok_or(Error::Expired)?;
+        let row = self.find(&RECREATION, reference)?.ok_or(Error::Expired)?;
         let evidence =
             self.recreation_evidence(context, &row, Self::recreation_report(&row, now)?)?;
         let workload = parse_target(request.workload.as_ref())?;
@@ -724,7 +713,7 @@ impl Tx<'_> {
         let Some(reference) = request.discovery_candidate.as_deref() else {
             return Ok(());
         };
-        let row = self.get(reference)?.ok_or(Error::Expired)?;
+        let row = self.find(&RECREATION, reference)?.ok_or(Error::Expired)?;
         let evidence =
             self.recreation_evidence(context, &row, Self::recreation_report(&row, now)?)?;
         let observed = number(&row, "observed")?;
@@ -746,29 +735,23 @@ impl Tx<'_> {
                 &report.source_basis,
                 &node.key,
             );
-            if let Some(prior) = self.get(&mapping_key)? {
-                if super::super::super::target(&prior)? != target {
+            if let Some(prior) = self.find(&HOST_MAPPING, &mapping_key)? {
+                if stored::resource(&prior)? != target {
                     return Err(Error::Conflict);
                 }
                 continue;
             }
-            let mut data = target_props(target);
-            data.extend(props([
-                ("source", text(&evidence.source)),
-                ("observed", int(observed)?),
-                (
-                    "digest",
-                    Value::Binary(field_checkpoint_digest(&node.fields)),
-                ),
-                ("vtext", text(&report.boot_basis)),
-            ]));
+            let mut data = mappings::checkpoint(
+                target,
+                &evidence.source,
+                field_checkpoint_digest(&node.fields),
+                observed,
+                &report.boot_basis,
+            )?;
             if node.kind == K::Container as i32 {
                 // This source-local workload key belongs to this exact instance.
                 // Removing it releases the alias without touching the workload.
-                data.insert(
-                    "owner".into(),
-                    text(instance_mapping_owner(&workload_mapping, workload)),
-                );
+                mappings::set_workload(&mut data, &workload_mapping, workload);
             }
             self.put_host_mapping(
                 context,
@@ -779,8 +762,16 @@ impl Tx<'_> {
                 None,
             )?;
         }
-        self.delete(reference)?;
-        Ok(())
+        self.remove_against(&RECREATION, reference, &row)
+    }
+
+    /// What one source currently proposes or had dismissed.
+    fn source_recreations(&self, source: &str) -> Result<Vec<Properties>> {
+        let rows = self.find_by(&RECREATION, &SOURCE, source)?;
+        if rows.len() > MAX_SOURCE_CANDIDATES {
+            return Err(Error::Limit);
+        }
+        Ok(rows)
     }
 
     fn recreation_pairs<'a>(
@@ -817,19 +808,12 @@ impl Tx<'_> {
                     && (node.kind == K::Container as i32
                         || node.kind == K::SoftwareInstallation as i32)
             })
-            .map(|node| text(mapping_keys(&node.key)))
+            .map(|node| mapping_keys(&node.key))
             .collect::<Vec<_>>();
         if keys.is_empty() {
             return Ok(Vec::new());
         }
-        let mapped = self
-            .query(
-                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 129",
-                params([("keys", Value::Array(keys))]),
-            )?
-            .into_iter()
-            .map(|row| Ok((string(&row, "key")?, target(&row)?)))
-            .collect::<Result<BTreeMap<_, _>>>()?;
+        let mapped = self.host_mappings_by_id(keys)?;
         let mut runtime_workloads = BTreeMap::new();
         let mut pairs = Vec::new();
         for instance in &report.findings {
@@ -879,13 +863,14 @@ impl Tx<'_> {
             if mapped.contains_key(&mapping_keys(&instance.key)) {
                 continue;
             }
-            let Some(&runtime) = mapped.get(&mapping_keys(runtime_key)) else {
+            let Some(runtime) = mapped.get(&mapping_keys(runtime_key)) else {
                 continue;
             };
+            let runtime = stored::resource(runtime)?;
             // A known proposal can be reattested by its source even when the
             // refresher cannot inspect the associated workload. New evidence
             // may remain unresolved when the association budget is exhausted.
-            if !retained.contains(&candidate_key(&refresh.source_ref, &instance.key)) {
+            if !retained.contains(&candidate_id(&refresh.source_ref, &instance.key)) {
                 let fields = match runtime_workloads.entry(runtime) {
                     std::collections::btree_map::Entry::Occupied(value) => value.into_mut(),
                     std::collections::btree_map::Entry::Vacant(slot) => {
@@ -915,12 +900,9 @@ impl Tx<'_> {
     ) -> Result<BTreeSet<String>> {
         let refresh = request.refresh.as_ref().ok_or(Error::Invalid)?;
         let retained = self
-            .fact_rows(
-                &candidate_parent(&refresh.source_ref),
-                MAX_SOURCE_CANDIDATES,
-            )?
+            .source_recreations(&refresh.source_ref)?
             .into_iter()
-            .map(|row| string(&row, "key"))
+            .map(|row| string(&row, "candidate_id"))
             .collect::<Result<BTreeSet<_>>>()?;
         let mut keys = BTreeSet::new();
         for pair in self.recreation_pairs(context, request, importer, &retained)? {
@@ -941,8 +923,7 @@ impl Tx<'_> {
             return Ok(false);
         };
         let report = request.report.as_deref().ok_or(Error::Invalid)?;
-        let parent = candidate_parent(&refresh.source_ref);
-        let previous = self.fact_rows(&parent, MAX_SOURCE_CANDIDATES)?;
+        let previous = self.source_recreations(&refresh.source_ref)?;
         let selected = request
             .selection
             .iter()
@@ -954,14 +935,14 @@ impl Tx<'_> {
             .filter(|node| {
                 node.kind == K::Container as i32 && !selected.contains(node.key.as_str())
             })
-            .map(|node| candidate_key(&refresh.source_ref, &node.key))
+            .map(|node| candidate_id(&refresh.source_ref, &node.key))
             .collect::<BTreeSet<_>>();
         let expires = now
             .checked_add(self.store.policy.review_age_ms)
             .ok_or(Error::Limit)?;
         let known = previous
             .iter()
-            .map(|row| string(row, "key"))
+            .map(|row| string(row, "candidate_id"))
             .collect::<Result<BTreeSet<_>>>()?;
         let pairs = self.recreation_pairs(context, request, importer, &known)?;
         // Reclaim superseded rows before admitting optional new review candidates.
@@ -972,33 +953,36 @@ impl Tx<'_> {
                     finding.key == selected.key
                         && finding.kind == K::SoftwareInstallation as i32
                         && finding.key.starts_with("docker/")
-                }) && let Some(mapped) = self.get(&mapping(
-                    importer,
-                    &request.source,
-                    &report.source_basis,
-                    &selected.key,
-                ))? {
-                    complete_runtimes.insert(target(&mapped)?);
+                }) && let Some(mapped) = self.find(
+                    &HOST_MAPPING,
+                    &mapping(
+                        importer,
+                        &request.source,
+                        &report.source_basis,
+                        &selected.key,
+                    ),
+                )? {
+                    complete_runtimes.insert(stored::resource(&mapped)?);
                 }
             }
         }
         let mut count = previous.len();
         for old in &previous {
-            let key = string(old, "key")?;
-            if !retained.contains(&key)
-                && complete_runtimes.contains(&target(old)?)
+            let id = string(old, "candidate_id")?;
+            if !retained.contains(&id)
+                && complete_runtimes.contains(&stored::resource(old)?)
                 && number(old, "observed")? <= report.observed_at
             {
-                self.delete(&key)?;
+                self.remove_against(&RECREATION, &id, old)?;
                 count -= 1;
             }
         }
         let mut omitted = false;
         for pair in pairs {
-            let key = candidate_key(&refresh.source_ref, &pair.instance.key);
+            let id = candidate_id(&refresh.source_ref, &pair.instance.key);
             let prior = previous
                 .iter()
-                .find(|row| row.get("key").and_then(Value::as_str) == Some(key.as_str()));
+                .find(|row| row.get("candidate_id").and_then(Value::as_str) == Some(id.as_str()));
             if prior.is_none() && count == MAX_SOURCE_CANDIDATES {
                 omitted = true;
                 continue;
@@ -1030,54 +1014,41 @@ impl Tx<'_> {
                     continue;
                 }
                 if binary(prior, "digest")? == digest
-                    && prior.get("action").and_then(Value::as_str) != Some("dismissed")
-                    && target(prior)? == pair.runtime
+                    && !dismissed(prior)
+                    && stored::resource(prior)? == pair.runtime
                 {
-                    // Fixed-width freshness properties use the engine's property delta path.
-                    // The charged size and the material payload stay unchanged.
-                    if let Some(capture) = &mut self.inverse {
-                        capture.record(&key, Some(prior), Class::Review)?;
-                    }
-                    self.store.db.execute_in_transaction(
-                        self.id.ok_or(Error::Corrupt)?,
-                        "MATCH (n:OmRow {key:$key}) SET n += $freshness",
-                        params([
-                            ("key", text(&key)),
-                            (
-                                "freshness",
-                                Value::Map(props([
-                                    ("observed", int(report.observed_at)?),
-                                    ("expires", int(expires)?),
-                                    ("vtext", text(&report.boot_basis)),
-                                ])),
-                            ),
+                    // The same material was seen again: its report stays unwritten.
+                    self.amend(
+                        &RECREATION,
+                        &id,
+                        prior,
+                        props([
+                            ("observed", int(report.observed_at)?),
+                            ("expires", int(expires)?),
+                            ("boot_basis", text(&report.boot_basis)),
                         ]),
                     )?;
-                    self.changed = true;
                     continue;
                 }
             }
-            let mut row = target_props(pair.runtime);
+            let digest = Value::Binary(digest);
+            let stays_dismissed =
+                prior.is_some_and(|row| dismissed(row) && row.get("digest") == Some(&digest));
+            let mut row = stored::resource_props(pair.runtime);
             row.extend(props([
-                ("layer", text(CANDIDATE_LAYER)),
-                ("owner", text(&refresh.source_ref)),
+                ("source_ref", text(&refresh.source_ref)),
                 ("observed", int(report.observed_at)?),
-                ("digest", Value::Binary(digest.clone())),
+                ("digest", digest),
             ]));
-            let class = if prior.is_some_and(|row| {
-                row.get("digest") == Some(&Value::Binary(digest))
-                    && row.get("action").and_then(Value::as_str) == Some("dismissed")
-            }) {
-                row.insert("action".into(), text("dismissed"));
-                Class::Inventory
-            } else {
-                row.insert("expires".into(), int(expires)?);
-                row.insert("vtext".into(), text(&report.boot_basis));
-                row.insert("payload".into(), Value::Binary(evidence.encode_to_vec()));
-                Class::Review
-            };
+            if !stays_dismissed {
+                row.extend(props([
+                    ("expires", int(expires)?),
+                    ("boot_basis", text(&report.boot_basis)),
+                    ("report", Value::Binary(evidence.encode_to_vec())),
+                ]));
+            }
             if self
-                .put_projection_if_capacity(&key, &parent, class, row, prior)?
+                .save_if_capacity(&RECREATION, &id, row, prior)?
                 .is_some()
             {
                 if prior.is_none() {
@@ -1086,8 +1057,8 @@ impl Tx<'_> {
             } else {
                 omitted = true;
                 // A superseded proposal cannot remain actionable on stale evidence.
-                if prior.is_some() {
-                    self.delete(&key)?;
+                if let Some(prior) = prior {
+                    self.remove_against(&RECREATION, &id, prior)?;
                     count -= 1;
                 }
             }
@@ -1099,85 +1070,42 @@ impl Tx<'_> {
         &mut self,
         source: &str,
     ) -> Result<()> {
-        for row in self.fact_rows(&candidate_parent(source), MAX_SOURCE_CANDIDATES)? {
-            self.delete(&string(&row, "key")?)?;
+        for row in self.source_recreations(source)? {
+            self.remove_against(&RECREATION, &string(&row, "candidate_id")?, &row)?;
         }
         Ok(())
     }
 
-    pub(in crate::disk) fn reclaim_optional_recreation_capacity(
+    /// Makes room for a review someone asked for by dropping open proposals, the
+    /// soonest to expire first. What was dismissed stays dismissed.
+    pub(in crate::disk::workspace) fn reclaim_recreations(
         &mut self,
-        old: Option<&Properties>,
-        new: &Properties,
+        needed: stored::Charge,
     ) -> Result<()> {
-        // Required Review custody has priority over disposable discovery detail.
-        // No reserved quota or dismissal history is consumed by this path.
-        let fits = |tx: &Self| match tx
-            .projected_usage(old, Some(new))
-            .and_then(|usage| tx.validate_usage(&usage))
-        {
-            Ok(()) => Ok(true),
-            Err(Error::Limit) => Ok(false),
-            Err(error) => Err(error),
-        };
-        let size = number(new, "size")?;
-        if size > self.store.policy.classes[Class::Review as usize].bytes
-            || size > self.store.policy.total_bytes
+        if self.admits(needed)? {
+            return Ok(());
+        }
+        let (class, bytes) = needed;
+        if bytes > self.store.policy.classes[class as usize].bytes
+            || bytes > self.store.policy.total_bytes
         {
             return Err(Error::Limit);
         }
-        let limit = self.store.policy.batch_rows;
         loop {
-            let rows = self.raw(
-                "MATCH (n:OmRow {layer:$layer}) WHERE n.class=$class AND n.action IS NULL AND n.key<>$key RETURN n.key AS key ORDER BY n.expires,n.key LIMIT $limit",
-                HashMap::from([
-                    ("layer".into(), text(CANDIDATE_LAYER)),
-                    ("class".into(), int(Class::Review as u64)?),
-                    ("key".into(), text(string(new, "key")?)),
-                    ("limit".into(), int(u64::from(limit))?),
-                ]),
+            let rows = self.query(
+                "MATCH (n:OmContainerRecreation) WHERE n.expires IS NOT NULL RETURN properties(n) AS p ORDER BY n.expires,n.candidate_id LIMIT $limit",
+                params([("limit", int(u64::from(self.store.policy.batch_rows))?)]),
             )?;
             if rows.is_empty() {
                 return Err(Error::Limit);
             }
             for row in rows {
-                self.delete(&string(&row, "key")?)?;
-                if fits(self)? {
+                self.remove_against(&RECREATION, &string(&row, "candidate_id")?, &row)?;
+                if self.admits(needed)? {
                     return Ok(());
                 }
             }
         }
-    }
-
-    pub(in crate::disk::workspace) fn retire_instance_workload_mapping(
-        &mut self,
-        owner: &str,
-    ) -> Result<()> {
-        let (alias, original) = owner.split_once('|').ok_or(Error::Corrupt)?;
-        let original = network::groups::reference(original)?;
-        let Some(row) = self.get(alias)? else {
-            return Ok(());
-        };
-        let workload = target(&row)?;
-        if workload != original {
-            return Ok(());
-        }
-        if !alias.starts_with("host-mapping/")
-            || string(&row, "parent")? != format!("{}/host-mappings", asset_key(workload))
-        {
-            return Err(Error::Corrupt);
-        }
-        if let Some(source) = row.get("authority").and_then(Value::as_str) {
-            let key = asset_key(workload);
-            let prefix = format!("{key}/observed/{source}/");
-            for entry in self.children(&key)? {
-                let observed = string(&entry, "key")?;
-                if observed.starts_with(&prefix) {
-                    self.delete(&observed)?;
-                }
-            }
-        }
-        self.delete(alias)
     }
 
     pub(in crate::disk::workspace) fn retire_runtime_recreations(
@@ -1187,18 +1115,17 @@ impl Tx<'_> {
         // The per-source retention bound is not a bound on a runtime's combined candidates.
         let limit = self.store.policy.batch_rows;
         loop {
-            let rows = self.raw(
-                "MATCH (n:OmRow {asset:$asset}) WHERE n.layer=$layer AND n.incarnation=$incarnation RETURN n.key AS key LIMIT $limit",
-                HashMap::from([
-                    ("asset".into(), text(runtime.asset.to_string())),
-                    ("incarnation".into(), text(runtime.incarnation.to_string())),
-                    ("layer".into(), text(CANDIDATE_LAYER)),
-                    ("limit".into(), int(u64::from(limit))?),
+            let rows = self.query(
+                "MATCH (n:OmContainerRecreation {asset_id:$asset}) WHERE n.incarnation=$incarnation RETURN properties(n) AS p LIMIT $limit",
+                params([
+                    ("asset", text(runtime.asset.to_string())),
+                    ("incarnation", text(runtime.incarnation.to_string())),
+                    ("limit", int(u64::from(limit))?),
                 ]),
             )?;
             let complete = rows.len() < usize::from(limit);
             for row in rows {
-                self.delete(&string(&row, "key")?)?;
+                self.remove_against(&RECREATION, &string(&row, "candidate_id")?, &row)?;
             }
             if complete {
                 return Ok(());
@@ -1262,11 +1189,10 @@ impl Tx<'_> {
         let owner = assets::browse_clause(context, &mut values, Some(true), &[], &[K::Workload]);
         let path = assets::ownership_match(selected.is_none(), true, &[]);
         let rows = self.query(
-            &format!("UNWIND $keys AS key {path} WHERE p.key=$runtime AND a.parent='assets' AND a.adoption={} AND {owner} RETURN DISTINCT {{asset:a.asset,incarnation:a.incarnation}} AS p LIMIT $limit", wire::Adoption::Adopted as i32),
+            &format!("UNWIND $keys AS key {path} WHERE p.asset_id=$runtime AND a.adoption={} AND {owner} RETURN DISTINCT properties(a) AS p LIMIT $limit", wire::Adoption::Adopted as i32),
             Some(values),
         )?;
-        let workloads = rows.iter().map(target).collect::<Result<BTreeSet<_>>>()?;
-        if workloads.len() > MAX_IMPORT {
+        if rows.len() > MAX_IMPORT {
             return Ok(None);
         }
         let names = [
@@ -1276,42 +1202,20 @@ impl Tx<'_> {
             "working_directory",
             "name",
         ];
-        let keys = workloads
-            .iter()
-            .flat_map(|workload| {
-                names
-                    .iter()
-                    .filter(|name| context.field(*workload, K::Workload as i32, name, false))
-                    .map(|name| text(format!("{}/intent/{name}", asset_key(*workload))))
-            })
-            .collect::<Vec<_>>();
-        if keys.is_empty() {
-            return Ok(Some(
-                workloads
-                    .into_iter()
-                    .map(|workload| (workload, Vec::new()))
-                    .collect(),
-            ));
+        let mut workloads = BTreeMap::new();
+        for row in &rows {
+            let workload = stored::resource(row)?;
+            let mut fields = Vec::with_capacity(names.len());
+            for name in names {
+                if context.field(workload, K::Workload as i32, name, false) {
+                    fields.extend(
+                        resource::accepted_value(row, name)?.and_then(|accepted| accepted.field),
+                    );
+                }
+            }
+            workloads.insert(workload, fields);
         }
-        let rows = self.query(
-            "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 641",
-            params([("keys", Value::Array(keys))]),
-        )?;
-        let mut fields = BTreeMap::<String, Vec<wire::Field>>::new();
-        for row in rows {
-            fields
-                .entry(string(&row, "parent")?)
-                .or_default()
-                .push(inventory::read_field(&row)?);
-        }
-        let mut entries = Vec::new();
-        for workload in workloads {
-            entries.push((
-                workload,
-                fields.remove(&asset_key(workload)).unwrap_or_default(),
-            ));
-        }
-        Ok(Some(entries))
+        Ok(Some(workloads.into_iter().collect()))
     }
 }
 
@@ -1362,13 +1266,9 @@ impl Store {
         } else {
             ""
         };
-        let mut values = HashMap::from([
-            ("layer".into(), text(CANDIDATE_LAYER)),
-            ("after".into(), text(after)),
-            ("now".into(), int(now)?),
-        ]);
+        let mut values = HashMap::from([("after".into(), text(after)), ("now".into(), int(now)?)]);
         let start = if scope.roots.is_empty() {
-            "MATCH (n:OmRow {layer:$layer}) WHERE n.key>$after AND n.expires>$now AND n.action IS NULL"
+            "MATCH (n:OmContainerRecreation) WHERE n.candidate_id>$after AND n.expires>$now"
         } else {
             let runtimes =
                 tx.recreation_runtimes(context, &scope.roots, request.indicators_only)?;
@@ -1386,23 +1286,26 @@ impl Store {
                 Value::Array(
                     runtimes
                         .into_iter()
-                        .map(|runtime| Value::Map(target_props(runtime)))
+                        .map(|runtime| Value::Map(stored::resource_props(runtime)))
                         .collect(),
                 ),
             );
-            "UNWIND $runtimes AS runtime MATCH (n:OmRow {asset:runtime.asset}) WHERE n.incarnation=runtime.incarnation AND n.layer=$layer AND n.key>$after AND n.expires>$now AND n.action IS NULL"
+            "UNWIND $runtimes AS runtime MATCH (n:OmContainerRecreation {asset_id:runtime.asset_id}) WHERE n.incarnation=runtime.incarnation AND n.candidate_id>$after AND n.expires>$now"
         };
         let runtime_visible =
             assets::visible_clause_for(context, Some("relations"), &mut values, "r");
         let host_visible =
             assets::visible_clause_for(context, Some("identity_evidence"), &mut values, "h");
         let adopted = wire::Adoption::Adopted as i32;
-        let rows=tx.query(&format!("{start} MATCH (r:OmRow {{asset:n.asset}}), (s:OmRow {{key:n.owner}}), (h:OmRow {{asset:s.asset}}) WHERE r.parent='assets' AND r.incarnation=n.incarnation AND r.adoption={adopted} AND h.parent='assets' AND h.incarnation=s.incarnation AND h.adoption={adopted} AND {runtime_visible} AND {host_visible} RETURN properties(n) AS p ORDER BY n.key LIMIT 129"),Some(values))?;
+        let rows=tx.query(&format!("{start} MATCH (r:OmAsset {{asset_id:n.asset_id}}), (s:OmHostMapping {{mapping_id:n.source_ref}}), (h:OmAsset {{asset_id:s.asset_id}}) WHERE r.incarnation=n.incarnation AND r.adoption={adopted} AND h.incarnation=s.incarnation AND h.adoption={adopted} AND {runtime_visible} AND {host_visible} RETURN properties(n) AS p ORDER BY n.candidate_id LIMIT 129"),Some(values))?;
         if request.indicators_only {
             let indicated =
                 tx.recreation_indicators(context, &scope, &rows[..rows.len().min(128)], now)?;
             let next = if indicated.len() < scope.roots.len() && rows.len() > 128 {
-                Some(format!("{fingerprint}:{}", string(&rows[127], "key")?))
+                Some(format!(
+                    "{fingerprint}:{}",
+                    string(&rows[127], "candidate_id")?
+                ))
             } else {
                 None
             };
@@ -1420,7 +1323,7 @@ impl Store {
         let mut next = None;
         let mut cached = None;
         // Account for the longest continuation and Reply.container_recreation_page envelope.
-        let cursor_bytes = fingerprint.len() + 1 + CANDIDATE_PREFIX.len() + 64 + 1 + 64;
+        let cursor_bytes = fingerprint.len() + 1 + 64;
         let mut bytes = api::ContainerRecreationPage {
             revision,
             ..Default::default()
@@ -1458,7 +1361,10 @@ impl Store {
         if next.is_none() && rows.len() > 128 {
             // Continue from the inspected source-visible batch, even when
             // some proposals no longer produce any permitted association.
-            next = Some(format!("{fingerprint}:{}", string(&rows[127], "key")?));
+            next = Some(format!(
+                "{fingerprint}:{}",
+                string(&rows[127], "candidate_id")?
+            ));
         }
         tx.commit()?;
         let response = reply(api::reply::Result::ContainerRecreationPage(
@@ -1492,22 +1398,20 @@ impl Store {
         if let Some(focus) = scope.focus.take() {
             scope.roots = vec![focus];
         }
-        let mut row = tx.get(&request.candidate)?.ok_or(Error::Expired)?;
+        let open = tx
+            .find(&RECREATION, &request.candidate)?
+            .ok_or(Error::Expired)?;
         if !tx
-            .project_recreation(context, &scope, &row, now, &mut None, None)?
+            .project_recreation(context, &scope, &open, now, &mut None, None)?
             .is_some_and(|candidate| candidate.dismiss_allowed)
         {
             return Err(Error::Denied);
         }
-        let parent = string(&row, "parent")?;
-        row.remove("payload");
-        row.remove("expires");
-        row.remove("vtext");
-        row.insert("action".into(), text("dismissed"));
-        operations::strip_envelope(&mut row);
-        // The small current dismissal basis outlives disposable review detail,
-        // until superseded by the source or its inventory endpoint is removed.
-        tx.put(&request.candidate, &parent, Class::Inventory, row)?;
+        let mut row = open.clone();
+        for shown in ["report", "expires", "boot_basis"] {
+            row.remove(shown);
+        }
+        tx.save_against(&RECREATION, &request.candidate, row, Some(&open))?;
         Ok(mutation(tx.commit()?, Vec::new()))
     }
 }

@@ -272,6 +272,107 @@ fn correction_and_undo_keep_stale_placement_inheritance_unavailable() -> TestRes
     Ok(())
 }
 
+// What a part inherits follows the relation a correction moves, and follows it back on
+// undo. Rewriting that declaration needs the right to edit it.
+#[test]
+fn correction_and_undo_carry_inherited_responsibility_along() -> TestResult {
+    use super::super::vm_placement::responsibility;
+    use api::{AssignmentMode as M, ResponsibilityFacet as F, ResponsibilityStatus as S};
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let declare = |target: &wire::AssetRef, subject: &str| {
+        responsibility(
+            &store,
+            target,
+            vec![api::ResponsibilityAssignment {
+                facet: F::ClaimedOwner as i32,
+                mode: M::Explicit as i32,
+                party: Some(api::PartyRef {
+                    issuer: "company.example".into(),
+                    subject: subject.into(),
+                    name: subject.into(),
+                    kind: api::PartyKind::Team as i32,
+                }),
+                ..Default::default()
+            }],
+        )
+    };
+    let owner = |target: &wire::AssetRef| -> Result<(i32, Option<String>), Error> {
+        let state = responsibility(&store, target, Vec::new())?;
+        let value = state
+            .effective
+            .into_iter()
+            .find(|value| value.facet == F::ClaimedOwner as i32)
+            .ok_or(Error::Corrupt)?;
+        Ok((value.status, value.party.map(|party| party.subject)))
+    };
+    let duplicate = create(&store, &operator(), K::Device, "Duplicate")?;
+    let retained = create(&store, &operator(), K::Device, "Retained")?;
+    declare(&retained, "operations")?;
+    let moved = child(&store, &duplicate, K::Interface, "moved")?;
+    let doubled = child(&store, &duplicate, K::Interface, "doubled")?;
+    let kept = child(&store, &retained, K::Interface, "kept")?;
+    let before = owner(&moved)?;
+    assert_eq!(before.1, None);
+
+    let attempt = |fields: &[&str]| {
+        let mut actor = operator();
+        actor.grants[0].write =
+            Fields::Selected(fields.iter().map(|field| (*field).into()).collect());
+        store.workspace(
+            &actor,
+            api::Request {
+                working: Some(api::WorkingContext {
+                    expected: Some(store.usage()?.revision),
+                    ..Default::default()
+                }),
+                command: Some(Command::CorrectIdentity(api::IdentityCorrection {
+                    decision: api::IdentityDecision::DuplicateInstallation as i32,
+                    mappings: vec![mapping(&duplicate, &retained), mapping(&doubled, &kept)],
+                    ..Default::default()
+                })),
+            },
+            100,
+        )
+    };
+    let needed = [
+        "identity_correction",
+        "relations",
+        "remove",
+        "name",
+        "claimed_owner",
+        "operator",
+    ];
+    assert!(matches!(attempt(&needed[..4]), Err(Error::Denied)));
+    attempt(&needed)?;
+
+    let preview = prepare(
+        &store,
+        vec![mapping(&duplicate, &retained), mapping(&doubled, &kept)],
+        api::IdentityDecision::DuplicateInstallation,
+    )?;
+    let applied = apply(&store, &preview.id)?;
+    let inherited = |subject: &str| (S::Inherited as i32, Some(subject.to_owned()));
+    assert_eq!(owner(&moved)?, inherited("operations"));
+    assert_eq!(owner(&kept)?, inherited("operations"));
+
+    call(
+        &store,
+        &operator(),
+        Command::CorrectIdentity(api::IdentityCorrection {
+            undo: Some(applied.id),
+            ..Default::default()
+        }),
+    )?;
+    assert_eq!(owner(&moved)?, before);
+    assert_eq!(owner(&doubled)?, before);
+    declare(&duplicate, "original")?;
+    assert_eq!(owner(&moved)?, inherited("original"));
+    assert_eq!(owner(&doubled)?, inherited("original"));
+    assert_eq!(owner(&kept)?, inherited("operations"));
+    Ok(())
+}
+
 // Blind write permission cannot disclose either a mapped root's or its child's relations.
 #[test]
 fn correction_requires_relation_read_on_all_endpoints() -> TestResult {

@@ -3,10 +3,10 @@ use super::*;
 // Shared enclosures admit distinct replacements; single-occupant slots and part identities stay exclusive.
 #[test]
 fn distinct_replacements_share_enclosures_without_reusing_slots_or_parts() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
     for kind in [K::Rack, K::Location, K::Site] {
-        let dir = tempfile::tempdir()?;
-        let store = Store::open(dir.path(), policy())?;
-        let actor = operator();
         let enclosure = create(&store, &actor, kind, "Shared replacement scope")?;
         let mut definition = define(enclosure.clone());
         definition
@@ -483,8 +483,9 @@ fn cross_model_mapping_preserves_unmapped_ports_and_requires_declared_breakout_l
                     .expect("endpoint batch plan")
                     .explain();
                 assert!(
-                    plan.contains("IndexScan") && !plan.contains("Traverse"),
-                    "Endpoint membership must use indexed probes, not a topology walk: {plan}"
+                    plan.contains("IndexScan(p:OmAsset ON omasset_asset_id(asset_id))")
+                        && !plan.contains("NodeScan("),
+                    "Endpoint membership must start from the supplied ports: {plan}"
                 );
             }
         });

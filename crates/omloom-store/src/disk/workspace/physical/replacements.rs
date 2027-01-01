@@ -24,32 +24,21 @@ fn claim_endpoint(
 
 pub(super) fn replacement_row(value: &api::PhysicalReplacement) -> Result<Properties> {
     let mut row = props([(
-        "enclosure",
+        "destination",
         text(network::identity(parse_target(value.position.as_ref())?)),
     )]);
-    if let Some(item) = &value.previous {
-        row.insert(
-            "old_item".into(),
-            text(network::identity(parse_target(Some(item))?)),
-        );
-    }
-    if let Some(item) = &value.replacement {
-        row.insert(
-            "item".into(),
-            text(network::identity(parse_target(Some(item))?)),
-        );
-    }
-    if let Some(position) = &value.source_position {
-        row.insert(
-            "source".into(),
-            text(network::identity(parse_target(Some(position))?)),
-        );
+    for (name, reference) in [
+        ("previous", &value.previous),
+        ("item", &value.replacement),
+        ("source", &value.source_position),
+    ] {
+        records::write_reference(&mut row, name, reference.as_ref())?;
     }
     if let Some(binding) = &value.previous_binding {
-        row.insert("claim".into(), text(binding));
+        row.insert("previous_binding".into(), text(binding));
     }
     if let Some(revision) = value.previous_revision {
-        row.insert("expected".into(), int(revision)?);
+        row.insert("previous_binding_revision".into(), int(revision)?);
     }
     if let Some(volume) = &value.volume {
         write_volume(&mut row, volume)?;
@@ -66,42 +55,30 @@ pub(super) fn replacement_row(value: &api::PhysicalReplacement) -> Result<Proper
         }
         // One bounded review consumes every pair together; none is indexed or
         // duplicated into the authoritative wiring or endpoint inventory.
-        row.insert("payload".into(), Value::Binary(mappings.encode_to_vec()));
+        row.insert("endpoints".into(), Value::Binary(mappings.encode_to_vec()));
     }
     if let Some(feedback) = &value.feedback {
         if feedback.encoded_len() > 512 {
             return Err(Error::Limit);
         }
-        row.insert("working".into(), Value::Binary(feedback.encode_to_vec()));
+        row.insert("feedback".into(), Value::Binary(feedback.encode_to_vec()));
     }
     Ok(row)
 }
 pub(super) fn read_replacement(row: &Properties) -> Result<api::PhysicalReplacement> {
-    let reference = |name: &str| -> Result<Option<wire::AssetRef>> {
-        row.get(name)
-            .map(|_| {
-                string(row, name)
-                    .and_then(|s| lifecycle::reference(&s))
-                    .map(target_wire)
-            })
-            .transpose()
-    };
     Ok(api::PhysicalReplacement {
-        position: Some(target_wire(lifecycle::reference(&string(
-            row,
-            "enclosure",
-        )?)?)),
-        previous: reference("old_item")?,
-        replacement: reference("item")?,
-        source_position: reference("source")?,
+        position: Some(records::read_reference(row, "destination")?.ok_or(Error::Corrupt)?),
+        previous: records::read_reference(row, "previous")?,
+        replacement: records::read_reference(row, "item")?,
+        source_position: records::read_reference(row, "source")?,
         volume: read_volume(row)?,
-        previous_binding: row.get("claim").map(|_| string(row, "claim")).transpose()?,
-        previous_revision: row
-            .get("expected")
-            .map(|_| number(row, "expected"))
+        previous_binding: row
+            .get("previous_binding")
+            .map(|_| string(row, "previous_binding"))
             .transpose()?,
-        endpoints: if row.contains_key("payload") {
-            let bytes = binary(row, "payload")?;
+        previous_revision: optional(row, "previous_binding_revision")?,
+        endpoints: if row.contains_key("endpoints") {
+            let bytes = binary(row, "endpoints")?;
             if bytes.len() > 16_384 {
                 return Err(Error::Corrupt);
             }
@@ -115,9 +92,9 @@ pub(super) fn read_replacement(row: &Properties) -> Result<api::PhysicalReplacem
             Vec::new()
         },
         feedback: row
-            .get("working")
+            .get("feedback")
             .map(|_| -> Result<Box<api::PhysicalReplacementFeedback>> {
-                let bytes = binary(row, "working")?;
+                let bytes = binary(row, "feedback")?;
                 if bytes.len() > 512 {
                     return Err(Error::Corrupt);
                 }
@@ -137,12 +114,12 @@ impl Tx<'_> {
     ) -> Result<()> {
         let position = parse_target(replacement.position.as_ref())?;
         if destination_kind == wire::AssetKind::PhysicalPosition {
-            let rows=self.query("MATCH (p:OmRow {key:$key})<-[:OmRelationTo]-(r:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2",params([("key",text(asset_key(position))),("kind",int(wire::RelationKind::InstalledIn as u64)?)]))?;
-            if rows.len() > 1 {
+            let occupants = self.links_at(position, true, wire::RelationKind::InstalledIn, 2)?;
+            if occupants.len() > 1 {
                 return Err(Error::Conflict);
             }
-            for row in rows {
-                let binding = inventory::relation_projection(&row)?;
+            for occupant in occupants {
+                let binding = occupant.wire();
                 if !removed.contains(binding.relation_id.as_str())
                     && binding.from != replacement.replacement
                 {
@@ -185,12 +162,7 @@ impl Tx<'_> {
             {
                 let part = parse_target(Some(part))?;
                 self.require_no_pending_operations(part)?;
-                if let Some(lock) =
-                    self.get(&format!("physical-lock/{}", network::identity(part)))?
-                    && string(&lock, "owner")? != plan
-                {
-                    return Err(Error::Conflict);
-                }
+                self.require_not_held(&Hold::Part(part), Some(plan))?;
             }
             if let Some(binding) = self.replacement_basis(replacement)? {
                 self.check_relationship(context, &selection, &binding)?;
@@ -261,20 +233,8 @@ impl Tx<'_> {
             if number(&self.asset(position)?, "kind")? != wire::AssetKind::PhysicalPosition as u64 {
                 continue;
             }
-            let key = format!("position/{}", network::identity(position));
-            let mut row = self.get(&key)?.ok_or(Error::Corrupt)?;
-            let parent = string(&row, "parent")?;
-            operations::strip_envelope(&mut row);
-            row.remove("enclosure");
-            row.insert("vflag".into(), Value::Bool(true));
-            row.insert("actor".into(), text(&context.actor));
-            row.insert(
-                "revision".into(),
-                int(number(&self.root, "revision")?
-                    .checked_add(1)
-                    .ok_or(Error::Limit)?)?,
-            );
-            self.put(&key, &parent, Class::Inventory, row)?;
+            let row = self.structural_position(position)?.ok_or(Error::Corrupt)?;
+            self.report_position(&row, true)?;
         }
         Ok(())
     }
@@ -401,12 +361,12 @@ impl Tx<'_> {
         let keys = ports.iter().map(|p| text(asset_key(*p))).collect();
         let mut values = HashMap::from([("keys".into(), Value::Array(keys))]);
         let visible = assets::visible_clause_for(context, Some("physical"), &mut values, "a");
-        let rows=self.query(&format!("UNWIND $keys AS key MATCH (a:OmRow {{key:key}}) WHERE {visible} RETURN {{asset:a.asset,incarnation:a.incarnation,kind:a.kind,adoption:a.adoption}} AS p LIMIT 128"),Some(values))?;
+        let rows=self.query(&format!("UNWIND $keys AS key MATCH (a:OmAsset {{asset_id:key}}) WHERE {visible} RETURN {{asset_id:a.asset_id,incarnation:a.incarnation,kind:a.kind,adoption:a.adoption}} AS p LIMIT 128"),Some(values))?;
         if rows.len() != ports.len() {
             return Err(Error::Denied);
         }
         for row in rows {
-            let target = target(&row)?;
+            let target = stored::resource(&row)?;
             if !ports.contains(&target) {
                 return Err(Error::Conflict);
             }
@@ -423,17 +383,23 @@ impl Tx<'_> {
         // At most two actual suppliers, each with indexed endpoint probes in one
         // statement. Check exact incarnations before accepting any supplied port.
         for (owner, expected) in owners {
-            let rows=self.query("UNWIND $ports AS port MATCH (r:OmRow {to_asset:port}) WHERE r.parent='relations' AND r.kind=$kind AND r.asset=$owner AND r.incarnation=$incarnation AND r.to_incarnation IN $incarnations RETURN {asset:r.to_asset,incarnation:r.to_incarnation} AS p LIMIT 129",params([
-                ("ports",Value::Array(expected.iter().map(|p|text(p.asset.to_string())).collect())),
-                ("incarnations",Value::Array(expected.iter().map(|p|text(p.incarnation.to_string())).collect())),
-                ("kind",int(wire::RelationKind::HasPort as u64)?),("owner",text(owner.asset.to_string())),("incarnation",text(owner.incarnation.to_string())),
-            ]))?;
+            let rows = self.query(
+                "UNWIND $ports AS port MATCH (p:OmAsset {asset_id:port})<-[r:HAS_PORT]-(d:OmAsset) WHERE d.asset_id=$owner AND d.incarnation=$incarnation RETURN {asset_id:p.asset_id,incarnation:p.incarnation} AS p LIMIT 129",
+                params([
+                    (
+                        "ports",
+                        Value::Array(expected.iter().map(|p| text(asset_key(*p))).collect()),
+                    ),
+                    ("owner", text(owner.asset.to_string())),
+                    ("incarnation", text(owner.incarnation.to_string())),
+                ]),
+            )?;
             if rows.len() > 128 {
                 return Err(Error::Limit);
             }
             let mut found = BTreeSet::new();
             for row in rows {
-                let target = target(&row)?;
+                let target = stored::resource(&row)?;
                 if expected.contains(&target) {
                     found.insert(target);
                 }
@@ -442,24 +408,10 @@ impl Tx<'_> {
                 return Err(Error::Invalid);
             }
         }
-        let mut result = BTreeMap::new();
-        if !channels.is_empty() {
-            let keys = channels
-                .iter()
-                .map(|p| text(format!("physical/{}", network::identity(*p))))
-                .collect();
-            for row in self.query(
-                "UNWIND $keys AS key MATCH (p:OmRow {key:key}) RETURN properties(p) AS p LIMIT 128",
-                params([("keys", Value::Array(keys))]),
-            )? {
-                let definition = definition(&row)?;
-                result.insert(
-                    parse_target(definition.target.as_ref())?,
-                    definition.channels,
-                );
-            }
-        }
-        Ok(result)
+        self.profiles(channels)?
+            .into_iter()
+            .map(|(port, profile)| Ok((port, cables::read_channels(&profile)?)))
+            .collect()
     }
     pub(super) fn check_replacements(
         &self,
@@ -550,10 +502,7 @@ impl Tx<'_> {
                 .ok_or(Error::Incomplete)?,
         )
         .map_err(|_| Error::Invalid)?;
-        let row = self
-            .get(&format!("relation/{id}"))?
-            .ok_or(Error::Conflict)?;
-        let relation = inventory::relation_projection(&row)?;
+        let relation = self.link(id)?.ok_or(Error::Conflict)?.wire();
         let source = replacement
             .source_position
             .as_ref()

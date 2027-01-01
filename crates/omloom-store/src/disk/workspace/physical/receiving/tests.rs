@@ -71,24 +71,11 @@ fn scoped_plan_context_batches_allocation_visibility()
     store.set_diagnostic_query_check(|_, _| {
         QUERIES.fetch_add(1, Ordering::Relaxed);
     });
-    let mut elapsed = Vec::with_capacity(5);
-    let mut queries = 0;
-    for _ in 0..5 {
-        QUERIES.store(0, Ordering::Relaxed);
-        let started = std::time::Instant::now();
-        let mut tx = store.begin()?;
-        tx.admit_plan_operands(&actor, &id, &scoped)?;
-        elapsed.push(started.elapsed());
-        queries = QUERIES.load(Ordering::Relaxed);
-        assert_eq!(tx.physical_operands.len(), 64);
-        assert_eq!(scoped.roots.len(), 1);
-    }
-    elapsed.sort_unstable();
-    eprintln!(
-        "64 allocations: {queries} statements, median {:?}, {} stored bytes",
-        elapsed[2],
-        before.bytes.iter().sum::<u64>()
-    );
+    let mut tx = store.begin()?;
+    tx.admit_plan_operands(&actor, &id, &scoped)?;
+    let queries = QUERIES.load(Ordering::Relaxed);
+    assert_eq!(tx.physical_operands.len(), 64);
+    drop(tx);
     assert_eq!(store.usage()?, before);
     // Five fixed context/plan reads plus one allocation metadata batch.
     assert!(
@@ -200,7 +187,7 @@ fn unrelated_commit_loss_is_definitively_rejected()
     assert!(matches!(result, Err(Error::Rejected(cause)) if matches!(*cause, Error::Conflict)));
     assert_eq!(store.usage()?, before);
     let result = store.db.execute_cypher_shared(
-        "MATCH (n:OmRow {parent:'assets'}) RETURN n.key AS key",
+        "MATCH (n:OmAsset) RETURN n.asset_id AS asset",
         None,
         None,
         None,
@@ -228,10 +215,8 @@ fn expired_concurrent_winner_remains_unresolved()
     store.cleanup(2000, None)?;
     assert!(
         store
-            .read(&format!(
-                "mutation-outcome/{}",
-                working.expected.ok_or(Error::Missing)?
-            ))?
+            .begin()?
+            .outcome_at(working.expected.ok_or(Error::Missing)?)?
             .is_none()
     );
     let before = store.usage()?;

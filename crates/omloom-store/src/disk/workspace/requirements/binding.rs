@@ -36,10 +36,11 @@ impl Tx<'_> {
                 return Ok(core::Decision::unknown(core::Reason::Restricted));
             }
         }
-        let Some(row) = self.get(&format!("relation/{}", value.relation_id))? else {
+        let id = RelationId::parse(&value.relation_id).map_err(|_| Error::Invalid)?;
+        let Some(actual) = self.link(id)? else {
             return Ok(core::Decision::FAIL);
         };
-        let actual = inventory::relation_projection(&row)?;
+        let actual = actual.wire();
         if actual.from != value.from
             || actual.to != value.to
             || actual.kind != value.kind

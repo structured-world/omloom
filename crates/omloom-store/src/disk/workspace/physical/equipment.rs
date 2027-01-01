@@ -1,18 +1,17 @@
 //! Physical consumers read the canonical accepted equipment claims, without copying them.
 use super::*;
 
-fn upper(row: Option<&Properties>, scale: u32) -> Result<Option<u64>> {
-    let Some(row) = row else {
+fn upper(field: Option<&wire::Field>, scale: u32) -> Result<Option<u64>> {
+    let Some(field::Value::Equipment(claim)) = field.and_then(|field| field.value.as_ref()) else {
         return Ok(None);
     };
-    let field = inventory::read_field(row)?;
-    let Some(field::Value::Equipment(claim)) = field.value else {
+    let Some(wire::equipment_claim::Assertion::Quantity(quantity)) = &claim.assertion else {
         return Ok(None);
     };
-    let Some(wire::equipment_claim::Assertion::Quantity(quantity)) = claim.assertion else {
-        return Ok(None);
-    };
-    quantity_upper(&quantity, scale)
+    quantity_upper(quantity, scale)
+}
+fn accepted(root: &Properties, name: &str) -> Result<Option<wire::Field>> {
+    Ok(resource::accepted_value(root, name)?.and_then(|accepted| accepted.field))
 }
 fn quantity_upper(quantity: &wire::QuantityRange, scale: u32) -> Result<Option<u64>> {
     let Some(value) = quantity.upper else {
@@ -98,9 +97,9 @@ pub(super) fn declared_loads(
         },
     ])
 }
-pub(super) fn row_loads(
+pub(super) fn item_loads(
     profile: Option<&Properties>,
-    weight: Option<&Properties>,
+    weight: Option<&wire::Field>,
     needed: [bool; 3],
 ) -> Result<[Option<u64>; 3]> {
     let quantity = |name| {
@@ -145,24 +144,28 @@ impl Tx<'_> {
                 return Err(Error::Denied);
             }
         }
-        let prefix = format!("{}/intent/", asset_key(item));
-        let keys = ["width", "height", "depth"].map(|name| text(format!("{prefix}{name}")));
-        let rows = self.query(
-            "UNWIND $keys AS key MATCH (p:OmRow {key:key}) RETURN properties(p) AS p LIMIT 3",
-            params([("keys", Value::Array(keys.into()))]),
-        )?;
         let mut axes = [None; 3];
-        for row in rows {
-            let name = string(&row, "field")?;
-            let index = match name.as_str() {
-                "width" => 0,
-                "height" => 1,
-                "depth" => 2,
-                _ => return Err(Error::Corrupt),
-            };
-            axes[index] = upper(Some(&row), 3)?;
+        for (axis, name) in axes.iter_mut().zip(["width", "height", "depth"]) {
+            *axis = upper(accepted(&root, name)?.as_ref(), 3)?;
         }
         envelope(axes)
+    }
+    /// Accepted weight of each of the resources that has one.
+    pub(super) fn accepted_weights(
+        &self,
+        items: &BTreeSet<AssetRef>,
+    ) -> Result<BTreeMap<AssetRef, wire::Field>> {
+        let keys = items.iter().map(|item| text(asset_key(*item))).collect();
+        let mut weights = BTreeMap::new();
+        for row in self.query(
+            "UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key}) RETURN properties(a) AS p LIMIT 2048",
+            params([("keys", Value::Array(keys))]),
+        )? {
+            if let Some(weight) = accepted(&row, "weight")? {
+                weights.insert(stored::resource(&row)?, weight);
+            }
+        }
+        Ok(weights)
     }
     pub(super) fn physical_loads(
         &self,
@@ -172,33 +175,21 @@ impl Tx<'_> {
         if items.len() > 2048 {
             return Err(Error::Limit);
         }
-        let mut keys = Vec::with_capacity(
-            items.len() * (usize::from(needed[0]) + usize::from(needed[1] || needed[2])),
-        );
-        for item in items {
-            if needed[1] || needed[2] {
-                keys.push(text(format!("physical/{}", network::identity(*item))));
-            }
-            if needed[0] {
-                keys.push(text(format!("{}/intent/weight", asset_key(*item))));
-            }
-        }
-        let mut rows = BTreeMap::new();
-        if !keys.is_empty() {
-            for row in self.query("UNWIND $keys AS key MATCH (p:OmRow {key:key}) RETURN properties(p) AS p LIMIT 4096",params([("keys",Value::Array(keys))]))? {
-                rows.insert(string(&row,"key")?,row);
-            }
-        }
+        let profiles = if needed[1] || needed[2] {
+            self.profiles(items.iter().copied())?
+        } else {
+            BTreeMap::new()
+        };
+        let weights = if needed[0] && !items.is_empty() {
+            self.accepted_weights(items)?
+        } else {
+            BTreeMap::new()
+        };
         let mut total = needed.map(|needed| if needed { Some(0_u64) } else { None });
         for item in items {
-            let profile = rows.get(&format!("physical/{}", network::identity(*item)));
             add_loads(
                 &mut total,
-                row_loads(
-                    profile,
-                    rows.get(&format!("{}/intent/weight", asset_key(*item))),
-                    needed,
-                )?,
+                item_loads(profiles.get(item), weights.get(item), needed)?,
             )?;
         }
         Ok(total)
@@ -217,19 +208,10 @@ impl Tx<'_> {
         ) {
             return Ok(());
         }
-        let mut keys = Vec::with_capacity(4);
+        let mut fields = Vec::with_capacity(5);
         for name in ["width", "height", "depth", "weight"] {
             if context.field(item, kind, name, false) {
-                keys.push(text(format!("{}/intent/{name}", asset_key(item))));
-            }
-        }
-        let mut fields = Vec::with_capacity(keys.len() + 1);
-        if !keys.is_empty() {
-            for row in self.query(
-                "UNWIND $keys AS key MATCH (p:OmRow {key:key}) RETURN properties(p) AS p LIMIT 4",
-                params([("keys", Value::Array(keys))]),
-            )? {
-                fields.push(inventory::read_field(&row)?);
+                fields.extend(accepted(&root, name)?);
             }
         }
         if context.field(item, kind, "name", false)

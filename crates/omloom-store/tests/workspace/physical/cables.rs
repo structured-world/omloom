@@ -17,7 +17,16 @@ fn edit(cable: &wire::AssetRef, key: &str) -> api::PhysicalCableEndEdit {
 // Changed connector evidence blocks ordinary completion while preserving truthful actual-state reports.
 #[test]
 fn wiring_completion_rechecks_changed_port_mating() -> TestResult {
-    for changed_role in [Some(api::PhysicalMatingRole::SideA), None] {
+    // Equal sides of one profile are a known mismatch. Complementary sides say nothing once
+    // the two profiles have different bases, as does a connector without a profile.
+    let mismatch = mating(api::PhysicalMatingRole::SideA);
+    let mut rebased = mating(api::PhysicalMatingRole::SideB);
+    rebased.profile.as_mut().ok_or("profile")?.basis = "Measured connector pair revision 2".into();
+    for (changed, mismatched) in [
+        (Some(mismatch), true),
+        (Some(rebased), false),
+        (None, false),
+    ] {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path(), policy())?;
         let actor = operator();
@@ -52,7 +61,7 @@ fn wiring_completion_rechecks_changed_port_mating() -> TestResult {
             api::PhysicalWiringIntent::Preserve,
         )?;
         let reserved = reserve(&store, &actor, plan)?.plan.ok_or(Error::Missing)?;
-        definition.mating = changed_role.map(mating);
+        definition.mating = changed;
         physical(
             &store,
             &actor,
@@ -62,7 +71,7 @@ fn wiring_completion_rechecks_changed_port_mating() -> TestResult {
         )?;
         let before = store.usage()?;
         let result = report(&store, &actor, &reserved, false);
-        if changed_role.is_some() {
+        if mismatched {
             assert!(matches!(result, Err(Error::Conflict)));
         } else {
             assert!(matches!(result, Err(Error::Incomplete)));
@@ -189,6 +198,16 @@ fn wiring_plan(
     after: api::physical_wiring::After,
     intent: api::PhysicalWiringIntent,
 ) -> Result<api::PhysicalPlan, Error> {
+    end_wiring_plan(store, actor, (cable, "A"), revision, after, intent)
+}
+fn end_wiring_plan(
+    store: &Store,
+    actor: &Context,
+    (cable, end): (&wire::AssetRef, &str),
+    revision: u64,
+    after: api::physical_wiring::After,
+    intent: api::PhysicalWiringIntent,
+) -> Result<api::PhysicalPlan, Error> {
     physical(
         store,
         actor,
@@ -198,7 +217,7 @@ fn wiring_plan(
                 steps: vec![api::PhysicalStep {
                     action: Some(api::physical_step::Action::Wiring(api::PhysicalWiring {
                         cable: Some(cable.clone()),
-                        end_key: "A".into(),
+                        end_key: end.into(),
                         basis: Some(api::physical_wiring::Basis::ExpectedEndRevision(revision)),
                         after: Some(after),
                         intent: intent as i32,
@@ -711,6 +730,104 @@ fn cable_end_definitions_are_scoped_bounded_and_durable() -> TestResult {
     Ok(())
 }
 
+// A scene shows the cable of a selected port whichever way their connection was written,
+// and draws a whole cable only when both of its known ends are among the selected ports.
+#[test]
+fn a_scene_shows_cables_of_selected_ports_in_both_directions() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let cable = create(&store, &actor, K::Cable, "Patch cord")?;
+    let mut ports = Vec::new();
+    for (end, name) in [("A", "Left port"), ("B", "Right port")] {
+        let port = create(&store, &actor, K::Port, name)?;
+        let saved = physical(
+            &store,
+            &actor,
+            api::physical::Action::CableEnd(edit(&cable, end)),
+        )?
+        .cable_ends
+        .pop()
+        .ok_or(Error::Missing)?;
+        let plan = end_wiring_plan(
+            &store,
+            &actor,
+            (&cable, end),
+            saved.revision,
+            api::physical_wiring::After::Port(port.clone()),
+            api::PhysicalWiringIntent::Preserve,
+        )?;
+        report(&store, &actor, &plan, true)?;
+        ports.push(port);
+    }
+    // An ordinary relation from the port to a cable whose ends nobody described.
+    let plain = create(&store, &actor, K::Cable, "Undescribed cable")?;
+    let other = create(&store, &actor, K::Port, "Other port")?;
+    call(
+        &store,
+        &actor,
+        Command::Relation(api::Relationship {
+            relation: Some(wire::Relation {
+                from: Some(other.clone()),
+                to: Some(plain.clone()),
+                kind: wire::RelationKind::ConnectedTo as i32,
+                ..Default::default()
+            }),
+            remove: false,
+        }),
+    )?;
+    let before = store.usage()?;
+    let scene = |reader: &Context, subjects: &[wire::AssetRef]| {
+        physical(
+            &store,
+            reader,
+            api::physical::Action::Scene(api::PhysicalSceneQuery {
+                subjects: subjects.to_vec(),
+            }),
+        )
+    };
+    let cables = |view: &api::PhysicalView| -> Vec<wire::AssetRef> {
+        view.items
+            .iter()
+            .filter(|item| item.kind == K::Cable as i32)
+            .filter_map(|item| item.target.clone())
+            .collect()
+    };
+    let whole = scene(&actor, &ports)?;
+    assert_eq!(cables(&whole), vec![cable.clone()]);
+    let mut drawn: Vec<_> = whole
+        .scene_connections
+        .iter()
+        .map(|end| (end.end_key.as_str(), end.port.as_ref(), end.cable.as_ref()))
+        .collect();
+    drawn.sort_by_key(|end| end.0);
+    assert_eq!(
+        drawn,
+        vec![
+            ("A", Some(&ports[0]), Some(&cable)),
+            ("B", Some(&ports[1]), Some(&cable)),
+        ]
+    );
+    assert_eq!(whole.two_end_cables, vec![cable.clone()]);
+    let half = scene(&actor, &ports[..1])?;
+    assert_eq!(half.scene_connections.len(), 1);
+    assert!(half.two_end_cables.is_empty());
+
+    let undescribed = scene(&actor, std::slice::from_ref(&other))?;
+    assert_eq!(cables(&undescribed), vec![plain]);
+    assert!(undescribed.scene_connections.is_empty());
+    // A cable the reader may not see is not revealed by its port.
+    let mut hidden = actor.clone();
+    hidden.grants[0].scope = Scope::Kinds(vec![K::Port]);
+    for selected in [&ports[..], std::slice::from_ref(&other)] {
+        let view = scene(&hidden, selected)?;
+        assert!(cables(&view).is_empty());
+        assert!(view.scene_connections.is_empty() && view.two_end_cables.is_empty());
+    }
+    assert_eq!(store.usage()?, before);
+    Ok(())
+}
+
 // Scoped rights protect end definitions too; deleting an unlinked cable reclaims its own ends.
 #[test]
 fn cable_ends_follow_the_cables_rights_and_removal_lifecycle() -> TestResult {
@@ -751,7 +868,8 @@ fn cable_ends_follow_the_cables_rights_and_removal_lifecycle() -> TestResult {
     )?;
     assert_eq!(
         store.usage()?.rows[omloom_store::Class::Inventory as usize],
-        usage.rows[omloom_store::Class::Inventory as usize] - 3
+        usage.rows[omloom_store::Class::Inventory as usize] - 2,
+        "the cable with its name and its remaining end"
     );
     Ok(())
 }

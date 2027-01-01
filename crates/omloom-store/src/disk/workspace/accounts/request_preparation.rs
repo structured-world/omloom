@@ -23,7 +23,7 @@ pub(super) fn select_pair(
 }
 
 fn endpoint(context: &Context, row: &Properties) -> Result<api::Item> {
-    let target = super::super::super::target(row)?;
+    let target = stored::resource(row)?;
     let kind = number(row, "kind")? as i32;
     let fields = if context.field(target, kind, "name", false) {
         row.get("name")
@@ -130,7 +130,9 @@ impl Store {
             {
                 return Err(Error::Denied);
             }
-            let metadata = tx.get(&account_key(account))?.ok_or(Error::Incomplete)?;
+            let metadata = tx
+                .find(&ACCOUNT, &asset_key(account))?
+                .ok_or(Error::Incomplete)?;
             if number(&metadata, "delegation")? != api::AccountDelegation::OwnerOnly as u64 {
                 return Err(Error::Incomplete);
             }
@@ -172,22 +174,22 @@ impl Store {
                 if more {
                     result.next = Some(format!("{prefix}{}", offset + result.fields.len()));
                 }
-                let keys = result
+                let keys: Vec<_> = result
                     .fields
                     .iter()
-                    .map(|schema| text(format!("{}/intent/{}", asset_key(target), schema.key)))
+                    .map(|schema| schema.key.clone())
                     .collect();
-                let rows = tx.query(
-                    "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p",
-                    params([("keys", Value::Array(keys))]),
-                )?;
-                let mut current = BTreeMap::new();
-                for row in rows {
-                    let value = inventory::read_field(&row)?;
-                    current.insert(value.name.clone(), value);
-                }
-                for schema in &mut result.fields {
-                    schema.current = current.remove(&schema.key);
+                let current =
+                    tx.accepted_columns(&[tx.asset(target)?], &keys, |target, kind, name| {
+                        context.field(target, kind, name, false)
+                    })?;
+                for field in current.into_iter().flatten() {
+                    for schema in &mut result.fields {
+                        if schema.key == field.name {
+                            schema.current = Some(field);
+                            break;
+                        }
+                    }
                 }
             }
             _ => {
@@ -211,11 +213,7 @@ impl Store {
                     None => "",
                     Some(cursor) if cursor.len() <= 256 => cursor
                         .strip_prefix(&prefix)
-                        .filter(|key| {
-                            key.strip_prefix("asset/").is_some_and(|id| {
-                                id.parse::<omloom_contracts::ids::AssetId>().is_ok()
-                            })
-                        })
+                        .filter(|key| key.parse::<omloom_contracts::ids::AssetId>().is_ok())
                         .ok_or(Error::Expired)?,
                     Some(_) => return Err(Error::Invalid),
                 };
@@ -248,13 +246,7 @@ impl Tx<'_> {
         if !account_allowed(context, account) || !target_allowed(context, target, kind) {
             return Err(Error::Denied);
         }
-        let binding = self
-            .get(&link_key(account, LinkKind::ManagedResource, target))?
-            .ok_or(Error::Missing)?;
-        if super::super::super::target(&binding)? != target {
-            return Err(Error::Conflict);
-        }
-        Ok(())
+        self.require_managed(account, target)
     }
 
     fn request_binding_choices(
@@ -277,7 +269,7 @@ impl Tx<'_> {
         let query = if let Some(account) = account {
             values.insert("anchor".into(), text(asset_key(account)));
             format!(
-                "MATCH (l:OmRow {{parent:$anchor}}) MATCH (a:OmRow {{key:'asset/'+l.asset}}) WHERE l.link_kind=$kind AND l.incarnation=a.incarnation AND a.adoption=$adopted AND a.key>$after AND {binding} AND {readable} AND {writable} RETURN properties(a) AS p ORDER BY a.key LIMIT 33"
+                "MATCH (l:OmAccountLink {{account_id:$anchor}}) MATCH (a:OmAsset {{asset_id:l.asset_id}}) WHERE l.link_kind=$kind AND l.incarnation=a.incarnation AND a.adoption=$adopted AND a.asset_id>$after AND {binding} AND {readable} AND {writable} RETURN properties(a) AS p ORDER BY a.asset_id LIMIT 33"
             )
         } else {
             let target = target.ok_or(Error::Invalid)?;
@@ -294,7 +286,7 @@ impl Tx<'_> {
             let delegation =
                 assets::visible_clause_for(context, Some("delegation"), &mut values, "a");
             format!(
-                "MATCH (l:OmRow {{asset:$asset}}) MATCH (a:OmRow {{key:l.parent}}) MATCH (m:OmRow {{key:a.key+'/account'}}) WHERE l.link_kind=$kind AND l.incarnation=$incarnation AND a.kind=$account_kind AND a.adoption=$adopted AND m.delegation=$owner_only AND a.key>$after AND {binding} AND {readable} AND {writable} AND {delegation} RETURN properties(a) AS p ORDER BY a.key LIMIT 33"
+                "MATCH (l:OmAccountLink {{asset_id:$asset}}) MATCH (a:OmAsset {{asset_id:l.account_id}}) MATCH (m:OmExternalAccount {{asset_id:l.account_id}}) WHERE l.link_kind=$kind AND l.incarnation=$incarnation AND a.kind=$account_kind AND a.adoption=$adopted AND m.delegation=$owner_only AND a.asset_id>$after AND {binding} AND {readable} AND {writable} AND {delegation} RETURN properties(a) AS p ORDER BY a.asset_id LIMIT 33"
             )
         };
         let rows = self.query(&query, Some(values))?;
@@ -332,18 +324,13 @@ impl Tx<'_> {
                 });
             }
         }
-        let mut definitions = self.workspace_rows("definitions", MAX_DEFINITIONS)?;
-        definitions.sort_by(|left, right| {
-            left.get("key")
-                .and_then(Value::as_str)
-                .cmp(&right.get("key").and_then(Value::as_str))
-        });
+        fn id(row: &Properties) -> Option<&str> {
+            row.get("definition_id").and_then(Value::as_str)
+        }
+        let mut definitions = self.all(&definitions::DEFINITION, MAX_DEFINITIONS)?;
+        definitions.sort_by(|left, right| id(left).cmp(&id(right)));
         for row in definitions {
-            let key = row
-                .get("key")
-                .and_then(Value::as_str)
-                .and_then(|key| key.strip_prefix("definition/"))
-                .ok_or(Error::Corrupt)?;
+            let key = id(&row).ok_or(Error::Corrupt)?;
             if !allowed(key) {
                 continue;
             }

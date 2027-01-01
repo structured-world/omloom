@@ -30,12 +30,10 @@ reads do not save occupancy snapshots or maintain a second capacity inventory.
 Declared physical clearance retains six current integer margins in the existing
 typed array column. Expanded service regions are derived in bounded batches
 for admission and selected availability, without another geometry inventory.
-Format 16 records an explicitly surveyed occupancy region as six current
-coordinates in the existing typed array layout. Older data acquires no assumed
-empty-space evidence during migration. This independent current assertion can
+An explicitly surveyed occupancy region is six current coordinates in the
+existing typed array layout. This independent current assertion can
 cover less than the usable enclosure; increasing dimensions cannot extend it.
-Older hosts reject the new format instead of ignoring its admission semantics.
-Format 17 adds one current sourced assertion per physical profile that its
+A physical profile can carry one current sourced assertion that its
 upstream power dependencies are completely recorded. Missing remains unqualified.
 The existing typed relationship graph owns those dependencies; no second topology,
 path cache or evaluation history is stored. Requirement evaluation reads selected
@@ -64,6 +62,12 @@ label. Changed authority partitions invalidate disclosure, and restored counters
 require reconciliation before being presented as current. No raw sample corpus,
 per-query persistence or second history store is introduced.
 
+Each resource is one node of its own type, such as `OmDevice` or `OmPort`, with
+declared, typed properties; the database refuses a property its type does not
+declare. Every resource type is also an `OmAsset`, which keeps an identity unique
+across all types and finds a resource without knowing its type. One
+`OmOrganization` is the root of the installation and outlives every resource.
+
 The schema stores directly indexed current rows. Asset identity and accepted
 revision are separate from intended fields, provider mappings, current source
 claims and freshness. Source fields use scoped keys; omitted partial fields
@@ -84,10 +88,6 @@ that current field; deletion and required audit detail follow existing lifecycle
 and retention. Physical reclamation remains subject to the backend's separately
 qualified guarantees.
 
-Format 14 adds this value representation. Opening format 13 preserves definite
-inventory without creating hypothesis rows and advances the format marker
-transactionally. Older binaries reject format 14 rather than misread new values.
-
 Resource responsibility adds at most five current assignment rows per asset.
 Only explicit assignments have an issuer/subject lookup digest, used by the
 owner-filter consumer; the full reference is checked before a match. Inherited
@@ -97,8 +97,10 @@ transaction-local indexed batches. Editing a parent does not rewrite children.
 These current rows live with the resource and follow its explicit retirement;
 they are not time-series observations or a party directory.
 
-Selected account metadata, bounded resource bindings and a source-identity
-uniqueness mapping also use current inventory rows. They contain no credentials.
+An account keeps one record of its selected provider metadata and one record per
+bound resource, at most 32. One subject of one issuer belongs to one account at a
+time; removing, archiving or retyping the account frees it. None of these records
+contain credentials.
 Owner-action requests reuse operation intent, retry checkpoints and attributed
 operation evidence. They have no work outbox entry and remain protected pending
 state until resolved through an appropriate verification workflow. Expiring a
@@ -117,11 +119,15 @@ in the database. Pagination expires when its application revision changes.
 Accepted edits commit their audit in the same transaction. Current reads do not
 reconstruct inventory from audit or operation history.
 
-Each typed relation has a first-class identity row, with native graph edges
-from its source asset to that row and from that row to its target asset.
-This supports independent parallel relations and indexed adjacency without
-depending on unsupported discriminated-edge queries. Identical relation
-updates do not add audit entries or rewrite adjacency.
+Each accepted relation is one native relationship of its own type, led directly
+from its subject to its object: a device `HAS_PORT` a port, which `CARRIES` an
+interface. `relation_id` distinguishes parallel relations between the same two
+resources. The database keeps it distinct only within one pair, so a small
+`OmRelationAddress` record, written in the same transaction, makes it unique in
+the installation and finds the relation by its identity. The address holds no
+other fact and is never followed to answer a question about the graph.
+A resource cannot be removed while a relation holds it. Identical relation
+updates do not add audit entries or rewrite the relationship.
 
 Operation admission commits exact bounded arguments, caller-bound retry digest,
 queued state, audit and local durable work atomically. Work records reference
@@ -166,41 +172,43 @@ envelope, but are **application accounting**, not total filesystem allocation.
 Pinned detail and unresolved work count against their budgets. Admission fails
 atomically when it cannot fit; it does not evict safety state.
 
-This unreleased storage format uses schema version 23. Supported versions 2
-through 22 upgrade in bounded restartable batches, including asset name/sort
-projections from accepted intent, normalized IP
-ordering and source-scoped current observation facts with separate freshness
-and accounting. No inventory history is added. The upgrade keeps restore fences
-and admission accounting. Earlier experimental layouts are refused with
-`SchemaVersion`, never silently overwritten. See the
-[observation contract](inventory.md#current-network-observations) for migration
-of previously unavailable per-fact dates.
-Version 23 supports an explicit current endpoint broadcast and bounded reviewed
-creation outcomes. Outcomes retain the actor, request digest and resulting
+The storage layout is unreleased and has no upgrade path: a database declared
+by another build is refused with `SchemaVersion` before anything is written to
+it, so the build that created it can still open it.
+An endpoint can carry an explicit current broadcast address, and a reviewed
+creation keeps a bounded outcome. Outcomes retain the actor, request digest and resulting
 identities under the existing detail lifecycle, rather than request payloads or
 inventory snapshots. Their purpose is recovery after a lost creation/import
 reply; after reclamation, the old application revision rejects another admission.
 An unresolved prefix uses the existing current network record without a namespace
 or allocation index entry. Refinement admits that same identity into the real
 namespace under the normal uniqueness checks.
-Version 10 also identifies the software/workload kinds and immutable runtime
-namespace/uniqueness records. A container owns at most one namespace fence and
-one fully qualified instance claim. Explicit inventory removal reclaims both;
-unlinking a runtime cannot relabel the container's lifetime. These records are
-current identity safety state, not a container history stream.
-Version 11 adds current source-scoped host identity evidence. Each selected
+One record keeps the runtime a container was first placed on and, once its fields
+name it completely, the instance it claims there. No other container can claim
+the same instance. Explicit inventory removal releases both; unlinking a runtime
+cannot relabel the container's lifetime. The record is current identity safety
+state, not a container history stream.
+Host identity evidence is current and source-scoped. Each selected
 subject has at most 32 claims across sources. Claims retain their observation
 and boot basis, are protected by the `identity_evidence` field right, and are
 removed with their subject. A missing claim does not refresh older evidence.
 These claims support explicit comparison, never automatic identity or access
 decisions. Pair comparison reads only two selected subjects and writes nothing.
 
-Version 12 indexes typed identity claims for scoped, explicit candidate lookup.
+Typed identity claims are indexed for scoped, explicit candidate lookup.
+An accepted import keeps one mapping from each key of its reports to the resource
+the key means. A later report under the same configuration follows the mapping.
+Only the configuration that created the host's own mapping can be refreshed.
 Native current observations use their accepted importer/configuration/subject
 binding rather than a display label. This binding survives an approved identity
-correction. The next ingestion qualifies a legacy source only when its original
-mapping and collection window identify it unambiguously. Ambiguous legacy facts
-keep their dates and are marked unresolved, without assignment to a new source.
+correction. A source entered by hand has no such binding. The next collection
+under the same label takes it over only when one mapping and collection window
+identify it unambiguously. Otherwise its facts keep their dates and are marked
+unresolved, without assignment to the collected source.
+
+Interface addresses, sockets, routes, rules and policies are records of their own
+types. Each names its source, and each source holds its coverage and the number
+and size of its facts, so a report is admitted without reading other sources.
 
 An identity correction captures only changed inventory/checkpoint rows, limited
 to 128 rows and 256 KiB, inside the same transaction as its audit and retirement
@@ -236,3 +244,7 @@ certification or production deployment support matrix is claimed.
 Run `sh scripts/check-contracts.sh` for generation, builds, storage/contract
 tests, doc tests, bare-metal policy checks and browser contract interoperability.
 Browser contract checks do not demonstrate an installed application UI.
+
+Tests prove results and never measure time. Read latency limits are checked by
+`cargo run --release -p omloom-store --all-features --example workspace_bench -- 1000 128`
+(inventory size, statement memory in MiB), which fails when a page exceeds its limit.

@@ -163,7 +163,7 @@ fn release_labels_are_opaque_current_facts() -> TestResult {
     )?;
     store.diagnostic_database().persist()?;
     let before = store.usage()?;
-    let syncs = store.diagnostic_database().engine().journal_syncs();
+    let syncs = store.diagnostic_journal_syncs()?;
     for _ in 0..10 {
         let asset = store.asset(AssetRef::try_from(&target)?)?;
         assert!(
@@ -180,7 +180,7 @@ fn release_labels_are_opaque_current_facts() -> TestResult {
             &[("version", "Vendor train 1.2 (LTS) / build 7")],
         )?;
     }
-    assert_eq!(store.diagnostic_database().engine().journal_syncs(), syncs);
+    assert_eq!(store.diagnostic_journal_syncs()?, syncs);
     assert_eq!(store.usage()?, before);
     Ok(())
 }
@@ -1714,10 +1714,11 @@ fn workload_page_ownership_is_bounded_redacted_and_read_only() -> TestResult {
             .is_empty(),
         "read-only queries appended journal entries"
     );
+    // Every statement, since the ranking follows how long each happened to take.
     let plans = store
         .diagnostic_database()
         .query_registry()
-        .top_by_impact(64);
+        .top_by_impact(usize::MAX);
     assert!(
         plans
             .iter()
@@ -1725,7 +1726,7 @@ fn workload_page_ownership_is_bounded_redacted_and_read_only() -> TestResult {
                 && !q.canonical_query.contains("contact: n.contact")
                 && q.last_plan
                     .as_ref()
-                    .is_some_and(|p| p.contains("omloom_parent(parent)"))),
+                    .is_some_and(|p| p.contains("omresponsibility_asset_id(asset_id)"))),
         "owner page plans: {:?}",
         plans
             .iter()

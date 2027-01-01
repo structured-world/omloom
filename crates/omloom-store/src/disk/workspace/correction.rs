@@ -1,19 +1,41 @@
 //! Reviewed corrections reuse inventory validation, transaction CAS, audit and
 //! finite review/detail custody. No operation or account authority is retargeted.
-use super::*;
+use super::{
+    previews::{Draft, Purpose},
+    *,
+};
+use crate::disk::table::{Column, Table, Type, table};
 mod prefixes;
 mod sources;
 mod undo;
+
+/// An applied correction while it can be undone, then the receipt of its undo.
+pub(in crate::disk) static CORRECTION: Table = table!(
+    "OmIdentityCorrection",
+    "correction_id",
+    |_| Ok(Class::Detail),
+    &[
+        Column::new("owner", Type::Text).required(),
+        // The access snapshot it was accepted under.
+        Column::new("authority_revision", Type::Int).required(),
+        Column::new("at", Type::Int).required(),
+        Column::new("pinned", Type::Flag).required(),
+        // Present until it is undone: what was decided, what to put back, and
+        // the one revision and time up to which that is still possible.
+        Column::new("revision", Type::Int),
+        Column::new("expires", Type::Int),
+        Column::new("request", Type::Bytes),
+        Column::new("inverse", Type::Bytes),
+        // Present once it is undone: the answer an exact retry gets.
+        Column::new("undone", Type::Bytes),
+    ],
+);
 
 fn pair(value: &api::IdentityMapping) -> Result<(AssetRef, AssetRef)> {
     Ok((
         parse_target(value.duplicate.as_ref())?,
         parse_target(value.retained.as_ref())?,
     ))
-}
-fn strip(mut value: Properties) -> Properties {
-    operations::strip_envelope(&mut value);
-    value
 }
 impl Tx<'_> {
     fn correction_guard(
@@ -38,7 +60,7 @@ impl Tx<'_> {
         if kind == wire::AssetKind::Prefix as i32 {
             self.prefix_correction_guard(context, target)?;
         } else {
-            self.require_no_ipam_state(target)?;
+            self.require_no_ipam_state(&row)?;
         }
         self.require_no_pending_operations(target)?;
         Ok(row)
@@ -52,8 +74,12 @@ impl Tx<'_> {
         now: u64,
     ) -> Result<()> {
         let (from, to) = pair(mapping)?;
-        let rows = self.children(&asset_key(from))?;
-        self.move_correction_observations(context, from, to, kind, &rows)?;
+        // Current claims and their windows move together under their original
+        // source IDs, independently of intended-field choices.
+        self.move_correction_observations(context, from, to, kind)?;
+        if !self.source_mappings(from.asset)?.is_empty() {
+            return Err(Error::Conflict);
+        }
         let choices: BTreeMap<_, _> = mapping
             .fields
             .iter()
@@ -64,40 +90,26 @@ impl Tx<'_> {
         }
         let mut used = BTreeSet::new();
         let mut changes = Vec::new();
-        for row in rows {
-            if row.get("layer") == Some(&text("intent")) {
-                let name = string(&row, "field")?;
-                let take = choices.get(name.as_str()).ok_or(Error::Conflict)?;
-                for target in [from, to] {
-                    if !context.field(target, kind, &name, false)
-                        || ((target == from || *take) && !context.field(target, kind, &name, true))
-                    {
-                        return Err(Error::Denied);
-                    }
-                }
-                used.insert(name);
-                if *take {
-                    changes.push(inventory::read_field(&row)?);
-                }
-            } else if matches!(
-                row.get("layer").and_then(Value::as_str),
-                Some("observed" | "imported" | "freshness")
-            ) {
-                // Current claims and their windows move together under their
-                // original source IDs, independently of intended-field choices.
-                continue;
-            } else if row.contains_key("facet") {
-                // Declarations are not transferred. An inherited binding is
-                // recomputed through its changed relation; explicit conflicts
-                // must first be resolved in the responsibility editor.
-                if number(&row, "facet")? != api::ResponsibilityFacet::Creator as u64
-                    && number(&row, "mode")? != api::AssignmentMode::Inherit as u64
+        for accepted in self.accepted_fields(from, &self.asset(from)?, |_| true)? {
+            let field = accepted.field.ok_or(Error::Corrupt)?;
+            let take = choices.get(field.name.as_str()).ok_or(Error::Conflict)?;
+            for target in [from, to] {
+                if !context.field(target, kind, &field.name, false)
+                    || ((target == from || *take)
+                        && !context.field(target, kind, &field.name, true))
                 {
-                    return Err(Error::Conflict);
+                    return Err(Error::Denied);
                 }
-            } else {
-                return Err(Error::Conflict);
             }
+            used.insert(field.name.clone());
+            if *take {
+                changes.push(field);
+            }
+        }
+        // Declarations are not transferred: explicit conflicts must first be
+        // resolved in the responsibility editor.
+        if self.declares_responsibility(from)? {
+            return Err(Error::Conflict);
         }
         if used.len() != choices.len() {
             return Err(Error::Invalid);
@@ -211,18 +223,14 @@ impl Tx<'_> {
             }
         }
         let selection = self.selection(context, working, false)?;
-        let authority = string(
-            &self.get("workspace/authority")?.ok_or(Error::Missing)?,
-            "authority",
-        )?;
+        let authority = self.workspace_authority()?;
         let mut impacts = Vec::new();
         // Remove old attachments before validating the final graph, so an
         // intermediate exclusive-parent conflict cannot choose the result.
         for before in relations.values() {
             let (from, to) = self.check_relationship(context, &selection, before)?;
-            for endpoint in [from, to] {
-                let kind = number(&self.asset(endpoint)?, "kind")? as i32;
-                if !context.field(endpoint, kind, "relations", false) {
+            for (endpoint, kind) in [from, to] {
+                if !context.field(endpoint, kind as i32, "relations", false) {
                     return Err(Error::Denied);
                 }
             }
@@ -234,11 +242,13 @@ impl Tx<'_> {
             let (from, _) = pair(mapping)?;
             self.correction_fields(context, mapping, kinds[&from], working, now)?;
         }
+        let mut standing = BTreeMap::new();
         for before in relations.values() {
-            self.unlink_correction_relation(&before.relation_id)?;
+            let link = self.take_down_relation(&before.relation_id)?;
+            standing.insert(before.relation_id.clone(), link);
         }
-        // Detached rows still participate in uniqueness checks. Remove final
-        // duplicates before validating any survivor, independently of ID order.
+        // Which of several final duplicates survives is settled before any is
+        // stored again, independently of what the others will refuse.
         let mut destinations = BTreeSet::new();
         let mut redundant_ids = BTreeSet::new();
         for before in relations.values() {
@@ -251,7 +261,6 @@ impl Tx<'_> {
                 if before.kind == wire::RelationKind::InstalledIn as i32 {
                     self.remove_physical_pose(&before.relation_id)?;
                 }
-                self.delete(&format!("relation/{}", before.relation_id))?;
             }
         }
         let mut redundant_relations = Vec::with_capacity(redundant_ids.len());
@@ -273,7 +282,6 @@ impl Tx<'_> {
                 ) {
                     return Err(Error::Conflict);
                 }
-                self.delete(&format!("relation/{}", before.relation_id))?;
                 impacts.push(api::IdentityImpact {
                     before: Some(before),
                     after: None,
@@ -287,11 +295,10 @@ impl Tx<'_> {
                 .into_iter()
                 .find(|r| r.from == after.from && r.to == after.to && r.kind == after.kind);
             if let Some(retained) = redundant {
-                self.rebind_correction_responsibility(context, &before, &retained)?;
+                self.rebind_responsibility(context, &before, &retained)?;
                 if before.kind == wire::RelationKind::InstalledIn as i32 {
                     self.remove_physical_pose(&before.relation_id)?;
                 }
-                self.delete(&format!("relation/{}", before.relation_id))?;
                 impacts.push(api::IdentityImpact {
                     before: Some(before),
                     after: Some(retained),
@@ -299,8 +306,9 @@ impl Tx<'_> {
                 continue;
             }
             after.revision = before.revision.checked_add(1).ok_or(Error::Limit)?;
-            self.save_rebound_relation(&after, before.revision, &context.actor, now)?;
-            self.rebind_correction_responsibility(context, &before, &after)?;
+            let prior = standing.get(&before.relation_id).ok_or(Error::Corrupt)?;
+            self.save_rebound_relation(&after, prior, &context.actor, now)?;
+            self.rebind_responsibility(context, &before, &after)?;
             impacts.push(api::IdentityImpact {
                 before: Some(before),
                 after: Some(after),
@@ -319,7 +327,7 @@ impl Tx<'_> {
                     && r.kind == before.kind
             });
             if let Some(retained) = &retained {
-                self.rebind_correction_responsibility(context, &before, retained)?;
+                self.rebind_responsibility(context, &before, retained)?;
             } else if from != to || before.kind != wire::RelationKind::Contains as i32 {
                 return Err(Error::Corrupt);
             }
@@ -337,67 +345,18 @@ impl Tx<'_> {
             // Native and explicitly selected field state have moved. The
             // generic delete guard still owns all remaining bindings.
             let old = self.asset(from)?;
-            self.workspace_remove(context, from, &old, now)?;
-            let key = format!("removed/{}", from.asset);
-            let mut fence = target_props(from);
-            fence.insert("to_asset".into(), text(to.asset.to_string()));
-            fence.insert("to_incarnation".into(), text(to.incarnation.to_string()));
-            self.put(&key, "removed", Class::Checkpoint, fence)?;
+            self.workspace_remove(context, from, Some(to), &old, now)?;
             self.workspace_advance(to, &context.actor, "identity.corrected", now)?;
         }
         Ok(impacts)
     }
-    pub(super) fn unlink_correction_relation(&mut self, id: &str) -> Result<()> {
-        let key = format!("relation/{id}");
-        for query in [
-            "MATCH (r:OmRow {key:$key})<-[e:OmRelationFrom]-() DELETE e",
-            "MATCH (r:OmRow {key:$key})-[e:OmRelationTo]->() DELETE e",
-        ] {
-            self.store.db.execute_in_transaction(
-                self.id.ok_or(Error::Corrupt)?,
-                query,
-                params([("key", text(&key))]),
-            )?;
-        }
-        Ok(())
-    }
-    fn rebind_correction_responsibility(
-        &mut self,
-        context: &Context,
-        before: &wire::Relation,
-        after: &wire::Relation,
-    ) -> Result<()> {
-        for endpoint in [&before.from, &before.to].into_iter().flatten() {
-            let target = parse_target(Some(endpoint))?;
-            for mut row in self.fact_rows(&asset_key(target), MAX_FIELDS + 5)? {
-                if row.get("source_relation") != Some(&text(&before.relation_id)) {
-                    continue;
-                }
-                if number(&row, "source_binding_revision")? != before.revision {
-                    continue;
-                }
-                let facet = number(&row, "facet")?;
-                let field = match api::ResponsibilityFacet::try_from(facet as i32) {
-                    Ok(api::ResponsibilityFacet::ClaimedOwner) => "claimed_owner",
-                    Ok(api::ResponsibilityFacet::Operator) => "operator",
-                    _ => return Err(Error::Conflict),
-                };
-                if !context.field(
-                    target,
-                    number(&self.asset(target)?, "kind")? as i32,
-                    field,
-                    true,
-                ) {
-                    return Err(Error::Denied);
-                }
-                let key = string(&row, "key")?;
-                row = strip(row);
-                row.insert("source_binding_revision".into(), int(after.revision)?);
-                row.insert("source_relation".into(), text(&after.relation_id));
-                self.put(&key, &asset_key(target), Class::Inventory, row)?;
-            }
-        }
-        Ok(())
+    /// Removes a relation and returns how it stood, for storing it again
+    /// between other resources.
+    fn take_down_relation(&mut self, id: &str) -> Result<Link> {
+        let id = RelationId::parse(id).map_err(|_| Error::Corrupt)?;
+        let link = self.link(id)?.ok_or(Error::Corrupt)?;
+        self.delete_link(&link)?;
+        Ok(link)
     }
 }
 
@@ -421,33 +380,11 @@ impl Store {
                 return Err(Error::Invalid);
             }
             let mut tx = self.begin()?;
-            let key = format!("preview/{id}");
-            let row = match tx.get(&key)? {
-                Some(row) => row,
-                None => {
-                    drop(tx);
-                    return self.identity_correction_receipt(context, id, working);
-                }
-            };
-            if string(&row, "owner")? != context.actor
-                || number(&row, "source_binding_revision")? != context.authority_revision
-            {
-                return Err(Error::Denied);
+            if let Some(applied) = tx.find(&CORRECTION, id)? {
+                return tx.identity_correction_receipt(context, id, &applied, working);
             }
-            if number(&row, "expires")? <= now {
-                return Err(Error::Expired);
-            }
-            if number(&row, "revision")? != number(&tx.root, "revision")? {
-                return Err(Error::Conflict);
-            }
-            let mut selector = working.clone();
-            selector.expected = None;
-            if row.get("object_kind") != Some(&text("identity-correction"))
-                || binary(&row, "working")? != selector.encode_to_vec()
-            {
-                return Err(Error::Conflict);
-            }
-            let input = api::IdentityCorrection::decode(binary(&row, "payload")?)
+            let row = tx.reviewed(context, id, Purpose::Correction, working, now)?;
+            let input = api::IdentityCorrection::decode(binary(&row, "proposal")?)
                 .map_err(|_| Error::Corrupt)?;
             tx.inverse = Some(deltas::Capture::default());
             tx.apply_correction(context, &input, working, now)?;
@@ -458,21 +395,22 @@ impl Store {
             let revision = number(&tx.root, "revision")?
                 .checked_add(1)
                 .ok_or(Error::Limit)?;
-            tx.put(
-                &format!("correction/{id}"),
-                "detail/identity-corrections",
-                Class::Detail,
+            tx.save_against(
+                &CORRECTION,
+                id,
                 props([
                     ("owner", text(&context.actor)),
+                    ("authority_revision", int(context.authority_revision)?),
                     ("at", int(now)?),
-                    ("expires", int(until)?),
+                    ("pinned", Value::Bool(false)),
                     ("revision", int(revision)?),
-                    ("source_binding_revision", int(context.authority_revision)?),
-                    ("payload", Value::Binary(inverse.encode()?)),
-                    ("query", Value::Binary(input.encode_to_vec())),
+                    ("expires", int(until)?),
+                    ("request", Value::Binary(binary(&row, "proposal")?.to_vec())),
+                    ("inverse", Value::Binary(inverse.encode()?)),
                 ]),
+                None,
             )?;
-            tx.delete(&key)?;
+            tx.remove_against(&previews::PREVIEW, id, &row)?;
             let retained = input
                 .mappings
                 .iter()
@@ -511,90 +449,53 @@ impl Store {
         if number(&tx.root, "revision")? != base {
             return Err(Error::Conflict);
         }
-        let payload = request.encode_to_vec();
-        let mut selector = working.clone();
-        selector.expected = None;
-        // One replaceable preview per actor, shared with ordinary import.
-        let previous=tx.query("MATCH (n:OmRow {parent:'workspace-previews'}) WHERE n.owner=$owner RETURN properties(n) AS p LIMIT 5",params([("owner",text(&context.actor))]))?;
-        if previous.len() > 4 {
-            return Err(Error::Limit);
-        }
-        for old in previous {
-            let key = string(&old, "key")?;
-            if old.get("object_kind") == Some(&text("identity-correction"))
-                && binary(&old, "payload")? == payload
-                && number(&old, "revision")? == base
-                && number(&old, "expires")? > now
-                && number(&old, "source_binding_revision")? == context.authority_revision
-                && binary(&old, "working")? == selector.encode_to_vec()
-            {
-                return Ok(reply(api::reply::Result::IdentityCorrection(
-                    api::IdentityCorrectionView {
-                        id: key.strip_prefix("preview/").ok_or(Error::Corrupt)?.into(),
-                        revision: base,
-                        mappings: request.mappings,
-                        relations,
-                        expires_at: number(&old, "expires")?,
-                    },
-                )));
-            }
-            for child in tx.children(&key)? {
-                tx.delete(&string(&child, "key")?)?;
-            }
-            tx.delete(&key)?;
-        }
-        let id = AuthorityId::generate().to_string();
-        let revision = base.checked_add(1).ok_or(Error::Limit)?;
-        let expires_at = now
-            .checked_add(self.policy.review_age_ms)
-            .ok_or(Error::Limit)?;
-        tx.put_review_preview(
-            &format!("preview/{id}"),
-            "workspace-previews",
-            props([
-                ("owner", text(&context.actor)),
-                ("revision", int(revision)?),
-                ("expires", int(expires_at)?),
-                ("source_binding_revision", int(context.authority_revision)?),
-                ("object_kind", text("identity-correction")),
-                ("working", Value::Binary(selector.encode_to_vec())),
-                ("payload", Value::Binary(payload)),
-            ]),
+        let kept = tx.keep_preview(
+            context,
+            Draft {
+                purpose: Purpose::Correction,
+                proposal: request.encode_to_vec(),
+                extra: props([("authority_revision", int(context.authority_revision)?)]),
+            },
+            working,
+            now,
         )?;
         tx.commit()?;
         Ok(reply(api::reply::Result::IdentityCorrection(
             api::IdentityCorrectionView {
-                id,
-                revision,
+                id: kept.id,
+                revision: kept.revision,
                 mappings: request.mappings,
                 relations,
-                expires_at,
+                expires_at: kept.expires,
             },
         )))
     }
+}
+
+impl Tx<'_> {
+    /// Answers an exact retry from the record of what was already done.
     fn identity_correction_receipt(
-        &self,
+        self,
         context: &Context,
         id: &str,
+        row: &Properties,
         working: &api::WorkingContext,
     ) -> Result<api::Reply> {
-        let tx = self.begin()?;
-        let row = tx.get(&format!("correction/{id}"))?.ok_or(Error::Expired)?;
-        if string(&row, "owner")? != context.actor
-            || number(&row, "source_binding_revision")? != context.authority_revision
+        if string(row, "owner")? != context.actor
+            || number(row, "authority_revision")? != context.authority_revision
         {
             return Err(Error::Denied);
         }
-        let receipt = if row.get("retired") == Some(&Value::Bool(true)) {
-            api::IdentityCorrectionApplied::decode(binary(&row, "payload")?)
+        let receipt = if row.contains_key("undone") {
+            api::IdentityCorrectionApplied::decode(binary(row, "undone")?)
                 .map_err(|_| Error::Corrupt)?
         } else {
-            let input = api::IdentityCorrection::decode(binary(&row, "query")?)
+            let input = api::IdentityCorrection::decode(binary(row, "request")?)
                 .map_err(|_| Error::Corrupt)?;
             api::IdentityCorrectionApplied {
-                revision: number(&row, "revision")?,
+                revision: number(row, "revision")?,
                 id: id.into(),
-                undo_until: number(&row, "expires")?,
+                undo_until: number(row, "expires")?,
                 retained: input
                     .mappings
                     .into_iter()
@@ -602,13 +503,13 @@ impl Store {
                     .collect(),
             }
         };
-        let selection = tx.selection(context, working, false)?;
+        let selection = self.selection(context, working, false)?;
         for reference in &receipt.retained {
             let target = parse_target(Some(reference))?;
-            tx.visible_asset(context, target)?;
-            selection.contains(target, &tx)?;
+            self.visible_asset(context, target)?;
+            selection.contains(target, &self)?;
         }
-        tx.commit()?;
+        self.commit()?;
         Ok(reply(api::reply::Result::IdentityCorrected(receipt)))
     }
 }

@@ -1066,7 +1066,7 @@ fn compose_pending_recreation_keeps_material_payload() -> TestResult {
         let rows = store
             .diagnostic_database()
             .execute_cypher_shared(
-                "MATCH (n:OmRow {key:$key}) RETURN n.payload AS payload",
+                "MATCH (n:OmContainerRecreation {candidate_id:$key}) RETURN n.report AS payload",
                 Some(std::collections::HashMap::from([(
                     "key".into(),
                     Value::String(candidate.id.clone()),
@@ -1145,13 +1145,10 @@ fn compose_pending_recreation_keeps_material_payload() -> TestResult {
     let rows = store
         .diagnostic_database()
         .execute_cypher_shared(
-            "MATCH (n:OmRow {parent:$parent}) RETURN n.vtext AS boot",
+            "MATCH (n:OmHostMapping {asset_id:$asset}) RETURN n.boot_basis AS boot",
             Some(std::collections::HashMap::from([(
-                "parent".into(),
-                Value::String(format!(
-                    "asset/{}/host-mappings",
-                    accepted.targets[0].asset_id
-                )),
+                "asset".into(),
+                Value::String(accepted.targets[0].asset_id.clone()),
             )])),
             None,
             None,
@@ -1467,6 +1464,72 @@ fn compose_dismissal_survives_review_cleanup() -> TestResult {
     Ok(())
 }
 
+// The commands share one preview per actor. Only the command that prepared it
+// may read its proposal, and a refused attempt leaves it ready to accept.
+#[test]
+fn a_preview_is_accepted_only_by_the_command_that_prepared_it() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let import = |request| call(&store, &operator(), Command::Import(request));
+    let host = |id: &str| {
+        call(
+            &store,
+            &operator(),
+            Command::HostImport(api::HostImport {
+                preview: Some(id.into()),
+                ..Default::default()
+            }),
+        )
+    };
+    let correction = |id: &str| {
+        call(
+            &store,
+            &operator(),
+            Command::CorrectIdentity(api::IdentityCorrection {
+                preview: Some(id.into()),
+                ..Default::default()
+            }),
+        )
+    };
+    let Reply::Preview(csv) = import(api::Import {
+        csv: "external_id,name\nedge-1,Edge".into(),
+        source: "register".into(),
+        kind: K::Device as i32,
+        mappings: vec![api::Mapping {
+            source: "name".into(),
+            field: "name".into(),
+        }],
+        ..Default::default()
+    })?
+    else {
+        return Err("preview".into());
+    };
+    let id = csv.id.ok_or("preview ID")?;
+    let before = store.usage()?;
+    assert!(matches!(host(&id), Err(Error::Rejected(cause)) if matches!(*cause, Error::Conflict)));
+    assert!(matches!(correction(&id), Err(Error::Conflict)));
+    assert_eq!(store.usage()?, before);
+    import(api::Import {
+        preview: Some(id),
+        ..Default::default()
+    })?;
+
+    let native = preview(&store, draft())?;
+    let id = native.id.clone().ok_or("preview ID")?;
+    let before = store.usage()?;
+    assert!(matches!(
+        import(api::Import {
+            preview: Some(id.clone()),
+            ..Default::default()
+        }),
+        Err(Error::Conflict)
+    ));
+    assert!(matches!(correction(&id), Err(Error::Conflict)));
+    assert_eq!(store.usage()?, before);
+    accept(&store, &native)?;
+    Ok(())
+}
+
 // Replicas remain independent review rows. Partial coverage cannot establish
 // disappearance, while a later complete listing supersedes unseen candidates.
 #[test]
@@ -1744,10 +1807,10 @@ fn compose_instance_removal_reclaims_workload_alias() -> TestResult {
             store
                 .diagnostic_database()
                 .execute_cypher_shared(
-                    "MATCH (n:OmRow {parent:$parent}) RETURN n.key AS key",
+                    "MATCH (n:OmHostMapping {asset_id:$asset}) RETURN n.mapping_id AS id",
                     Some(std::collections::HashMap::from([(
-                        "parent".into(),
-                        Value::String(format!("asset/{}/host-mappings", workload.asset_id)),
+                        "asset".into(),
+                        Value::String(workload.asset_id.clone()),
                     )])),
                     None,
                     None,
@@ -1845,10 +1908,10 @@ fn compose_instance_cleanup_preserves_rebound_workload_mapping() -> TestResult {
         store
             .diagnostic_database()
             .execute_cypher_shared(
-                "MATCH (n:OmRow {parent:$parent}) RETURN n.key AS key",
+                "MATCH (n:OmHostMapping {asset_id:$asset}) RETURN n.mapping_id AS id",
                 Some(std::collections::HashMap::from([(
-                    "parent".into(),
-                    Value::String(format!("asset/{}/host-mappings", workload.asset_id)),
+                    "asset".into(),
+                    Value::String(workload.asset_id.clone()),
                 )])),
                 None,
                 None,
@@ -2655,9 +2718,9 @@ fn host_preview_rechecks_the_commit_revision() -> TestResult {
 // nested report cannot require committing its parents before the preview.
 #[test]
 fn each_selected_parent_prefix_can_be_previewed() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
     for count in 1..=3 {
-        let dir = tempfile::tempdir()?;
-        let store = Store::open(dir.path(), policy())?;
         let mut request = draft();
         request.selection.truncate(count);
         let result = preview(&store, request);

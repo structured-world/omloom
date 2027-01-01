@@ -57,6 +57,27 @@ jobs:
         run: |
           df -h .
           if [ -d target ]; then du -sh target; fi
+  benchmarks:
+    name: Read latency limits
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-bin: 'false'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install mold and protoc
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sh scripts/install-ci-release-tool.sh mold
+          sh scripts/install-ci-release-tool.sh protoc
+      - run: cargo run --locked --release -p omloom-store --all-features --example workspace_bench -- 1000 128
   native-observation:
     name: Native observation (${{ matrix.os }})
     strategy:
@@ -96,4 +117,8 @@ jobs:
       - run: cargo build --locked -p omloom-observe
       - run: cargo clippy --locked -p omloom-observe --all-targets -- -D warnings
       - run: cargo nextest run --locked -p omloom-observe
+      - name: Collect a report from this host
+        run: cargo run --locked -p omloom-observe -- --output host-report
+      - name: Check the collected report
+        run: cargo run --locked -p omloom-observe -- --check host-report
       - run: cargo clean -p omloom-observe

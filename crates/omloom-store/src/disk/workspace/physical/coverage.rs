@@ -12,12 +12,12 @@ pub(super) fn write(row: &mut Properties, value: Option<&api::PhysicalVolume>) -
             values.push(Value::Int(axis.start_um));
             values.push(int(axis.length_um)?);
         }
-        row.insert("sizes".into(), Value::Array(values));
+        row.insert("coverage".into(), Value::Array(values));
     }
     Ok(())
 }
 pub(super) fn read(row: &Properties) -> Result<Option<api::PhysicalVolume>> {
-    let values = match row.get("sizes") {
+    let values = match row.get("coverage") {
         None | Some(Value::Null) => return Ok(None),
         Some(Value::Array(values)) if values.len() == 6 => values,
         _ => return Err(Error::Corrupt),

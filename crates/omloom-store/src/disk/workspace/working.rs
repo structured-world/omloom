@@ -138,12 +138,12 @@ impl Selection<'_> {
                 if !self.context.field(target, kind as i32, "link_scope", false) {
                     return Err(Error::Denied);
                 }
-                let row = tx
-                    .get(&format!("network/{}", network::identity(target)))?
-                    .ok_or(Error::Missing)?;
+                if !resource::of_row(&root)?.holds_facts(&root) {
+                    return Err(Error::Missing);
+                }
                 for scope in &self.networks {
                     if let NetworkScope::Link(link) = scope
-                        && row.get("link_scope").and_then(Value::as_str)
+                        && root.get("link_scope").and_then(Value::as_str)
                             == Some(network::identity(*link).as_str())
                     {
                         return Ok(());
@@ -158,11 +158,11 @@ impl Selection<'_> {
             {
                 return Err(Error::Denied);
             }
-            let row = tx
-                .get(&format!("network/{}", network::identity(target)))?
-                .ok_or(Error::Missing)?;
-            let space = network::groups::reference(&string(&row, "address_space")?)?;
-            let cidr: ipnet::IpNet = string(&row, "cidr")?.parse().map_err(|_| Error::Corrupt)?;
+            if !resource::of_row(&root)?.holds_facts(&root) {
+                return Err(Error::Missing);
+            }
+            let space = network::groups::reference(&string(&root, "address_space")?)?;
+            let cidr: ipnet::IpNet = string(&root, "cidr")?.parse().map_err(|_| Error::Corrupt)?;
             for scope in &self.networks {
                 match scope {
                     NetworkScope::Space(expected) if space == *expected => return Ok(()),
@@ -178,7 +178,7 @@ impl Selection<'_> {
                             || cidr.prefix_len() >= block.prefix_len())
                         && (link.is_none()
                             || (self.context.field(target, kind as i32, "link_scope", false)
-                                && row.get("link_scope")
+                                && root.get("link_scope")
                                     == link.map(|l| text(network::identity(l))).as_ref())) =>
                     {
                         return Ok(());
@@ -275,32 +275,21 @@ impl Tx<'_> {
         let Some((kind, reverse)) = attachment(pk, ck) else {
             return Ok(false);
         };
-        let path = assets::ownership_match(false, reverse, &[]);
-        let rows=self.query(&format!("UNWIND [$child] AS key {path} WHERE p.key=$parent AND r.kind=$kind RETURN properties(r) AS p LIMIT 129"),params([("parent",text(asset_key(parent))),("child",text(asset_key(child))),("kind",Value::Int(kind as i64))]))?;
-        if rows.len() > 128 {
-            return Err(Error::Limit);
-        }
-        for row in rows {
-            let relation = super::super::inventory::relation_projection(&row)?;
-            let (from, to) = if reverse {
-                (child, parent)
-            } else {
-                (parent, child)
-            };
-            if parse_target(relation.from.as_ref())? == from
-                && parse_target(relation.to.as_ref())? == to
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        let (from, to) = if reverse {
+            (child, parent)
+        } else {
+            (parent, child)
+        };
+        Ok(self.link_between(from, to, kind)?.is_some())
     }
+    /// Admits a change of a relation by what the caller may see and write at both of its
+    /// ends, and returns them, each with its kind.
     pub(super) fn check_relationship(
         &self,
         context: &Context,
         selection: &Selection,
         relation: &wire::Relation,
-    ) -> Result<(AssetRef, AssetRef)> {
+    ) -> Result<((AssetRef, wire::AssetKind), (AssetRef, wire::AssetKind))> {
         let from = parse_target(relation.from.as_ref())?;
         let to = parse_target(relation.to.as_ref())?;
         selection.contains(from, self)?;
@@ -328,7 +317,7 @@ impl Tx<'_> {
                 return Err(Error::Denied);
             }
         }
-        Ok((from, to))
+        Ok(((from, from_kind), (to, to_kind)))
     }
 
     pub(super) fn attach_created(
@@ -364,16 +353,7 @@ impl Tx<'_> {
     }
 
     pub(super) fn working_relations(&self, target: AssetRef) -> Result<Vec<wire::Relation>> {
-        let rows = self.query(
-            "MATCH (a:OmRow {key:$key})-[:OmRelationFrom|OmRelationTo]-(r:OmRow) RETURN properties(r) AS p LIMIT 129",
-            params([("key", text(asset_key(target)))]),
-        )?;
-        if rows.len() > 128 {
-            return Err(Error::Limit);
-        }
-        rows.iter()
-            .map(super::super::inventory::relation_projection)
-            .collect()
+        Ok(self.links_of(target, 128)?.iter().map(Link::wire).collect())
     }
 
     pub(super) fn local_children(
@@ -447,8 +427,8 @@ impl Tx<'_> {
                     result => result?,
                 };
                 for (parent, child, relation) in edges {
-                    let child_ref = crate::disk::target(&child)?;
-                    let parent_ref = crate::disk::target(&parent)?;
+                    let child_ref = stored::resource(&child)?;
+                    let parent_ref = stored::resource(&parent)?;
                     let parent_kind = wire::AssetKind::try_from(number(&parent, "kind")? as i32)
                         .map_err(|_| Error::Corrupt)?;
                     let child_kind = wire::AssetKind::try_from(number(&child, "kind")? as i32)
@@ -499,25 +479,25 @@ impl Tx<'_> {
         {
             return Ok(Some(NetworkScope::KnownPrefix(target)));
         }
-        let row = self
-            .get(&format!("network/{}", network::identity(target)))?
-            .ok_or(Error::Missing)?;
+        if !resource::of_row(root)?.holds_facts(root) {
+            return Err(Error::Missing);
+        }
         // An unresolved prefix has no allocation domain in which to infer children.
-        if !row.contains_key("address_space") {
+        if !root.contains_key("address_space") {
             return Ok(Some(NetworkScope::KnownPrefix(target)));
         }
-        let block: ipnet::IpNet = string(&row, "cidr")?.parse().map_err(|_| Error::Corrupt)?;
+        let block: ipnet::IpNet = string(root, "cidr")?.parse().map_err(|_| Error::Corrupt)?;
         let link = if network::link_local(block.addr()) {
             if !context.field(target, kind, "link_scope", false) {
                 return Err(Error::Denied);
             }
-            Some(network::groups::reference(&string(&row, "link_scope")?)?)
+            Some(network::groups::reference(&string(root, "link_scope")?)?)
         } else {
             None
         };
         Ok(Some(NetworkScope::Prefix {
             owner: target,
-            space: network::groups::reference(&string(&row, "address_space")?)?,
+            space: network::groups::reference(&string(root, "address_space")?)?,
             block,
             link,
         }))
@@ -551,19 +531,13 @@ impl Tx<'_> {
             for root in &working.roots {
                 roots.insert(parse_target(Some(root))?);
             }
-            let keys = roots.iter().map(|root| text(asset_key(*root))).collect();
-            let rows = self.query("UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {key:n.key,asset:n.asset,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption} AS p LIMIT $limit",
-                params([("keys", Value::Array(keys)), ("limit", int(MAX_BULK as u64)?)]))?;
-            let rows = rows
-                .into_iter()
-                .map(|row| Ok((string(&row, "key")?, row)))
-                .collect::<Result<BTreeMap<_, _>>>()?;
+            let rows = self.resources_by_id(roots.iter().copied())?;
             for target in &roots {
-                let row = rows.get(&asset_key(*target)).ok_or(Error::Missing)?;
+                let row = rows.get(&target.asset).ok_or(Error::Missing)?;
                 self.require_visible_asset(context, *target, row)?;
             }
             for target in &roots {
-                let row = rows.get(&asset_key(*target)).ok_or(Error::Missing)?;
+                let row = rows.get(&target.asset).ok_or(Error::Missing)?;
                 if let Some(scope) = self.network_scope_from_row(context, *target, row)? {
                     networks.push(scope);
                 }
@@ -703,26 +677,24 @@ impl Store {
                     continue;
                 }
                 let mut fields: Vec<wire::Field> = if context.field(parent, kind, "name", false) {
-                    tx.get(&format!("{}/intent/name", asset_key(parent)))?
-                        .as_ref()
-                        .map(super::super::inventory::read_field)
-                        .transpose()?
+                    resource::accepted_value(&row, "name")?
+                        .and_then(|accepted| accepted.field)
                         .into_iter()
                         .collect()
                 } else {
                     Vec::new()
                 };
                 if kind == K::Prefix as i32 {
-                    let network = tx
-                        .get(&format!("network/{}", network::identity(parent)))?
-                        .ok_or(Error::Missing)?;
+                    if !resource::of_row(&row)?.holds_facts(&row) {
+                        return Err(Error::Missing);
+                    }
                     let columns: Vec<_> = ["cidr", "address_space"]
                         .into_iter()
                         .filter(|field| context.field(parent, kind, field, false))
                         .map(str::to_owned)
                         .collect();
                     fields.extend(
-                        super::addresses::visible_projection(context, &network, &columns)?
+                        super::addresses::visible_projection(context, &row, &columns)?
                             .into_iter()
                             .filter(|field| context.field(parent, kind, &field.name, false)),
                     );
@@ -950,18 +922,7 @@ impl Store {
             let row = tx.asset(focus)?;
             let kind = wire::AssetKind::try_from(number(&row, "kind")? as i32)
                 .map_err(|_| Error::Corrupt)?;
-            let mut fields = writable_fields(context, focus, kind, &definitions);
-            if kind == wire::AssetKind::Device
-                && row
-                    .get("virtualization_role")
-                    .and_then(Value::as_str)
-                    .is_some()
-                && context.field(focus, kind as i32, "virtualization_role", false)
-                && context.field(focus, kind as i32, "virtualization_role", true)
-            {
-                fields.push("virtualization_role".into());
-            }
-            fields
+            writable_fields(context, focus, kind, &definitions)
         } else {
             Vec::new()
         };

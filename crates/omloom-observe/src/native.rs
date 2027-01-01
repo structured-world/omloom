@@ -319,12 +319,7 @@ pub(super) async fn collect(runner: &mut Runner, report: &mut api::HostReport) -
         coverage(report, "execution-capacity", failure_status(&error), &error);
     }
     let mut excluded = std::collections::BTreeSet::new();
-    let interfaces = match report.platform.as_str() {
-        "macos" => mac_interfaces(runner, report, &mut excluded).await,
-        "linux" => linux_interfaces(runner, report, &mut excluded).await,
-        "windows" => windows_interfaces(runner, report, &mut excluded).await,
-        _ => return Err("Unsupported platform".into()),
-    };
+    let interfaces = interfaces(runner, report, &mut excluded).await;
     if let Err(error) = &interfaces {
         return Err(format!(
             "Interface collection incomplete: {error}; no report written"
@@ -473,6 +468,18 @@ pub(super) fn parse_mac_interfaces(input: &str) -> Result<Vec<api::HostFinding>>
         return Err("No interface table was recognized".into());
     }
     Ok(rows)
+}
+async fn interfaces(
+    runner: &mut Runner,
+    report: &mut api::HostReport,
+    excluded: &mut std::collections::BTreeSet<String>,
+) -> Result<()> {
+    match report.platform.as_str() {
+        "macos" => mac_interfaces(runner, report, excluded).await,
+        "linux" => linux_interfaces(runner, report, excluded).await,
+        "windows" => windows_interfaces(runner, report, excluded).await,
+        _ => Err("Unsupported platform".into()),
+    }
 }
 async fn mac_interfaces(
     runner: &mut Runner,
@@ -674,7 +681,7 @@ async fn sockets(runner: &mut Runner, report: &mut api::HostReport) -> Result<()
     match report.platform.as_str() {
         "macos" => {
             let output = runner
-                .run(
+                .list(
                     "/usr/sbin/lsof",
                     &["-nP", "-iTCP", "-sTCP:LISTEN", "-iUDP", "-FpcftnT"],
                 )

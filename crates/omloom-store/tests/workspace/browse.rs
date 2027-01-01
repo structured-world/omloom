@@ -235,9 +235,8 @@ fn navigator_pages_read_a_bounded_number_of_keys() -> TestResult {
     }
     // Most resources are in racks that do not matter here, as in any real inventory.
     let other = create(&store, &actor, K::Rack, "R99")?;
-    for index in 0..300 {
-        child(&store, &actor, &other, K::Device, &format!("host-{index}"))?;
-    }
+    let hosts = (0..300).map(|index| format!("host-{index}"));
+    create_many(&store, &actor, Some(&other), K::Device, hosts, "")?;
     static PORTION: AtomicI64 = AtomicI64::new(0);
     static NEXT: AtomicI64 = AtomicI64::new(0);
     static WIDE: OnceLock<String> = OnceLock::new();
@@ -246,7 +245,7 @@ fn navigator_pages_read_a_bounded_number_of_keys() -> TestResult {
     store.set_diagnostic_query_inputs_check(|statement, parameters| {
         // Relations to a wide rack may be counted by the database, never returned.
         let ends = parameters
-            .filter(|_| statement.contains("{to_asset:end_asset}"))
+            .filter(|_| statement.contains("MATCH (o:OmAsset {asset_id:end_asset})"))
             .and_then(|p| p.get("ends"));
         if let Some(coordinode_core::graph::types::Value::Array(ends)) = ends
             && matches!(ends.as_slice(), [only] if only.as_str() == WIDE.get().map(String::as_str))
@@ -254,8 +253,8 @@ fn navigator_pages_read_a_bounded_number_of_keys() -> TestResult {
             assert!(statement.contains("RETURN count("), "{statement}");
         }
         assert!(
-            !statement.contains("s.parent AS key, s.field AS field")
-                && !statement.contains("count(DISTINCT a.key)")
+            !statement.contains("(s:OmCustomValue")
+                && !statement.contains("count(DISTINCT a.asset_id)")
                 && !statement.contains("local_ip"),
             "unexpected population read: {statement}"
         );
@@ -313,9 +312,8 @@ fn a_sparse_level_is_found_across_portions() -> TestResult {
     let store = Store::open(dir.path(), policy())?;
     let actor = operator();
     let rack = create(&store, &actor, K::Rack, "m rack")?;
-    for index in 0..300 {
-        child(&store, &actor, &rack, K::Device, &format!("a{index:03}"))?;
-    }
+    let first = (0..300).map(|index| format!("a{index:03}"));
+    create_many(&store, &actor, Some(&rack), K::Device, first, "")?;
     for index in 0..20 {
         create(&store, &actor, K::Device, &format!("a{index:03} loose"))?;
         child(&store, &actor, &rack, K::Device, &format!("z{index:03}"))?;
@@ -385,9 +383,8 @@ fn a_level_of_several_owners_lists_each_child_once() -> TestResult {
     };
     compare(13)?;
     // Among many others these owners are read through their own relations instead.
-    for index in 0..150 {
-        create(&store, &actor, K::Device, &format!("other {index}"))?;
-    }
+    let others = (0..150).map(|index| format!("other {index}"));
+    create_many(&store, &actor, None, K::Device, others, "")?;
     compare(13)?;
 
     // A service is contained in its installation and runs on a guest, so the relations of
@@ -477,10 +474,10 @@ fn level_presence_stops_at_one_permitted_match() -> TestResult {
     let before = store.usage()?;
     store.set_diagnostic_query_check(|_, statement| {
         assert!(
-            !statement.contains(" AS ordering") && !statement.contains("r.to_asset AS to_asset"),
+            !statement.contains(" AS ordering") && !statement.contains("o.asset_id AS object"),
             "presence must not retrieve an ordered level or collect its edges: {statement}"
         );
-        if statement.contains("RETURN a.key AS key") {
+        if statement.contains("RETURN a.asset_id AS key") {
             assert!(statement.ends_with(" LIMIT 1"), "{statement}");
         }
     });
@@ -902,9 +899,8 @@ fn a_wide_neighbour_does_not_hide_what_others_own() -> TestResult {
     let narrow = child(&store, &actor, &rack, K::Device, "edge-08")?;
     let empty = child(&store, &actor, &rack, K::Device, "edge-09")?;
     child(&store, &actor, &narrow, K::Port, "1")?;
-    for index in 0..300 {
-        child(&store, &actor, &wide, K::Port, &format!("{index:03}"))?;
-    }
+    let ports = (0..300).map(|index| format!("{index:03}"));
+    create_many(&store, &actor, Some(&wide), K::Port, ports, "")?;
     let page = browse(
         &store,
         &actor,
@@ -934,16 +930,8 @@ fn hidden_resources_do_not_crowd_out_a_visible_one() -> TestResult {
     let actor = operator();
     let rack = create(&store, &actor, K::Rack, "R07")?;
     let wide = child(&store, &actor, &rack, K::Device, "edge-07")?;
-    let mut ports = Vec::new();
-    for index in 0..300 {
-        ports.push(child(
-            &store,
-            &actor,
-            &wide,
-            K::Port,
-            &format!("{index:03}"),
-        )?);
-    }
+    let names = (0..300).map(|index| format!("{index:03}"));
+    let ports = create_many(&store, &actor, Some(&wide), K::Port, names, "")?;
     let childless = |port: Option<&wire::AssetRef>| -> Result<bool, Box<dyn std::error::Error>> {
         let mut restricted = operator();
         restricted.grants[0].scope = Scope::Targets(
@@ -1144,10 +1132,12 @@ fn a_text_lists_each_permitted_match_once() -> TestResult {
     }
     // An empty selection probes relaxed filters. One readable match suffices,
     // even if many resources and several fields per resource match the text.
+    static PROBES: AtomicI64 = AtomicI64::new(0);
     store.set_diagnostic_query_check(|_, statement| {
-        if statement.contains("toLower(s.vtext)") {
+        if statement.contains("a.name_sort CONTAINS") {
+            PROBES.fetch_add(1, Ordering::Relaxed);
             assert!(
-                statement.ends_with("RETURN a.key AS key LIMIT 1"),
+                statement.ends_with("RETURN a.asset_id AS key LIMIT 1"),
                 "presence must not retrieve all matching fields: {statement}"
             );
         }
@@ -1162,6 +1152,249 @@ fn a_text_lists_each_permitted_match_once() -> TestResult {
     assert!(!present(&names_only, "border")?);
     assert!(!present(&actor, "edge 127.0.0.1")?);
     assert!(present(&actor, "edge 192.0.2.7")?);
+    assert!(PROBES.load(Ordering::Relaxed) > 0);
+    Ok(())
+}
+
+// A search looks into built-in values and into searchable defined ones together. A match in
+// either lists the resource once, and only through a value its reader may see.
+#[test]
+fn a_text_is_found_in_built_in_and_defined_values() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let define = |name: &str, searchable| -> Result<String, Error> {
+        let definition = api::Definition {
+            name: name.into(),
+            kinds: vec![K::Device as i32],
+            r#type: api::FieldType::Text as i32,
+            searchable,
+            ..Default::default()
+        };
+        match call(&store, &actor, Command::Definition(definition))? {
+            Reply::Definitions(saved) => saved
+                .items
+                .into_iter()
+                .find(|item| item.name == name)
+                .map(|item| item.id)
+                .ok_or(Error::Missing),
+            _ => Err(Error::Corrupt),
+        }
+    };
+    let note = define("Note", true)?;
+    let unsearched = define("Unsearched", false)?;
+    let device = |fields: &[(&str, &str)]| -> Result<String, Error> {
+        let write = api::Write {
+            kind: K::Device as i32,
+            changes: fields.iter().map(|(n, v)| text_field(n, v)).collect(),
+            ..Default::default()
+        };
+        match call(&store, &actor, Command::Write(write))? {
+            Reply::Mutation(created) => Ok(created.targets[0].asset_id.clone()),
+            _ => Err(Error::Corrupt),
+        }
+    };
+    let named = device(&[("name", "a edge")])?;
+    let noted = device(&[("name", "b spine"), (&note, "Behind the EDGE")])?;
+    let both = device(&[("name", "c edge"), (&note, "edge again")])?;
+    device(&[("name", "d spine"), (&unsearched, "edge")])?;
+    let before = store.usage()?;
+    for (read, expected) in [
+        (Fields::All, vec![&named, &noted, &both]),
+        (Fields::Selected(vec!["name".into()]), vec![&named, &both]),
+        (
+            Fields::Selected(vec!["name".into(), note.clone()]),
+            vec![&named, &noted, &both],
+        ),
+        (Fields::Selected(vec![unsearched.clone()]), vec![]),
+    ] {
+        let mut reader = operator();
+        reader.grants[0].read = read;
+        for limit in [1, 25] {
+            let query = api::Query {
+                search: "Edge".into(),
+                limit,
+                ..query()
+            };
+            let found = browsed_ids(&browse_all(&store, &reader, &query)?);
+            assert_eq!(found.iter().collect::<Vec<_>>(), expected);
+            assert_eq!(found, counted_ids(&store, &reader, &query)?);
+        }
+    }
+    // A reader of the note alone sees no names to order by, but the same resources.
+    let mut reader = operator();
+    reader.grants[0].read = Fields::Selected(vec![note]);
+    let query = api::Query {
+        search: "edge".into(),
+        limit: 25,
+        ..query()
+    };
+    let found: BTreeSet<_> = browsed_ids(&browse_all(&store, &reader, &query)?)
+        .into_iter()
+        .collect();
+    assert_eq!(found, BTreeSet::from([noted, both]));
+    assert_eq!(store.usage()?, before);
+    Ok(())
+}
+
+// A page and a presence probe keep a search inside their own bounded statement. Handing
+// the matches back as a parameter would cost the whole selection for one row, whether they
+// match in a defined value, in a built-in one or by address.
+#[test]
+fn an_uncounted_search_never_collects_its_matches() -> TestResult {
+    const MATCHES: usize = 12;
+    const LIMIT: u32 = 2;
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let definition = api::Definition {
+        name: "Note".into(),
+        kinds: vec![K::Device as i32],
+        r#type: api::FieldType::Text as i32,
+        searchable: true,
+        ..Default::default()
+    };
+    let Reply::Definitions(saved) = call(&store, &actor, Command::Definition(definition))? else {
+        panic!("definitions")
+    };
+    let note = saved
+        .items
+        .iter()
+        .find(|item| item.name == "Note")
+        .ok_or("definition")?
+        .id
+        .clone();
+    for index in 0..MATCHES {
+        let write = api::Write {
+            kind: K::Device as i32,
+            changes: vec![
+                text_field("name", &format!("edge {index:02}")),
+                text_field(&note, "on the edge"),
+            ],
+            ..Default::default()
+        };
+        call(&store, &actor, Command::Write(write))?;
+        let address = api::Address {
+            address: Some("192.0.2.7".into()),
+            ..Default::default()
+        };
+        call(&store, &actor, Command::Address(address))?;
+    }
+    store.set_diagnostic_query_inputs_check(|statement, values| {
+        for value in values.into_iter().flat_map(|values| values.values()) {
+            if let coordinode_core::graph::types::Value::Array(items) = value {
+                // The page itself reads one row more to learn whether anything follows.
+                assert!(
+                    items.len() <= LIMIT as usize + 1,
+                    "{} values are handed to {statement}",
+                    items.len()
+                );
+            }
+        }
+    });
+    for search in ["edge", "192.0.2.7"] {
+        let query = api::Query {
+            search: search.into(),
+            limit: LIMIT,
+            ..query()
+        };
+        let page = browse(&store, &actor, query.clone())?;
+        assert_eq!((page.items.len(), page.more), (LIMIT as usize, true));
+        let Reply::QueryPresence(found) = call(&store, &actor, Command::QueryPresence(query))?
+        else {
+            panic!("presence")
+        };
+        assert!(found.present);
+    }
+    Ok(())
+}
+
+// A search combines with the filter by responsibility: a resource found both by its name
+// and by a defined value is one candidate, and both ways of matching count.
+#[test]
+fn a_search_keeps_to_the_responsible_party() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let definition = api::Definition {
+        name: "Note".into(),
+        kinds: vec![K::Device as i32],
+        r#type: api::FieldType::Text as i32,
+        searchable: true,
+        ..Default::default()
+    };
+    let Reply::Definitions(saved) = call(&store, &actor, Command::Definition(definition))? else {
+        panic!("definitions")
+    };
+    let note = saved
+        .items
+        .iter()
+        .find(|item| item.name == "Note")
+        .ok_or("definition")?
+        .id
+        .clone();
+    let mut owned = Vec::new();
+    for (name, text, owner) in [
+        ("a edge", "edge", true),
+        ("b spine", "edge", true),
+        ("c edge", "core", true),
+        ("d edge", "edge", false),
+        ("e spine", "core", true),
+    ] {
+        let write = api::Write {
+            kind: K::Device as i32,
+            changes: vec![text_field("name", name), text_field(&note, text)],
+            ..Default::default()
+        };
+        let Reply::Mutation(created) = call(&store, &actor, Command::Write(write))? else {
+            panic!("device")
+        };
+        let target = created.targets[0].clone();
+        if owner {
+            if name != "e spine" {
+                owned.push(target.asset_id.clone());
+            }
+            let assignment = api::Responsibility {
+                expected: Some(store.asset((&target).try_into()?)?.revision),
+                target: Some(target),
+                action: api::ResponsibilityAction::Apply as i32,
+                changes: vec![api::ResponsibilityAssignment {
+                    facet: api::ResponsibilityFacet::ClaimedOwner as i32,
+                    mode: api::AssignmentMode::Explicit as i32,
+                    party: Some(api::PartyRef {
+                        issuer: "company.example".into(),
+                        subject: "network".into(),
+                        kind: api::PartyKind::Team as i32,
+                        name: "Network".into(),
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let request = api::Request {
+                command: Some(Command::Responsibility(assignment)),
+                working: Some(api::WorkingContext {
+                    expected: Some(store.usage()?.revision),
+                    ..Default::default()
+                }),
+            };
+            store.workspace(&actor, request, 100)?;
+        }
+    }
+    for limit in [1, 25] {
+        let query = api::Query {
+            search: "edge".into(),
+            limit,
+            responsibility: Some(api::ResponsibilityFilter {
+                facet: api::ResponsibilityFacet::ClaimedOwner as i32,
+                issuer: "company.example".into(),
+                subject: "network".into(),
+            }),
+            ..query()
+        };
+        assert_eq!(browsed_ids(&browse_all(&store, &actor, &query)?), owned);
+        assert_eq!(counted_ids(&store, &actor, &query)?, owned);
+    }
     Ok(())
 }
 

@@ -1,36 +1,56 @@
 //! Explicit disclosure profiles derive availability from current authoritative bindings.
 use super::*;
+use crate::disk::{
+    stored::{ASSET_ID, INCARNATION},
+    table::{Column, Table, Type, table},
+};
 use crate::requirements::{Decision, Reason, State};
 
-fn offer_key(id: &str) -> Result<String> {
-    id.parse::<AuthorityId>().map_err(|_| Error::Invalid)?;
-    Ok(format!("physical-offer/{id}"))
-}
-fn offer_parent(enclosure: AssetRef) -> String {
-    format!("physical-offers/{}", network::identity(enclosure))
-}
+const MAX_OFFERS: usize = 64;
+/// The enclosure whose space is offered.
+const ENCLOSURE: Column = ASSET_ID.indexed();
+
+pub(super) static OFFER: Table = table!(
+    "OmPhysicalOffer",
+    "offer_id",
+    |_| Ok(Class::Inventory),
+    &[
+        ENCLOSURE,
+        INCARNATION,
+        Column::new("publisher", Type::Text).required(),
+        Column::new("recipient", Type::Text).required(),
+        Column::new("name", Type::Text).required(),
+        Column::new("revision", Type::Int).required(),
+        Column::new("revoked", Type::Flag).required(),
+        // Which limits the recipient learns about besides free space.
+        Column::new("mass", Type::Flag).required(),
+        Column::new("power", Type::Flag).required(),
+        Column::new("cooling", Type::Flag).required(),
+    ],
+    records::VOLUME,
+);
+
 fn offer(row: &Properties) -> Result<api::PhysicalOffer> {
-    let flags = number(row, "vint")?;
-    if flags > 7 {
-        return Err(Error::Corrupt);
-    }
-    let key = string(row, "key")?;
+    let flag = |name: &str| match row.get(name) {
+        Some(Value::Bool(value)) => Ok(*value),
+        _ => Err(Error::Corrupt),
+    };
     Ok(api::PhysicalOffer {
-        id: Some(
-            key.strip_prefix("physical-offer/")
-                .ok_or(Error::Corrupt)?
-                .into(),
-        ),
-        enclosure: Some(target_wire(target(row)?)),
+        id: Some(string(row, "offer_id")?),
+        enclosure: Some(target_wire(stored::resource(row)?)),
         region: read_volume(row)?,
-        recipient: string(row, "source")?,
+        recipient: string(row, "recipient")?,
         name: string(row, "name")?,
         revision: number(row, "revision")?,
-        revoked: row.get("vflag") == Some(&Value::Bool(true)),
-        mass: flags & 1 != 0,
-        power: flags & 2 != 0,
-        cooling: flags & 4 != 0,
+        revoked: flag("revoked")?,
+        mass: flag("mass")?,
+        power: flag("power")?,
+        cooling: flag("cooling")?,
     })
+}
+fn offer_id(id: &str) -> Result<&str> {
+    id.parse::<AuthorityId>().map_err(|_| Error::Invalid)?;
+    Ok(id)
 }
 impl Tx<'_> {
     fn offer_publisher(
@@ -90,56 +110,51 @@ impl Tx<'_> {
             }
         }
         let key = match &value.id {
-            Some(id) => offer_key(id)?,
-            None => format!("physical-offer/{}", AuthorityId::generate()),
+            Some(id) => offer_id(id)?.to_owned(),
+            None => AuthorityId::generate().to_string(),
         };
-        if let Some(prior) = self.get(&key)? {
-            if string(&prior, "owner")? != context.actor {
+        let prior = self.find(&OFFER, &key)?;
+        if let Some(prior) = &prior {
+            if string(prior, "publisher")? != context.actor {
                 return Err(Error::Denied);
             }
-            if target(&prior)? != enclosure || number(&prior, "revision")? != value.revision {
+            if stored::resource(prior)? != enclosure || number(prior, "revision")? != value.revision
+            {
                 return Err(Error::Conflict);
             }
-            if offer(&prior)? == value {
+            if offer(prior)? == value {
                 return Ok(value);
             }
         } else {
             if value.id.is_some() || value.revision != 0 {
                 return Err(Error::Missing);
             }
-            let rows = self.query(
-                "MATCH (n:OmRow {parent:$parent}) RETURN {key:n.key} AS p LIMIT 65",
-                params([("parent", text(offer_parent(enclosure)))]),
-            )?;
-            if rows.len() >= 64 {
+            if self
+                .find_by(&OFFER, &ENCLOSURE, asset_key(enclosure))?
+                .len()
+                >= MAX_OFFERS
+            {
                 return Err(Error::Limit);
             }
         }
         value.revision = number(&self.root, "revision")?
             .checked_add(1)
             .ok_or(Error::Limit)?;
-        let mut row = target_props(enclosure);
+        let mut row = stored::resource_props(enclosure);
         row.extend(props([
-            ("owner", text(&context.actor)),
+            ("publisher", text(&context.actor)),
             ("name", text(&value.name)),
-            ("source", text(&value.recipient)),
-            ("vflag", Value::Bool(value.revoked)),
-            (
-                "vint",
-                int(u64::from(value.mass)
-                    | u64::from(value.power) << 1
-                    | u64::from(value.cooling) << 2)?,
-            ),
+            ("recipient", text(&value.recipient)),
+            ("revoked", Value::Bool(value.revoked)),
+            ("mass", Value::Bool(value.mass)),
+            ("power", Value::Bool(value.power)),
+            ("cooling", Value::Bool(value.cooling)),
             ("revision", int(value.revision)?),
         ]));
         write_volume(&mut row, value.region.as_ref().ok_or(Error::Invalid)?)?;
-        self.put(&key, &offer_parent(enclosure), Class::Inventory, row)?;
+        self.save_against(&OFFER, &key, row, prior.as_ref())?;
         self.audit(&key, &context.actor, "physical-offer", value.revision, now)?;
-        value.id = Some(
-            key.strip_prefix("physical-offer/")
-                .ok_or(Error::Corrupt)?
-                .into(),
-        );
+        value.id = Some(key);
         Ok(value)
     }
     pub(super) fn physical_offers(
@@ -153,10 +168,17 @@ impl Tx<'_> {
         let after = request
             .after
             .as_deref()
-            .map(offer_key)
+            .map(offer_id)
             .transpose()?
             .unwrap_or_default();
-        let rows=self.query("MATCH (n:OmRow {parent:$parent}) WHERE n.owner=$owner AND n.key>$after RETURN properties(n) AS p ORDER BY n.key LIMIT 26",params([("parent",text(offer_parent(enclosure))),("owner",text(&context.actor)),("after",text(after))]))?;
+        let rows = self.query(
+            "MATCH (n:OmPhysicalOffer {asset_id:$enclosure}) WHERE n.publisher=$publisher AND n.offer_id>$after RETURN properties(n) AS p ORDER BY n.offer_id LIMIT 26",
+            params([
+                ("enclosure", text(asset_key(enclosure))),
+                ("publisher", text(&context.actor)),
+                ("after", text(after)),
+            ]),
+        )?;
         let offers = rows
             .iter()
             .take(25)
@@ -174,21 +196,23 @@ impl Tx<'_> {
         context: &Context,
         request: api::PhysicalOfferRead,
     ) -> Result<(api::PhysicalOffer, Decision)> {
-        let row = self.get(&offer_key(&request.id)?)?.ok_or(Error::Denied)?;
-        let enclosure = target(&row)?;
+        let row = self
+            .find(&OFFER, offer_id(&request.id)?)?
+            .ok_or(Error::Denied)?;
+        let offer = offer(&row)?;
+        let enclosure = stored::resource(&row)?;
         let root = self.asset(enclosure)?;
-        if (string(&row, "source")? != context.actor && string(&row, "owner")? != context.actor)
+        if (offer.recipient != context.actor && string(&row, "publisher")? != context.actor)
             || !context.field(
                 enclosure,
                 number(&root, "kind")? as i32,
                 "physical_availability",
                 false,
             )
-            || row.get("vflag") == Some(&Value::Bool(true))
+            || offer.revoked
         {
             return Err(Error::Denied);
         }
-        let offer = offer(&row)?;
         if self.root.get("restored") == Some(&Value::Bool(true)) {
             return Ok((offer, Decision::unknown(Reason::Stale)));
         }
@@ -268,15 +292,8 @@ impl Tx<'_> {
         &mut self,
         enclosure: AssetRef,
     ) -> Result<()> {
-        let rows = self.query(
-            "MATCH (n:OmRow {parent:$parent}) RETURN {key:n.key} AS p LIMIT 65",
-            params([("parent", text(offer_parent(enclosure)))]),
-        )?;
-        if rows.len() > 64 {
-            return Err(Error::Corrupt);
-        }
-        for row in rows {
-            self.delete(&string(&row, "key")?)?;
+        for row in self.find_by(&OFFER, &ENCLOSURE, asset_key(enclosure))? {
+            self.remove_against(&OFFER, &string(&row, "offer_id")?, &row)?;
         }
         Ok(())
     }

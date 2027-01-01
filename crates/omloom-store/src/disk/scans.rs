@@ -1,5 +1,70 @@
-use super::*;
+use super::{
+    table::{Column, Table, Type, table},
+    *,
+};
 use omloom_contracts::ids::{ConnectionId, ScanId};
+
+const CONNECTION_ID: Column = Column::new("connection_id", Type::Text).required();
+const SCAN_ID: Column = Column::new("scan_id", Type::Text).required();
+const SOURCE_OBJECT: Column = Column::new("source_object", Type::Text)
+    .required()
+    .indexed();
+
+/// How far the current scan of one connection got, and what its review holds.
+pub(super) static SCAN: Table = table!(
+    "OmSourceScan",
+    "connection_id",
+    |_| Ok(Class::Checkpoint),
+    &[
+        SCAN_ID,
+        Column::new("epoch", Type::Int).required(),
+        Column::new("completeness", Type::Int).required(),
+        Column::new("cursor", Type::Text),
+        // Recognises a repeated page after a lost reply.
+        Column::new("digest", Type::Bytes),
+        Column::new("snapshot_revision", Type::Text),
+        Column::new("review_rows", Type::Int).required(),
+        Column::new("review_bytes", Type::Int).required(),
+    ],
+);
+
+/// An object a source reported that nobody has accepted into the inventory.
+pub(super) static CANDIDATE: Table = table!(
+    "OmReviewCandidate",
+    "source_object",
+    |_| Ok(Class::Review),
+    &[
+        CONNECTION_ID,
+        Column::new("candidate_id", Type::Text).required(),
+        Column::new("object_kind", Type::Text).required(),
+        Column::new("object_id", Type::Text).required(),
+        Column::new("lifetime", Type::Text),
+        Column::new("kind", Type::Int).required(),
+        SCAN_ID,
+        Column::new("source_id", Type::Text).required(),
+        Column::new("source_revision", Type::Text),
+        Column::new("observed_at", Type::Int).required(),
+        Column::new("valid_until", Type::Int).required(),
+        Column::new("expires", Type::Int).required(),
+    ],
+);
+
+/// One reported value. It outlives the window it was first seen in: a repeated
+/// report moves only the candidate's window.
+pub(super) static CANDIDATE_VALUE: Table = table!(
+    "OmReviewValue",
+    "candidate_field",
+    |_| Ok(Class::Review),
+    &[
+        SOURCE_OBJECT,
+        CONNECTION_ID,
+        value::FIELD,
+        value::TEXT,
+        value::INTEGER,
+        value::FLAG,
+        value::EQUIPMENT,
+    ],
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanState {
@@ -11,12 +76,10 @@ pub struct ScanState {
     pub review_rows: u64,
     pub review_bytes: u64,
 }
-fn head_key(connection: &str) -> String {
-    format!("scan/{connection}")
-}
-fn candidate_key(connection: &str, kind: &str, id: &str) -> String {
+/// Provider names are arbitrary text, so each part is encoded before joining.
+fn source_object(connection: &str, kind: &str, id: &str) -> String {
     format!(
-        "candidate/{connection}/{}/{}",
+        "{connection}/{}/{}",
         hex(kind.as_bytes()),
         hex(id.as_bytes())
     )
@@ -97,12 +160,15 @@ fn scan_digest(batch: &wire::ScanBatch) -> Result<[u8; 32]> {
 }
 fn scan_state(p: &Properties) -> Result<ScanState> {
     Ok(ScanState {
-        scan: string(p, "scan")?.parse().map_err(|_| Error::Corrupt)?,
+        scan: string(p, "scan_id")?.parse().map_err(|_| Error::Corrupt)?,
         epoch: number(p, "epoch")?,
         cursor: p.get("cursor").and_then(Value::as_str).map(str::to_owned),
         completeness: wire::ScanCompleteness::try_from(number(p, "completeness")? as i32)
             .map_err(|_| Error::Corrupt)?,
-        snapshot_revision: p.get("snapshot").and_then(Value::as_str).map(str::to_owned),
+        snapshot_revision: p
+            .get("snapshot_revision")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         review_rows: number(p, "review_rows")?,
         review_bytes: number(p, "review_bytes")?,
     })
@@ -116,9 +182,9 @@ impl Store {
         connection: ConnectionId,
         expected_epoch: Option<u64>,
     ) -> Result<ScanState> {
-        let key = head_key(&connection.to_string());
+        let key = connection.to_string();
         let mut tx = self.begin()?;
-        let old = tx.get(&key)?;
+        let old = tx.find(&SCAN, &key)?;
         if old.as_ref().map(|p| number(p, "epoch")).transpose()? != expected_epoch {
             return Err(Error::Conflict);
         }
@@ -127,8 +193,8 @@ impl Store {
             .checked_add(1)
             .ok_or(Error::Limit)?;
         let scan = ScanId::generate();
-        let mut p = props([
-            ("scan", text(scan.to_string())),
+        let p = props([
+            ("scan_id", text(scan.to_string())),
             ("epoch", int(epoch)?),
             ("completeness", int(wire::ScanCompleteness::Partial as u64)?),
             (
@@ -149,17 +215,18 @@ impl Store {
             ),
         ]);
         let state = scan_state(&p)?;
-        p.insert("connection".into(), text(connection.to_string()));
-        tx.put_against(&key, "scans", Class::Checkpoint, p, old.as_ref())?;
+        tx.save_against(&SCAN, &key, p, old.as_ref())?;
         tx.commit()?;
         Ok(state)
     }
     pub fn scan_state(&self, connection: ConnectionId) -> Result<ScanState> {
-        scan_state(
-            &self
-                .read(&head_key(&connection.to_string()))?
+        let tx = self.begin()?;
+        let state = scan_state(
+            &tx.find(&SCAN, &connection.to_string())?
                 .ok_or(Error::Missing)?,
-        )
+        )?;
+        tx.commit()?;
+        Ok(state)
     }
 
     /// Candidates and source checkpoint commit together. Complete/denied scans
@@ -169,13 +236,13 @@ impl Store {
             return Err(Error::Invalid);
         };
         let digest = scan_digest(batch)?;
-        let key = head_key(&batch.connection_id);
         let mut tx = self.begin()?;
-        let mut head = tx.get(&key)?.ok_or(Error::Missing)?;
-        if tx.root.get("restored") == Some(&Value::Bool(true)) {
-            return Err(Error::RecoveryRequired);
-        }
-        if head.get("scan").and_then(Value::as_str) != Some(batch.scan_id.as_str()) {
+        let stored = tx
+            .find(&SCAN, &batch.connection_id)?
+            .ok_or(Error::Missing)?;
+        tx.require_unfenced()?;
+        let mut head = stored.clone();
+        if head.get("scan_id").and_then(Value::as_str) != Some(batch.scan_id.as_str()) {
             return Err(Error::Conflict);
         }
         if head.get("cursor").and_then(Value::as_str) == Some(batch.cursor.as_str()) {
@@ -197,9 +264,9 @@ impl Store {
         for candidate in &batch.candidates {
             let object = candidate.source.as_ref().ok_or(Error::Invalid)?;
             let evidence = candidate.evidence.as_ref().ok_or(Error::Invalid)?;
-            let candidate_key =
-                candidate_key(&batch.connection_id, &object.object_kind, &object.object_id);
-            let previous = tx.children(&candidate_key)?;
+            let object_key =
+                source_object(&batch.connection_id, &object.object_kind, &object.object_id);
+            let previous = tx.find_by(&CANDIDATE_VALUE, &SOURCE_OBJECT, &object_key)?;
             let by_field: BTreeMap<&str, &Properties> = previous
                 .iter()
                 .map(|p| {
@@ -219,13 +286,13 @@ impl Store {
                     .and_then(Value::as_str)
                     .ok_or(Error::Corrupt)?;
                 if !keep.contains(name) {
-                    tx.delete(&string(p, "key")?)?;
+                    tx.remove_against(&CANDIDATE_VALUE, &format!("{object_key}/{name}"), p)?;
                 }
             }
             let expires = expires.min(evidence.valid_until_ms);
             let p = props([
-                ("candidate", text(&candidate.candidate_id)),
-                ("connection", text(&batch.connection_id)),
+                ("candidate_id", text(&candidate.candidate_id)),
+                ("connection_id", text(&batch.connection_id)),
                 ("object_kind", text(&object.object_kind)),
                 ("object_id", text(&object.object_id)),
                 (
@@ -236,36 +303,32 @@ impl Store {
                         .map_or(Value::Null, text),
                 ),
                 ("kind", Value::Int(candidate.kind.into())),
-                ("scan", text(&batch.scan_id)),
-                ("source", text(&evidence.source_id)),
+                ("scan_id", text(&batch.scan_id)),
+                ("source_id", text(&evidence.source_id)),
                 (
                     "source_revision",
                     evidence.source_revision.as_ref().map_or(Value::Null, text),
                 ),
-                ("observed", int(evidence.observed_at_ms)?),
-                ("valid", int(evidence.valid_until_ms)?),
+                ("observed_at", int(evidence.observed_at_ms)?),
+                ("valid_until", int(evidence.valid_until_ms)?),
                 ("expires", int(expires)?),
             ]);
-            tx.put(
-                &candidate_key,
-                &format!("review/{}", batch.connection_id),
-                Class::Review,
-                p,
-            )?;
+            tx.save(&CANDIDATE, &object_key, p)?;
             for field in &evidence.fields {
                 let old = by_field.get(field.name.as_str()).copied();
-                if old.is_some_and(|p| inventory::field_matches(field, p)) {
+                if let Some(old) = old
+                    && value::matches(field, old)?
+                {
                     continue;
                 }
-                let mut p = inventory::field_props(field)?;
+                let mut p = value::properties(field)?;
                 p.extend(props([
-                    ("connection", text(&batch.connection_id)),
-                    ("expires", int(expires)?),
+                    ("source_object", text(&object_key)),
+                    ("connection_id", text(&batch.connection_id)),
                 ]));
-                tx.put_against(
-                    &format!("{candidate_key}/{}", field.name),
-                    &candidate_key,
-                    Class::Review,
+                tx.save_against(
+                    &CANDIDATE_VALUE,
+                    &format!("{object_key}/{}", field.name),
                     p,
                     old,
                 )?;
@@ -276,11 +339,10 @@ impl Store {
         head.insert("digest".into(), digest_value(digest));
         head.insert("completeness".into(), Value::Int(batch.completeness.into()));
         head.insert(
-            "snapshot".into(),
+            "snapshot_revision".into(),
             batch.snapshot_revision.as_ref().map_or(Value::Null, text),
         );
-        operations::strip_envelope(&mut head);
-        tx.put(&key, "scans", Class::Checkpoint, head)?;
+        tx.save_against(&SCAN, &batch.connection_id, head, Some(&stored))?;
         tx.commit()?;
         Ok(())
     }
@@ -297,26 +359,25 @@ impl Store {
             return Err(Error::Invalid);
         }
         bounded(id)?;
-        let key = candidate_key(&connection.to_string(), kind, id);
+        let connection = connection.to_string();
+        let key = source_object(&connection, kind, id);
         let tx = self.begin()?;
-        let p = tx.get(&key)?.ok_or(Error::Missing)?;
-        let head = tx
-            .get(&head_key(&connection.to_string()))?
-            .ok_or(Error::Corrupt)?;
-        if p.get("scan") != head.get("scan") {
+        let p = tx.find(&CANDIDATE, &key)?.ok_or(Error::Missing)?;
+        let head = tx.find(&SCAN, &connection)?.ok_or(Error::Corrupt)?;
+        if p.get("scan_id") != head.get("scan_id") {
             return Err(Error::Expired);
         }
         if number(&p, "expires")? <= now {
             return Err(Error::Expired);
         }
         let mut fields = Vec::new();
-        for child in tx.children(&key)? {
-            fields.push(inventory::read_field(&child)?);
+        for claimed in tx.find_by(&CANDIDATE_VALUE, &SOURCE_OBJECT, &key)? {
+            fields.push(value::read(&claimed)?);
         }
         let result = wire::Candidate {
-            candidate_id: string(&p, "candidate")?,
+            candidate_id: string(&p, "candidate_id")?,
             source: Some(wire::SourceIdentity {
-                connection_id: connection.to_string(),
+                connection_id: connection,
                 object: Some(wire::SourceObject {
                     object_kind: string(&p, "object_kind")?,
                     object_id: string(&p, "object_id")?,
@@ -328,15 +389,15 @@ impl Store {
             }),
             kind: number(&p, "kind")? as i32,
             observation: Some(wire::Observation {
-                scan_id: Some(string(&p, "scan")?),
+                scan_id: Some(string(&p, "scan_id")?),
                 evidence: Some(wire::Evidence {
-                    source_id: string(&p, "source")?,
+                    source_id: string(&p, "source_id")?,
                     source_revision: p
                         .get("source_revision")
                         .and_then(Value::as_str)
                         .map(str::to_owned),
-                    observed_at_ms: number(&p, "observed")?,
-                    valid_until_ms: number(&p, "valid")?,
+                    observed_at_ms: number(&p, "observed_at")?,
+                    valid_until_ms: number(&p, "valid_until")?,
                     fields,
                 }),
             }),
@@ -371,8 +432,8 @@ fn update_review_scope(
 
 impl Tx<'_> {
     pub(super) fn review_removed(&mut self, connection: &str, rows: u64, bytes: u64) -> Result<()> {
-        let key = head_key(connection);
-        let mut p = self.get(&key)?.ok_or(Error::Corrupt)?;
+        let old = self.find(&SCAN, connection)?.ok_or(Error::Corrupt)?;
+        let mut p = old.clone();
         let rows = number(&p, "review_rows")?
             .checked_sub(rows)
             .ok_or(Error::Corrupt)?;
@@ -381,8 +442,7 @@ impl Tx<'_> {
             .ok_or(Error::Corrupt)?;
         p.insert("review_rows".into(), int(rows)?);
         p.insert("review_bytes".into(), int(bytes)?);
-        operations::strip_envelope(&mut p);
-        self.put(&key, "scans", Class::Checkpoint, p)?;
+        self.save_against(&SCAN, connection, p, Some(&old))?;
         Ok(())
     }
 }

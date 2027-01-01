@@ -1,139 +1,66 @@
 use super::*;
 use api::{reply::Result as Reply, request::Command};
 
-// Retired device roles remain explicitly removable without allowing new roles or bypassing grants/CAS.
+// Only an installation runs guests, so a device never holds the role: not by an edit, not at
+// creation, not cleared, and not in a whole record a provider saves.
 #[test]
-fn legacy_device_role_can_be_cleared_but_never_assigned() -> TestResult {
+fn a_device_never_holds_the_virtualization_role() -> TestResult {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path(), policy())?;
     let actor = operator();
-    let mut old = asset();
-    old.intended.push(wire::IntendedField {
-        field: Some(text_field(
-            "virtualization_role",
-            "VIRTUALIZATION_ROLE_HYPERVISOR",
-        )),
-        authority_id: old.intended[0].authority_id.clone(),
-    });
-    let target = old.target.clone().ok_or("target")?;
-    store.save_asset(
-        &admit(wire::record::Body::Asset(old)),
-        None,
-        "provider",
-        100,
-    )?;
-    drop(store);
-    let store = Store::open(dir.path(), policy())?;
-    let actions = |context: &Context| -> Result<api::Actions, Error> {
-        let Reply::Actions(actions) = within(
-            &store,
-            context,
-            focused(&store, &target)?,
-            Command::Prepare(api::Prepare::default()),
-        )?
-        else {
-            return Err(Error::Corrupt);
-        };
-        Ok(actions)
+    let target = create(&store, &actor, K::Device, "host")?;
+    let Reply::Actions(actions) = within(
+        &store,
+        &actor,
+        focused(&store, &target)?,
+        Command::Prepare(api::Prepare::default()),
+    )?
+    else {
+        return Err("actions".into());
     };
-    assert!(
-        actions(&actor)?
-            .fields
-            .iter()
-            .any(|f| f == "virtualization_role")
-    );
-    let mut hidden = actor.clone();
-    hidden.grants[0].read = Fields::Selected(vec!["name".into()]);
-    assert!(
-        !actions(&hidden)?
-            .fields
-            .iter()
-            .any(|f| f == "virtualization_role")
-    );
-    let mut denied = actor.clone();
-    denied.grants[0].write = Fields::Selected(vec!["name".into()]);
-    assert!(
-        !actions(&denied)?
-            .fields
-            .iter()
-            .any(|f| f == "virtualization_role")
-    );
+    assert!(actions.fields.iter().any(|f| f == "name"));
+    assert!(!actions.fields.iter().any(|f| f == "virtualization_role"));
+    let before = store.usage()?;
+    let role = text_field("virtualization_role", "VIRTUALIZATION_ROLE_HYPERVISOR");
     let clear = wire::Field {
         name: "virtualization_role".into(),
         value: Some(wire::field::Value::Clear(wire::NullValue::NullValue as i32)),
     };
-    let write = api::Write {
-        target: Some(target.clone()),
-        expected: Some(1),
-        kind: K::Device as i32,
-        changes: vec![clear.clone()],
-        ..Default::default()
-    };
-    let clean = create(&store, &actor, K::Device, "No retired role")?;
-    let before = store.usage()?;
-    let mut absent = write.clone();
-    absent.target = Some(clean);
-    assert!(matches!(
-        call(&store, &actor, Command::Write(absent)),
-        Err(Error::Invalid)
-    ));
-    assert!(matches!(
-        call(&store, &denied, Command::Write(write.clone())),
-        Err(Error::Denied)
-    ));
-    let mut stale = write.clone();
-    stale.expected = Some(0);
-    assert!(matches!(
-        call(&store, &actor, Command::Write(stale)),
-        Err(Error::Conflict)
-    ));
-    let mut assign = write.clone();
-    assign.changes = vec![text_field(
-        "virtualization_role",
-        "VIRTUALIZATION_ROLE_HYPERVISOR",
-    )];
-    assert_eq!(
-        refused_field(call(&store, &actor, Command::Write(assign))),
-        ("write.changes[0].value".into(), FieldReason::NotApplicable)
-    );
-    assert!(matches!(
-        call(
-            &store,
-            &actor,
-            Command::Write(api::Write {
-                kind: K::Device as i32,
-                changes: vec![text_field("name", "new"), clear.clone()],
-                ..Default::default()
-            })
-        ),
-        Err(Error::Invalid)
-    ));
+    for change in [&role, &clear] {
+        let edit = api::Write {
+            target: Some(target.clone()),
+            expected: Some(1),
+            kind: K::Device as i32,
+            changes: vec![change.clone()],
+            ..Default::default()
+        };
+        assert_eq!(
+            refused_field(call(&store, &actor, Command::Write(edit))),
+            ("write.changes[0].value".into(), FieldReason::NotApplicable)
+        );
+        let creation = api::Write {
+            kind: K::Device as i32,
+            changes: vec![text_field("name", "new"), change.clone()],
+            ..Default::default()
+        };
+        assert_eq!(
+            refused_field(call(&store, &actor, Command::Write(creation))),
+            ("write.changes[1].value".into(), FieldReason::NotApplicable)
+        );
+        let mut record = asset();
+        record.intended.push(wire::IntendedField {
+            field: Some(change.clone()),
+            authority_id: record.intended[0].authority_id.clone(),
+        });
+        let saved = store.save_asset(
+            &admit(wire::record::Body::Asset(record)),
+            None,
+            "provider",
+            100,
+        );
+        assert!(matches!(saved, Err(Error::Invalid)), "{saved:?}");
+    }
     assert_eq!(store.usage()?, before);
-    call(&store, &actor, Command::Write(write.clone()))?;
-    let fields = detail(&store, &actor, &target)?.item.ok_or("item")?.fields;
-    assert!(fields.contains(&clear));
-    assert!(fields.contains(&text_field("name", "host")));
-    assert!(
-        !actions(&actor)?
-            .fields
-            .iter()
-            .any(|f| f == "virtualization_role")
-    );
-    let after = store.usage()?;
-    let mut repeat = write;
-    repeat.expected = Some(2);
-    call(&store, &actor, Command::Write(repeat))?;
-    assert_eq!(store.usage()?, after);
-    drop(store);
-    let store = Store::open(dir.path(), policy())?;
-    let accepted = store.asset(AssetRef::try_from(&target)?)?;
-    assert_eq!(accepted.revision, 2);
-    assert!(
-        accepted
-            .intended
-            .iter()
-            .any(|f| f.field.as_ref() == Some(&clear))
-    );
     Ok(())
 }
 
@@ -2137,7 +2064,7 @@ fn address_resolution_is_atomic_and_preserves_conflicting_facts() -> TestResult 
     // Settle fixture journal work before measuring the rejected request itself.
     store.diagnostic_database().persist()?;
     let before = store.usage()?;
-    let syncs = store.diagnostic_database().engine().journal_syncs();
+    let syncs = store.diagnostic_journal_syncs()?;
     assert!(matches!(
         within(
             &store,
@@ -2151,7 +2078,7 @@ fn address_resolution_is_atomic_and_preserves_conflicting_facts() -> TestResult 
         Err(Error::Denied)
     ));
     assert_eq!(store.usage()?, before);
-    assert_eq!(store.diagnostic_database().engine().journal_syncs(), syncs);
+    assert_eq!(store.diagnostic_journal_syncs()?, syncs);
     within(
         &store,
         &actor,
@@ -2561,7 +2488,7 @@ fn child_attachment_is_atomic_and_does_not_inherit_grants() -> TestResult {
         },
     ];
     let before = store.usage()?;
-    let syncs = store.diagnostic_database().engine().journal_syncs();
+    let syncs = store.diagnostic_journal_syncs()?;
     let outcome = within(
         &store,
         &limited,
@@ -2575,7 +2502,7 @@ fn child_attachment_is_atomic_and_does_not_inherit_grants() -> TestResult {
     );
     assert!(matches!(outcome, Err(Error::Denied)));
     assert_eq!(store.usage()?, before);
-    assert_eq!(store.diagnostic_database().engine().journal_syncs(), syncs);
+    assert_eq!(store.diagnostic_journal_syncs()?, syncs);
     drop(store);
     let store = Store::open(dir.path(), policy())?;
     let Reply::Page(page) = call(&store, &actor, Command::Query(query()))? else {
@@ -2662,7 +2589,7 @@ fn address_facts_survive_reopen_without_topology_and_deduplicate_updates() -> Te
     }
     assert_ne!(references[0], references[1]);
     let before = store.usage()?;
-    let syncs = store.diagnostic_database().engine().journal_syncs();
+    let syncs = store.diagnostic_journal_syncs()?;
     within(
         &store,
         &actor,
@@ -2693,7 +2620,7 @@ fn address_facts_survive_reopen_without_topology_and_deduplicate_updates() -> Te
     };
     assert_eq!(page.total, 0);
     assert_eq!(store.usage()?, before);
-    assert_eq!(store.diagnostic_database().engine().journal_syncs(), syncs);
+    assert_eq!(store.diagnostic_journal_syncs()?, syncs);
     drop(store);
     let store = Store::open(dir.path(), policy())?;
     assert!(
@@ -2749,7 +2676,7 @@ fn peer_relationships_require_the_enclosing_context_for_every_edit() -> TestResu
         Command::Relation(request.clone()),
     )?;
     let unchanged = store.usage()?;
-    let syncs = store.diagnostic_database().engine().journal_syncs();
+    let syncs = store.diagnostic_journal_syncs()?;
     within(
         &store,
         &actor,
@@ -2757,7 +2684,7 @@ fn peer_relationships_require_the_enclosing_context_for_every_edit() -> TestResu
         Command::Relation(request),
     )?;
     assert_eq!(store.usage()?, unchanged);
-    assert_eq!(store.diagnostic_database().engine().journal_syncs(), syncs);
+    assert_eq!(store.diagnostic_journal_syncs()?, syncs);
     let Reply::Detail(read) = within(
         &store,
         &actor,

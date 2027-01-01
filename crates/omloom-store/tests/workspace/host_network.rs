@@ -261,6 +261,105 @@ fn unnamed_service_network_evidence_remains_readable() -> TestResult {
     Ok(())
 }
 
+// A removed service takes only its own sockets out of the installation's source. The
+// source counts what is left, or the next report is measured against a wrong total.
+#[test]
+fn removing_a_service_takes_only_its_sockets() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let device = create(&store, &actor, K::Device, "Host")?;
+    let os = child(&store, &actor, &device, K::SoftwareInstallation, "OS")?;
+    let initial = store.usage()?;
+    let kept = child(&store, &actor, &os, K::Service, "Kept")?;
+    let removed = child(&store, &actor, &os, K::Service, "Removed")?;
+    let socket = |service: &wire::AssetRef, port| api::SocketBind {
+        service: Some(service.clone()),
+        protocol: "tcp".into(),
+        family: "IPv4".into(),
+        bind: "192.0.2.10".into(),
+        port,
+        ..Default::default()
+    };
+    let report = api::HostNetwork {
+        installation: Some(os.clone()),
+        source: "collector".into(),
+        basis: "boot".into(),
+        observed_at: 100,
+        socket_coverage: "verified".into(),
+        route_coverage: "not collected".into(),
+        application_coverage: "not collected".into(),
+        packet_filter_coverage: "not collected".into(),
+        sockets: vec![
+            socket(&kept, 80),
+            socket(&removed, 81),
+            socket(&removed, 82),
+        ],
+        ..Default::default()
+    };
+    scoped(&store, &actor, &os, Command::HostNetwork(report))?;
+    let remove = |target: &wire::AssetRef| -> Result<Reply, Error> {
+        let Reply::Detail(detail) = call(
+            &store,
+            &actor,
+            Command::Read(api::Read {
+                target: Some(target.clone()),
+                ..Default::default()
+            }),
+        )?
+        else {
+            panic!("detail")
+        };
+        for relation in detail.relations {
+            call(
+                &store,
+                &actor,
+                Command::Relation(api::Relationship {
+                    relation: Some(relation),
+                    remove: true,
+                }),
+            )?;
+        }
+        call(
+            &store,
+            &actor,
+            Command::Bulk(api::Bulk {
+                targets: vec![target.clone()],
+                expected: store.usage()?.revision,
+                remove: true,
+                ..Default::default()
+            }),
+        )
+    };
+    remove(&removed)?;
+    let Reply::Detail(detail) = call(
+        &store,
+        &actor,
+        Command::Read(api::Read {
+            target: Some(os.clone()),
+            ..Default::default()
+        }),
+    )?
+    else {
+        panic!("detail")
+    };
+    assert_eq!(
+        detail.host_network[0]
+            .observations
+            .iter()
+            .map(|fact| fact.value.clone())
+            .collect::<Vec<_>>(),
+        [Some(api::network_observation::Value::Socket(socket(
+            &kept, 80
+        )))]
+    );
+    remove(&kept)?;
+    let class = omloom_store::Class::Inventory as usize;
+    // The installation keeps its source and what the source covered, no facts.
+    assert_eq!(store.usage()?.rows[class], initial.rows[class] + 2);
+    Ok(())
+}
+
 // Bulk retirement must reclaim incarnation-owned observations, not just direct asset children.
 #[test]
 fn bulk_removal_reclaims_current_network_and_address_facts() -> TestResult {
@@ -732,7 +831,7 @@ fn listener_context_and_detail_do_not_depend_on_other_network_sections() -> Test
         && o.basis == "boot-b"));
     // Fault injection proves a service read never decodes another section's body.
     store.diagnostic_database().execute_cypher_shared(
-        "MATCH (n:OmRow {layer:'network-route'}) SET n.payload=$bad",
+        "MATCH (n:OmNetworkRoute) SET n.payload=$bad",
         Some(std::collections::HashMap::from([(
             "bad".into(),
             Value::Binary(vec![255]),

@@ -11,7 +11,7 @@ impl Tx<'_> {
         let mut nodes = BTreeMap::new();
         let mut owners: BTreeMap<AssetRef, BTreeSet<AssetRef>> = BTreeMap::new();
         for row in rows {
-            let root = target(row)?;
+            let root = stored::resource(row)?;
             origins.insert(root, BTreeSet::from([root]));
             if number(row, "kind")? == wire::AssetKind::VirtualMachine as u64 {
                 nodes.insert(root, row.clone());
@@ -24,8 +24,8 @@ impl Tx<'_> {
         while !frontier.is_empty() {
             let mut next = BTreeSet::new();
             for (child, parent, _) in self.context_edges(context, &frontier, false)? {
-                let child = target(&child)?;
-                let target = target(&parent)?;
+                let child = stored::resource(&child)?;
+                let target = stored::resource(&parent)?;
                 let inherited = origins.get(&child).ok_or(Error::Corrupt)?.clone();
                 let kind = number(&parent, "kind")? as i32;
                 if kind == wire::AssetKind::VirtualMachine as i32 {
@@ -96,7 +96,7 @@ impl Tx<'_> {
         while !frontier.is_empty() {
             let mut next = BTreeSet::new();
             for (parent, child, _) in self.context_edges(context, &frontier, true)? {
-                let child_target = target(&child)?;
+                let child_target = stored::resource(&child)?;
                 let kind = number(&child, "kind")? as i32;
                 // A nested VM is a different participant. Only its own selected
                 // root may claim its interfaces; lateral On links are never followed.
@@ -112,7 +112,7 @@ impl Tx<'_> {
                 }
                 let key = asset_key(child_target);
                 let owner = *owner_by_key
-                    .get(&asset_key(target(&parent)?))
+                    .get(&asset_key(stored::resource(&parent)?))
                     .ok_or(Error::Corrupt)?;
                 if let Some(prior) = owner_by_key.get(&key)
                     && *prior != owner
@@ -226,7 +226,7 @@ impl Store {
         // Only this candidate page receives owner/address hints. They are not
         // loaded for segment lists or unrelated VMs.
         let rows = tx.query(
-            "UNWIND $keys AS key MATCH (a:OmRow {key:key}) RETURN properties(a) AS p",
+            "UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key}) RETURN properties(a) AS p",
             params([(
                 "keys",
                 Value::Array(
@@ -306,77 +306,69 @@ impl Store {
         let sources = tx.segment_sources(context, &vms)?;
         let source_keys: BTreeSet<_> = sources.keys().map(|t| asset_key(*t)).collect();
         let mut values = HashMap::new();
-        let visible_from = assets::visible_clause_for(context, Some("relations"), &mut values, "a");
-        let visible_to = assets::visible_clause_for(context, Some("relations"), &mut values, "b");
+        let visible_from = assets::visible_clause_for(context, Some("relations"), &mut values, "s");
+        let visible_to = assets::visible_clause_for(context, Some("relations"), &mut values, "o");
         values.insert("after".into(), text(after));
-        values.insert("kind".into(), int(wire::RelationKind::On as u64)?);
         // Both input cohorts enter through indexed keys and native adjacency.
         // The union is explicit and bounded; no estate-wide asset scan is needed.
         let mut rows = BTreeMap::new();
         for (keys, path) in [
             (
                 &source_keys,
-                "(a:OmRow {key:key})-[:OmRelationFrom]->(r:OmRow)-[:OmRelationTo]->(b:OmRow)",
+                "(s:OmAsset {asset_id:key})-[r:`ON`]->(o:OmAsset)",
             ),
-            (
-                &domains,
-                "(b:OmRow {key:key})<-[:OmRelationTo]-(r:OmRow)<-[:OmRelationFrom]-(a:OmRow)",
-            ),
+            (&domains, "(o:OmAsset {asset_id:key})<-[r:`ON`]-(s:OmAsset)"),
         ] {
             if keys.is_empty() {
                 continue;
             }
             let mut parameters = values.clone();
             parameters.insert("keys".into(), Value::Array(keys.iter().map(text).collect()));
-            let found = tx.raw(&format!("UNWIND $keys AS key MATCH {path} WHERE r.kind=$kind AND r.key>$after AND a.parent='assets' AND b.parent='assets' AND a.incarnation=r.incarnation AND b.incarnation=r.to_incarnation AND a.adoption={} AND b.adoption={} AND (a.kind={} OR a.kind={}) AND b.kind={} AND {visible_from} AND {visible_to} RETURN DISTINCT properties(a) AS a, properties(b) AS b, properties(r) AS r ORDER BY r.key LIMIT 26", wire::Adoption::Adopted as i32, wire::Adoption::Adopted as i32, wire::AssetKind::VirtualMachine as i32, wire::AssetKind::Interface as i32, wire::AssetKind::L2Domain as i32), parameters)?;
+            let found = tx.raw(&format!("UNWIND $keys AS key MATCH {path} WHERE r.relation_id>$after AND s.adoption={} AND o.adoption={} AND (s.kind={} OR s.kind={}) AND o.kind={} AND {visible_from} AND {visible_to} RETURN properties(s) AS source, properties(o) AS segment, {FACTS} AS relation, r.relation_id AS ordering ORDER BY ordering LIMIT 26", wire::Adoption::Adopted as i32, wire::Adoption::Adopted as i32, wire::AssetKind::VirtualMachine as i32, wire::AssetKind::Interface as i32, wire::AssetKind::L2Domain as i32), parameters)?;
             for mut value in found {
-                let (Some(Value::Map(a)), Some(Value::Map(b)), Some(Value::Map(r))) =
-                    (value.remove("a"), value.remove("b"), value.remove("r"))
-                else {
+                let (Some(Value::Map(a)), Some(Value::Map(b)), Some(Value::Map(r))) = (
+                    value.remove("source"),
+                    value.remove("segment"),
+                    value.remove("relation"),
+                ) else {
                     return Err(Error::Corrupt);
                 };
-                rows.insert(string(&r, "key")?, (a, b, r));
+                rows.insert(string(&r, "relation_id")?, (a, b, r));
             }
         }
         let more = rows.len() > 25;
         let mut unknown_sources = Vec::new();
         for (row, _, _) in rows.values().take(25) {
-            if !sources.contains_key(&target(row)?) {
+            if !sources.contains_key(&stored::resource(row)?) {
                 unknown_sources.push(row.clone());
             }
         }
         let subjects = tx.segment_subjects(context, &unknown_sources)?;
-        let authority = if rows.is_empty() {
-            None
-        } else {
-            tx.get("workspace/authority")?
-                .as_ref()
-                .map(|row| string(row, "authority"))
-                .transpose()?
-        };
+        let authority = tx.workspace_authority()?;
         let mut entries = Vec::with_capacity(rows.len().min(25));
         let mut last = None;
         for (key, (a, b, r)) in rows.into_iter().take(25) {
-            let source = target(&a)?;
+            let source = stored::resource(&a)?;
+            let segment = stored::resource(&b)?;
             let subject = sources
                 .get(&source)
                 .and_then(|item| sources.get(&item.1))
                 .map(|item| item.0.clone())
                 .or_else(|| subjects.get(&source).cloned());
-            let relation = inventory::relation_projection(&r)?;
+            let relation = Link::read(&r)?.wire();
             let refinable = if let Some(subject) = &subject {
                 context.can_edit_relations(
                     parse_target(subject.target.as_ref())?,
                     wire::AssetKind::VirtualMachine as i32,
                 ) && context.can_edit_relations(source, number(&a, "kind")? as i32)
-                    && context.can_edit_relations(target(&b)?, wire::AssetKind::L2Domain as i32)
-                    && authority.as_deref() == Some(relation.authority_id.as_str())
+                    && context.can_edit_relations(segment, wire::AssetKind::L2Domain as i32)
+                    && relation.authority_id == authority
             } else {
                 false
             };
             entries.push(api::SegmentMembership {
                 source: Some(summary(context, source, &a)?),
-                segment: Some(summary(context, target(&b)?, &b)?),
+                segment: Some(summary(context, segment, &b)?),
                 relation: Some(relation),
                 subject,
                 refinable,

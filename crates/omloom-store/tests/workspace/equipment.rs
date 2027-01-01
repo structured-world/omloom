@@ -64,6 +64,122 @@ fn read(store: &Store, actor: &Context, target: &wire::AssetRef) -> Result<api::
     }
 }
 
+fn of_private_model() -> wire::Field {
+    wire::Field {
+        name: "model".into(),
+        value: Some(V::Equipment(wire::EquipmentClaim {
+            basis: "Chassis label".into(),
+            assertion: Some(A::Model(wire::EquipmentReference {
+                issuer: "private/owner".into(),
+                key: "twin-chassis".into(),
+                basis: "measured/v1".into(),
+            })),
+        })),
+    }
+}
+
+// Devices of one model share its reference and nothing else: naming the model stores no
+// resource for it, equally named bays stay apart with their own parts, and a device that
+// matches no model stays usable. Two installations of a release share that release.
+#[test]
+fn devices_of_one_model_keep_their_own_bays_and_parts() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let release = create(&store, &actor, K::SoftwareRelease, "Router OS 7")?;
+    let product = create(&store, &actor, K::SoftwareProduct, "Router OS")?;
+    software::link(&store, &release, &product, wire::RelationKind::ReleaseOf)?;
+    let mut twins = Vec::new();
+    for name in ["left", "right"] {
+        let device = create(&store, &actor, K::Device, name)?;
+        let inventory = |store: &Store| -> Result<u64, Error> {
+            Ok(store.usage()?.rows[omloom_store::Class::Inventory as usize])
+        };
+        let rows = inventory(&store)?;
+        write(&store, &actor, &device, vec![of_private_model()])?;
+        assert_eq!(inventory(&store)?, rows, "a model is only referred to");
+        let bay = physical::position_fixture(
+            &store,
+            &actor,
+            device.clone(),
+            "disk/1",
+            api::PhysicalComponentKind::Disk,
+        )?;
+        let disk = create(
+            &store,
+            &actor,
+            K::PhysicalComponent,
+            &format!("{name} disk"),
+        )?;
+        software::link(&store, &disk, &bay, wire::RelationKind::InstalledIn)?;
+        let system = create(
+            &store,
+            &actor,
+            K::SoftwareInstallation,
+            &format!("{name} system"),
+        )?;
+        software::link(&store, &device, &system, wire::RelationKind::Contains)?;
+        software::link(
+            &store,
+            &system,
+            &release,
+            wire::RelationKind::InstalledRelease,
+        )?;
+        twins.push((device, bay, disk, system));
+    }
+    let unmatched = create(&store, &actor, K::Device, "unlabelled")?;
+    drop(store);
+
+    let store = Store::open(dir.path(), policy())?;
+    let model = |device: &wire::AssetRef| -> Result<Option<wire::Field>, Error> {
+        let item = read(&store, &actor, device)?.item.ok_or(Error::Corrupt)?;
+        Ok(item.fields.into_iter().find(|field| field.name == "model"))
+    };
+    let far_ends = |from: &wire::AssetRef, kind: wire::RelationKind| -> Result<Vec<_>, Error> {
+        Ok(read(&store, &actor, from)?
+            .relations
+            .into_iter()
+            .filter(|relation| relation.kind == kind as i32 && relation.from.as_ref() == Some(from))
+            .filter_map(|relation| relation.to)
+            .collect())
+    };
+    assert_ne!(twins[0].1, twins[1].1, "equal bay names are two bays");
+    for (device, bay, disk, system) in &twins {
+        assert_eq!(model(device)?, Some(of_private_model()));
+        assert_eq!(
+            far_ends(disk, wire::RelationKind::InstalledIn)?,
+            std::slice::from_ref(bay)
+        );
+        assert_eq!(
+            far_ends(system, wire::RelationKind::InstalledRelease)?,
+            std::slice::from_ref(&release)
+        );
+    }
+    assert_eq!(model(&unmatched)?, None);
+    Ok(())
+}
+
+// A card lists facts as the server sends them: the name leads, and neither the alphabet nor
+// the order in which the facts were entered moves it.
+#[test]
+fn a_card_lists_the_name_before_the_other_facts() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let device = create(&store, &actor, K::Device, "Edge router")?;
+    for (field, value) in [
+        ("serial", "S-1"),
+        ("manufacturer", "Maker"),
+        ("description", "Spare"),
+    ] {
+        write(&store, &actor, &device, vec![text_field(field, value)])?;
+    }
+    let item = read(&store, &actor, &device)?.item.ok_or("item")?;
+    let names: Vec<_> = item.fields.iter().map(|field| &*field.name).collect();
+    assert_eq!(names, ["name", "description", "manufacturer", "serial"]);
+    Ok(())
+}
+
 #[test]
 fn partial_equipment_refinement_keeps_identity_current_only_and_reopenable() -> TestResult {
     // Different classification axes and twelve visible bays never instantiate disks.
@@ -425,9 +541,9 @@ fn equipment_csv_empty_cells_preserve_unknown_and_existing_values() -> TestResul
 }
 
 #[test]
-fn legacy_equipment_evidence_survives_full_save_and_freshness_refresh() -> TestResult {
-    // Older stores admitted scalar evidence that new equipment edits must reject.
-    use coordinode_core::graph::types::Value;
+fn equipment_evidence_survives_full_save_and_freshness_refresh() -> TestResult {
+    // A rename or a newer window must not disturb what sources and the operator said,
+    // and a refused value must leave every one of them as it was.
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path(), policy())?;
     let mut record = asset();
@@ -454,28 +570,13 @@ fn legacy_equipment_evidence_survives_full_save_and_freshness_refresh() -> TestR
         "fixture",
         100,
     )?;
-    let legacy = "x".repeat(200);
-    for suffix in [
-        format!("observed/{observed}/manufacturer"),
-        format!("imported/{imported}/manufacturer"),
-        "intent/manufacturer".into(),
-    ] {
-        store.diagnostic_database().execute_cypher_shared(
-            "MATCH (n:OmRow {key:$key}) SET n.vtext=$value RETURN n.key",
-            Some(std::collections::HashMap::from([
-                (
-                    "key".into(),
-                    Value::String(format!("asset/{}/{suffix}", identity.asset)),
-                ),
-                ("value".into(), Value::String(legacy.clone())),
-            ])),
-            None,
-            None,
-            None,
-        )?;
-    }
     let mut current = store.asset(identity)?;
-    current.intended[0].field = Some(text_field("name", "Renamed legacy device"));
+    current
+        .intended
+        .iter_mut()
+        .find(|v| v.field.as_ref().is_some_and(|f| f.name == "name"))
+        .ok_or("name")?
+        .field = Some(text_field("name", "Renamed device"));
     store.save_asset(
         &admit(wire::record::Body::Asset(current.clone())),
         Some(current.revision),
@@ -498,7 +599,7 @@ fn legacy_equipment_evidence_survives_full_save_and_freshness_refresh() -> TestR
     let mut after = store.asset(identity)?;
     for group in after.observed.iter().chain(&after.imported) {
         let evidence = group.evidence.as_ref().ok_or("evidence")?;
-        assert_eq!(evidence.fields, vec![text_field("manufacturer", &legacy)]);
+        assert_eq!(evidence.fields, vec![text_field("manufacturer", "HPE")]);
         assert_eq!(evidence.observed_at_ms, 300);
     }
     let before = store.usage()?;
@@ -523,24 +624,25 @@ fn legacy_equipment_evidence_survives_full_save_and_freshness_refresh() -> TestR
             .asset(identity)?
             .intended
             .iter()
-            .any(|v| v.field == Some(text_field("manufacturer", &legacy)))
+            .any(|v| v.field == Some(text_field("manufacturer", "HPE")))
     );
-    let mut reassigned = store.asset(identity)?;
-    reassigned
+    let mut lengthened = store.asset(identity)?;
+    lengthened
         .intended
         .iter_mut()
         .find(|v| v.field.as_ref().is_some_and(|f| f.name == "manufacturer"))
         .ok_or("manufacturer")?
-        .authority_id = omloom_contracts::ids::AuthorityId::generate().to_string();
+        .field = Some(text_field("manufacturer", &"y".repeat(200)));
     assert_eq!(
         refused_field(store.save_asset(
-            &admit(wire::record::Body::Asset(reassigned.clone())),
-            Some(reassigned.revision),
+            &admit(wire::record::Body::Asset(lengthened.clone())),
+            Some(lengthened.revision),
             "fixture",
             400
         )),
         ("manufacturer".into(), FieldReason::TooLong { bytes: 160 })
     );
+    assert_eq!(store.usage()?, before);
     Ok(())
 }
 
@@ -690,12 +792,9 @@ fn hidden_equipment_payload_is_not_decoded_or_explained() -> TestResult {
     let target = create(&store, &actor, K::Device, "Visible device")?;
     write(&store, &actor, &target, vec![possibilities()])?;
     store.diagnostic_database().execute_cypher_shared(
-        "MATCH (n:OmRow {key:$key}) SET n.payload=$payload RETURN n.key",
+        "MATCH (n:OmAsset {asset_id:$asset}) SET n.model_claim=$payload",
         Some(std::collections::HashMap::from([
-            (
-                "key".into(),
-                Value::String(format!("asset/{}/intent/model", target.asset_id)),
-            ),
+            ("asset".into(), Value::String(target.asset_id.clone())),
             ("payload".into(), Value::Binary(vec![255])),
         ])),
         None,
@@ -755,8 +854,9 @@ fn equivalent_measurements_do_not_rewrite_the_field() -> TestResult {
     };
     write(&store, &actor, &target, vec![field.clone()])?;
     let before = store.usage()?;
-    let key = format!("asset/{}/intent/height", target.asset_id);
-    let version = row_version(&store, &key)?;
+    // The value lives in the one record of its resource.
+    const RESOURCE: &str = "MATCH (n:OmAsset {asset_id:$key}) RETURN id(n) AS id";
+    let version = record_version(&store, RESOURCE, &target.asset_id)?;
     let Some(V::Equipment(c)) = &mut field.value else {
         panic!()
     };
@@ -767,7 +867,7 @@ fn equivalent_measurements_do_not_rewrite_the_field() -> TestResult {
     q.scale = 0;
     write(&store, &actor, &target, vec![field.clone()])?;
     assert_eq!(store.usage()?, before);
-    assert_eq!(row_version(&store, &key)?, version);
+    assert_eq!(record_version(&store, RESOURCE, &target.asset_id)?, version);
     assert!(
         read(&store, &actor, &target)?
             .item

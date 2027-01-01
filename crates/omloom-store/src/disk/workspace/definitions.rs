@@ -1,7 +1,31 @@
 use super::*;
+use crate::disk::table::{Column, Table, Type, table};
+
+/// Stored values one change of a definition may rewrite in its transaction.
+const MAX_MIGRATED_VALUES: usize = 10_000;
+
+/// A field an administrator added. Its identifier names the field on resources.
+pub(in crate::disk) static DEFINITION: Table = table!(
+    "OmFieldDefinition",
+    "definition_id",
+    |_| Ok(Class::Inventory),
+    &[
+        Column::new("name", Type::Text).required(),
+        Column::new("description", Type::Text).required(),
+        Column::new("value_type", Type::Int).required(),
+        // In ascending order, so the same set is the same value.
+        Column::new("kinds", Type::Ints).required(),
+        Column::new("choices", Type::Texts).required(),
+        Column::new("searchable", Type::Flag).required(),
+        Column::new("retired", Type::Flag).required(),
+        Column::new("revision", Type::Int).required(),
+        // Moves when stored values change their meaning.
+        Column::new("generation", Type::Int).required(),
+    ],
+);
 
 pub(super) fn definition(p: &Properties) -> Result<api::Definition> {
-    let mut kinds = match p.get("kinds") {
+    let kinds = match p.get("kinds") {
         Some(Value::Array(v)) => v
             .iter()
             .map(|v| {
@@ -12,15 +36,11 @@ pub(super) fn definition(p: &Properties) -> Result<api::Definition> {
             .collect::<Result<Vec<_>>>()?,
         _ => return Err(Error::Corrupt),
     };
-    kinds.sort_unstable();
     Ok(api::Definition {
-        id: string(p, "key")?
-            .strip_prefix("definition/")
-            .ok_or(Error::Corrupt)?
-            .into(),
-        name: string(p, "label")?,
-        description: string(p, "help")?,
-        r#type: number(p, "definition_type")? as i32,
+        id: string(p, "definition_id")?,
+        name: string(p, "name")?,
+        description: string(p, "description")?,
+        r#type: number(p, "value_type")? as i32,
         kinds,
         choices: read_strings(p, "choices")?,
         searchable: flag(p, "searchable")?,
@@ -32,9 +52,9 @@ pub(super) fn definition(p: &Properties) -> Result<api::Definition> {
 fn properties(d: &api::Definition) -> Result<Properties> {
     validate_definition(d)?;
     Ok(props([
-        ("label", text(&d.name)),
-        ("help", text(&d.description)),
-        ("definition_type", Value::Int(d.r#type.into())),
+        ("name", text(&d.name)),
+        ("description", text(&d.description)),
+        ("value_type", Value::Int(d.r#type.into())),
         ("revision", int(d.revision)?),
         ("generation", int(d.generation)?),
         (
@@ -214,7 +234,7 @@ fn convert(
 
 impl Tx<'_> {
     pub(super) fn workspace_definitions(&self, context: &Context) -> Result<Vec<api::Definition>> {
-        self.workspace_rows("definitions", MAX_DEFINITIONS)?
+        self.all(&DEFINITION, MAX_DEFINITIONS)?
             .iter()
             .map(definition)
             .filter(|r| match r {
@@ -252,10 +272,7 @@ impl Store {
             None
         } else {
             d.id.parse::<AuthorityId>().map_err(|_| Error::Invalid)?;
-            Some(
-                tx.get(&format!("definition/{}", d.id))?
-                    .ok_or(Error::Missing)?,
-            )
+            Some(tx.find(&DEFINITION, &d.id)?.ok_or(Error::Missing)?)
         };
         if let Some(row) = &old {
             let previous = definition(row)?;
@@ -277,13 +294,7 @@ impl Store {
         }
         d.revision = d.revision.checked_add(1).ok_or(Error::Limit)?;
         tx.require_definition_capacity(&d)?;
-        tx.put_against(
-            &format!("definition/{}", d.id),
-            "definitions",
-            Class::Inventory,
-            properties(&d)?,
-            old.as_ref(),
-        )?;
+        tx.save_against(&DEFINITION, &d.id, properties(&d)?, old.as_ref())?;
         tx.audit(
             &format!("definition/{}", d.id),
             &context.actor,
@@ -310,12 +321,11 @@ impl Store {
         if migration.conversions.len() > 128 {
             return Err(Error::Limit);
         }
-        let key = format!("definition/{}", next.id);
         let mut tx = self.begin()?;
         if number(&tx.root, "revision")? != migration.expected {
             return Err(Error::Conflict);
         }
-        let old = tx.get(&key)?.ok_or(Error::Missing)?;
+        let old = tx.find(&DEFINITION, &next.id)?.ok_or(Error::Missing)?;
         let previous = definition(&old)?;
         next.generation = previous.generation;
         let meaning_changed = next.r#type != previous.r#type
@@ -326,28 +336,28 @@ impl Store {
         }
         // One bounded atomic migration. Failure/crash leaves definition and values
         // together on their prior generation, requiring no application history.
-        let values = tx.query("MATCH (n:OmRow {layer:'intent'}) WHERE n.field=$field RETURN properties(n) AS p LIMIT 10001", params([("field", text(&next.id))]))?;
-        if values.len() > 10_000 {
+        let values = tx.values_of_definition(&next.id, MAX_MIGRATED_VALUES)?;
+        if values.len() > MAX_MIGRATED_VALUES {
             return Err(Error::Limit);
         }
         let mut staged = Vec::with_capacity(values.len());
         let mut bytes = 0usize;
+        let mut unchanged = true;
         let mut preview = api::MigrationPreview {
             revision: migration.expected,
             affected: values.len() as u64,
             ..Default::default()
         };
         for row in &values {
-            let parent = string(row, "parent")?;
-            let asset = tx.get(&parent)?.ok_or(Error::Corrupt)?;
-            let target = super::super::target(&asset)?;
+            let asset = tx.resource(custom::owner(row)?)?.ok_or(Error::Corrupt)?;
+            let target = stored::resource(&asset)?;
             let kind = number(&asset, "kind")? as i32;
             if !context.field(target, kind, &next.id, false)
                 || !context.field(target, kind, &next.id, true)
             {
                 return Err(Error::Denied);
             }
-            let value = super::super::inventory::read_field(row)?;
+            let value = custom::read(row)?.field.ok_or(Error::Corrupt)?;
             let applicable = next.kinds.contains(&kind);
             let replacement = if !applicable && migration.remove_inapplicable {
                 preview.removed += 1;
@@ -370,7 +380,7 @@ impl Store {
                         if preview.issues.len() < 32 {
                             preview.issues.push(api::MigrationIssue {
                                 target: Some(target_wire(target)),
-                                value: Some(value),
+                                value: Some(value.clone()),
                                 diagnostic: if applicable {
                                     "Repair this value or supply an explicit valid conversion.".into()
                                 } else {
@@ -389,7 +399,8 @@ impl Store {
             if bytes > 8 * 1_048_576 {
                 return Err(Error::Limit);
             }
-            staged.push(replacement);
+            unchanged &= replacement.as_ref() == Some(&value);
+            staged.push((target, replacement));
         }
         let affected = staged.len() as u64;
         if !migration.apply {
@@ -399,13 +410,7 @@ impl Store {
         if preview.invalid != 0 {
             return Err(Error::Invalid);
         }
-        if next == previous
-            && values.iter().zip(&staged).all(|(row, value)| {
-                value
-                    .as_ref()
-                    .is_some_and(|value| super::super::inventory::field_matches(value, row))
-            })
-        {
+        if next == previous && unchanged {
             return Ok(reply(api::reply::Result::Mutation(api::Mutation {
                 revision: tx.commit()?,
                 targets: Vec::new(),
@@ -418,44 +423,14 @@ impl Store {
             }
             next.revision = next.revision.checked_add(1).ok_or(Error::Limit)?;
             tx.require_definition_capacity(&next)?;
-            for (row, value) in values.iter().zip(&staged) {
-                let changed = if let Some(value) = value {
-                    let mut data = super::super::inventory::field_props(value)?;
-                    data.extend(props([
-                        ("layer", text("intent")),
-                        ("authority", text(string(row, "authority")?)),
-                    ]));
-                    tx.put_against(
-                        &string(row, "key")?,
-                        &string(row, "parent")?,
-                        Class::Inventory,
-                        data,
-                        Some(row),
-                    )?
-                } else {
-                    tx.delete(&string(row, "key")?)?;
-                    true
-                };
-                let parent = string(row, "parent")?;
-                let asset = tx.get(&parent)?.ok_or(Error::Corrupt)?;
-                if changed || meaning_changed {
-                    tx.workspace_advance(
-                        super::super::target(&asset)?,
-                        &context.actor,
-                        "definition.value-migrated",
-                        now,
-                    )?;
+            for (row, (target, value)) in values.iter().zip(staged) {
+                if tx.replace_custom_value(row, value.as_ref())? || meaning_changed {
+                    tx.workspace_advance(target, &context.actor, "definition.value-migrated", now)?;
                 }
             }
-            tx.put_against(
-                &key,
-                "definitions",
-                Class::Inventory,
-                properties(&next)?,
-                Some(&old),
-            )?;
+            tx.save_against(&DEFINITION, &next.id, properties(&next)?, Some(&old))?;
             tx.audit(
-                &key,
+                &format!("definition/{}", next.id),
                 &context.actor,
                 "definition.migrated",
                 next.revision,
@@ -481,30 +456,23 @@ impl Store {
             return Err(Error::Invalid);
         }
         if let Some(cursor) = after {
-            cursor
-                .strip_prefix("definition/")
-                .ok_or(Error::Invalid)?
-                .parse::<AuthorityId>()
-                .map_err(|_| Error::Invalid)?;
+            cursor.parse::<AuthorityId>().map_err(|_| Error::Invalid)?;
         }
         let mut tx = self.begin()?;
-        let mut rows = tx.query("MATCH (n:OmRow {parent:'definitions'}) WHERE n.retired=true AND ($after IS NULL OR n.key>$after) RETURN properties(n) AS p ORDER BY n.key LIMIT $limit", params([("after", after.map(text).unwrap_or(Value::Null)), ("limit", int(u64::from(limit)+1)?)]))?;
+        let mut rows = tx.query("MATCH (n:OmFieldDefinition) WHERE n.retired=true AND ($after IS NULL OR n.definition_id>$after) RETURN properties(n) AS p ORDER BY n.definition_id LIMIT $limit", params([("after", after.map(text).unwrap_or(Value::Null)), ("limit", int(u64::from(limit)+1)?)]))?;
         let cursor = if rows.len() > usize::from(limit) {
             rows.truncate(usize::from(limit));
-            Some(string(rows.last().ok_or(Error::Corrupt)?, "key")?)
+            Some(string(rows.last().ok_or(Error::Corrupt)?, "definition_id")?)
         } else {
             None
         };
+        let reported = tx.reported_fields(&rows)?;
         let mut removed = 0;
         let mut pinned = 0;
         for row in rows {
-            let definition = definition(&row)?;
-            let current = tx.query(
-                "MATCH (n:OmRow) WHERE n.field=$field RETURN properties(n) AS p LIMIT 1",
-                params([("field", text(&definition.id))]),
-            )?;
-            if current.is_empty() {
-                tx.delete(&string(&row, "key")?)?;
+            let id = string(&row, "definition_id")?;
+            if !reported.contains(&id) && tx.values_of_definition(&id, 0)?.is_empty() {
+                tx.remove_against(&DEFINITION, &id, &row)?;
                 removed += 1;
             } else {
                 pinned += 1;
@@ -520,19 +488,41 @@ impl Store {
 }
 
 impl Tx<'_> {
+    /// Which of the definitions a source or a candidate under review still has a
+    /// value for. No index serves this rare question, so one scan answers it for all.
+    fn reported_fields(&self, definitions: &[Properties]) -> Result<BTreeSet<String>> {
+        let mut reported = BTreeSet::new();
+        if definitions.is_empty() {
+            return Ok(reported);
+        }
+        let ids = definitions
+            .iter()
+            .map(|row| row.get(DEFINITION.key).cloned().ok_or(Error::Corrupt))
+            .collect::<Result<Vec<_>>>()?;
+        for table in [&evidence::SOURCE_CLAIM, &scans::CANDIDATE_VALUE] {
+            let fields = self.query(
+                &format!(
+                    "MATCH (n:{}) WHERE n.field IN $ids WITH DISTINCT n.field AS field RETURN {{field:field}} AS p",
+                    table.label
+                ),
+                params([("ids", Value::Array(ids.clone()))]),
+            )?;
+            for field in &fields {
+                reported.insert(string(field, "field")?);
+            }
+        }
+        Ok(reported)
+    }
+
     fn require_definition_capacity(&self, next: &api::Definition) -> Result<()> {
         let size = next.encoded_len();
         let mut bytes = 1 + prost::length_delimiter_len(size) + size;
         let mut count = 1;
-        let key = format!("definition/{}", next.id);
         // Check the unfiltered schema in the mutation transaction, so every authorized
         // subset fits the transport without adding counters or work to metadata reads.
-        let rows = self.query(
-            "MATCH (n:OmRow {parent:'definitions'}) RETURN properties(n) AS p LIMIT 129",
-            None,
-        )?;
+        let rows = self.all(&DEFINITION, MAX_DEFINITIONS)?;
         for row in &rows {
-            if row.get("key").and_then(Value::as_str) == Some(key.as_str()) {
+            if row.get("definition_id").and_then(Value::as_str) == Some(next.id.as_str()) {
                 continue;
             }
             count += 1;
@@ -632,12 +622,6 @@ impl Tx<'_> {
                 _ => Err(mistyped(value)),
             },
             "virtualization_role" => {
-                // Existing on-disk device fields may be explicitly retired, never reassigned.
-                if kind == wire::AssetKind::Device as i32
-                    && matches!(value.value, Some(field::Value::Clear(EXPLICIT_CLEAR)))
-                {
-                    return Ok(());
-                }
                 if kind != wire::AssetKind::SoftwareInstallation as i32 {
                     return refused(FieldReason::NotApplicable);
                 }
@@ -786,7 +770,7 @@ impl Tx<'_> {
                     .parse::<AuthorityId>()
                     .map_err(|_| Error::Invalid)?;
                 let row = self
-                    .get(&format!("definition/{}", value.name))?
+                    .find(&DEFINITION, &value.name)?
                     .ok_or(Error::Incomplete)?;
                 let d = definition(&row)?;
                 if d.retired || !d.kinds.contains(&kind) {

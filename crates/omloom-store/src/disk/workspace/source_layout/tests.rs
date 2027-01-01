@@ -1,26 +1,14 @@
-use super::*;
+use super::{mappings::HOST_MAPPING, *};
 type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
-// An upgraded native import must qualify the previous source window before
-// advancing its mapping, preserving omitted facts without a second source slot.
+// A native import must attribute a source without a binding, seen in the window of
+// its previous report, before advancing its mapping: omitted facts stay, and no
+// second source slot is taken.
 #[test]
-fn newer_host_import_qualifies_legacy_network_before_checkpoint() -> TestResult {
+fn newer_host_import_qualifies_an_unbound_network_source_before_its_checkpoint() -> TestResult {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path(), policy())?;
-    let context = Context {
-        actor: "test".into(),
-        fixture: "operator".into(),
-        grants: vec![Grant {
-            scope: Scope::All,
-            read: Fields::All,
-            write: Fields::All,
-            writable: true,
-        }],
-        teams: Vec::new(),
-        recipients: Vec::new(),
-        schema_admin: false,
-        authority_revision: 1,
-    };
+    let context = context();
     let mut request = api::HostImport {
         source: "Collector".into(),
         report: Some(Box::new(api::HostReport {
@@ -82,33 +70,28 @@ fn newer_host_import_qualifies_legacy_network_before_checkpoint() -> TestResult 
     };
     import(request.clone())?;
     let mut tx = store.begin()?;
-    let mappings = tx.query("MATCH (n:OmRow {source:'Collector'}) WHERE n.key STARTS WITH 'host-mapping/' RETURN properties(n) AS p", None)?;
-    assert_eq!(mappings.len(), 1);
-    let target = super::super::super::target(&mappings[0])?;
+    let mapped = tx.all(&HOST_MAPPING, 2)?;
+    assert_eq!(mapped.len(), 1);
+    let target = stored::resource(&mapped[0])?;
     let name = "Collector / routes";
-    let binding = format!("{}/routes", string(&mappings[0], "key")?);
+    let binding = format!("{}/routes", string(&mapped[0], "mapping_id")?);
     let native = Family::Network.key(target, name, Some(&binding));
-    let legacy = Family::Network.key(target, name, None);
+    let unbound = Family::Network.key(target, name, None);
     tx.relocate_source(
         None,
         Relocation {
             from: target,
             to: target,
             old: &native,
-            new: &legacy,
+            new: &unbound,
             name,
             binding: None,
             family: Family::Network,
         },
     )?;
-    let mut row = data(tx.get(&legacy)?.ok_or(Error::Missing)?);
+    let mut row = tx.find(&NETWORK_SOURCE, &unbound)?.ok_or(Error::Missing)?;
     row.remove("binding");
-    tx.put(
-        &legacy,
-        &Family::Network.parent(target),
-        Class::Inventory,
-        row,
-    )?;
+    tx.save(&NETWORK_SOURCE, &unbound, row)?;
     tx.commit()?;
     let report = request.report.as_mut().ok_or(Error::Invalid)?;
     report.observed_at = 200;
@@ -118,22 +101,51 @@ fn newer_host_import_qualifies_legacy_network_before_checkpoint() -> TestResult 
     import(request)?;
     let tx = store.begin()?;
     assert!(
-        tx.get(&legacy)?.is_none(),
-        "proven legacy source must be relocated"
+        tx.find(&NETWORK_SOURCE, &unbound)?.is_none(),
+        "a proven source must be relocated"
     );
-    assert_eq!(tx.fact_rows(&Family::Network.parent(target), 8)?.len(), 1);
-    let facts = tx.fact_rows(&format!("{native}/routes"), 64)?;
-    assert_eq!(facts.len(), 2);
-    let mut windows = Vec::new();
-    for fact in facts {
-        let freshness = tx
-            .get(&format!("{}/freshness", string(&fact, "key")?))?
-            .ok_or(Error::Corrupt)?;
-        windows.push(number(&freshness, "observed")?);
-    }
-    windows.sort();
-    assert_eq!(windows, vec![100, 200]);
+    assert_eq!(tx.current_sources(Family::Network, target)?.len(), 1);
+    assert_eq!(seen(&tx, &ROUTE, &native)?, [100, 200]);
     Ok(())
+}
+/// When each fact of a source was last seen.
+fn seen(tx: &Tx<'_>, table: &Table, source: &str) -> Result<Vec<u64>> {
+    let facts = tx.current_facts(table, source, 64)?;
+    let mut seen = tx
+        .fact_windows(&facts)?
+        .values()
+        .map(|window| number(window, "observed_at"))
+        .collect::<Result<Vec<_>>>()?;
+    seen.sort();
+    Ok(seen)
+}
+/// The mapping a source left when its last report was accepted.
+fn map(
+    tx: &mut Tx<'_>,
+    binding: &str,
+    target: AssetRef,
+    source: &str,
+    observed: u64,
+) -> Result<()> {
+    let row = mappings::checkpoint(target, source, vec![0; 32], observed, "")?;
+    assert!(tx.save(&HOST_MAPPING, binding, row)?);
+    Ok(())
+}
+fn context() -> Context {
+    Context {
+        actor: "test".into(),
+        fixture: "operator".into(),
+        grants: vec![Grant {
+            scope: Scope::All,
+            read: Fields::All,
+            write: Fields::All,
+            writable: true,
+        }],
+        teams: Vec::new(),
+        recipients: Vec::new(),
+        schema_admin: false,
+        authority_revision: 1,
+    }
 }
 fn policy() -> Policy {
     Policy {
@@ -153,10 +165,57 @@ fn policy() -> Policy {
     }
 }
 
-// Qualifying a proven legacy binding preserves older omitted facts and their
-// collection windows. Repeating the same partial input must remain a no-op.
+// A source entered by hand under the label of a native one is attributed only when
+// the mapping proves it was seen in the same window. Without that proof its dated
+// facts stay its own and are marked, beside the native source.
 #[test]
-fn legacy_source_qualification_preserves_partial_windows_and_replay() -> TestResult {
+fn a_source_sharing_only_its_label_stays_unresolved() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let target = new_target();
+    let value = api::InterfaceAddresses {
+        interface: Some(target_wire(target)),
+        source: "Collector".into(),
+        observed_at: 100,
+        addresses: vec![api::CurrentAddress {
+            address: "192.0.2.1".into(),
+            ..Default::default()
+        }],
+        complete: true,
+    };
+    let binding = "proof";
+    let mut tx = store.begin()?;
+    tx.accept_addresses(&value)?;
+    map(&mut tx, binding, target, &value.source, 99)?;
+    tx.commit()?;
+    let mut tx = store.begin()?;
+    let by_hand = Family::Addresses.key(target, &value.source, None);
+    let native = tx.native_source(target, &value.source, binding, binding, Family::Addresses)?;
+    assert!(tx.find(&ADDRESS_SOURCE, &native)?.is_none());
+    let kept = tx.find(&ADDRESS_SOURCE, &by_hand)?.ok_or(Error::Missing)?;
+    assert_eq!(kept.get("unresolved"), Some(&Value::Bool(true)));
+    assert_eq!(seen(&tx, &ADDRESS, &by_hand)?, [100]);
+
+    // The same native object cannot report about another resource.
+    tx.accept_native_addresses(&context(), &value, binding)?;
+    assert_eq!(tx.current_sources(Family::Addresses, target)?.len(), 2);
+    assert!(matches!(
+        tx.native_source(
+            new_target(),
+            &value.source,
+            binding,
+            binding,
+            Family::Addresses
+        ),
+        Err(Error::Conflict)
+    ));
+    Ok(())
+}
+
+// Qualifying a proven source preserves older omitted facts and their collection
+// windows. Repeating the same partial input must remain a no-op.
+#[test]
+fn source_qualification_preserves_partial_windows_and_replay() -> TestResult {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path(), policy())?;
     let target = new_target();
@@ -172,100 +231,25 @@ fn legacy_source_qualification_preserves_partial_windows_and_replay() -> TestRes
         }],
         complete: true,
     };
-    let binding = "host-mapping/proof";
+    let binding = "proof";
     let mut tx = store.begin()?;
     tx.accept_addresses(&value)?;
     value.observed_at = 150;
     value.complete = false;
     value.addresses[0].address = "192.0.2.2".into();
     tx.accept_addresses(&value)?;
-    tx.put(
-        binding,
-        &format!("{}/host-mappings", asset_key(target)),
-        Class::Inventory,
-        props([("source", text(&value.source)), ("observed", int(150)?)]),
-    )?;
+    map(&mut tx, binding, target, &value.source, 150)?;
     tx.commit()?;
     let mut tx = store.begin()?;
     let old = Family::Addresses.key(target, &value.source, None);
     let key = tx.native_source(target, &value.source, binding, binding, Family::Addresses)?;
-    assert!(tx.get(&old)?.is_none());
-    let facts = tx.fact_rows(&format!("{key}/values"), 64)?;
-    assert_eq!(facts.len(), 2);
-    let mut windows = Vec::new();
-    for fact in facts {
-        let row = tx
-            .get(&format!("{}/freshness", string(&fact, "key")?))?
-            .ok_or(Error::Corrupt)?;
-        windows.push(number(&row, "observed")?);
-    }
-    windows.sort();
-    assert_eq!(windows, vec![100, 150]);
+    assert!(tx.find(&ADDRESS_SOURCE, &old)?.is_none());
+    assert_eq!(seen(&tx, &ADDRESS, &key)?, [100, 150]);
     tx.commit()?;
-    let context = Context {
-        actor: "test".into(),
-        fixture: "operator".into(),
-        grants: vec![Grant {
-            scope: Scope::All,
-            read: Fields::All,
-            write: Fields::All,
-            writable: true,
-        }],
-        teams: Vec::new(),
-        recipients: Vec::new(),
-        schema_admin: false,
-        authority_revision: 1,
-    };
     let before = store.usage()?;
     let mut tx = store.begin()?;
-    tx.accept_native_addresses(&context, &value, binding)?;
+    tx.accept_native_addresses(&context(), &value, binding)?;
     tx.commit()?;
     assert_eq!(store.usage()?, before);
-    Ok(())
-}
-
-// Restartable claim backfill uses the regular accounting path and does not
-// release a restore fence or alter observation freshness.
-#[test]
-fn identity_lookup_upgrade_preserves_restore_fence_and_evidence() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let store = Store::open(dir.path(), policy())?;
-    let target = new_target();
-    let claim = api::HostIdentityClaim {
-        kind: api::HostIdentityKind::HardwareUuid as i32,
-        namespace: "smbios/system-uuid".into(),
-        digest: "a".repeat(64),
-        quality: api::HostIdentityQuality::Reported as i32,
-    };
-    let mut tx = store.begin()?;
-    let mut data = target_props(target);
-    data.insert("payload".into(), Value::Binary(claim.encode_to_vec()));
-    data.insert("observed".into(), int(100)?);
-    tx.put(
-        "host-identity/legacy",
-        &host_identity::parent(target),
-        Class::Inventory,
-        data,
-    )?;
-    tx.root.insert("schema".into(), int(11)?);
-    tx.root.insert("restored".into(), Value::Bool(true));
-    tx.changed = true;
-    tx.commit()?;
-    drop(store);
-    let store = Store::open(dir.path(), policy())?;
-    let tx = store.begin()?;
-    assert_eq!(tx.root.get("restored"), Some(&Value::Bool(true)));
-    assert_eq!(number(&tx.root, "schema")?, SCHEMA_VERSION);
-    let row = tx.get("host-identity/legacy")?.ok_or(Error::Corrupt)?;
-    assert_eq!(number(&row, "observed")?, 100);
-    assert_eq!(
-        string(&row, "claim")?,
-        format!(
-            "{}/smbios/system-uuid/{}",
-            api::HostIdentityKind::HardwareUuid as i32,
-            "a".repeat(64)
-        )
-    );
-    tx.commit()?;
     Ok(())
 }

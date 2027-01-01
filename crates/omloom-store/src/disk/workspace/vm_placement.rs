@@ -23,15 +23,8 @@ impl Store {
             return Err(Error::Denied);
         }
         // Do not filter hidden placements into a false "unplaced" answer.
-        let rows = tx.query(
-            "MATCH (r:OmRow {asset:$asset}) WHERE r.parent='relations' AND r.incarnation=$inc AND r.kind=$kind RETURN properties(r) AS p LIMIT 2",
-            params([
-                ("asset", text(vm.asset.to_string())),
-                ("inc", text(vm.incarnation.to_string())),
-                ("kind", int(wire::RelationKind::RunsOn as u64)?),
-            ]),
-        )?;
-        if rows.len() > 1 {
+        let placements = tx.links_at(vm, false, wire::RelationKind::RunsOn, 2)?;
+        if placements.len() > 1 {
             return Err(Error::Conflict);
         }
         let mut review = api::VmPlacementReview {
@@ -39,9 +32,10 @@ impl Store {
             vm: Some(item),
             ..Default::default()
         };
-        if let Some(row) = rows.first() {
-            let relation = inventory::relation_projection(row)?;
-            let (_, old_host) = tx.check_relationship(context, &selection, &relation)?;
+        let placement = placements.first();
+        if let Some(placement) = placement {
+            let relation = placement.wire();
+            let (_, (old_host, _)) = tx.check_relationship(context, &selection, &relation)?;
             let host = tx.placement_item(context, old_host)?;
             if !context.field(old_host, host.kind, "relations", false) {
                 return Err(Error::Denied);
@@ -74,11 +68,7 @@ impl Store {
             let unchanged = review.current.as_ref().is_some_and(|r| r.to == proposed.to);
             if !unchanged {
                 tx.require_no_pending_operations(vm)?;
-                let key = review
-                    .current
-                    .as_ref()
-                    .map(|r| format!("relation/{}", r.relation_id));
-                tx.check_placement_cycle(vm, destination, key.as_deref())?;
+                tx.check_placement_cycle(vm, destination, placement.map(|link| link.id))?;
                 if let Some(current) = review.current.as_ref() {
                     review.invalidated_inheritance =
                         tx.placement_inheritance(context, vm, current)?;
@@ -117,9 +107,9 @@ impl Tx<'_> {
         let kind = number(&row, "kind")? as i32;
         let mut fields = Vec::new();
         if context.field(target, kind, "name", false)
-            && let Some(field) = self.get(&format!("{}/intent/name", asset_key(target)))?
+            && let Some(accepted) = resource::accepted_value(&row, "name")?
         {
-            fields.push(inventory::read_field(&field)?);
+            fields.extend(accepted.field);
         }
         Ok(api::Item {
             target: Some(target_wire(target)),

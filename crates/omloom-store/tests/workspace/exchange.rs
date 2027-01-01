@@ -23,17 +23,19 @@ fn selected_csv_is_exact_revision_bound_and_read_only() -> TestResult {
             ..Default::default()
         }),
     )?;
+    static SELECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     store.set_diagnostic_query_check(|db, statement| {
         if statement.contains("selected_ref") {
+            SELECTED.store(true, std::sync::atomic::Ordering::Relaxed);
             let plan = db
                 .explain_plan(statement, None)
                 .expect("exact export plan")
                 .explain();
             assert!(
-                plan.contains("IndexScan(a:OmRow ON omloom_key(key))"),
+                plan.contains("IndexScan(a:OmAsset ON omasset_asset_id(asset_id))"),
                 "{plan}"
             );
-            assert!(!plan.contains("NodeScan(a:OmRow"), "{plan}");
+            assert!(!plan.contains("NodeScan("), "{plan}");
         }
     });
     let before = store.usage()?;
@@ -53,6 +55,7 @@ fn selected_csv_is_exact_revision_bound_and_read_only() -> TestResult {
     let Reply::Download(download) = call(&store, &actor, request(chosen.clone(), revision))? else {
         panic!("expected download");
     };
+    assert!(SELECTED.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(download.revision, revision);
     assert!(download.incomplete);
     let mut csv = csv::Reader::from_reader(download.csv.as_bytes());

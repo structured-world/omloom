@@ -26,16 +26,15 @@ fn identical_input_reads_and_reopen() -> TestResult {
     }
     assert_eq!(store.usage()?, before);
     let plan = store.query_plan()?;
-    eprintln!("{plan}");
-    assert!(plan.contains("Index"), "current identity must use index");
-    let children = store.diagnostic_database().explain_cypher(
-        "MATCH (n:OmRow) WHERE n.parent='asset/example' RETURN properties(n) AS p LIMIT 2049",
-    )?;
-    eprintln!("children: {children}");
-    assert!(
-        children.contains("IndexScan"),
-        "current fields must use parent index"
-    );
+    assert!(plan.contains("Index"), "{plan}");
+    for statement in [
+        "MATCH (n:OmSourceClaim {asset_id:'example'}) RETURN properties(n) AS p LIMIT 2049",
+        "MATCH (n:OmClaimFreshness {asset_id:'example'}) RETURN properties(n) AS p LIMIT 2049",
+        "MATCH (n:OmSourceMapping {asset_id:'example'}) RETURN properties(n) AS p LIMIT 2049",
+    ] {
+        let plan = store.diagnostic_database().explain_cypher(statement)?;
+        assert!(plan.contains("IndexScan"), "{plan}");
+    }
     drop(store);
     let reopened = Store::open(dir.path(), policy())?;
     assert_eq!(reopened.asset(target)?.intended, asset.intended);
@@ -63,8 +62,7 @@ fn independent_partial_freshness_and_conflicting_sources() -> TestResult {
         100,
     )?;
     asset.observed = vec![observation(&source, 200, vec![text_field("b", "current")])];
-    let value_key = format!("asset/{}/observed/{source}/b", target.asset);
-    let before = row_version(&store, &value_key)?;
+    let before = observed_version(&store, target.asset, &source, "b")?;
     assert_eq!(
         store.refresh_asset(
             &admit(record::Body::Asset(asset.clone())),
@@ -75,7 +73,10 @@ fn independent_partial_freshness_and_conflicting_sources() -> TestResult {
         )?,
         1
     );
-    assert_eq!(row_version(&store, &value_key)?, before);
+    assert_eq!(
+        observed_version(&store, target.asset, &source, "b")?,
+        before
+    );
     asset.observed = vec![observation(
         &SourceId::generate().to_string(),
         250,
@@ -135,8 +136,8 @@ fn stale_revision_and_concurrent_writers() -> TestResult {
             .map(|h| h.join().expect("test worker"))
             .collect::<Vec<_>>()
     });
-    eprintln!("concurrent outcomes: {results:?}");
-    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    let accepted = results.iter().filter(|r| r.is_ok()).count();
+    assert_eq!(accepted, 1, "{results:?}");
     assert!(results.iter().any(|r| matches!(r, Err(Error::Conflict))));
     assert_eq!(store.asset(target(&original))?.revision, 2);
     Ok(())
@@ -275,7 +276,7 @@ fn bounded_cleanup_preserves_recovery_and_pin() -> TestResult {
     let asset = asset();
     let target = target(&asset);
     store.save_asset(&admit(record::Body::Asset(asset)), None, "admin", 1)?;
-    let audit = format!("audit/asset/{}/1", target.asset);
+    let audit = format!("audit/{}/1", target.asset);
     store.pin_detail(&audit, true, store.usage()?.revision)?;
     let id = store.accept(&plan(target, &[]), 10)?;
     let cleanup = store.cleanup(10_000, None)?;
@@ -286,6 +287,98 @@ fn bounded_cleanup_preserves_recovery_and_pin() -> TestResult {
     let cleanup = store.cleanup(10_000, None)?;
     assert!(cleanup.removed > 0);
     assert!(store.operation(id).is_ok());
+    Ok(())
+}
+
+// A pass never inspects more than its batch, and its cursor carries the work on
+// from one record type to the next until nothing expired is left.
+#[test]
+fn cleanup_resumes_across_record_types_in_bounded_passes() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(
+        dir.path(),
+        Policy {
+            batch_rows: 2,
+            ..policy()
+        },
+    )?;
+    let mut targets = Vec::new();
+    for _ in 0..5 {
+        let asset = asset();
+        targets.push(target(&asset));
+        store.save_asset(&admit(record::Body::Asset(asset)), None, "admin", 1)?;
+    }
+    let id = store.accept(&plan(targets[0], &[]), 10)?;
+    let lease = store.claim(id, "worker", 20, 50)?;
+    store.reconcile(
+        &lease,
+        1,
+        OperationState::Cancelled,
+        EffectOutcome::NotSent,
+        None,
+        21,
+    )?;
+    let expired = store.usage()?.rows[Class::Detail as usize];
+    let (mut cursor, mut removed) = (None, 0);
+    for _ in 0..32 {
+        let report = store.cleanup(200_000, cursor.as_deref())?;
+        assert!(report.removed <= 2, "one pass removed {}", report.removed);
+        removed += u64::from(report.removed);
+        cursor = report.cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert!(cursor.is_none(), "cleanup must finish");
+    assert_eq!(removed, expired);
+    assert_eq!(store.usage()?.rows[Class::Detail as usize], 0);
+    assert_eq!(store.usage()?.bytes[Class::Detail as usize], 0);
+    assert!(matches!(store.operation(id), Err(Error::Missing)));
+    for target in targets {
+        assert!(store.activity(&target.asset.to_string(), 10)?.is_empty());
+        assert_eq!(store.asset(target)?.revision, 1);
+    }
+    Ok(())
+}
+
+// A cursor is the caller's input: a damaged one is refused, never read as a start.
+#[test]
+fn cleanup_refuses_a_cursor_it_did_not_issue() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    for cursor in ["", "audit", "x:00", "audit:0", "audit:zz", "candidate:00"] {
+        assert!(
+            matches!(store.cleanup(10_000, Some(cursor)), Err(Error::Invalid)),
+            "{cursor:?}"
+        );
+    }
+    // Each cleanup continues only its own pass.
+    assert!(matches!(
+        store.cleanup_reviews(10_000, Some("audit:00")),
+        Err(Error::Invalid)
+    ));
+    Ok(())
+}
+
+// Only retained detail can be pinned. Pending work has its own lifecycle.
+#[test]
+fn pending_operation_cannot_be_pinned_as_detail() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let asset = asset();
+    let target = target(&asset);
+    store.save_asset(&admit(record::Body::Asset(asset)), None, "admin", 1)?;
+    let id = store.accept(&plan(target, &[]), 10)?;
+    let before = store.usage()?;
+    assert!(matches!(
+        store.pin_detail(&format!("operation/{id}"), true, before.revision),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        store.pin_detail("audit/absent/1", true, before.revision),
+        Err(Error::Missing)
+    ));
+    assert_eq!(store.usage()?, before);
     Ok(())
 }
 
@@ -476,7 +569,7 @@ fn terminal_detail_expiry_does_not_reopen_retry() -> TestResult {
     Ok(())
 }
 
-// Pages must be stable or explicitly expired, and migrations must preserve populated data.
+// Pages must be stable or explicitly expired, and reopening must preserve populated data.
 #[test]
 fn pagination_and_populated_schema_reopen() -> TestResult {
     let dir = tempfile::tempdir()?;
@@ -510,7 +603,7 @@ fn pin_cleanup_race_is_serializable() -> TestResult {
     let asset = asset();
     let target = target(&asset);
     store.save_asset(&admit(record::Body::Asset(asset)), None, "admin", 1)?;
-    let key = format!("audit/asset/{}/1", target.asset);
+    let key = format!("audit/{}/1", target.asset);
     let revision = store.usage()?.revision;
     let barrier = std::sync::Barrier::new(2);
     let (pin, cleanup) = std::thread::scope(|scope| {
@@ -556,25 +649,46 @@ fn current_fields_do_not_scan_activity_history() -> TestResult {
             revision + 1,
         )?;
     }
-    let rows = store
-        .diagnostic_database()
-        .execute_cypher_shared(
-            "MATCH (n:OmRow) WHERE n.parent=$parent RETURN n.key AS key",
-            Some(std::collections::HashMap::from([(
-                "parent".into(),
-                coordinode_core::graph::types::Value::String(format!("asset/{}", target.asset)),
-            )])),
-            None,
-            None,
-            None,
-        )?
-        .rows;
+    use coordinode_core::graph::types::Value;
+    let read = |statement: &str| {
+        store
+            .diagnostic_database()
+            .execute_cypher_shared(
+                statement,
+                Some(std::collections::HashMap::from([(
+                    "asset".into(),
+                    Value::String(target.asset.to_string()),
+                )])),
+                None,
+                None,
+                None,
+            )
+            .map(|result| result.rows)
+    };
+    let resources = read("MATCH (n:OmAsset {asset_id:$asset}) RETURN n.name AS name")?;
+    assert_eq!(resources.len(), 1, "a resource has one current record");
     assert_eq!(
-        rows.len(),
-        1,
-        "the current-field index must contain only the one live intended field"
+        resources[0].get("name"),
+        Some(&Value::String("edit-5".into()))
     );
+    let queries = || {
+        store
+            .diagnostic_database()
+            .query_registry()
+            .top_by_impact(usize::MAX)
+            .into_iter()
+            .map(|query| query.canonical_query)
+            .collect::<Vec<_>>()
+    };
+    store.diagnostic_database().query_registry().reset();
     assert_eq!(store.asset(target)?.revision, 6);
+    assert!(!queries().iter().any(|query| query.contains("OmAuditEntry")));
+    assert_eq!(
+        store.activity(&target.asset.to_string(), 10)?.len(),
+        6,
+        "the history itself is kept"
+    );
+    assert!(queries().iter().any(|query| query.contains("OmAuditEntry")));
     Ok(())
 }
 
@@ -651,10 +765,10 @@ fn typed_relations_validate_endpoints_and_reopen() -> TestResult {
     let graph = store
         .diagnostic_database()
         .execute_cypher_shared(
-            "MATCH (a:OmRow {key:$key})-[:OmRelationFrom]->(r:OmRow)-[:OmRelationTo]->(b:OmRow) RETURN r.key AS key",
+            "MATCH (a:OmVirtualMachine {asset_id:$asset})-[r:RUNS_ON]->(b:OmDevice) RETURN r.relation_id AS id",
             Some(std::collections::HashMap::from([(
-                "key".into(),
-                coordinode_core::graph::types::Value::String(format!("asset/{}", vm_target.asset)),
+                "asset".into(),
+                coordinode_core::graph::types::Value::String(vm_target.asset.to_string()),
             )])),
             None,
             None,
@@ -797,8 +911,76 @@ fn archive_reclaims_claims_without_releasing_unknown_effects() -> TestResult {
         store.accept(&plan(target, &[]), 100_000),
         Err(Error::Expired)
     ));
-    let activity = store.activity(&format!("asset/{}", target.asset), 10)?;
+    let activity = store.activity(&target.asset.to_string(), 10)?;
     assert_eq!(activity[0].action, "inventory.archived");
+    Ok(())
+}
+
+// An object of a source belongs to one resource. Its replacement under the same name is
+// another object, and archival does not free it to be adopted again unnoticed.
+#[test]
+fn a_source_object_is_adopted_once_and_survives_archival() -> TestResult {
+    use omloom_contracts::wire::{Adoption, SourceIdentity, SourceObject};
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let connection = ConnectionId::generate().to_string();
+    let source = |lifetime: &str| SourceIdentity {
+        connection_id: connection.clone(),
+        object: Some(SourceObject {
+            object_kind: "qemu".into(),
+            object_id: "100".into(),
+            incarnation_evidence: Some(lifetime.into()),
+        }),
+    };
+    let mut first = asset();
+    first.sources = vec![source("first")];
+    let owner = target(&first);
+    store.save_asset(&admit(record::Body::Asset(first.clone())), None, "admin", 1)?;
+    assert_eq!(store.asset(owner)?.sources, first.sources);
+    let before = store.usage()?;
+    store.save_asset(
+        &admit(record::Body::Asset(first.clone())),
+        Some(1),
+        "admin",
+        2,
+    )?;
+    assert_eq!(
+        store.usage()?,
+        before,
+        "an exact repeat must change nothing"
+    );
+
+    let mut replaced = first.clone();
+    replaced.sources = vec![source("second")];
+    assert!(matches!(
+        store.save_asset(&admit(record::Body::Asset(replaced)), Some(1), "admin", 3),
+        Err(Error::Conflict)
+    ));
+    let mut other = asset();
+    other.sources = first.sources.clone();
+    let other = admit(record::Body::Asset(other));
+    assert!(matches!(
+        store.save_asset(&other, None, "admin", 4),
+        Err(Error::Conflict)
+    ));
+
+    first.adoption = Adoption::Archived as i32;
+    store.save_asset(
+        &admit(record::Body::Asset(first.clone())),
+        Some(1),
+        "admin",
+        5,
+    )?;
+    assert_eq!(store.asset(owner)?.sources, first.sources);
+    let usage = store.usage()?;
+    assert_eq!(usage.rows[Class::Checkpoint as usize], 1);
+    drop(store);
+    let store = Store::open(dir.path(), policy())?;
+    assert!(matches!(
+        store.save_asset(&other, None, "admin", 6),
+        Err(Error::Conflict)
+    ));
+    assert_eq!(store.usage()?, usage);
     Ok(())
 }
 
@@ -972,7 +1154,10 @@ fn cleanup_after_idle_resumes_without_a_historical_snapshot() -> TestResult {
     for _ in 0..5 {
         store.save_asset(&admit(record::Body::Asset(asset())), None, "admin", 1)?;
     }
-    std::thread::sleep(std::time::Duration::from_millis(1200));
+    // No past snapshot stays readable, as after an idle time longer than the window.
+    store
+        .diagnostic_database()
+        .set_retention_window(std::time::Duration::ZERO);
     let mut cursor = None;
     let mut removed = 0;
     let mut pages = 0;
@@ -998,6 +1183,27 @@ fn candidate_refresh_preserves_unchanged_value_storage() -> TestResult {
     use omloom_contracts::wire::{
         AssetKind, Evidence, ScanBatch, ScanCandidate, ScanCompleteness, SourceObject,
     };
+    // The storage version of the only reported value.
+    fn value_version(store: &Store) -> Result<Option<u64>, Box<dyn std::error::Error>> {
+        let rows = store
+            .diagnostic_database()
+            .execute_cypher_shared(
+                "MATCH (n:OmReviewValue {field:'name'}) RETURN id(n) AS id",
+                None,
+                None,
+                None,
+                None,
+            )?
+            .rows;
+        assert_eq!(rows.len(), 1);
+        let id = rows[0]
+            .get("id")
+            .and_then(coordinode_core::graph::types::Value::as_int)
+            .expect("value node");
+        Ok(store.diagnostic_database().node_version(
+            coordinode_core::graph::node::NodeId::from_raw(u64::try_from(id)?),
+        )?)
+    }
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path(), policy())?;
     let connection = ConnectionId::generate();
@@ -1027,21 +1233,7 @@ fn candidate_refresh_preserves_unchanged_value_storage() -> TestResult {
         }],
     };
     store.ingest_scan(&admit(record::Body::Scan(batch.clone())), 100)?;
-    let rows = store
-        .diagnostic_database()
-        .execute_cypher_shared(
-            "MATCH (n:OmRow) WHERE n.field='name' RETURN n.key AS key",
-            None,
-            None,
-            None,
-            None,
-        )?
-        .rows;
-    let key = rows[0]
-        .get("key")
-        .and_then(coordinode_core::graph::types::Value::as_str)
-        .expect("review field");
-    let version = row_version(&store, key)?;
+    let version = value_version(&store)?;
     batch.prior_cursor = Some("page-1".into());
     batch.cursor = "page-2".into();
     batch.candidates[0]
@@ -1050,7 +1242,7 @@ fn candidate_refresh_preserves_unchanged_value_storage() -> TestResult {
         .expect("evidence")
         .observed_at_ms = 200;
     store.ingest_scan(&admit(record::Body::Scan(batch)), 200)?;
-    assert_eq!(row_version(&store, key)?, version);
+    assert_eq!(value_version(&store)?, version);
     assert_eq!(
         store
             .candidate(connection, "qemu", "vm", 201)?

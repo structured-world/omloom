@@ -27,15 +27,12 @@ impl Tx<'_> {
             let Some(api::physical_step::Action::Replacement(replacement)) = &step.action else {
                 continue;
             };
-            if replacement.volume.is_some() {
-                let row = self
-                    .get(&reservations::reservation_key(id, index as usize))?
-                    .ok_or(Error::Conflict)?;
-                if string(&row, "claim")? != format!("plan/{id}/{index}") {
-                    return Err(Error::Corrupt);
-                }
+            let reservation = step_id(id, index as usize);
+            match self.find(&RESERVATION, &reservation)? {
+                Some(held) => self.remove_against(&RESERVATION, &reservation, &held)?,
+                None if replacement.volume.is_some() => return Err(Error::Conflict),
+                None => {}
             }
-            self.clear_physical_reservation(id, index as usize)?;
             indexes[index as usize] = Some(proposal.steps.len() as u32);
             proposal.steps.push(step.clone());
         }
@@ -58,11 +55,11 @@ impl Tx<'_> {
         Ok(())
     }
     pub(super) fn installed_bindings(&self, item: AssetRef) -> Result<Vec<wire::Relation>> {
-        let rows=self.query("MATCH (a:OmRow {key:$key})-[:OmRelationFrom]->(r:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2",params([("key",text(asset_key(item))),("kind",int(wire::RelationKind::InstalledIn as u64)?)]))?;
-        if rows.len() > 1 {
+        let links = self.links_at(item, false, wire::RelationKind::InstalledIn, 2)?;
+        if links.len() > 1 {
             return Err(Error::Conflict);
         }
-        rows.iter().map(inventory::relation_projection).collect()
+        Ok(links.iter().map(Link::wire).collect())
     }
     pub(super) fn record_physical_placement(
         &mut self,
@@ -80,23 +77,15 @@ impl Tx<'_> {
         self.physical_access(context, item, working, true)?;
         self.physical_access(context, enclosure, working, true)?;
         self.require_no_pending_operations(item)?;
-        let reservation = self.get(&reservations::reservation_key(plan, index))?;
-        if reservation.is_none() && !report.actual_state {
-            return Err(Error::Conflict);
-        }
-        if let Some(row) = &reservation
-            && string(row, "claim")? != format!("plan/{plan}/{index}")
-        {
-            return Err(Error::Corrupt);
-        }
-        if let Some(lock) = self.get(&format!("physical-lock/{}", network::identity(item)))?
-            && string(&lock, "owner")? != plan
-        {
-            return Err(Error::Conflict);
-        }
+        self.require_not_held(&Hold::Part(item), Some(plan))?;
         // Consume this hold inside the same transaction so re-admission does not count it twice.
         // Any rejected report rolls back the consumption together with all other effects.
-        self.clear_physical_reservation(plan, index)?;
+        let reservation = step_id(plan, index);
+        match self.find(&RESERVATION, &reservation)? {
+            Some(held) => self.remove_against(&RESERVATION, &reservation, &held)?,
+            None if report.actual_state => {}
+            None => return Err(Error::Conflict),
+        }
         if !report.actual_state {
             let proposal = api::PhysicalPlan {
                 id: Some(plan.into()),
@@ -322,7 +311,7 @@ impl Tx<'_> {
                                 now,
                             )?,
                         api::physical_step::Action::Replacement(_) => {
-                            self.clear_physical_reservation(&key.id, index as usize)?;
+                            self.remove(&RESERVATION, &step_id(&key.id, index as usize))?;
                         }
                         api::physical_step::Action::Wiring(w) => {
                             self.record_wiring(
@@ -336,27 +325,18 @@ impl Tx<'_> {
                         }
                     }
                 } else {
-                    self.clear_physical_reservation(&key.id, index as usize)?;
+                    self.remove(&RESERVATION, &step_id(&key.id, index as usize))?;
                 }
                 step.state = desired as i32;
-                self.put(
-                    &format!("plan/{}/{index}", key.id),
-                    &format!("plan/{}", key.id),
-                    Class::Inventory,
-                    step_row(step)?,
-                )?;
+                self.save_step(&key.id, index as usize, step)?;
                 changed = true;
             }
         }
         if let Some(discrepancy) = value.discrepancy {
-            let header = format!("plan/{}", key.id);
-            let mut row = self.get(&header)?.ok_or(Error::Corrupt)?;
-            if row.get("description").and_then(Value::as_str) != Some(discrepancy.as_str()) {
-                operations::strip_envelope(&mut row);
-                row.insert("description".into(), text(discrepancy));
-                self.put(&header, "plans", Class::Inventory, row)?;
-                changed = true;
-            }
+            let old = self.find(&PLAN, &key.id)?.ok_or(Error::Corrupt)?;
+            let mut row = old.clone();
+            row.insert("discrepancy".into(), text(discrepancy));
+            changed |= self.save_against(&PLAN, &key.id, row, Some(&old))?;
         }
         self.refresh_plan_control(context, &mut plan, working, now)?;
         self.release_resolved_physical_locks(&plan)?;

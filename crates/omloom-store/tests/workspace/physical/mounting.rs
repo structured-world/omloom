@@ -3,11 +3,11 @@ use super::*;
 // Changed slot budgets must reject ordinary completion atomically, while explicit facts survive.
 #[test]
 fn component_completion_rechecks_current_load_limits() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
     for selected in 0..3 {
         for actual_state in [false, true] {
-            let dir = tempfile::tempdir()?;
-            let store = Store::open(dir.path(), policy())?;
-            let actor = operator();
             let owner = create(&store, &actor, K::Device, "Load owner")?;
             let position = position_fixture(
                 &store,

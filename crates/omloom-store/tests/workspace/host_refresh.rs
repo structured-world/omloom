@@ -114,11 +114,19 @@ fn refresh_rejects_new_findings_and_wrong_source_without_writes() -> TestResult 
         Err(Error::Conflict)
     ));
     let mut request = refresh(&store, &accepted.targets[0])?;
-    request.refresh.as_mut().unwrap().source_ref = format!("host-mapping/{}", "f".repeat(64));
+    request.refresh.as_mut().unwrap().source_ref = "f".repeat(64);
     assert!(matches!(
-        host_import::preview(&store, request),
+        host_import::preview(&store, request.clone()),
         Err(Error::Missing)
     ));
+    // What cannot be a reference is refused as such, before any lookup.
+    for malformed in [String::new(), "f".repeat(63), "g".repeat(64)] {
+        request.refresh.as_mut().unwrap().source_ref = malformed;
+        assert!(matches!(
+            host_import::preview(&store, request.clone()),
+            Err(Error::Invalid)
+        ));
+    }
     assert_eq!(before, store.usage()?);
     Ok(())
 }
@@ -138,11 +146,8 @@ fn equal_and_partial_refresh_keep_current_only_field_windows() -> TestResult {
     host_import::accept(&store, &host_import::preview(&store, request.clone())?)?;
     let evidence = read(&store, &accepted.targets[2])?;
     let source = &evidence.observed[0].evidence.as_ref().unwrap().source_id;
-    let value_key = format!(
-        "asset/{}/observed/{source}/name",
-        accepted.targets[2].asset_id
-    );
-    let value_version = row_version(&store, &value_key)?;
+    let interface = &accepted.targets[2].asset_id;
+    let value_version = observed_version(&store, interface, source, "name")?;
     let before = store.usage()?;
     assert!(matches!(
         call(&store, &operator(), Command::HostImport(request.clone()))?,
@@ -172,7 +177,7 @@ fn equal_and_partial_refresh_keep_current_only_field_windows() -> TestResult {
     assert_eq!(window("name"), 300);
     assert_eq!(window("description"), 200);
     assert_eq!(
-        row_version(&store, &value_key)?,
+        observed_version(&store, interface, source, "name")?,
         value_version,
         "freshening an equal value must not rewrite its row"
     );
@@ -420,16 +425,14 @@ fn source_options_and_refresh_do_not_cross_hidden_ownership_edges() -> TestResul
     let accepted = adopt(&store)?;
     let mut request = refresh(&store, &accepted.targets[0])?;
     let mut actor = operator();
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LOOKED_UP: AtomicBool = AtomicBool::new(false);
     store.set_diagnostic_query_check(|db, statement| {
-        if statement.contains("AS parent, a.key AS child")
-            || statement.starts_with("UNWIND $keys AS key MATCH (n:OmRow {key:key})")
-        {
+        if statement.starts_with("UNWIND $keys AS key MATCH (n:OmHostMapping {mapping_id:key})") {
+            LOOKED_UP.store(true, Ordering::Relaxed);
             let plan = db.explain_cypher(statement).expect("source lookup plan");
-            eprintln!("source lookup plan: {plan}");
-            assert!(
-                plan.contains("IndexScan"),
-                "source lookups must start from indexed selected keys"
-            );
+            // Source lookups must start from indexed selected keys.
+            assert!(plan.contains("IndexScan"), "{plan}");
         }
     });
     actor.grants[0].read = Fields::Selected(vec![
@@ -450,6 +453,7 @@ fn source_options_and_refresh_do_not_cross_hidden_ownership_edges() -> TestResul
     else {
         return Err(Error::Corrupt.into());
     };
+    assert!(LOOKED_UP.load(Ordering::Relaxed));
     assert_eq!(
         options.sources[0]
             .matches

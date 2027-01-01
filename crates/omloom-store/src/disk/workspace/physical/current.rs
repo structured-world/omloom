@@ -1,9 +1,10 @@
 //! InstalledIn owns current placement. Only independently reported geometry is stored beside it.
 use super::*;
+use materials::{
+    ALLOCATION, MATERIAL, SPECIFICATION, allocation_id, material_id, specification_id,
+};
+use records::ENCLOSURE_ID;
 
-pub(super) fn pose_key(binding: &str) -> String {
-    format!("physical-pose/{binding}")
-}
 pub(super) struct PhysicalUse {
     pub definition: api::PhysicalDefinition,
     pub volumes: Vec<crate::physical::Region>,
@@ -12,73 +13,40 @@ pub(super) struct PhysicalUse {
     pub future_loads: Vec<[Option<u64>; 3]>,
     pub inspected: usize,
 }
-fn map<'a>(row: &'a Properties, name: &str) -> Result<&'a Properties> {
-    match row.get(name) {
-        Some(Value::Map(value)) => Ok(value),
-        _ => Err(Error::Corrupt),
-    }
-}
-fn binding_id(row: &Properties) -> Result<String> {
-    let key = string(row, "key")?;
-    let id = key.strip_prefix("relation/").ok_or(Error::Corrupt)?;
-    RelationId::parse(id).map_err(|_| Error::Corrupt)?;
-    Ok(id.into())
-}
 impl Tx<'_> {
     pub(in crate::disk) fn require_no_physical_reservations(&self, target: AssetRef) -> Result<()> {
-        let identity = network::identity(target);
-        for key in [
-            format!("physical-lock/{identity}"),
-            format!("physical-slot/{identity}"),
-        ] {
-            if self.get(&key)?.is_some() {
-                return Err(Error::Conflict);
-            }
+        for hold in [Hold::Part(target), Hold::Position(target)] {
+            self.require_not_held(&hold, None)?;
         }
-        let reservations = self.query(
-            "MATCH (n:OmRow {parent:$parent}) RETURN properties(n) AS p LIMIT 1",
-            params([("parent", text(format!("physical-reservations/{identity}")))]),
-        )?;
-        if !reservations.is_empty() {
-            return Err(Error::Conflict);
-        }
-        let intended=self.query("MATCH (n:OmRow {to_asset:$asset}) WHERE n.to_incarnation=$incarnation AND n.parent STARTS WITH 'cable-ends/' RETURN {key:n.key} AS p LIMIT 1",params([("asset",text(target.asset.to_string())),("incarnation",text(target.incarnation.to_string()))]))?;
-        if !intended.is_empty() {
+        if !self.reservations_in(target, 1)?.is_empty() || self.is_intended_port(target)? {
             return Err(Error::Conflict);
         }
         Ok(())
+    }
+    /// The steps that hold space in an enclosure.
+    fn reservations_in(&self, enclosure: AssetRef, limit: usize) -> Result<Vec<String>> {
+        self.query(
+            &format!(
+                "MATCH (n:{} {{{}:$enclosure}}) RETURN {{step_id:n.step_id}} AS p LIMIT $limit",
+                RESERVATION.label, ENCLOSURE_ID.name
+            ),
+            params([
+                ("enclosure", text(asset_key(enclosure))),
+                ("limit", int(limit as u64)?),
+            ]),
+        )?
+        .iter()
+        .map(|row| string(row, RESERVATION.key))
+        .collect()
     }
     pub(in crate::disk) fn remove_physical_pose(&mut self, binding: &str) -> Result<()> {
-        self.delete(&pose_key(binding))
+        self.remove(&POSE, binding)
     }
     pub(in crate::disk) fn clear_position_empty_report(&mut self, target: AssetRef) -> Result<()> {
-        let key = format!("position/{}", network::identity(target));
-        let Some(mut row) = self.get(&key)? else {
-            return Ok(());
-        };
-        if !row.contains_key("vflag") {
-            return Ok(());
+        match self.structural_position(target)? {
+            Some(row) if row.contains_key("reported_empty") => self.report_position(&row, false),
+            _ => Ok(()),
         }
-        let parent = string(&row, "parent")?;
-        operations::strip_envelope(&mut row);
-        row.remove("vflag");
-        row.remove("actor");
-        row.remove("enclosure");
-        row.insert(
-            "revision".into(),
-            int(number(&self.root, "revision")?
-                .checked_add(1)
-                .ok_or(Error::Limit)?)?,
-        );
-        self.put(&key, &parent, Class::Inventory, row)?;
-        Ok(())
-    }
-    pub(super) fn current_physical_rows(
-        &self,
-        enclosure: AssetRef,
-        limit: u64,
-    ) -> Result<Vec<Properties>> {
-        self.query("MATCH (p:OmRow {key:$key})<-[:OmRelationTo]-(r:OmRow) WHERE r.parent='relations' AND r.kind=$kind AND r.to_asset=$asset AND r.to_incarnation=$incarnation RETURN properties(r) AS p LIMIT $limit",params([("key",text(asset_key(enclosure))),("kind",int(wire::RelationKind::InstalledIn as u64)?),("asset",text(enclosure.asset.to_string())),("incarnation",text(enclosure.incarnation.to_string())),("limit",int(limit)?)]))
     }
     pub(super) fn physical_use(
         &self,
@@ -92,26 +60,16 @@ impl Tx<'_> {
         let definition = self
             .physical_definition(enclosure)?
             .ok_or(Error::Incomplete)?;
-        let current = self.current_physical_rows(
+        let current = self.links_at(
             enclosure,
+            true,
+            wire::RelationKind::InstalledIn,
             u64::try_from(remaining + 1).map_err(|_| Error::Limit)?,
         )?;
         if current.len() > remaining {
             return Err(Error::Limit);
         }
-        let pending = self.query(
-            "MATCH (p:OmRow {parent:$parent}) RETURN properties(p) AS p LIMIT $limit",
-            params([
-                (
-                    "parent",
-                    text(format!(
-                        "physical-reservations/{}",
-                        network::identity(enclosure)
-                    )),
-                ),
-                ("limit", int((remaining - current.len() + 1) as u64)?),
-            ]),
-        )?;
+        let pending = self.reservations_in(enclosure, remaining - current.len() + 1)?;
         let inspected = current.len() + pending.len();
         if inspected > remaining {
             return Err(Error::Limit);
@@ -126,8 +84,8 @@ impl Tx<'_> {
             }
         }
         let mut bindings = Vec::with_capacity(current.len());
-        for row in current {
-            let id = binding_id(&row)?;
+        for link in current {
+            let id = link.id.to_string();
             let removal = removed.get(id.as_str()).copied();
             if let Some(removal) = removal {
                 let mut always_before = true;
@@ -144,22 +102,14 @@ impl Tx<'_> {
                     continue;
                 }
             }
-            bindings.push((id, target(&row)?, removal));
+            bindings.push((id, link.from, removal));
         }
-        let mut keys =
-            Vec::with_capacity(pending.len() + if geometry { bindings.len() } else { 0 });
-        if geometry {
-            for (id, _, _) in &bindings {
-                keys.push(text(pose_key(id)));
-            }
-        }
-        for row in &pending {
-            keys.push(text(string(row, "claim")?));
-        }
-        let mut poses = BTreeMap::new();
-        if !keys.is_empty() {
-            for row in self.query("UNWIND $keys AS key MATCH (p:OmRow {key:key}) RETURN properties(p) AS p LIMIT 2048",params([("keys",Value::Array(keys))]))? {poses.insert(string(&row,"key")?,row);}
-        }
+        let poses = if geometry {
+            self.find_all(&POSE, bindings.iter().map(|(id, _, _)| id.clone()))?
+        } else {
+            BTreeMap::new()
+        };
+        let steps = self.find_all(&STEP, pending.iter().cloned())?;
         let geometric_capacity = if geometry {
             bindings.len() + pending.len()
         } else {
@@ -183,7 +133,7 @@ impl Tx<'_> {
                 }
                 continue;
             }
-            let Some(pose) = poses.get(&pose_key(&id)) else {
+            let Some(pose) = poses.get(&id) else {
                 if let Some(removal) = removal {
                     output.conditional_removals.push((removal, None));
                     continue;
@@ -199,9 +149,8 @@ impl Tx<'_> {
             output.definition.cooling_capacity_mw.is_some(),
         ];
         let mut future = Vec::new();
-        for reservation in pending {
-            let claim = string(&reservation, "claim")?;
-            let row = poses.get(&claim).ok_or(Error::Corrupt)?;
+        for reservation in &pending {
+            let row = steps.get(reservation).ok_or(Error::Corrupt)?;
             let step = read_step(row)?;
             if step.state != api::PhysicalStepState::Reserved as i32 {
                 return Err(Error::Corrupt);
@@ -214,9 +163,8 @@ impl Tx<'_> {
                 if placement.item.is_some() {
                     return Err(Error::Corrupt);
                 }
-                let plan = claim.rsplit_once('/').ok_or(Error::Corrupt)?.0;
                 future.push((
-                    format!("{plan}/materials/{}", unit.material),
+                    material_id(&string(row, records::PLAN_ID.name)?, unit.material),
                     unit.unit,
                     volume(placement.volume.as_ref().ok_or(Error::Corrupt)?)?,
                 ));
@@ -233,30 +181,26 @@ impl Tx<'_> {
             removals.push(None);
         }
         if !future.is_empty() {
-            let mut keys = BTreeSet::new();
-            for (key, _, _) in &future {
-                keys.insert(key.as_str());
-            }
-            let mut selected =
-                Vec::with_capacity(future.len() + keys.len() * (1 + usize::from(needed[0])));
-            for (key, unit, _) in &future {
-                selected.push(text(format!("{key}/unit/{unit}")));
-            }
-            for key in keys {
-                selected.push(text(key));
-                if needed[0] {
-                    selected.push(text(format!("{key}/field/weight")));
-                }
-            }
-            let limit = selected.len() as u64;
-            let rows=self.query("UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT $limit",params([("keys",Value::Array(selected)),("limit",int(limit)?)]))?;
-            let rows = rows
-                .into_iter()
-                .map(|row| Ok((string(&row, "key")?, row)))
-                .collect::<Result<BTreeMap<_, _>>>()?;
+            let weight_of = |key: &str| specification_id(key, "weight");
+            let profiles =
+                self.find_all(&MATERIAL, future.iter().map(|(key, _, _)| key.clone()))?;
+            let allocations = self.find_all(
+                &ALLOCATION,
+                future
+                    .iter()
+                    .map(|(key, unit, _)| allocation_id(key, *unit)),
+            )?;
+            let weights = if needed[0] {
+                self.find_all(
+                    &SPECIFICATION,
+                    future.iter().map(|(key, _, _)| weight_of(key)),
+                )?
+            } else {
+                BTreeMap::new()
+            };
             for (key, unit, body) in future {
-                let profile = rows.get(&key).ok_or(Error::Corrupt)?;
-                if u64::from(unit) >= number(profile, "count")? {
+                let profile = profiles.get(&key).ok_or(Error::Corrupt)?;
+                if u64::from(unit) >= number(profile, "quantity")? {
                     return Err(Error::Corrupt);
                 }
                 if geometry {
@@ -264,8 +208,8 @@ impl Tx<'_> {
                         .volumes
                         .push(clearance::region(body, clearance::read(profile)?.as_ref())?);
                 }
-                if let Some(allocation) = rows.get(&format!("{key}/unit/{unit}")) {
-                    let item = target(allocation)?;
+                if let Some(allocation) = allocations.get(&allocation_id(&key, unit)) {
+                    let item = stored::resource(allocation)?;
                     output.items.insert(item);
                     if geometry {
                         bodies.push((item, body));
@@ -274,9 +218,10 @@ impl Tx<'_> {
                     continue;
                 }
                 if needed.iter().any(|v| *v) {
-                    output.future_loads.push(equipment::row_loads(
+                    let weight = weights.get(&weight_of(&key)).map(value::read).transpose()?;
+                    output.future_loads.push(equipment::item_loads(
                         Some(profile),
-                        rows.get(&format!("{key}/field/weight")),
+                        weight.as_ref(),
                         needed,
                     )?);
                 }
@@ -298,19 +243,20 @@ impl Tx<'_> {
         }
         Ok(output)
     }
+    /// Tells whether anything new was said about where the thing stands.
     pub(super) fn store_physical_pose(
         &mut self,
         binding: &wire::Relation,
         value: &api::PhysicalVolume,
         actor: &str,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut row = props([("actor", text(actor))]);
         write_volume(&mut row, value)?;
-        let key = pose_key(&binding.relation_id);
-        if let Some(prior) = self.get(&key)?
+        let prior = self.find(&POSE, &binding.relation_id)?;
+        if let Some(prior) = &prior
             && row.iter().all(|(key, value)| prior.get(key) == Some(value))
         {
-            return Ok(());
+            return Ok(false);
         }
         row.insert(
             "revision".into(),
@@ -318,8 +264,28 @@ impl Tx<'_> {
                 .checked_add(1)
                 .ok_or(Error::Limit)?)?,
         );
-        self.put(&key, "physical-poses", Class::Inventory, row)?;
-        Ok(())
+        self.save_against(&POSE, &binding.relation_id, row, prior.as_ref())
+    }
+    /// Where a page of occupants continues. The cursor names the last occupant shown,
+    /// because the reader may be denied the relation the page is ordered by.
+    fn occupant_binding(
+        &self,
+        context: &Context,
+        enclosure: AssetRef,
+        occupant: &str,
+    ) -> Result<String> {
+        let row = self
+            .resource(occupant.parse().map_err(|_| Error::Invalid)?)?
+            .ok_or(Error::Expired)?;
+        let occupant = stored::resource(&row)?;
+        let kind = i32::try_from(number(&row, "kind")?).map_err(|_| Error::Corrupt)?;
+        if !context.readable(occupant, kind) || !context.field(occupant, kind, "physical", false) {
+            return Err(Error::Expired);
+        }
+        let binding = self
+            .link_between(occupant, enclosure, wire::RelationKind::InstalledIn)?
+            .ok_or(Error::Expired)?;
+        Ok(binding.id.to_string())
     }
     pub(super) fn read_physical_current(
         &self,
@@ -333,67 +299,48 @@ impl Tx<'_> {
         // including direct-child scope checks; occupants remain independently filtered below.
         let fingerprint =
             assets::detail_page_fingerprint(context, working, enclosure, "physical-occupants");
-        let offset = if let Some(cursor) = after {
-            let value = assets::page_position(
-                cursor,
-                view.revision,
-                &fingerprint,
-                context.authority_revision,
-            )?;
-            value.parse::<u64>().map_err(|_| Error::Invalid)?
-        } else {
-            0
+        let after = match after {
+            Some(cursor) => {
+                let occupant = assets::page_position(
+                    cursor,
+                    view.revision,
+                    &fingerprint,
+                    context.authority_revision,
+                )?;
+                self.occupant_binding(context, enclosure, occupant)?
+            }
+            None => String::new(),
         };
-        if offset > 100_000 {
-            return Err(Error::Limit);
-        }
-        let mut values = HashMap::from([
-            ("offset".into(), int(offset)?),
-            ("key".into(), text(asset_key(enclosure))),
-            ("asset".into(), text(enclosure.asset.to_string())),
-            (
-                "incarnation".into(),
-                text(enclosure.incarnation.to_string()),
-            ),
-            ("kind".into(), int(wire::RelationKind::InstalledIn as u64)?),
-            ("adopted".into(), int(wire::Adoption::Adopted as u64)?),
-        ]);
+        let mut values = HashMap::new();
         let visible = assets::visible_clause_for(context, Some("physical"), &mut values, "a");
-        let mut rows=self.query(&format!("MATCH (p:OmRow {{key:$key}})<-[:OmRelationTo]-(r:OmRow) WHERE r.parent='relations' AND r.kind=$kind AND r.to_asset=$asset AND r.to_incarnation=$incarnation WITH r, 'asset/'+r.asset AS key MATCH (a:OmRow {{key:key}}) WHERE a.incarnation=r.incarnation AND a.adoption=$adopted AND {visible} RETURN {{binding:properties(r), item:properties(a)}} AS p ORDER BY p.binding.key SKIP $offset LIMIT 26"),Some(values))?;
+        let occupants = format!(
+            "a.adoption={} AND {visible}",
+            wire::Adoption::Adopted as i32
+        );
+        let mut rows = self.adjacent(
+            enclosure,
+            &[wire::RelationKind::InstalledIn],
+            [None, Some(occupants)],
+            "properties(a)",
+            &values,
+            (&after, 26),
+        )?;
         if rows.len() > 25 {
             rows.truncate(25);
-            view.next = Some(format!(
-                "{}:{fingerprint}:{}:{}",
-                view.revision,
-                context.authority_revision,
-                offset + 25
-            ));
+            view.next = rows.last().map(|(last, _)| {
+                format!(
+                    "{}:{fingerprint}:{}:{}",
+                    view.revision, context.authority_revision, last.from.asset
+                )
+            });
         }
-        let mut poses = BTreeMap::new();
-        let keys = rows
-            .iter()
-            .map(|row| {
-                let relation = map(row, "binding")?;
-                Ok(text(pose_key(&binding_id(relation)?)))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        if !keys.is_empty() {
-            for row in self.query(
-                "UNWIND $keys AS key MATCH (p:OmRow {key:key}) RETURN properties(p) AS p LIMIT 128",
-                params([("keys", Value::Array(keys))]),
-            )? {
-                poses.insert(string(&row, "key")?, row);
-            }
-        }
+        let poses = self.find_all(&POSE, rows.iter().map(|(link, _)| link.id.to_string()))?;
         let enclosure_kind =
             i32::try_from(number(&self.asset(enclosure)?, "kind")?).map_err(|_| Error::Corrupt)?;
-        for row in rows {
-            let relation = map(&row, "binding")?;
-            let item = map(&row, "item")?;
-            let target = target(item)?;
-            let kind = i32::try_from(number(item, "kind")?).map_err(|_| Error::Corrupt)?;
-            let id = binding_id(relation)?;
-            let pose = poses.get(&pose_key(&id));
+        for (link, item) in rows {
+            let target = link.from;
+            let kind = i32::try_from(number(&item, "kind")?).map_err(|_| Error::Corrupt)?;
+            let pose = poses.get(&link.id.to_string());
             let fields = if context.field(target, kind, "name", false) {
                 item.get("name")
                     .and_then(Value::as_str)
@@ -409,13 +356,13 @@ impl Tx<'_> {
             view.items.push(api::Item {
                 target: Some(target_wire(target)),
                 kind,
-                revision: number(item, "revision")?,
+                revision: number(&item, "revision")?,
                 fields,
             });
             let binding = if context.field(target, kind, "relations", false)
                 && context.field(enclosure, enclosure_kind, "relations", false)
             {
-                Some(inventory::relation_projection(relation)?)
+                Some(link.wire())
             } else {
                 None
             };
@@ -426,15 +373,8 @@ impl Tx<'_> {
                     enclosure: Some(target_wire(enclosure)),
                     volume: pose.map(read_volume).transpose()?.flatten(),
                 }),
-                reported_by: relation
-                    .get("actor")
-                    .map(|_| string(relation, "actor"))
-                    .transpose()?,
-                revision: if binding.is_some() {
-                    number(relation, "revision")?
-                } else {
-                    0
-                },
+                reported_by: link.actor,
+                revision: if binding.is_some() { link.revision } else { 0 },
                 binding,
                 pose_revision: pose.map(|row| number(row, "revision")).transpose()?,
                 pose_reported_by: pose.map(|row| string(row, "actor")).transpose()?,

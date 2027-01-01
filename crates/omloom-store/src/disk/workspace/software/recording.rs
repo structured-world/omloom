@@ -1,5 +1,4 @@
 use super::*;
-use crate::disk::workspace::addresses::knowledge::Outcome;
 use wire::RelationKind as R;
 
 impl Store {
@@ -233,8 +232,9 @@ impl Tx<'_> {
                 return Err(Error::Denied);
             }
             if self
-                .software_value(runtime, Changes::Partial(&[]), "installation_kind")?
-                .as_deref()
+                .asset(runtime)?
+                .get("installation_kind")
+                .and_then(Value::as_str)
                 != Some(wire::InstallationKind::ContainerRuntime.as_str_name())
             {
                 return Err(Error::Invalid);
@@ -284,8 +284,8 @@ impl Tx<'_> {
             if bound_runtime.is_some() && bound_runtime != runtime {
                 return Err(Error::Conflict);
             }
-            if let Some(row) = self.get(&format!("{}/intent/lifecycle", asset_key(existing)))? {
-                let lifecycle = inventory::read_field(&row)?;
+            if let Some(accepted) = resource::accepted_value(&self.asset(existing)?, "lifecycle")? {
+                let lifecycle = accepted.field.ok_or(Error::Corrupt)?;
                 // Exact identity does not make an explicitly retired or disposed
                 // instance a current replacement. Its lifecycle needs separate correction.
                 if mutation
@@ -384,15 +384,13 @@ impl Tx<'_> {
         kind: R,
         incoming: bool,
     ) -> Result<Option<AssetRef>> {
-        let key = asset_key(target);
-        let query = if incoming {
-            "MATCH (a:OmRow {key:$key})<-[:OmRelationTo]-(r:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2"
-        } else {
-            "MATCH (a:OmRow {key:$key})-[:OmRelationFrom]->(r:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2"
-        };
+        let edge = link::edge_pattern(kind)?;
+        let (from, to) = if incoming { ("<-", "-") } else { ("-", "->") };
         let rows = self.query(
-            query,
-            params([("key", text(key)), ("kind", int(kind as u64)?)]),
+            &format!(
+                "MATCH (a:OmAsset {{asset_id:$key}}){from}[r:{edge}]{to}(b:OmAsset) RETURN {{asset_id:b.asset_id, incarnation:b.incarnation}} AS p LIMIT 2"
+            ),
+            params([("key", text(asset_key(target)))]),
         )?;
         if rows.len() > 1 {
             return Err(Error::Conflict);
@@ -400,12 +398,7 @@ impl Tx<'_> {
         let Some(row) = rows.first() else {
             return Ok(None);
         };
-        let relation = inventory::relation_projection(row)?;
-        let endpoint = parse_target(if incoming {
-            relation.from.as_ref()
-        } else {
-            relation.to.as_ref()
-        })?;
+        let endpoint = stored::resource(row)?;
         let item = self.placement_item(context, endpoint)?;
         if !context.field(endpoint, item.kind, "relations", false) {
             return Err(Error::Denied);

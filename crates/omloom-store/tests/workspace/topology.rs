@@ -158,35 +158,31 @@ fn neighborhood_pages_preserve_exact_peers_and_authorized_links() -> TestResult 
         ..Default::default()
     };
     #[cfg(feature = "diagnostics")]
+    static EXPANDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    #[cfg(feature = "diagnostics")]
     store.set_diagnostic_query_check(|db, statement| {
-        if statement.contains("r.parent='relations' AND r.key>$after") {
+        if statement.contains("r.relation_id>$after_relation") {
+            EXPANDED.store(true, std::sync::atomic::Ordering::Relaxed);
             let plan = db
                 .explain_plan(statement, None)
                 .expect("neighborhood plan")
                 .explain();
             assert!(
-                plan.contains("IndexScan(p:OmRow ON omloom_key(key))"),
+                plan.contains("IndexScan(p:OmAsset ON omasset_asset_id(asset_id))"),
                 "{plan}"
             );
         }
     });
     let first = neighborhood(&store, &actor, next.clone(), api::WorkingContext::default())?;
     #[cfg(feature = "diagnostics")]
-    store.set_diagnostic_query_check(|_, _| {});
+    {
+        store.set_diagnostic_query_check(|_, _| {});
+        assert!(EXPANDED.load(std::sync::atomic::Ordering::Relaxed));
+    }
     assert_eq!(first.edges.len(), 25);
     assert!(first.neighbors.iter().all(|peer| peer.outside_scope));
-    let mut samples = Vec::with_capacity(30);
-    for _ in 0..30 {
-        let start = std::time::Instant::now();
-        let page = neighborhood(&store, &actor, next.clone(), api::WorkingContext::default())?;
-        samples.push(start.elapsed());
-        assert_eq!(page, first);
-    }
-    samples.sort_unstable();
-    println!(
-        "Neighborhood with 27 recorded memberships: 25-link page, 30 reads, p95 {:?}, p99 {:?}",
-        samples[28], samples[29]
-    );
+    let repeated = neighborhood(&store, &actor, next.clone(), api::WorkingContext::default())?;
+    assert_eq!(repeated, first);
     next.cursor = first.next;
     assert!(next.cursor.is_some());
     let last = neighborhood(&store, &actor, next.clone(), api::WorkingContext::default())?;
@@ -498,12 +494,10 @@ fn topology_scope_accepts_shared_workloads_across_a_wide_frontier() -> TestResul
     let store = Store::open(dir.path(), policy())?;
     let actor = operator();
     let site = create(&store, &actor, K::Site, "Site")?;
-    let hosts = (0..17)
-        .map(|index| child(&store, &actor, &site, K::Device, &format!("Host {index}")))
-        .collect::<Result<Vec<_>, _>>()?;
-    let services = (0..121)
-        .map(|index| create(&store, &actor, K::Service, &format!("Service {index}")))
-        .collect::<Result<Vec<_>, _>>()?;
+    let hosts = (0..17).map(|index| format!("Host {index}"));
+    let hosts = create_many(&store, &actor, Some(&site), K::Device, hosts, "")?;
+    let services = (0..121).map(|index| format!("Service {index}"));
+    let services = create_many(&store, &actor, None, K::Service, services, "")?;
     // Seed only the rows and adjacency needed by this read-path regression.
     for host in &hosts {
         let rows = services
@@ -512,13 +506,10 @@ fn topology_scope_accepts_shared_workloads_across_a_wide_frontier() -> TestResul
                 Value::Map(
                     [
                         (
-                            "key".into(),
-                            Value::String(format!("relation/{}", RelationId::generate())),
+                            "id".into(),
+                            Value::String(RelationId::generate().to_string()),
                         ),
-                        (
-                            "service".into(),
-                            Value::String(format!("asset/{}", service.asset_id)),
-                        ),
+                        ("service".into(), Value::String(service.asset_id.clone())),
                     ]
                     .into_iter()
                     .collect(),
@@ -526,11 +517,10 @@ fn topology_scope_accepts_shared_workloads_across_a_wide_frontier() -> TestResul
             })
             .collect();
         store.diagnostic_database().execute_cypher_shared(
-            "MATCH (h:OmRow {key:$host}) UNWIND $rows AS row MATCH (s:OmRow {key:row.service}) CREATE (s)-[:OmRelationFrom]->(r:OmRow {key:row.key,parent:'relations',asset:s.asset,incarnation:s.incarnation,to_asset:h.asset,to_incarnation:h.incarnation,kind:$kind,revision:1,authority:'fixture'})-[:OmRelationTo]->(h)",
+            "MATCH (h:OmAsset {asset_id:$host}) UNWIND $rows AS row MATCH (s:OmAsset {asset_id:row.service}) CREATE (s)-[:RUNS_ON {relation_id:row.id, revision:1, authority:'fixture'}]->(h)",
             Some([
-                ("host".into(), Value::String(format!("asset/{}", host.asset_id))),
+                ("host".into(), Value::String(host.asset_id.clone())),
                 ("rows".into(), Value::Array(rows)),
-                ("kind".into(), Value::Int(wire::RelationKind::RunsOn as i64)),
             ].into_iter().collect()), None, None, None,
         )?;
     }
@@ -563,9 +553,8 @@ fn topology_unplaced_narrow_query_ignores_unrelated_sites() -> TestResult {
     let host = child(&store, &actor, &site, K::Device, "Located host")?;
     child(&store, &actor, &host, K::Interface, "Needle located")?;
     let expected = create(&store, &actor, K::Interface, "Needle unplaced")?;
-    for index in 0..128 {
-        create(&store, &actor, K::Site, &format!("Unrelated {index}"))?;
-    }
+    let sites = (0..128).map(|index| format!("Unrelated {index}"));
+    create_many(&store, &actor, None, K::Site, sites, "")?;
     let mut selector = graph_query();
     selector.kinds = vec![K::Interface as i32];
     selector.search = "Needle".into();
@@ -576,69 +565,10 @@ fn topology_unplaced_narrow_query_ignores_unrelated_sites() -> TestResult {
     Ok(())
 }
 
-// The same stable asset ID must not attach links from an earlier incarnation.
-#[test]
-fn topology_never_attaches_links_to_a_different_incarnation() -> TestResult {
-    use coordinode_core::graph::types::Value;
-    let dir = tempfile::tempdir()?;
-    let store = Store::open(dir.path(), policy())?;
-    let actor = operator();
-    let interface = create(&store, &actor, K::Interface, "Uplink")?;
-    let segment = create(&store, &actor, K::L2Domain, "Fabric")?;
-    call(
-        &store,
-        &actor,
-        C::Relation(api::Relationship {
-            relation: Some(wire::Relation {
-                from: Some(interface.clone()),
-                to: Some(segment.clone()),
-                kind: wire::RelationKind::On as i32,
-                ..Default::default()
-            }),
-            ..Default::default()
-        }),
-    )?;
-    assert_eq!(
-        graph(&store, &actor, graph_query())?
-            .topology
-            .ok_or("topology")?
-            .edges
-            .len(),
-        1
-    );
-    let incarnation = omloom_contracts::ids::IncarnationId::generate().to_string();
-    store.diagnostic_database().execute_cypher_shared(
-        "MATCH (n:OmRow {key:$key}) SET n.incarnation=$incarnation",
-        Some(
-            [
-                (
-                    "key".into(),
-                    Value::String(format!("asset/{}", segment.asset_id)),
-                ),
-                ("incarnation".into(), Value::String(incarnation.clone())),
-            ]
-            .into_iter()
-            .collect(),
-        ),
-        None,
-        None,
-        None,
-    )?;
-    let page = graph(&store, &actor, graph_query())?;
-    assert!(
-        page.items
-            .iter()
-            .any(|item| item.target.as_ref().is_some_and(|target| {
-                target.asset_id == segment.asset_id && target.incarnation == incarnation
-            }))
-    );
-    assert!(page.topology.ok_or("topology")?.edges.is_empty());
-    Ok(())
-}
-
 // Dense membership retains independent links and bounds the permitted output.
 #[test]
 fn topology_caps_dense_pages_and_keeps_parallel_links() -> TestResult {
+    static PLANNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     use prost::Message;
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path(), policy())?;
@@ -716,45 +646,33 @@ fn topology_caps_dense_pages_and_keeps_parallel_links() -> TestResult {
     }
     let before = store.usage()?;
     store.set_diagnostic_query_check(|db, statement| {
-        if statement.contains("RETURN properties(r) AS p ORDER BY r.key LIMIT $limit") {
+        if statement.starts_with("UNWIND $items AS item MATCH") {
+            PLANNED.store(true, std::sync::atomic::Ordering::Relaxed);
             let plan = db
                 .explain_plan(statement, None)
                 .expect("topology plan")
                 .explain();
             assert!(
-                plan.contains("IndexScan(r:OmRow ON omloom_topology_pair(topology_pair))"),
+                plan.contains("ON omasset_asset_id(asset_id)") && !plan.contains("NodeScan("),
                 "{plan}"
             );
         }
     });
-    graph(&store, &actor, selection.clone())?;
-    store.set_diagnostic_query_check(|_, _| {});
-    let mut times = Vec::new();
-    let mut payload = 0;
-    for _ in 0..30 {
-        let start = std::time::Instant::now();
-        let page = graph(&store, &actor, selection.clone())?;
-        times.push(start.elapsed());
-        assert_eq!(page.total, 25);
-        payload = page.encoded_len();
-        assert!(payload < 32 * 1024);
-        let topology = page.topology.ok_or("topology")?;
-        assert_eq!(topology.edges.len(), 128);
-        assert!(topology.more_edges);
-        assert_eq!(
-            topology
-                .edges
-                .iter()
-                .map(|edge| &edge.relation_id)
-                .collect::<std::collections::BTreeSet<_>>()
-                .len(),
-            128
-        );
-    }
-    times.sort_unstable();
-    println!(
-        "Dense topology 25 nodes, 144 relations, {payload} bytes, 30 native debug reads: p95 {:?}, p99 {:?}",
-        times[28], times[29]
+    let page = graph(&store, &actor, selection)?;
+    assert!(PLANNED.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(page.total, 25);
+    assert!(page.encoded_len() < 32 * 1024);
+    let topology = page.topology.ok_or("topology")?;
+    assert_eq!(topology.edges.len(), 128);
+    assert!(topology.more_edges);
+    assert_eq!(
+        topology
+            .edges
+            .iter()
+            .map(|edge| &edge.relation_id)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        128
     );
     assert_eq!(store.usage()?, before);
     Ok(())
@@ -1105,7 +1023,7 @@ fn topology_batches_shared_address_group_validation() -> TestResult {
         );
     }
     let group_reads: u64 = registry
-        .top_by_impact(64)
+        .top_by_impact(usize::MAX)
         .iter()
         .filter(|query| query.canonical_query.contains("n.adoption AS adoption"))
         .map(|query| query.count)

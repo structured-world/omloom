@@ -742,19 +742,22 @@ fn segment_merge_refuses_a_canonical_vlan_reference_without_partial_changes() ->
 // The actual selected projection uses indexed root access, not a global asset scan or history replay.
 #[test]
 fn selected_membership_plans_start_with_indexed_keys() -> TestResult {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static PLANNED: AtomicBool = AtomicBool::new(false);
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path(), policy())?;
     store.set_diagnostic_query_check(|db, statement| {
-        if !statement.contains("r.key>$after") {
+        if !statement.contains("r.relation_id>$after AND") {
             return;
         }
+        PLANNED.store(true, Ordering::Relaxed);
         let plan = db
             .explain_plan(statement, None)
             .expect("membership plan")
             .explain();
         assert!(
-            plan.contains("ON omloom_key(key)"),
-            "selected root must use its key: {plan}"
+            plan.contains("ON omasset_asset_id(asset_id)"),
+            "selected root must use its identity: {plan}"
         );
         assert!(
             !plan.contains("NodeScan("),
@@ -778,6 +781,7 @@ fn selected_membership_plans_start_with_indexed_keys() -> TestResult {
         };
         assert_eq!(page.entries.len(), 1);
     }
+    assert!(PLANNED.load(Ordering::Relaxed));
     Ok(())
 }
 

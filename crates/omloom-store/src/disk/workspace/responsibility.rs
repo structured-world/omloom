@@ -1,6 +1,38 @@
 use super::*;
+use crate::disk::table::{Column, Table, Type, table};
 use api::{AssignmentMode as Mode, ResponsibilityFacet as Facet, ResponsibilityStatus as Status};
 mod graph;
+
+const FACET: Column = Column::new("facet", Type::Int).required();
+const MODE: Column = Column::new("mode", Type::Int).required();
+/// Equal for one party in one facet, so a filter finds its declarations directly.
+const PARTY: Column = Column::new("party", Type::Text).indexed();
+/// The relation an inherited declaration follows, at the revision it was accepted.
+const SOURCE_RELATION: Column = Column::new("source_relation", Type::Text);
+const SOURCE_REVISION: Column = Column::new("source_revision", Type::Int);
+
+/// What is declared for one facet of one resource. What follows from declarations of
+/// others is resolved on reading and never stored.
+pub(in crate::disk) static RESPONSIBILITY: Table = table!(
+    "OmResponsibility",
+    "declaration_id",
+    |_| Ok(Class::Inventory),
+    &[
+        stored::ASSET_ID.indexed(),
+        stored::INCARNATION,
+        FACET,
+        MODE,
+        PARTY,
+        Column::new("issuer", Type::Text),
+        Column::new("subject", Type::Text),
+        Column::new("party_kind", Type::Int),
+        Column::new("party_name", Type::Text),
+        Column::new("contact", Type::Text),
+        Column::new("contact_kind", Type::Int),
+        SOURCE_RELATION,
+        SOURCE_REVISION,
+    ],
+);
 
 const MAX_ANCESTORS: usize = 64;
 const FACETS: [Facet; 5] = [
@@ -135,8 +167,8 @@ pub(super) fn validate_filter(filter: &api::ResponsibilityFilter) -> Result<Face
     bounded_value("subject", &filter.subject, 256)?;
     Ok(facet)
 }
-fn assignment_key(target: AssetRef, facet: Facet) -> String {
-    format!("{}/responsibility/{}", asset_key(target), facet as i32)
+fn declaration(target: AssetRef, facet: Facet) -> String {
+    format!("{}/{}", asset_key(target), facet as i32)
 }
 fn party_lookup(facet: Facet, issuer: &str, subject: &str) -> String {
     let mut hash = Sha256::new();
@@ -160,14 +192,15 @@ pub(super) fn bounded_value(name: &str, value: &str, max: usize) -> Result<()> {
     };
     Err(Error::field(name, reason))
 }
-fn assignment_props(value: &api::ResponsibilityAssignment) -> Result<Properties> {
+fn assignment_props(target: AssetRef, value: &api::ResponsibilityAssignment) -> Result<Properties> {
     let facet = Facet::try_from(value.facet).map_err(|_| Error::Invalid)?;
     field_name(facet)?;
     let mode = Mode::try_from(value.mode).map_err(|_| Error::Invalid)?;
-    let mut row = props([
-        ("facet", int(value.facet as u64)?),
-        ("mode", int(value.mode as u64)?),
-    ]);
+    let mut row = stored::resource_props(target);
+    row.extend(props([
+        (FACET.name, int(value.facet as u64)?),
+        (MODE.name, int(value.mode as u64)?),
+    ]));
     match mode {
         Mode::Explicit => {
             if value.source_relation.is_some() || value.source_revision.is_some() {
@@ -192,19 +225,18 @@ fn assignment_props(value: &api::ResponsibilityAssignment) -> Result<Properties>
                 ("issuer", text(&party.issuer)),
                 ("subject", text(&party.subject)),
                 ("party_kind", int(party.kind as u64)?),
-                ("name", text(&party.name)),
+                ("party_name", text(&party.name)),
+                (
+                    PARTY.name,
+                    text(party_lookup(facet, &party.issuer, &party.subject)),
+                ),
             ]));
-            row.insert(
-                "party_lookup".into(),
-                text(party_lookup(facet, &party.issuer, &party.subject)),
-            );
         }
         Mode::Inherit if inheritable(facet) && value.party.is_none() && value.contact.is_none() => {
             match (&value.source_relation, value.source_revision) {
                 (Some(id), Some(revision)) if revision > 0 => {
                     id.parse::<RelationId>().map_err(|_| Error::Invalid)?;
-                    row.insert("source_relation".into(), text(id));
-                    row.insert("source_binding_revision".into(), int(revision)?);
+                    row.extend(source(id, revision)?);
                 }
                 (None, None) => {}
                 _ => return Err(Error::Invalid),
@@ -228,27 +260,33 @@ fn assignment_props(value: &api::ResponsibilityAssignment) -> Result<Properties>
     }
     Ok(row)
 }
+fn source(relation: &str, revision: u64) -> Result<Properties> {
+    Ok(props([
+        (SOURCE_RELATION.name, text(relation)),
+        (SOURCE_REVISION.name, int(revision)?),
+    ]))
+}
 fn read_assignment(row: &Properties) -> Result<api::ResponsibilityAssignment> {
-    let mode = number(row, "mode")? as i32;
+    let mode = number(row, MODE.name)? as i32;
     Ok(api::ResponsibilityAssignment {
-        facet: number(row, "facet")? as i32,
+        facet: number(row, FACET.name)? as i32,
         mode,
         party: if mode == Mode::Explicit as i32 {
             Some(api::PartyRef {
                 issuer: string(row, "issuer")?,
                 subject: string(row, "subject")?,
                 kind: number(row, "party_kind")? as i32,
-                name: string(row, "name")?,
+                name: string(row, "party_name")?,
             })
         } else {
             None
         },
         source_relation: row
-            .get("source_relation")
+            .get(SOURCE_RELATION.name)
             .and_then(Value::as_str)
             .map(str::to_owned),
         source_revision: row
-            .get("source_binding_revision")
+            .get(SOURCE_REVISION.name)
             .and_then(Value::as_int)
             .map(|v| v as u64),
         contact: row
@@ -315,11 +353,11 @@ impl Store {
                 .map(|target| text(asset_key(*target)))
                 .collect();
             tx.query(
-                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption,revision:n.revision} AS p",
+                "UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN {asset_id:n.asset_id,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption,revision:n.revision} AS p",
                 params([("keys", Value::Array(keys))]),
             )?
             .into_iter()
-            .map(|row| super::super::target(&row).map(|target| (target, row)))
+            .map(|row| stored::resource(&row).map(|target| (target, row)))
             .collect::<Result<BTreeMap<_, _>>>()?
         } else {
             BTreeMap::new()
@@ -443,27 +481,28 @@ impl Tx<'_> {
                 }
                 if assignment.mode == Mode::Inherit as i32 && assignment.source_relation.is_none() {
                     let mut source = None;
-                    for properties in tx.responsibility_relations(target, false)? {
-                        match tx.responsibility_source(target, &properties, false) {
+                    for link in tx.responsibility_relations(target, false)? {
+                        match tx.responsibility_source(target, &link.wire(), false) {
                             Ok(_) if source.is_some() => return Err(Error::Incomplete),
-                            Ok(_) => source = Some(inventory::relation_projection(&properties)?),
+                            Ok(_) => source = Some(link),
                             Err(Error::Invalid) => {}
                             Err(error) => return Err(error),
                         }
                     }
                     if let Some(source) = source {
-                        assignment.source_relation = Some(source.relation_id);
+                        assignment.source_relation = Some(source.id.to_string());
                         assignment.source_revision = Some(source.revision);
                     }
                 }
-                let data = assignment_props(&assignment)
+                let data = assignment_props(target, &assignment)
                     .map_err(|error| error.within(format_args!("changes[{index}]")))?;
                 if let Some(id) = &assignment.source_relation {
-                    let relation = tx.get(&format!("relation/{id}"))?.ok_or(Error::Missing)?;
-                    if assignment.source_revision != Some(number(&relation, "revision")?) {
+                    let id = RelationId::parse(id).map_err(|_| Error::Missing)?;
+                    let relation = tx.link(id)?.ok_or(Error::Missing)?;
+                    if assignment.source_revision != Some(relation.revision) {
                         return Err(Error::Conflict);
                     }
-                    let parent = tx.responsibility_source(target, &relation, true)?;
+                    let parent = tx.responsibility_source(target, &relation.wire(), true)?;
                     let parent_row = tx.visible_asset(context, parent)?;
                     let parent_kind = number(&parent_row, "kind")? as i32;
                     if !context.field(target, kind, "relations", false)
@@ -473,8 +512,8 @@ impl Tx<'_> {
                         return Err(Error::Denied);
                     }
                 }
-                let key = assignment_key(target, facet);
-                let old = tx.get(&key)?;
+                let key = declaration(target, facet);
+                let old = tx.find(&RESPONSIBILITY, &key)?;
                 if !data.contains_key("contact")
                     && old.as_ref().is_some_and(|row| row.contains_key("contact"))
                     && !context.field(target, kind, &format!("{field}.contact"), false)
@@ -488,13 +527,7 @@ impl Tx<'_> {
                 {
                     return Err(Error::Denied);
                 }
-                changed |= tx.put_against(
-                    &key,
-                    &asset_key(target),
-                    Class::Inventory,
-                    data,
-                    old.as_ref(),
-                )?;
+                changed |= tx.save_against(&RESPONSIBILITY, &key, data, old.as_ref())?;
             }
             if changed {
                 tx.workspace_advance(target, &context.actor, "responsibility.accepted", now)?;
@@ -593,24 +626,23 @@ impl Tx<'_> {
                 .push(graph.resolve(context, target, facet)?);
         }
         if include_sources && context.field(target, kind, "relations", false) {
-            let rows = tx.responsibility_relations(
+            let links = tx.responsibility_relations(
                 target,
                 matches!(
                     wire::AssetKind::try_from(kind),
                     Ok(wire::AssetKind::VirtualMachine | wire::AssetKind::Service)
                 ),
             )?;
-            let mut candidates = Vec::with_capacity(rows.len());
+            let mut candidates = Vec::with_capacity(links.len());
             let mut parents = BTreeSet::new();
-            for row in rows {
-                let relation = inventory::relation_projection(&row)?;
-                let parent = if relation.kind == wire::RelationKind::RunsOn as i32 {
-                    parse_target(relation.to.as_ref())?
+            for link in links {
+                let parent = if link.kind == wire::RelationKind::RunsOn {
+                    link.to
                 } else {
-                    parse_target(relation.from.as_ref())?
+                    link.from
                 };
                 parents.insert(parent);
-                candidates.push((relation, parent));
+                candidates.push((link.wire(), parent));
             }
             if candidates.is_empty() {
                 return Ok(result);
@@ -621,11 +653,11 @@ impl Tx<'_> {
                 .collect();
             let parent_rows = tx
                 .query(
-                    "UNWIND $keys AS key MATCH (p:OmRow {key:key}) RETURN properties(p) AS p",
+                    "UNWIND $keys AS key MATCH (p:OmAsset {asset_id:key}) RETURN properties(p) AS p",
                     params([("keys", Value::Array(keys))]),
                 )?
                 .into_iter()
-                .map(|row| super::super::target(&row).map(|target| (target, row)))
+                .map(|row| stored::resource(&row).map(|target| (target, row)))
                 .collect::<Result<BTreeMap<_, _>>>()?;
             for (relation, parent) in candidates {
                 let Some(parent_row) = parent_rows.get(&parent) else {
@@ -692,20 +724,26 @@ impl Tx<'_> {
         &self,
         target: AssetRef,
         include_hosting: bool,
-    ) -> Result<Vec<Properties>> {
-        let mut rows = self.query("MATCH (r:OmRow {to_asset:$asset}) WHERE r.parent='relations' AND r.to_incarnation=$incarnation AND r.kind IN $kinds RETURN properties(r) AS p LIMIT 129", params([
-            ("asset", text(target.asset.to_string())), ("incarnation", text(target.incarnation.to_string())),
-            ("kinds", Value::Array([wire::RelationKind::Contains, wire::RelationKind::HasPort, wire::RelationKind::Carries].into_iter().map(|kind| Value::Int(kind as i64)).collect()))
-        ]))?;
+    ) -> Result<Vec<Link>> {
+        let child = || params([("asset", text(target.asset.to_string()))]);
+        let mut links = self.links(
+            &format!(
+                "MATCH (o:OmAsset {{asset_id:$asset}})<-[r:`CONTAINS`|HAS_PORT|CARRIES]-(s:OmAsset) RETURN {FACTS} AS p LIMIT 129"
+            ),
+            child(),
+        )?;
         if include_hosting {
-            rows.extend(self.query("MATCH (r:OmRow {asset:$asset}) WHERE r.parent='relations' AND r.incarnation=$incarnation AND r.kind=$kind RETURN properties(r) AS p LIMIT 129", params([
-                ("asset", text(target.asset.to_string())), ("incarnation", text(target.incarnation.to_string())), ("kind", Value::Int(wire::RelationKind::RunsOn as i64))
-            ]))?);
+            links.extend(self.links(
+                &format!(
+                    "MATCH (s:OmAsset {{asset_id:$asset}})-[r:RUNS_ON]->(o:OmAsset) RETURN {FACTS} AS p LIMIT 129"
+                ),
+                child(),
+            )?);
         }
-        if rows.len() > 128 {
+        if links.len() > 128 {
             return Err(Error::Limit);
         }
-        Ok(rows)
+        Ok(links)
     }
 
     pub(in super::super) fn initialize_responsibility(
@@ -713,10 +751,7 @@ impl Tx<'_> {
         child: AssetRef,
         relation: &wire::Relation,
     ) -> Result<()> {
-        let row = self
-            .get(&format!("relation/{}", relation.relation_id))?
-            .ok_or(Error::Corrupt)?;
-        match self.responsibility_source(child, &row, false) {
+        match self.responsibility_source(child, relation, false) {
             Ok(_) => {}
             Err(Error::Invalid) => return Ok(()),
             Err(error) => return Err(error),
@@ -729,26 +764,86 @@ impl Tx<'_> {
                 source_revision: Some(relation.revision),
                 ..Default::default()
             };
-            let key = assignment_key(child, facet);
-            if self.get(&key)?.is_some() {
+            let key = declaration(child, facet);
+            if self.find(&RESPONSIBILITY, &key)?.is_some() {
                 return Err(Error::Conflict);
             }
-            self.put(
-                &key,
-                &asset_key(child),
-                Class::Inventory,
-                assignment_props(&assignment)?,
-            )?;
+            let row = assignment_props(child, &assignment)?;
+            self.save_against(&RESPONSIBILITY, &key, row, None)?;
+        }
+        Ok(())
+    }
+
+    /// Everything declared for one resource, at most one record per facet.
+    fn declarations(&self, target: AssetRef) -> Result<Vec<Properties>> {
+        self.find_by(
+            &RESPONSIBILITY,
+            &stored::ASSET_ID.indexed(),
+            asset_key(target),
+        )
+    }
+
+    pub(in crate::disk) fn retire_responsibility(&mut self, target: AssetRef) -> Result<()> {
+        for row in self.declarations(target)? {
+            self.remove_against(&RESPONSIBILITY, &string(&row, RESPONSIBILITY.key)?, &row)?;
+        }
+        Ok(())
+    }
+
+    /// Whether something would be lost with this resource that a correction does not
+    /// carry over. An inherited declaration follows its relation, and who created a
+    /// duplicate says nothing about the retained resource.
+    pub(super) fn declares_responsibility(&self, target: AssetRef) -> Result<bool> {
+        for row in self.declarations(target)? {
+            if number(&row, FACET.name)? != Facet::Creator as u64
+                && number(&row, MODE.name)? != Mode::Inherit as u64
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Lets the declarations inherited through a relation follow it to where a
+    /// correction moved it.
+    pub(super) fn rebind_responsibility(
+        &mut self,
+        context: &Context,
+        before: &wire::Relation,
+        after: &wire::Relation,
+    ) -> Result<()> {
+        for endpoint in [&before.from, &before.to].into_iter().flatten() {
+            let target = parse_target(Some(endpoint))?;
+            let prior = source(&before.relation_id, before.revision)?;
+            for row in self.declarations(target)? {
+                if prior
+                    .iter()
+                    .any(|(name, value)| row.get(name) != Some(value))
+                {
+                    continue;
+                }
+                let facet = Facet::try_from(number(&row, FACET.name)? as i32)
+                    .map_err(|_| Error::Corrupt)?;
+                let kind = number(&self.asset(target)?, "kind")? as i32;
+                if !context.field(target, kind, field_name(facet)?, true) {
+                    return Err(Error::Denied);
+                }
+                self.amend(
+                    &RESPONSIBILITY,
+                    &string(&row, RESPONSIBILITY.key)?,
+                    &row,
+                    source(&after.relation_id, after.revision)?,
+                )?;
+            }
         }
         Ok(())
     }
     fn responsibility_source(
         &self,
         child: AssetRef,
-        relation: &Properties,
+        relation: &wire::Relation,
         administrative: bool,
     ) -> Result<AssetRef> {
-        let relation = inventory::relation_projection(relation)?;
         let from = parse_target(relation.from.as_ref())?;
         let to = parse_target(relation.to.as_ref())?;
         let parent =
@@ -767,7 +862,7 @@ impl Tx<'_> {
             child_kind,
             parent,
             parent_kind,
-            &relation,
+            relation,
             administrative,
         )? {
             return Err(Error::Invalid);

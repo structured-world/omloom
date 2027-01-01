@@ -140,12 +140,8 @@ impl Store {
         let mut tx = self.begin()?;
         if !preview
             && let Some(input) = &replay
-            && let Some(saved) = tx.creation_outcome(
-                context,
-                working,
-                input,
-                knowledge::Outcome::Revision("address"),
-            )?
+            && let Some(saved) =
+                tx.creation_outcome(context, working, input, Outcome::Revision("address"))?
         {
             return Ok(reply(api::reply::Result::Mutation(saved)));
         }
@@ -206,21 +202,14 @@ impl Store {
         let target = tx.workspace_address(context, request, working, now)?;
         tx.set_address_prefix(context, target, selected_prefix, clear_prefix, working, now)?;
         if let Some(interface) = assignment {
-            let fact = tx
-                .get(&format!("network/{}", network::identity(target)))?
-                .ok_or(Error::Corrupt)?;
+            let fact = tx.network_facts(target)?.ok_or(Error::Corrupt)?;
             if fact.get("meaning") != Some(&text(api::AddressMeaning::Configured.as_str_name())) {
                 return Err(Error::Invalid);
             }
             let binding = fact.get("binding").ok_or(Error::Invalid)?;
             let canonical = network::groups::reference(binding.as_str().ok_or(Error::Corrupt)?)?;
             let root = tx.asset(canonical)?;
-            let row = tx
-                .get(&format!("network/{}", network::identity(canonical)))?
-                .ok_or(Error::Corrupt)?;
-            let group = network::groups::group_of(&row)?
-                .map(|g| tx.asset(g))
-                .transpose()?;
+            let group = ipam::group_of(&root)?.map(|g| tx.asset(g)).transpose()?;
             self.workspace_member_in(
                 &mut tx,
                 context,
@@ -241,9 +230,7 @@ impl Store {
             targets.push(target_wire(prefix));
         }
         if preview {
-            let fact = tx
-                .get(&format!("network/{}", network::identity(target)))?
-                .ok_or(Error::Corrupt)?;
+            let fact = tx.network_facts(target)?.ok_or(Error::Corrupt)?;
             let readable = |field| {
                 context.field(
                     target,
@@ -284,7 +271,7 @@ impl Store {
                         context.field(*prefix, wire::AssetKind::Prefix as i32, "cidr", false)
                     })
                     .map(|prefix| {
-                        tx.get(&format!("network/{}", network::identity(prefix)))?
+                        tx.network_facts(prefix)?
                             .ok_or(Error::Missing)
                             .and_then(|row| string(&row, "cidr"))
                     })
@@ -299,7 +286,7 @@ impl Store {
                 &input,
                 &targets,
                 now,
-                knowledge::Outcome::Revision("address"),
+                Outcome::Revision("address"),
             )?;
         }
         Ok(mutation(tx.commit()?, targets))
@@ -312,7 +299,7 @@ impl Tx<'_> {
         reference: AssetRef,
         owner: AssetRef,
     ) -> Result<()> {
-        let Some(fact) = self.get(&format!("network/{}", network::identity(reference)))? else {
+        let Some(fact) = self.network_facts(reference)? else {
             return Ok(());
         };
         if fact.get("meaning") != Some(&text(api::AddressMeaning::Configured.as_str_name())) {
@@ -322,9 +309,7 @@ impl Tx<'_> {
             return Ok(());
         };
         let binding = network::groups::reference(binding.as_str().ok_or(Error::Corrupt)?)?;
-        let canonical = self
-            .get(&format!("network/{}", network::identity(binding)))?
-            .ok_or(Error::Missing)?;
+        let canonical = self.network_facts(binding)?.ok_or(Error::Missing)?;
         self.check_exclusive_address_owner(&canonical, owner)
     }
 
@@ -332,10 +317,10 @@ impl Tx<'_> {
         if canonical.get("sharing") != Some(&text(api::SharedUse::Exclusive.as_str_name())) {
             return Ok(());
         }
-        let binding = super::super::target(canonical)?;
-        let member_owner = network::groups::group_of(canonical)?.unwrap_or(binding);
-        for member in self.children(&format!("members/{}", network::identity(member_owner)))? {
-            if super::super::target(&member)? != owner {
+        let binding = stored::resource(canonical)?;
+        let member_owner = ipam::group_of(canonical)?.unwrap_or(binding);
+        for member in self.participants(member_owner)? {
+            if stored::resource(&member)? != owner {
                 return Err(Error::Conflict);
             }
         }
@@ -352,7 +337,7 @@ impl Tx<'_> {
             .as_ref()
             .map(|t| parse_target(Some(t)))
             .transpose()?
-            .map(|t| self.get(&format!("network/{}", network::identity(t))))
+            .map(|t| self.network_facts(t))
             .transpose()?
             .flatten();
         let address: IpAddr = if let Some(address) = request.address {
@@ -441,16 +426,14 @@ impl Tx<'_> {
             return Err(Error::Denied);
         }
         let root_key = asset_key(target);
-        let old_root = self.get(&root_key)?;
+        let old_root = self.resource(target.asset)?;
         if request.target.is_some() && old_root.is_none() {
             return Err(Error::Missing);
         }
         if request.target.is_some() {
             self.visible_asset(context, target)?;
         }
-        if self.get(&format!("removed/{}", target.asset))?.is_some() {
-            return Err(Error::Conflict);
-        }
+        self.require_not_removed(target.asset)?;
         if old_root
             .as_ref()
             .map(|r| number(r, "revision"))
@@ -460,14 +443,14 @@ impl Tx<'_> {
             return Err(Error::Conflict);
         }
         if let Some(old) = &old_root
-            && (super::super::target(old)? != target
+            && (stored::resource(old)? != target
                 || number(old, "kind")? != kind as u64
                 || number(old, "adoption")? != wire::Adoption::Adopted as u64)
         {
             return Err(Error::Conflict);
         }
-        let key = format!("network/{}", network::identity(target));
-        let old = self.get(&key)?;
+        let references = resource::of(kind as i32).ok_or(Error::Corrupt)?;
+        let old = old_root.as_ref().filter(|row| references.holds_facts(row));
         let address: IpAddr = if let Some(address) = supplied {
             address
         } else {
@@ -500,11 +483,7 @@ impl Tx<'_> {
                     .map(str::to_owned)
             })
             .unwrap_or_else(|| api::AddressMeaning::Unspecified.as_str_name().to_owned());
-        let mut data = target_props(target);
-        data.extend(props([
-            ("address", text(address.to_string())),
-            ("authority", text(self.workspace_authority()?)),
-        ]));
+        let mut data = props([("address", text(address.to_string()))]);
         if request.clear_broadcast && request.broadcast.is_some() {
             return Err(Error::Invalid);
         }
@@ -608,10 +587,10 @@ impl Tx<'_> {
                 {
                     return Err(Error::Denied);
                 }
-                let canonical = self
-                    .get(&format!("network/{}", network::identity(binding)))?
-                    .ok_or(Error::Missing)?;
-                let cidr: ipnet::IpNet = string(&canonical, "cidr")?
+                if !resource::of_row(&allocation)?.holds_facts(&allocation) {
+                    return Err(Error::Missing);
+                }
+                let cidr: ipnet::IpNet = string(&allocation, "cidr")?
                     .parse()
                     .map_err(|_| Error::Corrupt)?;
                 if cidr.addr() != address {
@@ -620,7 +599,7 @@ impl Tx<'_> {
                 if network::link_local(address) {
                     // RFC 4007 section 6: a host-local zone is not a portable link identity.
                     // An explicit enclosing L2 context is required to resolve the zone.
-                    let link = network::groups::reference(&string(&canonical, "link_scope")?)?;
+                    let link = network::groups::reference(&string(&allocation, "link_scope")?)?;
                     if request.binding.is_some() {
                         self.selection(context, working, true)?
                             .contains(link, self)?;
@@ -642,7 +621,7 @@ impl Tx<'_> {
                         if number(&owner_row, "kind")? != wire::AssetKind::Interface as u64 {
                             continue;
                         }
-                        self.check_exclusive_address_owner(&canonical, owner)?;
+                        self.check_exclusive_address_owner(&allocation, owner)?;
                     }
                 }
             }
@@ -672,35 +651,21 @@ impl Tx<'_> {
         if !request.changes.is_empty() {
             self.require_changes(context, target, kind as i32, &request.changes)?;
         }
-        let mut changed =
-            self.put_against(&key, "networks", Class::Inventory, data, old.as_ref())?;
-        for value in &request.changes {
-            let key = format!("{root_key}/intent/{}", value.name);
-            let prior = self.get(&key)?;
-            if prior
-                .as_ref()
-                .is_some_and(|r| super::super::inventory::field_matches(value, r))
-            {
-                continue;
-            }
-            let mut data = super::super::inventory::field_props(value)?;
-            data.extend(props([
-                ("layer", text("intent")),
-                ("authority", text(self.workspace_authority()?)),
-            ]));
-            changed |= self.put_against(&key, &root_key, Class::Inventory, data, prior.as_ref())?;
-        }
+        let mut root = old_root
+            .clone()
+            .unwrap_or_else(|| stored::resource_props(target));
+        // The kind decides which values the resource can accept.
+        root.insert("kind".into(), Value::Int(kind as i32 as i64));
+        references.replace_facts(&mut root, data);
+        let mut changed = old_root.as_ref() != Some(&root);
+        changed |= self.accept_changes(target, &mut root, &request.changes)?;
         if changed {
             let revision = request
                 .expected
                 .unwrap_or(0)
                 .checked_add(1)
                 .ok_or(Error::Limit)?;
-            let mut root = old_root.clone().unwrap_or_default();
-            super::super::operations::strip_envelope(&mut root);
-            root.extend(target_props(target));
             root.extend(props([
-                ("kind", Value::Int(kind as i32 as i64)),
                 (
                     "adoption",
                     Value::Int(wire::Adoption::Adopted as i32 as i64),
@@ -709,13 +674,7 @@ impl Tx<'_> {
                 ("name", text(address.to_string())),
                 ("name_sort", text(address.to_string())),
             ]));
-            self.put_against(
-                &root_key,
-                "assets",
-                Class::Inventory,
-                root,
-                old_root.as_ref(),
-            )?;
+            self.save_resource(target, root, old_root.as_ref())?;
             self.attach_created(context, target, kind, parent, now)?;
             self.audit(&root_key, &context.actor, "address.accepted", revision, now)?;
         }

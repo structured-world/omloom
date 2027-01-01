@@ -1,8 +1,13 @@
 //! Reviewed native input reuses current inventory and observation rows. Only
 //! selected proposals survive in bounded, expiring review custody until acceptance.
-use super::*;
+use super::{
+    previews::{Draft, Purpose},
+    *,
+};
+pub(super) mod mappings;
 pub(super) mod recreation;
 mod refresh;
+use mappings::{HOST_MAPPING, manual_mapping, mapping, selected_mapping};
 #[cfg(test)]
 mod tests;
 
@@ -14,19 +19,7 @@ fn preview_reply(preview: api::Preview) -> Result<api::Reply> {
     Ok(response)
 }
 
-fn mapping(actor: &str, source: &str, basis: &str, key: &str) -> String {
-    // Source names select independent import configurations, not cosmetic
-    // labels. Equal unauthenticated source evidence cannot merge configurations.
-    let mut hash = Sha256::new();
-    for part in [actor, source, basis, key] {
-        hash.update((part.len() as u64).to_be_bytes());
-        hash.update(part.as_bytes());
-    }
-    format!("host-mapping/{:x}", base16ct::HexDisplay(&hash.finalize()))
-}
-
-// Pre-1.0 stores use the current checkpoint format; replay across development
-// formats is unsupported. Canonical field order is shared by import and discovery.
+// Canonical field order is shared by import and discovery.
 fn field_checkpoint_digest(fields: &[wire::Field]) -> Vec<u8> {
     let mut ordered: Vec<_> = fields.iter().collect();
     ordered.sort_unstable_by(|a, b| a.name.cmp(&b.name));
@@ -36,37 +29,6 @@ fn field_checkpoint_digest(fields: &[wire::Field]) -> Vec<u8> {
         hash.update(field.encode_to_vec());
     }
     hash.finalize().to_vec()
-}
-fn manual_mapping(actor: &str, source: &str, target: AssetRef) -> String {
-    // Current manually confirmed source custody, not a permanent subject claim
-    // or a per-package record. Every anonymous package must supply the target.
-    mapping(
-        actor,
-        source,
-        &target.incarnation.to_string(),
-        &asset_key(target),
-    )
-}
-fn selected_mapping(
-    actor: &str,
-    request: &api::HostImport,
-    selected: &api::HostSelection,
-) -> Result<String> {
-    let report = request.report.as_deref().ok_or(Error::Invalid)?;
-    if report.source_basis.is_empty() {
-        Ok(manual_mapping(
-            actor,
-            &request.source,
-            parse_target(selected.target.as_ref())?,
-        ))
-    } else {
-        Ok(mapping(
-            actor,
-            &request.source,
-            &report.source_basis,
-            &selected.key,
-        ))
-    }
 }
 fn network_suffix(part: i32) -> Result<&'static str> {
     match api::HostNetworkPart::try_from(part).map_err(|_| Error::Invalid)? {
@@ -199,35 +161,6 @@ fn validate_parts(report: &api::HostReport, refresh: bool) -> Result<()> {
 }
 
 impl Tx<'_> {
-    fn put_host_mapping(
-        &mut self,
-        context: &Context,
-        key: &str,
-        target: AssetRef,
-        kind: wire::AssetKind,
-        data: Properties,
-        old: Option<&Properties>,
-    ) -> Result<()> {
-        let parent = format!("{}/host-mappings", asset_key(target));
-        if old.is_none()
-            && matches!(kind, wire::AssetKind::Workload | wire::AssetKind::Container)
-            && !context.field(target, kind as i32, "identity_evidence", true)
-        {
-            return Err(Error::Denied);
-        }
-        if kind == wire::AssetKind::Workload && old.is_none() {
-            let rows = self.raw(
-                "MATCH (n:OmRow {parent:$parent}) RETURN count(n) AS count",
-                HashMap::from([("parent".into(), text(&parent))]),
-            )?;
-            if number(rows.first().ok_or(Error::Corrupt)?, "count")? >= MAX_CHILDREN as u64 {
-                return Err(Error::Limit);
-            }
-        }
-        self.put_projection(key, &parent, Class::Inventory, data, old)?;
-        Ok(())
-    }
-
     fn apply_host(
         &mut self,
         context: &Context,
@@ -266,15 +199,12 @@ impl Tx<'_> {
             let keys = request
                 .selection
                 .iter()
-                .map(|node| selected_mapping(&importer, request, node).map(text))
+                .map(|node| selected_mapping(&importer, request, node))
                 .collect::<Result<Vec<_>>>()?;
-            let rows = self.query(
-                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 129",
-                params([("keys", Value::Array(keys))]),
-            )?;
-            let targets = rows
-                .iter()
-                .map(super::super::target)
+            let targets = self
+                .host_mappings_by_id(keys)?
+                .values()
+                .map(stored::resource)
                 .collect::<Result<Vec<_>>>()?;
             Some(self.owned_focuses(
                 context,
@@ -303,30 +233,28 @@ impl Tx<'_> {
             };
             let old = old_key
                 .as_deref()
-                .map(|key| self.get(key))
+                .map(|key| self.find(&HOST_MAPPING, key))
                 .transpose()?
                 .flatten();
             let digest = field_checkpoint_digest(&node.fields);
             let mut accepted_fields = false;
             if let Some(old) = &old {
-                let observed = number(old, "observed")?;
+                let observed = number(old, "observed_at")?;
                 accepted_fields = binary(old, "digest")? == digest;
                 if observed > report.observed_at
                     || (observed == report.observed_at
-                        && (!accepted_fields || string(old, "vtext")? != report.boot_basis))
+                        && (!accepted_fields || string(old, "boot_basis")? != report.boot_basis))
                 {
                     return Err(Error::Conflict);
                 }
             }
-            let prior = old.as_ref().map(super::super::target).transpose()?;
+            let prior = old.as_ref().map(stored::resource).transpose()?;
             if request.refresh.is_some() && prior.is_none() {
                 return Err(Error::Conflict);
             }
             let projection_source = old
                 .as_ref()
-                .and_then(|row| row.get("namespace"))
-                .and_then(Value::as_str)
-                .unwrap_or(&request.source)
+                .map_or(Ok(request.source.as_str()), mappings::label)?
                 .to_owned();
             let declared_kind = explicit.kind;
             if declared_kind.is_some()
@@ -423,7 +351,7 @@ impl Tx<'_> {
                 || (recreation::docker_workload(node) && existing.is_some());
             let mut evidence_source = old
                 .as_ref()
-                .and_then(|row| row.get("authority"))
+                .and_then(|row| row.get(mappings::EVIDENCE_SOURCE.name))
                 .and_then(Value::as_str)
                 .map(str::to_owned);
             let mut previous_fields = Vec::new();
@@ -431,14 +359,8 @@ impl Tx<'_> {
                 || (report.source_basis.is_empty() && existing.is_some())
             {
                 let target = existing.ok_or(Error::Conflict)?;
-                let empty = props([("observed", int(0)?)]);
-                let (source, previous) = self.refresh_fields(
-                    context,
-                    target,
-                    old.as_ref().unwrap_or(&empty),
-                    node,
-                    report,
-                )?;
+                let (source, previous) =
+                    self.refresh_fields(context, target, old.as_ref(), node, report)?;
                 evidence_source = source;
                 previous_fields = previous;
                 target
@@ -530,8 +452,8 @@ impl Tx<'_> {
                 )?;
             }
             if node.key == "installation" && report.network.is_some() {
-                // Legacy provenance must match the previous mapping window,
-                // before this report advances the checkpoint below.
+                // A source entered by hand is matched against the previous mapping
+                // window, before this report advances the checkpoint below.
                 for part in &request.network_parts {
                     let suffix = network_suffix(*part)?;
                     self.native_source(
@@ -555,24 +477,22 @@ impl Tx<'_> {
                 },
                 &node.identity,
             )?;
-            let mut data = target_props(target);
-            data.insert("source".into(), text(&request.source));
-            if node.key == "hardware" {
-                // The root binding owns the configuration's importer namespace.
-                data.insert("caller".into(), text(&importer));
-            }
-            if let Some(source) = evidence_source {
-                // One evidence-source UUID per binding, reused by current field claims.
-                data.insert("authority".into(), text(source));
-            }
-            if projection_source != request.source {
-                data.insert("namespace".into(), text(&projection_source));
-            }
             // One current checkpoint fences stale replay and same-instant
             // equivocation; it does not retain another report or field history.
-            data.insert("observed".into(), int(report.observed_at)?);
-            data.insert("digest".into(), Value::Binary(digest));
-            data.insert("vtext".into(), text(&report.boot_basis));
+            let mut data = mappings::checkpoint(
+                target,
+                &request.source,
+                digest,
+                report.observed_at,
+                &report.boot_basis,
+            )?;
+            mappings::set_label(&mut data, &projection_source)?;
+            if node.key == "hardware" {
+                mappings::set_importer(&mut data, &importer);
+            }
+            if let Some(source) = evidence_source {
+                data.insert(mappings::EVIDENCE_SOURCE.name.into(), text(source));
+            }
             if !report.source_basis.is_empty() && kind == wire::AssetKind::Container as i32 {
                 if let Some(workload) = parent
                     && let Some(parent) = node
@@ -581,20 +501,18 @@ impl Tx<'_> {
                         .and_then(|key| report.findings.iter().find(|finding| finding.key == key))
                         .filter(|parent| recreation::docker_instance(node, parent))
                 {
-                    data.insert(
-                        "owner".into(),
-                        text(recreation::instance_mapping_owner(
-                            &mapping(
-                                &importer,
-                                &request.source,
-                                &report.source_basis,
-                                &parent.key,
-                            ),
-                            workload,
-                        )),
+                    mappings::set_workload(
+                        &mut data,
+                        &mapping(
+                            &importer,
+                            &request.source,
+                            &report.source_basis,
+                            &parent.key,
+                        ),
+                        workload,
                     );
-                } else if let Some(owner) = old.as_ref().and_then(|row| row.get("owner")) {
-                    data.insert("owner".into(), owner.clone());
+                } else if let Some(old) = &old {
+                    mappings::keep_workload(&mut data, old);
                 }
             }
             self.put_host_mapping(
@@ -639,11 +557,10 @@ impl Tx<'_> {
                     "installation",
                 )
             };
-            let metadata = self.get(&installation_key)?.ok_or(Error::Corrupt)?;
-            let projection_source = metadata
-                .get("namespace")
-                .and_then(Value::as_str)
-                .unwrap_or(&request.source);
+            let accepted = self
+                .find(&HOST_MAPPING, &installation_key)?
+                .ok_or(Error::Corrupt)?;
+            let projection_source = mappings::label(&accepted)?;
             let mut network = source.clone();
             network.installation = Some(target_wire(*installation));
             network.observed_at = report.observed_at;
@@ -748,36 +665,18 @@ impl Store {
                 ..Default::default()
             }
             .encode_to_vec();
-            if let Some(result) = tx.creation_outcome(
-                context,
-                working,
-                &retry,
-                addresses::knowledge::Outcome::Csv(&id),
-            )? {
+            if let Some(result) =
+                tx.creation_outcome(context, working, &retry, Outcome::Preview(&id))?
+            {
                 return Ok(reply(api::reply::Result::Mutation(result)));
             }
             let targets = (|| -> Result<Vec<wire::AssetRef>> {
-                let key = format!("preview/{id}");
-                let row = tx.get(&key)?.ok_or(Error::Expired)?;
-                if string(&row, "owner")? != context.actor {
-                    return Err(Error::Denied);
-                }
-                if number(&row, "expires")? <= now {
-                    return Err(Error::Expired);
-                }
-                if number(&row, "revision")? != number(&tx.root, "revision")? {
-                    return Err(Error::Conflict);
-                }
-                let mut selector = working.clone();
-                selector.expected = None;
-                if binary(&row, "working")? != selector.encode_to_vec() {
-                    return Err(Error::Conflict);
-                }
-                let request = api::HostImport::decode(binary(&row, "payload")?)
+                let row = tx.reviewed(context, &id, Purpose::Host, working, now)?;
+                let request = api::HostImport::decode(binary(&row, "proposal")?)
                     .map_err(|_| Error::Corrupt)?;
                 // Release consumed preview custody before admitting disposable review evidence.
                 // The transaction restores the preview if the selected import fails.
-                tx.delete(&key)?;
+                tx.remove_against(&previews::PREVIEW, &id, &row)?;
                 let (_, targets) = tx.apply_host(context, &request, working, now)?;
                 tx.save_creation_outcome(
                     context,
@@ -785,7 +684,7 @@ impl Store {
                     &retry,
                     &targets,
                     now,
-                    addresses::knowledge::Outcome::Csv(&id),
+                    Outcome::Preview(&id),
                 )?;
                 Ok(targets)
             })()
@@ -877,62 +776,25 @@ impl Store {
         if number(&tx.root, "revision")? != base {
             return Err(Error::Conflict);
         }
-        let old=tx.query("MATCH (n:OmRow {parent:'workspace-previews'}) WHERE n.owner=$owner RETURN properties(n) AS p LIMIT 5",params([("owner",text(&context.actor))]))?;
-        if old.len() > 4 {
-            return Err(Error::Limit);
-        }
-        let mut selector = working.clone();
-        selector.expected = None;
-        let fingerprint = current_facts::digest(&bytes);
-        for row in old {
-            if row.get("digest") == Some(&Value::Binary(fingerprint.as_bytes().to_vec()))
-                && binary(&row, "working")? == selector.encode_to_vec()
-                && number(&row, "revision")? == base
-                && number(&row, "expires")? > now
-            {
-                // Reuse custody, not an old disclosure decision. The dry run
-                // above derived these rows under the caller's current rights.
-                let key = string(&row, "key")?;
-                let preview = api::Preview {
-                    id: Some(key.strip_prefix("preview/").ok_or(Error::Corrupt)?.into()),
-                    revision: base,
-                    rows,
-                };
-                return preview_reply(preview);
-            }
-            let key = string(&row, "key")?;
-            for child in tx.children(&key)? {
-                tx.delete(&string(&child, "key")?)?;
-            }
-            tx.delete(&key)?;
-        }
-        let id = AuthorityId::generate().to_string();
-        let revision = base.checked_add(1).ok_or(Error::Limit)?;
-        let preview = api::Preview {
-            id: Some(id.clone()),
-            revision,
-            rows,
-        };
-        // Previous source claims can exceed the incoming package's size. Admit
-        // the complete response before storing custody the operator cannot read.
-        let response = preview_reply(preview)?;
-        tx.put_review_preview(
-            &format!("preview/{id}"),
-            "workspace-previews",
-            props([
-                ("owner", text(&context.actor)),
-                (
-                    "expires",
-                    int(now
-                        .checked_add(self.policy.review_age_ms)
-                        .ok_or(Error::Limit)?)?,
-                ),
-                ("revision", int(revision)?),
-                ("working", Value::Binary(selector.encode_to_vec())),
-                ("digest", Value::Binary(fingerprint.into_bytes())),
-                ("payload", Value::Binary(bytes)),
-            ]),
+        let kept = tx.keep_preview(
+            context,
+            Draft {
+                purpose: Purpose::Host,
+                proposal: bytes,
+                extra: Properties::new(),
+            },
+            working,
+            now,
         )?;
+        // Reused custody is not an old disclosure decision: the dry run above
+        // derived these rows under the caller's current rights. Previous source
+        // claims can exceed the incoming package's size, so the complete
+        // response is admitted before custody the operator cannot read commits.
+        let response = preview_reply(api::Preview {
+            id: Some(kept.id),
+            revision: kept.revision,
+            rows,
+        })?;
         tx.commit()?;
         Ok(response)
     }

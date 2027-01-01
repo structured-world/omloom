@@ -1,6 +1,5 @@
 //! One accepted inventory creation and sparse allocation share the existing commit/outcome.
 use super::*;
-use addresses::knowledge::Outcome;
 #[cfg(test)]
 mod tests;
 
@@ -100,9 +99,7 @@ impl Tx<'_> {
             Err(Error::Denied) => {
                 // A different actor's outcome cannot belong to this plan owner.
                 // Resource-rights loss on our own result must remain restricted.
-                let row = self
-                    .get(&format!("mutation-outcome/{}", lookup.revision))?
-                    .ok_or(Error::Expired)?;
+                let row = self.outcome_at(lookup.revision)?.ok_or(Error::Expired)?;
                 if string(&row, "actor")? == context.actor {
                     return Err(Error::Denied);
                 }
@@ -134,25 +131,17 @@ impl Tx<'_> {
     ) -> Result<()> {
         self.selection(context, working, false)?;
         PlanId::parse(id).map_err(|_| Error::Invalid)?;
-        let row = self.get(&format!("plan/{id}"))?.ok_or(Error::Missing)?;
+        let row = self.find(&PLAN, id)?.ok_or(Error::Missing)?;
         if string(&row, "actor")? != context.actor {
             return Err(Error::Denied);
-        }
-        if string(&row, "action")? != "physical" {
-            return Err(Error::Invalid);
         }
         if working.roots.is_empty() && working.focus.is_none() {
             return Ok(());
         }
-        let count = row
-            .get("material_count")
-            .map(|_| number(&row, "material_count"))
-            .transpose()?
-            .unwrap_or(0);
         let materials = self.load_materials(
-            &format!("plan/{id}"),
-            usize::try_from(count).map_err(|_| Error::Corrupt)?,
-            number(&row, "class")? == Class::Detail as u64,
+            id,
+            usize::try_from(number(&row, "material_count")?).map_err(|_| Error::Corrupt)?,
+            settled(&row),
         )?;
         let mut allocations = BTreeSet::new();
         for allocation in materials.iter().flat_map(|m| &m.allocations) {
@@ -167,10 +156,10 @@ impl Tx<'_> {
                 .iter()
                 .map(|target| text(asset_key(*target)))
                 .collect();
-            let rows = self.query("UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption} AS p LIMIT 64", params([("keys", Value::Array(keys))]))?;
+            let rows = self.query("UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN {asset_id:n.asset_id,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption} AS p LIMIT 64", params([("keys", Value::Array(keys))]))?;
             let metadata = rows
                 .into_iter()
-                .map(|row| Ok((target(&row)?, row)))
+                .map(|row| Ok((stored::resource(&row)?, row)))
                 .collect::<Result<BTreeMap<_, _>>>()?;
             for target in &allocations {
                 self.require_visible_asset(
@@ -191,36 +180,31 @@ impl Tx<'_> {
         expected_plan: &str,
     ) -> Result<api::PhysicalReceiptOutcome> {
         PlanId::parse(expected_plan).map_err(|_| Error::Invalid)?;
-        let row = self
-            .get(&format!("mutation-outcome/{base}"))?
-            .ok_or(Error::Expired)?;
+        let row = self.outcome_at(base)?.ok_or(Error::Expired)?;
         if string(&row, "actor")? != context.actor {
             return Err(Error::Denied);
         }
-        if row.get("action").and_then(Value::as_str) != Some("physical-receipt") {
+        // Another kind of creation was accepted on this revision.
+        let Some(id) = row.get("plan_id").and_then(Value::as_str) else {
             return Err(Error::Conflict);
-        }
-        let Some(Value::Array(targets)) = row.get("targets") else {
-            return Err(Error::Corrupt);
         };
-        if targets.len() != 1 {
-            return Err(Error::Corrupt);
-        }
-        let target = network::groups::reference(targets[0].as_str().ok_or(Error::Corrupt)?)?;
+        let target = outcomes::received(&row)?;
         self.physical_access(context, target, &api::WorkingContext::default(), false)?;
-        let id = string(&row, "owner")?;
         if id != expected_plan {
             return Err(Error::Conflict);
         }
         // The retained outcome owns this immutable actor/plan binding even
         // after terminal-plan cleanup. Device disclosure still uses current rights.
-        let revision = base.checked_add(1).ok_or(Error::Corrupt)?;
+        let revision = number(&row, "revision")?;
         Ok(api::PhysicalReceiptOutcome {
             revision,
             item: Some(target_wire(target)),
-            plan: Some(api::PhysicalPlanKey { id, revision }),
-            material: u32::try_from(number(&row, "count")?).map_err(|_| Error::Corrupt)?,
-            unit: u32::try_from(number(&row, "generation")?).map_err(|_| Error::Corrupt)?,
+            plan: Some(api::PhysicalPlanKey {
+                id: id.into(),
+                revision,
+            }),
+            material: u32::try_from(number(&row, "material")?).map_err(|_| Error::Corrupt)?,
+            unit: u32::try_from(number(&row, "unit")?).map_err(|_| Error::Corrupt)?,
         })
     }
 

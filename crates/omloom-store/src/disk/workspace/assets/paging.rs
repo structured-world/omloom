@@ -149,7 +149,7 @@ impl Boundary {
         let visible = visible_clause(context, None, &mut values);
         let mut rows = tx.raw(
             &format!(
-                "MATCH (a:OmRow {{key:{boundary}}}) WHERE a.parent='assets' AND a.incarnation={incarnation} AND a.revision={revision} AND a.adoption={} AND {visible} RETURN {order} AS ordering",
+                "MATCH (a:OmAsset {{asset_id:{boundary}}}) WHERE a.incarnation={incarnation} AND a.revision={revision} AND a.adoption={} AND {visible} RETURN {order} AS ordering",
                 wire::Adoption::Adopted as i32
             ),
             values,
@@ -171,7 +171,7 @@ impl Boundary {
     ) -> String {
         let key = parameter(values, text(self.key));
         if self.ordering == Value::Null {
-            let tied = format!("({order} IS NULL AND a.key>{key})");
+            let tied = format!("({order} IS NULL AND a.asset_id>{key})");
             return if descending {
                 format!("({tied} OR {order} IS NOT NULL)")
             } else {
@@ -179,7 +179,7 @@ impl Boundary {
             };
         }
         let ordering = parameter(values, self.ordering);
-        let tied = format!("({order}={ordering} AND a.key>{key})");
+        let tied = format!("({order}={ordering} AND a.asset_id>{key})");
         if descending {
             format!("({order}<{ordering} OR {tied})")
         } else {
@@ -246,7 +246,7 @@ pub(super) fn select_whole(
         .iter()
         .skip(start)
         .take(limit as usize)
-        .map(|(_, asset)| props([("key", text(format!("asset/{asset}")))]))
+        .map(|(_, asset)| props([("key", text(*asset))]))
         .collect();
     let extent = Extent::Counted {
         total: places.len() as u64,
@@ -311,7 +311,7 @@ fn read_page(
     let direction = if descending { "DESC" } else { "ASC" };
     values.insert("offset".into(), int(offset)?);
     values.insert("limit".into(), int(limit)?);
-    tx.raw(&format!("{base} RETURN DISTINCT a.key AS key, {order} AS ordering ORDER BY ordering {direction}, key ASC SKIP $offset LIMIT $limit"), values)
+    tx.raw(&format!("{base} RETURN DISTINCT a.asset_id AS key, {order} AS ordering ORDER BY ordering {direction}, key ASC SKIP $offset LIMIT $limit"), values)
 }
 
 /// The first portion a level is looked for in. Many resources around it may belong
@@ -329,20 +329,31 @@ pub(super) enum Level {
     Below(owned::Owners),
 }
 
+impl Level {
+    fn placing_relations(&self) -> BTreeSet<wire::RelationKind> {
+        match self {
+            Self::Top(_, child_kinds) => {
+                placing_relations(&ownership_groups(None, &[], child_kinds))
+            }
+            Self::Below(owners) => placing_relations(&owners.groups),
+        }
+    }
+}
+
 /// What is settled for a portion of ordered rows at once rather than for every row of
 /// the selection inside its statement.
 pub(super) struct Portions<'a> {
     pub(super) context: &'a Context,
-    pub(super) omit_host_local: bool,
     /// Absent when the statement itself selects the level, or when there is none.
     pub(super) level: Option<Level>,
     /// Keys of the selected rows already found to own something.
     pub(super) parents: BTreeSet<String>,
 }
 
-/// Reads the first `wanted` rows that are not dropped. All portions belong to one
-/// snapshot, so an offset neither repeats nor skips a row.
-fn read_kept(
+/// Reads the first `wanted` rows, of the level when there is one to settle, and then
+/// notes which of them own something. All portions belong to one snapshot, so an offset
+/// neither repeats nor skips a row.
+fn read_first(
     tx: &Tx<'_>,
     base: &str,
     order: &str,
@@ -351,8 +362,12 @@ fn read_kept(
     mut values: HashMap<String, Value>,
     portions: &mut Portions<'_>,
 ) -> Result<Vec<Properties>> {
+    let Some(level) = &portions.level else {
+        return read_page(tx, base, order, descending, 0, wanted, values);
+    };
+    let context = portions.context;
     let direction = if descending { "DESC" } else { "ASC" };
-    let readable = visible_clause(portions.context, Some("relations"), &mut values);
+    let readable = visible_clause(context, Some("relations"), &mut values);
     // A resource that matches a text twice comes twice without DISTINCT, and only one of
     // the two would be settled.
     let statement = format!(
@@ -362,11 +377,7 @@ fn read_kept(
     let mut kept = Vec::new();
     let mut offset = 0;
     let mut relations = None;
-    let mut portion = if portions.level.is_some() {
-        wanted.max(FIRST_PORTION)
-    } else {
-        wanted
-    };
+    let mut portion = wanted.max(FIRST_PORTION);
     loop {
         values.insert("offset".into(), int(offset)?);
         values.insert("limit".into(), int(portion)?);
@@ -376,34 +387,31 @@ fn read_kept(
             .map(level::Candidate::read)
             .collect::<Result<Vec<_>>>()?;
         let ended = (rows.len() as u64) < portion;
-        // A large portion is settled faster by the relations of the whole inventory, as
-        // long as there are not many more of them than of its rows.
-        if offset > 0 && relations.is_none() && portions.level.is_some() {
-            relations = tx.scan_relations(rows.len() as u64 * level::SCANNED_PER_CANDIDATE)?;
+        // A large portion is settled faster by the placing relations of the whole inventory,
+        // as long as there are not many more of them than of its rows.
+        if offset > 0 && relations.is_none() {
+            relations = tx.scan_relations(
+                rows.len() as u64 * level::SCANNED_PER_CANDIDATE,
+                &level.placing_relations(),
+            )?;
         }
-        match &portions.level {
-            Some(Level::Top(view, child_kinds)) => tx.drop_owned(
-                portions.context,
-                &mut rows,
-                relations.as_deref(),
-                *view,
-                child_kinds,
-            )?,
-            Some(Level::Below(owners)) => {
+        match level {
+            Level::Top(view, child_kinds) => {
+                tx.drop_owned(context, &mut rows, relations.as_deref(), *view, child_kinds)?;
+            }
+            Level::Below(owners) => {
                 tx.keep_owned(owners, &mut rows, relations.as_deref())?;
             }
-            None => {}
-        }
-        if portions.omit_host_local {
-            tx.drop_host_local(&mut rows)?;
         }
         let missing = wanted as usize - kept.len();
         for row in rows.into_iter().take(missing) {
-            let key = format!("asset/{}", row.asset);
             if row.parent {
-                portions.parents.insert(key.clone());
+                portions.parents.insert(row.asset.clone());
             }
-            kept.push(props([("key", text(key)), ("ordering", row.ordering)]));
+            kept.push(props([
+                ("key", text(row.asset)),
+                ("ordering", row.ordering),
+            ]));
         }
         if ended || kept.len() as u64 == wanted {
             return Ok(kept);
@@ -425,13 +433,7 @@ pub(super) fn select_following(
     portions: &mut Portions<'_>,
 ) -> Result<Selection> {
     let probe = u64::from(limit) + 1;
-    let mut read = |base, values| {
-        if portions.omit_host_local || portions.level.is_some() {
-            read_kept(tx, base, order, descending, probe, values, portions)
-        } else {
-            read_page(tx, base, order, descending, 0, probe, values)
-        }
-    };
+    let mut read = |base, values| read_first(tx, base, order, descending, probe, values, portions);
     let mut rows = match bases {
         [base] => read(base, values)?,
         [left, right] => {
@@ -468,7 +470,7 @@ pub(super) fn select(
     let mut totals = [0u64; 2];
     for (index, base) in bases.iter().enumerate() {
         let count = tx.raw(
-            &format!("{base} RETURN count(DISTINCT a.key) AS total"),
+            &format!("{base} RETURN count(DISTINCT a.asset_id) AS total"),
             values.clone(),
         )?;
         totals[index] = count

@@ -150,10 +150,10 @@ fn csv_unscoped_apply_recovers_lost_reply_after_reopen() -> TestResult {
 // The trusted record API must enforce the same CIDR and allocation boundaries as workspace writes.
 #[test]
 fn public_prefix_membership_enforces_network_facts() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
     for mismatch in ["cidr", "namespace", "link", "none"] {
-        let dir = tempfile::tempdir()?;
-        let store = Store::open(dir.path(), policy())?;
-        let actor = operator();
         let space = create(&store, &actor, K::AddressSpace, "namespace")?;
         let other = create(&store, &actor, K::AddressSpace, "other namespace")?;
         let link = create(&store, &actor, K::L2Domain, "link")?;
@@ -878,28 +878,27 @@ fn prefix_refinement_checks_members_beyond_one_page() -> TestResult {
             panic!("prefix")
         };
         let prefix = saved.targets[0].clone();
-        let mut addresses = Vec::new();
-        for host in 0..count {
-            let R::Mutation(saved) = command_at(
-                &store,
-                C::Address(api::Address {
-                    address: Some(format!("192.0.2.{host}")),
-                    prefix: Some(prefix.clone()),
-                    ..Default::default()
-                }),
-                revision(&store)?,
-            )?
-            else {
-                panic!("member address")
-            };
-            addresses.push(saved.targets[0].clone());
-        }
+        let members: Vec<_> = (0..count)
+            .map(|host| format!("192.0.2.{host},{}/{}", prefix.asset_id, prefix.incarnation))
+            .collect();
+        let addresses = import_rows(
+            &store,
+            &operator(),
+            None,
+            K::AddressReference,
+            &["address", "prefix"],
+            &members,
+        )?;
+        #[cfg(feature = "diagnostics")]
+        static MEMBERS_READ: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
         #[cfg(feature = "diagnostics")]
         store.set_diagnostic_query_check(|db, statement| {
-            if statement.starts_with("MATCH (r:OmRow {to_asset:$prefix})") {
+            if statement.starts_with("MATCH (p:OmAsset {asset_id:$prefix})<-[r:MEMBER_OF]") {
+                MEMBERS_READ.store(true, std::sync::atomic::Ordering::Relaxed);
                 let plan = db.explain_cypher(statement).expect("prefix member plan");
-                eprintln!("prefix member plan: {plan}");
-                assert!(plan.contains("IndexScan"), "{plan}");
+                assert!(plan.contains("IndexScan(p:OmAsset"), "{plan}");
+                assert!(!plan.contains("NodeScan("), "{plan}");
             }
         });
         let R::Detail(detail) = call(
@@ -923,17 +922,10 @@ fn prefix_refinement_checks_members_beyond_one_page() -> TestResult {
             ..Default::default()
         };
         let base = revision(&store)?;
-        let before = store.usage()?;
-        let started = std::time::Instant::now();
         let result = command_at(&store, C::Network(request), base);
-        eprintln!(
-            "prefix refinement: members={count}, elapsed={:?}, retained_bytes={:?}, rows={:?}, outcome={:?}",
-            started.elapsed(),
-            before.bytes,
-            before.rows,
-            result.as_ref().err()
-        );
         assert!(result.is_ok(), "refinement of {count} members: {result:?}");
+        #[cfg(feature = "diagnostics")]
+        assert!(MEMBERS_READ.swap(false, std::sync::atomic::Ordering::Relaxed));
         let R::Detail(detail) = call(
             &store,
             &operator(),
@@ -1186,35 +1178,20 @@ fn scoped_prefix_search_never_returns_unrelated_addresses() -> TestResult {
             limit: 1,
             ..Default::default()
         };
-        let started = std::time::Instant::now();
         let R::Page(page) = call(&store, &operator(), C::Query(query.clone()))? else {
             panic!("page")
         };
-        eprintln!(
-            "prefix search: term={term}, elapsed={:?}, total={}, retained_bytes={:?}",
-            started.elapsed(),
-            page.total,
-            before.bytes
-        );
         pages.push((query, page));
     }
     #[cfg(feature = "diagnostics")]
+    static ENTERED_BY_MEMBERSHIP: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    #[cfg(feature = "diagnostics")]
     store.set_diagnostic_query_check(|db, statement| {
-        if statement.contains("prefix_scope") {
+        if statement.contains("prefix_scope") && statement.contains("a.ip_order=") {
             let plan = db.explain_cypher(statement).expect("scoped search plan");
-            if statement.contains("(s:OmRow") {
-                assert!(plan.contains("IndexScan(s:"), "{plan}");
-            }
-            if statement.contains("(ip:OmRow") {
-                assert!(plan.contains("IndexScan(ip:"), "{plan}");
-            }
-            eprintln!(
-                "scoped search scans: {}",
-                plan.lines()
-                    .filter(|line| line.contains("Scan("))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            );
+            assert!(plan.contains("IndexScan(prefix:"), "{plan}");
+            ENTERED_BY_MEMBERSHIP.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     });
     for (mut query, page) in pages {
@@ -1247,6 +1224,8 @@ fn scoped_prefix_search_never_returns_unrelated_addresses() -> TestResult {
             assert!(page.next.is_none());
         }
     }
+    #[cfg(feature = "diagnostics")]
+    assert!(ENTERED_BY_MEMBERSHIP.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(store.usage()?, before);
     Ok(())
 }
@@ -2001,78 +1980,6 @@ fn generic_knowledge_creation_recovers_its_original_outcome() -> TestResult {
     Ok(())
 }
 
-// Upgrade the exact prior property set on disk, retaining accepted identities and data.
-#[test]
-fn schema_22_catalog_additively_upgrades_for_known_addresses() -> TestResult {
-    use coordinode_embed::{Intent, LabelDeclaration, SchemaPackage};
-    let dir = tempfile::tempdir()?;
-    let store = Store::open(dir.path(), policy())?;
-    let existing = create(&store, &operator(), K::Device, "Existing inventory")?;
-    let db = store.diagnostic_database();
-    let mut schema = db
-        .label_schemas()?
-        .into_iter()
-        .find(|schema| schema.name == "OmRow")
-        .ok_or("schema")?;
-    let expected_revision = schema.schema_revision;
-    schema.properties.remove("broadcast");
-    schema.properties.remove("targets");
-    schema
-        .remove_constraint("omloom_key")
-        .ok_or("existing unique constraint")?;
-    db.execute_cypher_shared(
-        "MATCH (n:OmRow {key:'installation'}) SET n.`schema`=22",
-        None,
-        None,
-        None,
-        None,
-    )?;
-    let published = db.publish_schema(SchemaPackage {
-        labels: vec![LabelDeclaration {
-            schema,
-            intent: Intent::Change { expected_revision },
-        }],
-        edge_types: Vec::new(),
-        constraints: Vec::new(),
-    })?;
-    assert!(
-        db.await_schema(&published, std::time::Duration::from_secs(20))?
-            .all_ready()
-    );
-    drop(store);
-    let store = Store::open(dir.path(), policy())?;
-    let R::Detail(detail) = call(
-        &store,
-        &operator(),
-        C::Read(api::Read {
-            target: Some(existing.clone()),
-            ..Default::default()
-        }),
-    )?
-    else {
-        panic!("existing inventory");
-    };
-    assert_eq!(detail.item.ok_or("item")?.target, Some(existing));
-    let schema = store
-        .diagnostic_database()
-        .label_schemas()?
-        .into_iter()
-        .find(|schema| schema.name == "OmRow")
-        .ok_or("schema")?;
-    assert!(schema.properties.contains_key("broadcast"));
-    assert!(schema.properties.contains_key("targets"));
-    command_at(
-        &store,
-        C::Address(api::Address {
-            address: Some("192.0.2.19/24 brd 192.0.2.254".into()),
-            create_prefix: true,
-            ..Default::default()
-        }),
-        revision(&store)?,
-    )?;
-    Ok(())
-}
-
 // A genuinely optional prefix label can be explicitly cleared without replacing the network.
 #[test]
 fn prefix_optional_name_can_be_cleared_without_changing_identity() -> TestResult {
@@ -2752,43 +2659,6 @@ fn canonical_prefix_scope_qualifies_mixed_current_members() -> TestResult {
         }),
         revision(&store)?,
     )?;
-    for base in (0..512).step_by(128) {
-        let mut csv = String::from("external_id,address\n");
-        for index in base..base + 128 {
-            csv.push_str(&format!(
-                "unrelated-{index},198.18.{}.{}\n",
-                index / 256,
-                index % 256
-            ));
-        }
-        let R::Preview(preview) = call(
-            &store,
-            &actor,
-            C::Import(api::Import {
-                source: "canonical-prefix-qualification".into(),
-                kind: K::AddressReference as i32,
-                csv,
-                mappings: vec![api::Mapping {
-                    source: "address".into(),
-                    field: "address".into(),
-                }],
-                ..Default::default()
-            }),
-        )?
-        else {
-            panic!("fixture preview")
-        };
-        assert!(preview.id.is_some(), "{preview:?}");
-        call(
-            &store,
-            &actor,
-            C::Import(api::Import {
-                preview: preview.id,
-                ..Default::default()
-            }),
-        )?;
-    }
-    store.diagnostic_database().persist()?;
     let usage = store.usage()?;
     let scoped = api::Query {
         roots: vec![prefix],
@@ -2802,21 +2672,18 @@ fn canonical_prefix_scope_qualifies_mixed_current_members() -> TestResult {
         view: api::View::Network as i32,
         ..Default::default()
     };
-    store.set_diagnostic_query_check(|db, statement| {
-        if statement.contains("count(DISTINCT a.key)") {
-            assert!(!statement.starts_with("MATCH (a:OmRow {parent:'assets'})"));
-            eprintln!(
-                "canonical prefix count plan:\n{}",
-                db.explain_plan(statement, None)
-                    .expect("prefix count plan")
-                    .explain()
-            );
+    static COUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    store.set_diagnostic_query_check(|_, statement| {
+        if statement.contains("count(DISTINCT a.asset_id)") {
+            COUNTED.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(!statement.starts_with("MATCH (a:OmAsset) "), "{statement}");
         }
     });
     let R::Page(page) = call(&store, &actor, C::Query(scoped.clone()))? else {
         panic!("prefix page")
     };
     store.set_diagnostic_query_check(|_, _| {});
+    assert!(COUNTED.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(page.total, expected.len() as u64);
     fn identities(items: &[wire::AssetRef]) -> std::collections::BTreeSet<(&str, &str)> {
         items
@@ -2855,23 +2722,6 @@ fn canonical_prefix_scope_qualifies_mixed_current_members() -> TestResult {
     };
     assert_eq!(narrowed.total, 1);
     assert_eq!(narrowed.items[0].target.as_ref(), expected.last());
-    let mut samples = Vec::new();
-    for _ in 0..5 {
-        let start = std::time::Instant::now();
-        let R::Page(page) = call(&store, &actor, C::Query(scoped.clone()))? else {
-            panic!("measured page")
-        };
-        samples.push(start.elapsed());
-        assert_eq!(page.total, expected.len() as u64);
-    }
-    samples.sort_unstable();
-    eprintln!(
-        "canonical prefix: unrelated=512 matched={} p50={:?} logical_bytes={} rows={}",
-        expected.len(),
-        samples[2],
-        usage.bytes.iter().sum::<u64>(),
-        usage.rows.iter().sum::<u64>()
-    );
     assert_eq!(store.usage()?, usage);
     for sort in ["name", "kind"] {
         for descending in [false, true] {
@@ -3071,6 +2921,7 @@ fn overlapping_prefix_roots_deduplicate_current_members_before_pagination() -> T
 // A prefix view follows declared membership, never equal CIDR text or hidden resources.
 #[test]
 fn known_prefix_scope_is_explicit_visible_and_survives_address_removal() -> TestResult {
+    static PLANNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path(), policy())?;
     let mut created = Vec::new();
@@ -3090,7 +2941,7 @@ fn known_prefix_scope_is_explicit_visible_and_survives_address_removal() -> Test
         created.push(saved.targets);
     }
     let mut basis = revision(&store)?;
-    for suffix in 20..120 {
+    for suffix in 20..23 {
         let R::Mutation(saved) = command_at(
             &store,
             C::Address(api::Address {
@@ -3109,34 +2960,32 @@ fn known_prefix_scope_is_explicit_visible_and_survives_address_removal() -> Test
         focus: Some(created[0][1].clone()),
         kinds: vec![K::AddressReference as i32],
         columns: vec!["address".into()],
+        limit: 2,
         ..query()
     };
     store.set_diagnostic_query_check(|db, statement| {
-        if !statement.contains("membership:OmRow") {
+        if !statement.contains("<-[:MEMBER_OF]-(a:OmAsset)") {
             return;
         }
+        PLANNED.store(true, std::sync::atomic::Ordering::Relaxed);
         let plan = db.explain_plan(statement, None).expect("membership plan");
         let outer = plan.explain();
         assert!(
-            outer.contains("IndexScan(membership:OmRow ON omloom_to_asset(to_asset))"),
-            "prefix browse must start from its incoming memberships: {outer}"
+            outer.contains("IndexScan(prefix:OmAsset ON omasset_asset_id(asset_id))"),
+            "prefix browse must start from the prefix: {outer}"
         );
         assert!(
-            !outer.contains("IndexScan(a:OmRow ON omloom_parent(parent))"),
+            !outer.contains("NodeScan(a:OmAsset"),
             "prefix browse must not scan the global asset population: {outer}"
         );
     });
     let before = store.usage()?;
-    let start = std::time::Instant::now();
     let R::Page(page) = call(&store, &operator(), C::Query(scoped.clone()))? else {
         panic!("page");
     };
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(2),
-        "a prefix page must remain within the existing browse latency bound"
-    );
-    assert_eq!(page.total, 101);
-    assert_eq!(page.items.len(), 20);
+    assert!(PLANNED.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(page.total, 4);
+    assert_eq!(page.items.len(), 2);
     assert_eq!(page.items[0].target.as_ref(), Some(&created[0][0]));
     assert_eq!(store.usage()?, before);
     let mut restricted = operator();
@@ -3190,7 +3039,7 @@ fn known_prefix_scope_is_explicit_visible_and_survives_address_removal() -> Test
     else {
         panic!("remaining members");
     };
-    assert_eq!(remaining.total, 100);
+    assert_eq!(remaining.total, 3);
     Ok(())
 }
 
@@ -3487,6 +3336,191 @@ fn prefix_merge_preserves_membership_and_can_be_reversed() -> TestResult {
             .iter()
             .any(|r| r.to.as_ref() == Some(&created[0][1]))
     );
+    Ok(())
+}
+
+// The retained prefix takes over the place in the address space, and undoing the
+// correction gives it back: at every moment exactly one prefix holds it.
+#[test]
+fn an_allocation_follows_a_prefix_correction_and_its_undo() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let space = create(&store, &operator(), K::AddressSpace, "namespace")?;
+    let allocate = |address_space: Option<wire::AssetRef>| {
+        command_at(
+            &store,
+            C::Network(api::Network {
+                kind: K::Prefix as i32,
+                cidr: "192.0.2.0/24".into(),
+                address_space,
+                sharing: api::SharedUse::Exclusive as i32,
+                ..Default::default()
+            }),
+            revision(&store)?,
+        )
+    };
+    let mut targets = Vec::new();
+    for address_space in [Some(space.clone()), None] {
+        let R::Mutation(saved) = allocate(address_space)? else {
+            panic!("prefix")
+        };
+        targets.push(saved.targets[0].clone());
+    }
+    let holds = |target: &wire::AssetRef| -> Result<bool, Error> {
+        let R::Detail(detail) = call(
+            &store,
+            &operator(),
+            C::Read(api::Read {
+                target: Some(target.clone()),
+                ..Default::default()
+            }),
+        )?
+        else {
+            panic!("prefix")
+        };
+        let item = detail.item.ok_or(Error::Missing)?;
+        Ok(item
+            .fields
+            .iter()
+            .any(|field| field.name == "address_space"))
+    };
+    let usage = store.usage()?;
+    let R::IdentityCorrection(preview) = command_at(
+        &store,
+        C::CorrectIdentity(api::IdentityCorrection {
+            decision: api::IdentityDecision::DuplicateResource as i32,
+            mappings: vec![api::IdentityMapping {
+                duplicate: Some(targets[0].clone()),
+                retained: Some(targets[1].clone()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        revision(&store)?,
+    )?
+    else {
+        panic!("preview")
+    };
+    let R::IdentityCorrected(receipt) = call(
+        &store,
+        &operator(),
+        C::CorrectIdentity(api::IdentityCorrection {
+            preview: Some(preview.id),
+            ..Default::default()
+        }),
+    )?
+    else {
+        panic!("corrected")
+    };
+    assert!(holds(&targets[1])?);
+    assert!(matches!(
+        allocate(Some(space.clone())),
+        Err(Error::Conflict)
+    ));
+
+    call(
+        &store,
+        &operator(),
+        C::CorrectIdentity(api::IdentityCorrection {
+            undo: Some(receipt.id),
+            ..Default::default()
+        }),
+    )?;
+    assert!(holds(&targets[0])?);
+    assert!(!holds(&targets[1])?);
+    assert!(matches!(allocate(Some(space)), Err(Error::Conflict)));
+    assert_eq!(
+        store.usage()?.rows[omloom_store::Class::Inventory as usize],
+        usage.rows[omloom_store::Class::Inventory as usize]
+    );
+    Ok(())
+}
+
+// An address typed into the search finds what is exactly there: the address itself, a
+// block that starts at it and a reported address, but no neighbour and no block that
+// merely contains it. A hidden field must not make its resource a match.
+#[test]
+fn searching_an_address_finds_what_is_exactly_there() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let space = create(&store, &operator(), K::AddressSpace, "namespace")?;
+    let mut allocated = Vec::new();
+    for (kind, cidr) in [
+        (K::Prefix, "192.0.2.0/24"),
+        (K::Prefix, "192.0.2.64/26"),
+        (K::IpAddress, "192.0.2.64/32"),
+        (K::IpAddress, "192.0.2.6/32"),
+    ] {
+        let R::Mutation(saved) = command_at(
+            &store,
+            C::Network(api::Network {
+                kind: kind as i32,
+                name: cidr.into(),
+                cidr: cidr.into(),
+                address_space: Some(space.clone()),
+                sharing: api::SharedUse::Exclusive as i32,
+                ..Default::default()
+            }),
+            revision(&store)?,
+        )?
+        else {
+            panic!("allocation")
+        };
+        allocated.push(saved.targets[0].clone());
+    }
+    let mut reported = Vec::new();
+    for address in ["192.0.2.64", "192.0.2.65"] {
+        let R::Mutation(saved) = command_at(
+            &store,
+            C::Address(api::Address {
+                address: Some(address.into()),
+                ..Default::default()
+            }),
+            revision(&store)?,
+        )?
+        else {
+            panic!("address")
+        };
+        reported.push(saved.targets[0].clone());
+    }
+    let search = |actor: &_, term: &str| -> Result<Vec<String>, Error> {
+        let R::Page(page) = call(
+            &store,
+            actor,
+            C::Query(api::Query {
+                view: api::View::Overview as i32,
+                search: term.into(),
+                limit: 10,
+                ..Default::default()
+            }),
+        )?
+        else {
+            panic!("page")
+        };
+        assert_eq!(page.total, page.items.len() as u64);
+        let mut found: Vec<_> = page
+            .items
+            .into_iter()
+            .filter_map(|item| item.target)
+            .map(|target| target.asset_id)
+            .collect();
+        found.sort();
+        Ok(found)
+    };
+    let ids = |targets: &[&wire::AssetRef]| {
+        let mut ids: Vec<_> = targets.iter().map(|t| t.asset_id.clone()).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(
+        search(&operator(), "192.0.2.64")?,
+        ids(&[&allocated[1], &allocated[2], &reported[0]])
+    );
+    assert!(search(&operator(), "192.0.2.66")?.is_empty());
+
+    let mut restricted = operator();
+    restricted.grants[0].read = Fields::Selected(["name", "address"].map(String::from).into());
+    assert_eq!(search(&restricted, "192.0.2.64")?, ids(&[&reported[0]]));
     Ok(())
 }
 

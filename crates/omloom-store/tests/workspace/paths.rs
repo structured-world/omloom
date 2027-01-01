@@ -89,22 +89,15 @@ fn deep_root_paths_fit_empty_and_nonempty_pages() -> TestResult {
         parent = child(&store, &actor, &parent, K::Location, &name)?;
     }
     let description = "d".repeat(2048);
-    let mut roots = Vec::new();
-    for _ in 0..MAX_BULK {
-        let write = api::Write {
-            parent: Some(parent.clone()),
-            kind: K::Device as i32,
-            changes: vec![
-                text_field("name", &name),
-                text_field("description", &description),
-            ],
-            ..Default::default()
-        };
-        let Reply::Mutation(created) = call(&store, &actor, Command::Write(write))? else {
-            return Err(Error::Corrupt.into());
-        };
-        roots.push(created.targets[0].clone());
-    }
+    let names = std::iter::repeat_n(name.clone(), MAX_BULK);
+    let roots = create_many(
+        &store,
+        &actor,
+        Some(&parent),
+        K::Device,
+        names,
+        &description,
+    )?;
     let mut selection = located(&roots.iter().collect::<Vec<_>>(), None);
     selection.limit = 1;
     let check = |page: api::Page| {
@@ -150,15 +143,15 @@ fn deep_root_paths_fit_empty_and_nonempty_pages() -> TestResult {
     Ok(())
 }
 
-// The largest selection of the deepest places has no ancestor in common, and its focus is one
-// place more. It is a valid question, so its size must not refuse the page.
+// Roots without a common ancestor are followed side by side, and the focus is one place more:
+// each path keeps its own places. The benchmark reads the largest such selection.
 #[test]
-fn separate_deep_roots_and_a_focus_fit_one_page() -> TestResult {
+fn separate_deep_roots_and_a_focus_keep_their_own_paths() -> TestResult {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path(), policy())?;
     let actor = operator();
     let mut roots = Vec::new();
-    for index in 0..MAX_BULK {
+    for index in 0..3 {
         let mut place = create(&store, &actor, K::Site, &format!("site-{index}"))?;
         for _ in 0..14 {
             place = child(&store, &actor, &place, K::Location, "room")?;

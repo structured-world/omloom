@@ -2,7 +2,10 @@
 use omloom_contracts::{wire::AssetKind, workspace as api};
 use omloom_store::{Budget, CLASSES, Policy, Store, workspace::*};
 use prost::Message;
-use std::{error::Error, time::Instant};
+use std::{
+    error::Error,
+    time::{Duration, Instant},
+};
 fn main() -> Result<(), Box<dyn Error>> {
     let count: usize = std::env::args()
         .nth(1)
@@ -155,9 +158,320 @@ fn main() -> Result<(), Box<dyn Error>> {
         before.rows.iter().sum::<u64>()
     );
     level_case(&policy, &context, count, memory_mib * 1_048_576)?;
+    defined_search_case(&policy, &context, count)?;
     projection_cases(&policy, &context)?;
     network_case(&policy, &context)?;
+    responsibility_case(&policy, &context)?;
+    prefix_case(&policy, &context)?;
+    deep_roots_case(&policy, &context)?;
     Ok(())
+}
+
+/// Reads one page `samples` times and fails when its P99 exceeds the browse limit.
+fn limited_page(
+    name: &str,
+    samples: usize,
+    read: impl Fn() -> Result<(), Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
+    const LIMIT: Duration = Duration::from_secs(2);
+    let mut elapsed = Vec::with_capacity(samples);
+    for _ in 0..samples {
+        let start = Instant::now();
+        read()?;
+        elapsed.push(start.elapsed());
+    }
+    elapsed.sort_unstable();
+    // Nearest-rank quantile.
+    let quantile = |percent: usize| elapsed[(samples * percent).div_ceil(100) - 1];
+    let p99 = quantile(99);
+    println!(
+        "{name} P50={:?} P95={:?} P99={p99:?}",
+        quantile(50),
+        quantile(95)
+    );
+    if p99 >= LIMIT {
+        return Err(format!("{name}: P99 {p99:?} exceeds {LIMIT:?}").into());
+    }
+    Ok(())
+}
+
+/// Searches a defined field that holds one text on every device and another on one of a
+/// hundred: first whether anything matches, then for the first page.
+fn defined_search_case(
+    policy: &Policy,
+    context: &Context,
+    count: usize,
+) -> Result<(), Box<dyn Error>> {
+    use api::{reply::Result as Reply, request::Command};
+    let directory = tempfile::tempdir()?;
+    let store = Store::open(directory.path(), policy.clone())?;
+    let execute = |command| -> Result<Reply, Box<dyn Error>> {
+        let request = api::Request {
+            command: Some(command),
+            working: Some(api::WorkingContext::default()),
+        };
+        let reply = store.workspace(context, request, 100)?;
+        reply.result.ok_or_else(|| "Expected reply".into())
+    };
+    let Reply::Definitions(definitions) = execute(Command::Definition(api::Definition {
+        name: "Note".into(),
+        kinds: vec![AssetKind::Device as i32],
+        r#type: api::FieldType::Text as i32,
+        searchable: true,
+        ..Default::default()
+    }))?
+    else {
+        return Err("Expected definitions".into());
+    };
+    let note = definitions
+        .items
+        .iter()
+        .find(|definition| definition.name == "Note")
+        .ok_or("Missing definition")?
+        .id
+        .clone();
+    for base in (0..count).step_by(128) {
+        let mut csv = String::from("external_id,name,note\n");
+        for index in base..(base + 128).min(count) {
+            let rare = if index % 100 == 0 { " rare" } else { "" };
+            csv.push_str(&format!("host-{index},edge-{index:05},common{rare}\n"));
+        }
+        let mapping = |source: &str, field: &str| api::Mapping {
+            source: source.into(),
+            field: field.into(),
+        };
+        let Reply::Preview(preview) = execute(Command::Import(api::Import {
+            csv,
+            source: "qualification".into(),
+            kind: AssetKind::Device as i32,
+            mappings: vec![mapping("name", "name"), mapping("note", &note)],
+            ..Default::default()
+        }))?
+        else {
+            return Err("Expected preview".into());
+        };
+        execute(Command::Import(api::Import {
+            preview: Some(preview.id.ok_or("Invalid fixture CSV")?),
+            ..Default::default()
+        }))?;
+    }
+    for (search, matching) in [("common", count), ("rare", count.div_ceil(100))] {
+        let query = api::Query {
+            limit: 25,
+            search: search.into(),
+            columns: vec!["name".into()],
+            ..Default::default()
+        };
+        limited_page(&format!("defined {search} presence"), 30, || {
+            let Reply::QueryPresence(found) = execute(Command::QueryPresence(query.clone()))?
+            else {
+                return Err("Expected presence".into());
+            };
+            assert!(found.present);
+            Ok(())
+        })?;
+        limited_page(&format!("defined {search} page"), 30, || {
+            let Reply::BrowsePage(page) = execute(Command::Browse(api::Browse {
+                query: Some(query.clone()),
+                after: None,
+            }))?
+            else {
+                return Err("Expected page".into());
+            };
+            assert_eq!(page.items.len(), matching.min(25));
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// Filters by an owner that four hundred interfaces inherit from a hundred servers.
+fn responsibility_case(policy: &Policy, context: &Context) -> Result<(), Box<dyn Error>> {
+    use api::{reply::Result as Reply, request::Command};
+    use omloom_contracts::wire::{AssetRef, Field, field};
+    let directory = tempfile::tempdir()?;
+    let store = Store::open(directory.path(), policy.clone())?;
+    let execute = |command, expected| -> Result<Reply, Box<dyn Error>> {
+        let request = api::Request {
+            command: Some(command),
+            working: Some(api::WorkingContext {
+                expected,
+                ..Default::default()
+            }),
+        };
+        let reply = store.workspace(context, request, 100)?;
+        reply.result.ok_or_else(|| "Expected reply".into())
+    };
+    let create = |kind: AssetKind, name: String, parent: Option<AssetRef>| {
+        let write = Command::Write(api::Write {
+            kind: kind as i32,
+            parent,
+            changes: vec![Field {
+                name: "name".into(),
+                value: Some(field::Value::Text(name)),
+            }],
+            ..Default::default()
+        });
+        match execute(write, None)? {
+            Reply::Mutation(created) => Ok::<_, Box<dyn Error>>(created.targets[0].clone()),
+            _ => Err("Expected resource".into()),
+        }
+    };
+    for index in 0..100 {
+        let server = create(AssetKind::Device, format!("Server {index:03}"), None)?;
+        let revision = store
+            .asset((&server).try_into().map_err(|_| "Invalid reference")?)?
+            .revision;
+        let subject = if index % 2 == 0 { "even" } else { "odd" };
+        let assign = Command::Responsibility(api::Responsibility {
+            target: Some(server.clone()),
+            expected: Some(revision),
+            action: api::ResponsibilityAction::Apply as i32,
+            changes: vec![api::ResponsibilityAssignment {
+                facet: api::ResponsibilityFacet::ClaimedOwner as i32,
+                mode: api::AssignmentMode::Explicit as i32,
+                party: Some(api::PartyRef {
+                    issuer: "company.example".into(),
+                    subject: subject.into(),
+                    kind: api::PartyKind::Team as i32,
+                    name: subject.into(),
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        execute(assign, Some(store.usage()?.revision))?;
+        for port in 0..4 {
+            create(
+                AssetKind::Interface,
+                format!("NIC {index:03}-{port}"),
+                Some(server.clone()),
+            )?;
+        }
+    }
+    let query = api::Query {
+        limit: 25,
+        include_context: true,
+        responsibility: Some(api::ResponsibilityFilter {
+            facet: api::ResponsibilityFacet::ClaimedOwner as i32,
+            issuer: "company.example".into(),
+            subject: "even".into(),
+        }),
+        ..Default::default()
+    };
+    limited_page("inherited owner filter", 100, || {
+        let Reply::Page(page) = execute(Command::Query(query.clone()), None)? else {
+            return Err("Expected page".into());
+        };
+        assert_eq!((page.total, page.items.len()), (250, 25));
+        Ok(())
+    })
+}
+
+/// The largest selection of the deepest places, without an ancestor in common, and a focus
+/// one place further: its size must neither refuse the page nor slow it down.
+fn deep_roots_case(policy: &Policy, context: &Context) -> Result<(), Box<dyn Error>> {
+    use api::{reply::Result as Reply, request::Command};
+    use omloom_contracts::wire::{AssetRef, Field, field};
+    let directory = tempfile::tempdir()?;
+    let store = Store::open(directory.path(), policy.clone())?;
+    let execute = |command| -> Result<Reply, Box<dyn Error>> {
+        let request = api::Request {
+            command: Some(command),
+            working: Some(api::WorkingContext::default()),
+        };
+        let reply = store.workspace(context, request, 100)?;
+        reply.result.ok_or_else(|| "Expected reply".into())
+    };
+    let create = |kind: AssetKind, name: &str, parent: Option<AssetRef>| {
+        let write = Command::Write(api::Write {
+            kind: kind as i32,
+            parent,
+            changes: vec![Field {
+                name: "name".into(),
+                value: Some(field::Value::Text(name.into())),
+            }],
+            ..Default::default()
+        });
+        match execute(write)? {
+            Reply::Mutation(created) => Ok::<_, Box<dyn Error>>(created.targets[0].clone()),
+            _ => Err("Expected resource".into()),
+        }
+    };
+    let mut roots = Vec::with_capacity(MAX_BULK);
+    for index in 0..MAX_BULK {
+        let mut place = create(AssetKind::Site, &format!("site-{index}"), None)?;
+        for _ in 0..14 {
+            place = create(AssetKind::Location, "room", Some(place))?;
+        }
+        roots.push(create(AssetKind::Device, "edge", Some(place))?);
+    }
+    let query = api::Query {
+        limit: 25,
+        focus: Some(create(AssetKind::Port, "31", Some(roots[0].clone()))?),
+        roots,
+        level_only: true,
+        include_context: true,
+        ..Default::default()
+    };
+    limited_page("deep separate roots", 30, || {
+        let Reply::Page(page) = execute(Command::Query(query.clone()))? else {
+            return Err("Expected page".into());
+        };
+        assert_eq!(page.root_paths.len(), MAX_BULK);
+        assert!(page.focus_path.is_some());
+        Ok(())
+    })
+}
+
+/// Opens a prefix with a hundred recorded addresses.
+fn prefix_case(policy: &Policy, context: &Context) -> Result<(), Box<dyn Error>> {
+    use api::{reply::Result as Reply, request::Command};
+    let directory = tempfile::tempdir()?;
+    let store = Store::open(directory.path(), policy.clone())?;
+    let execute = |command, expected| -> Result<Reply, Box<dyn Error>> {
+        let request = api::Request {
+            command: Some(command),
+            working: Some(api::WorkingContext {
+                expected,
+                ..Default::default()
+            }),
+        };
+        let reply = store.workspace(context, request, 100)?;
+        reply.result.ok_or_else(|| "Expected reply".into())
+    };
+    let mut prefix = None;
+    for suffix in 10..110 {
+        let address = Command::Address(api::Address {
+            address: Some(match prefix {
+                None => format!("192.0.2.{suffix}/24"),
+                Some(_) => format!("192.0.2.{suffix}"),
+            }),
+            create_prefix: prefix.is_none(),
+            prefix: prefix.clone(),
+            ..Default::default()
+        });
+        let Reply::Mutation(saved) = execute(address, Some(store.usage()?.revision))? else {
+            return Err("Expected address".into());
+        };
+        if prefix.is_none() {
+            prefix = Some(saved.targets[1].clone());
+        }
+    }
+    let query = api::Query {
+        limit: 25,
+        focus: prefix,
+        kinds: vec![AssetKind::AddressReference as i32],
+        columns: vec!["address".into()],
+        ..Default::default()
+    };
+    limited_page("prefix members", 100, || {
+        let Reply::Page(page) = execute(Command::Query(query.clone()), None)? else {
+            return Err("Expected page".into());
+        };
+        assert_eq!((page.total, page.items.len()), (100, 25));
+        Ok(())
+    })
 }
 
 /// Browses one ownership level of `count` devices in a single rack.
@@ -359,7 +673,9 @@ fn projection_cases(policy: &Policy, context: &Context) -> Result<(), Box<dyn Er
                 );
             }
         }
-        for index in 0..if wide { 25 } else { 2 } {
+        // Enough placed resources for a probe that reads them all per candidate to show.
+        let parents = if wide { 25 } else { 64 };
+        for index in 0..parents {
             let mut changes = vec![field("name", format!("device-{index:02}"))];
             if wide {
                 changes.extend(
@@ -420,7 +736,7 @@ fn projection_cases(policy: &Policy, context: &Context) -> Result<(), Box<dyn Er
             let Some(Reply::Page(page)) = response.result else {
                 return Err("Expected page".into());
             };
-            assert_eq!(page.total, if wide { 25 } else { 2 });
+            assert_eq!(page.total, parents);
         }
         samples.sort_unstable();
         println!(

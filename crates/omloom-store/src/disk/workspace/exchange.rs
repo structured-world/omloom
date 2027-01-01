@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    previews::{Draft, Purpose},
+    *,
+};
+use crate::disk::table::{Column, Table, Type, table};
 
 struct CsvOutput(Vec<u8>);
 fn csv_write_error(error: csv::Error) -> Error {
@@ -88,13 +92,45 @@ fn csv_value(
         value: Some(value),
     })
 }
-fn mapping_key(actor: &str, source: &str, external: &str) -> String {
+/// The resource one actor's register calls by an external ID.
+pub(in crate::disk) static CSV_MAPPING: Table = table!(
+    "OmCsvMapping",
+    "mapping_id",
+    |row| Ok(if flag(row, "retired")? {
+        Class::Checkpoint
+    } else {
+        Class::Inventory
+    }),
+    &[
+        MAPPED,
+        stored::INCARNATION,
+        // The resource was merged away. The mapping stays as a fence: it neither
+        // leads to the retained resource nor lets the file create a duplicate.
+        Column::new("retired", Type::Flag).required(),
+    ],
+);
+const MAPPED: Column = stored::ASSET_ID.indexed();
+
+impl Tx<'_> {
+    /// Mappings that lead to exactly this resource.
+    pub(super) fn csv_mappings(&self, target: AssetRef) -> Result<Vec<Properties>> {
+        let mut rows = self.find_by(&CSV_MAPPING, &MAPPED, target.asset.to_string())?;
+        let incarnation = text(target.incarnation.to_string());
+        rows.retain(|row| {
+            row.get("incarnation") == Some(&incarnation)
+                && row.get("retired") == Some(&Value::Bool(false))
+        });
+        Ok(rows)
+    }
+}
+
+fn mapping_id(actor: &str, source: &str, external: &str) -> String {
     let mut hash = Sha256::new();
     for part in [actor, source, external] {
         hash.update((part.len() as u64).to_be_bytes());
         hash.update(part.as_bytes());
     }
-    format!("csv-mapping/{:x}", base16ct::HexDisplay(&hash.finalize()))
+    base16ct::lower::encode_string(&hash.finalize())
 }
 impl Store {
     pub(super) fn workspace_import(
@@ -109,66 +145,43 @@ impl Store {
             if !request.csv.is_empty() || !request.mappings.is_empty() {
                 return Err(Error::Invalid);
             }
-            let key = format!("preview/{id}");
             let mut tx = self.begin()?;
             let input = request.encode_to_vec();
-            if let Some(saved) = tx.creation_outcome(
-                context,
-                working,
-                &input,
-                addresses::knowledge::Outcome::Csv(id),
-            )? {
+            if let Some(saved) =
+                tx.creation_outcome(context, working, &input, Outcome::Preview(id))?
+            {
                 return Ok(reply(api::reply::Result::Mutation(saved)));
             }
             tx.selection(context, working, true)?;
-            let row = tx.get(&key)?.ok_or(Error::Expired)?;
-            if string(&row, "owner")? != context.actor {
-                return Err(Error::Denied);
-            }
-            if number(&row, "expires")? <= now {
-                return Err(Error::Expired);
-            }
-            if number(&row, "revision")? != number(&tx.root, "revision")? {
-                return Err(Error::Conflict);
-            }
-            let mut selector = working.clone();
-            selector.expected = None;
-            if !row.contains_key("working") {
-                return Err(Error::Expired);
-            }
-            if binary(&row, "working")? != selector.encode_to_vec() {
-                return Err(Error::Conflict);
-            }
+            let row = tx.reviewed(context, id, Purpose::Csv, working, now)?;
             let source = string(&row, "source")?;
+            let external_ids = read_strings(&row, "external_ids")?;
             let preview =
-                api::Preview::decode(binary(&row, "query")?).map_err(|_| Error::Corrupt)?;
+                api::Preview::decode(binary(&row, "proposal")?).map_err(|_| Error::Corrupt)?;
+            if external_ids.len() != preview.rows.len() {
+                return Err(Error::Corrupt);
+            }
             let mut targets = Vec::with_capacity(preview.rows.len());
-            for line in preview.rows {
+            for (line, external) in preview.rows.into_iter().zip(&external_ids) {
                 let change = line.change.ok_or(Error::Corrupt)?;
-                let mapping = tx
-                    .get(&format!("{key}/{}", line.row))?
-                    .ok_or(Error::Corrupt)?;
-                let external = string(&mapping, "object_id")?;
                 let target = tx.context_import_write(context, change, working, now)?;
-                let mut data = target_props(target);
-                data.insert("source".into(), text(&source));
-                tx.put(
-                    &mapping_key(&context.actor, &source, &external),
-                    "csv-mappings",
-                    Class::Inventory,
+                let mut data = stored::resource_props(target);
+                data.insert("retired".into(), Value::Bool(false));
+                tx.save(
+                    &CSV_MAPPING,
+                    &mapping_id(&context.actor, &source, external),
                     data,
                 )?;
-                tx.delete(&string(&mapping, "key")?)?;
                 targets.push(target_wire(target));
             }
-            tx.delete(&key)?;
+            tx.remove_against(&previews::PREVIEW, id, &row)?;
             tx.save_creation_outcome(
                 context,
                 working,
                 &input,
                 &targets,
                 now,
-                addresses::knowledge::Outcome::Csv(id),
+                Outcome::Preview(id),
             )?;
             return Ok(mutation(tx.commit()?, targets));
         }
@@ -235,8 +248,11 @@ impl Store {
                     return Err(Error::Invalid);
                 }
                 diagnostic = "source identity and current scope".into();
-                let prior = tx.get(&mapping_key(&context.actor, &request.source, &external))?;
-                let target = prior.as_ref().map(super::super::target).transpose()?;
+                let prior = tx.find(
+                    &CSV_MAPPING,
+                    &mapping_id(&context.actor, &request.source, &external),
+                )?;
+                let target = prior.as_ref().map(stored::resource).transpose()?;
                 let existing = target.map(|t| tx.visible_asset(context, t)).transpose()?;
                 if let Some(target) = target {
                     selection.contains(target, &tx)?;
@@ -390,57 +406,37 @@ impl Store {
             revision: base,
         };
         if valid {
-            let pending = tx.query("MATCH (n:OmRow {parent:'workspace-previews'}) WHERE n.owner=$owner RETURN properties(n) AS p LIMIT 5", params([("owner", text(&context.actor))]))?;
-            if pending.len() > 4 {
-                return Err(Error::Limit);
-            }
-            // Committing this preview invalidates earlier revisions. Replace only this actor's drafts.
-            for prior in pending {
-                if number(&prior, "revision")? > base {
-                    return Err(Error::Corrupt);
-                }
-                let key = string(&prior, "key")?;
-                let children = tx.children(&key)?;
-                if children.len() > MAX_IMPORT {
-                    return Err(Error::Limit);
-                }
-                for child in children {
-                    tx.delete(&string(&child, "key")?)?;
-                }
-                tx.delete(&key)?;
-            }
-            let id = AuthorityId::generate().to_string();
-            let key = format!("preview/{id}");
-            let expires = now
-                .checked_add(self.policy.review_age_ms)
-                .ok_or(Error::Limit)?;
-            preview.id = Some(id);
-            preview.revision = base.checked_add(1).ok_or(Error::Limit)?;
-            let bytes = preview.encode_to_vec();
-            let mut selector = working.clone();
-            selector.expected = None;
+            // The proposal is the lines alone: the record names the preview and
+            // its revision, so a repeated file is recognised as the same one.
+            let proposal = api::Preview {
+                rows: std::mem::take(&mut preview.rows),
+                ..Default::default()
+            };
+            let bytes = proposal.encode_to_vec();
             if bytes.len() > MAX_CSV {
                 return Err(Error::Limit);
             }
-            tx.put_review_preview(
-                &key,
-                "workspace-previews",
-                props([
-                    ("owner", text(&context.actor)),
-                    ("source", text(&request.source)),
-                    ("revision", int(preview.revision)?),
-                    ("expires", int(expires)?),
-                    ("query", Value::Binary(bytes)),
-                    ("working", Value::Binary(selector.encode_to_vec())),
-                ]),
+            let kept = tx.keep_preview(
+                context,
+                Draft {
+                    purpose: Purpose::Csv,
+                    proposal: bytes,
+                    extra: props([
+                        ("source", text(&request.source)),
+                        (
+                            "external_ids",
+                            Value::Array(rows.into_iter().map(|(id, _)| text(id)).collect()),
+                        ),
+                    ]),
+                },
+                working,
+                now,
             )?;
-            for (external, row) in &rows {
-                tx.put_review_preview(
-                    &format!("{key}/{}", row.row),
-                    &key,
-                    props([("object_id", text(external)), ("expires", int(expires)?)]),
-                )?;
-            }
+            preview = api::Preview {
+                id: Some(kept.id),
+                revision: kept.revision,
+                ..proposal
+            };
         }
         tx.commit()?;
         Ok(reply(api::reply::Result::Preview(preview)))

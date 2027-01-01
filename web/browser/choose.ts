@@ -6,7 +6,7 @@ import { expect, type Locator } from '@playwright/test';
  * opened meanwhile takes the focus later, from whatever is being filled by then.
  * An unfolding section carries the field and its list off the screen.
  */
-async function settled(field: Locator) {
+export async function settled(field: Locator) {
   await expect(field.page().locator('[id^="q-portal--menu"]')).toHaveCount(0);
   await field.evaluate(() =>
     Promise.allSettled(

@@ -97,11 +97,10 @@ fn shared_fact_bulk_is_atomic_and_writes_only_changed_fields() -> TestResult {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static ROOT_READS: AtomicUsize = AtomicUsize::new(0);
     store.set_diagnostic_query_check(|_, statement| {
-        if statement.contains("n.adoption} AS p LIMIT") {
+        if statement.starts_with("UNWIND $assets AS asset MATCH (n:OmAsset") {
             ROOT_READS.fetch_add(1, Ordering::Relaxed);
         }
     });
-    let start = std::time::Instant::now();
     let changed = store.workspace(
         &actor,
         batch(targets.clone(), before.revision, zero.clone()),
@@ -110,11 +109,9 @@ fn shared_fact_bulk_is_atomic_and_writes_only_changed_fields() -> TestResult {
     let Reply::Mutation(changed) = changed.result.ok_or("bulk result")? else {
         return Err("bulk mutation".into());
     };
-    let elapsed = start.elapsed();
     assert_eq!(changed.targets, targets);
     assert_eq!(changed.revision, before.revision + 1);
     assert_eq!(ROOT_READS.load(Ordering::Relaxed), 1);
-    eprintln!("Ten reviewed device writes, one context lookup, {elapsed:?}");
     for (i, target) in targets.iter().enumerate() {
         let asset = store.asset(AssetRef::try_from(target)?)?;
         assert!(
@@ -227,7 +224,6 @@ fn selected_facts_share_bounded_indexed_reads() -> TestResult {
         }
     });
     let before = store.usage()?;
-    let start = std::time::Instant::now();
     let result = evaluate(&store, &actor, &targets[0], nodes.clone(), 20)?;
     assert_eq!(result.results.len(), 21);
     for (i, row) in result.results[..20].iter().enumerate() {
@@ -247,17 +243,12 @@ fn selected_facts_share_bounded_indexed_reads() -> TestResult {
         );
     }
     let queries = QUERIES.load(Ordering::Relaxed);
-    eprintln!(
-        "Ten selected devices, twenty conditions: {queries} queries, {:?}",
-        start.elapsed()
-    );
     assert!(
         queries <= 6,
         "selected facts require bounded batches, got {queries}"
     );
     assert_eq!(store.usage()?, before);
     QUERIES.store(0, Ordering::Relaxed);
-    let start = std::time::Instant::now();
     let selected = store
         .workspace(
             &actor,
@@ -282,10 +273,6 @@ fn selected_facts_share_bounded_indexed_reads() -> TestResult {
     };
     assert_eq!(selected, result);
     let queries = QUERIES.load(Ordering::Relaxed);
-    eprintln!(
-        "Including ten explicit context roots: {queries} queries, {:?}",
-        start.elapsed()
-    );
     assert!(
         queries <= 6,
         "context admission repeated point reads: {queries}"
@@ -298,7 +285,7 @@ fn selected_facts_share_bounded_indexed_reads() -> TestResult {
 fn selected_facts_do_not_decode_denied_values() -> TestResult {
     // A denied field must not be read or decoded as collateral to another allowed condition.
     let dir = tempfile::tempdir()?;
-    let mut store = Store::open(dir.path(), policy())?;
+    let store = Store::open(dir.path(), policy())?;
     let actor = operator();
     let target = create(&store, &actor, K::Device, "Allowed label")?;
     let old = store.asset(AssetRef::try_from(&target)?)?;
@@ -314,40 +301,23 @@ fn selected_facts_do_not_decode_denied_values() -> TestResult {
         }),
     )?;
     store.diagnostic_database().execute_cypher_shared(
-        "MATCH (n:OmRow {key:$key}) SET n.vtype=999 RETURN n.key",
-        Some(std::collections::HashMap::from([(
-            "key".into(),
-            coordinode_core::graph::types::Value::String(format!(
-                "asset/{}/intent/manufacturer",
-                target.asset_id
-            )),
-        )])),
+        "MATCH (n:OmAsset {asset_id:$asset}) SET n.manufacturer_claim=$payload",
+        Some(std::collections::HashMap::from([
+            (
+                "asset".into(),
+                coordinode_core::graph::types::Value::String(target.asset_id.clone()),
+            ),
+            (
+                "payload".into(),
+                coordinode_core::graph::types::Value::Binary(vec![255]),
+            ),
+        ])),
         None,
         None,
         None,
     )?;
-    let mut limited = actor;
+    let mut limited = actor.clone();
     limited.grants[0].read = Fields::Selected(vec!["name".into()]);
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static FIELD_FETCH: AtomicBool = AtomicBool::new(false);
-    store.set_diagnostic_query_inputs_check(|statement, parameters| {
-        if statement
-            == "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 65"
-        {
-            let Some(coordinode_core::graph::types::Value::Array(keys)) =
-                parameters.and_then(|p| p.get("keys"))
-            else {
-                panic!("bound field keys")
-            };
-            assert_eq!(keys.len(), 1);
-            assert!(
-                keys[0]
-                    .as_str()
-                    .is_some_and(|key| key.ends_with("/intent/name"))
-            );
-            FIELD_FETCH.store(true, Ordering::Relaxed);
-        }
-    });
     let before = store.usage()?;
     let nodes = vec![
         condition(
@@ -370,6 +340,8 @@ fn selected_facts_do_not_decode_denied_values() -> TestResult {
             )),
         },
     ];
+    // The damage is real: whoever may read the value is told about it.
+    assert!(evaluate(&store, &actor, &target, nodes.clone(), 2).is_err());
     let result = evaluate(&store, &limited, &target, nodes, 2)?;
     assert_eq!(
         result.results[0].state,
@@ -386,7 +358,6 @@ fn selected_facts_do_not_decode_denied_values() -> TestResult {
     assert!(result.results[1].evidence.is_empty());
     assert!(result.results[1].target.is_none());
     assert!(!result.results[1].field_writable);
-    assert!(FIELD_FETCH.load(Ordering::Relaxed));
     assert_eq!(store.usage()?, before);
     Ok(())
 }
@@ -429,14 +400,6 @@ fn focused_fact_read_is_selective_authorized_and_read_only() -> TestResult {
         }
     );
     assert_eq!(store.usage()?, before);
-    let start = std::time::Instant::now();
-    for _ in 0..50 {
-        let Reply::Detail(next) = call(&store, &actor, Command::Read(request.clone()))? else {
-            return Err("detail".into());
-        };
-        assert_eq!(next, detail);
-    }
-    eprintln!("50 indexed focused reads: {:?}", start.elapsed());
     let mut limited = actor.clone();
     limited.grants[0].read = Fields::Selected(vec!["name".into()]);
     assert!(matches!(
@@ -830,7 +793,6 @@ fn large_selected_evidence_fits_the_transport() -> TestResult {
         result: Some(Reply::RequirementEvaluation(evaluation.clone())),
     };
     let bytes = prost::Message::encoded_len(&response);
-    eprintln!("Large selected evidence reply: {bytes} bytes");
     assert!(
         bytes <= omloom_store::workspace::MAX_REPLY_BYTES,
         "reply exceeds transport: {bytes}"
@@ -936,7 +898,6 @@ fn conflicting_sources_preserve_every_source_value() -> TestResult {
         60,
     )?;
     let before = store.usage()?;
-    let started = std::time::Instant::now();
     for value in ["A", "B", "C"] {
         let mut node = condition(&target, "model", wire::field::Value::Text(value.into()));
         let Some(api::requirement_node::Expression::Field(field)) = &mut node.expression else {
@@ -944,11 +905,6 @@ fn conflicting_sources_preserve_every_source_value() -> TestResult {
         };
         field.layer = api::RequirementLayer::Observed as i32;
         let result = evaluate(&store, &actor, &target, vec![node], 0)?;
-        eprintln!(
-            "Three-source conflict: {} evidence entries, {} encoded bytes",
-            result.results[0].evidence.len(),
-            prost::Message::encoded_len(&result)
-        );
         assert_eq!(result.reason, api::RequirementReason::Conflict as i32);
         assert_eq!(result.results[0].evidence.len(), 3);
         for (source, value) in sources.iter().zip(["A", "B", "C"]) {
@@ -962,7 +918,6 @@ fn conflicting_sources_preserve_every_source_value() -> TestResult {
             );
         }
     }
-    eprintln!("Three evaluations: {:?}", started.elapsed());
     assert_eq!(store.usage()?, before);
     Ok(())
 }
@@ -1134,15 +1089,19 @@ fn requirements_observation_expiry_and_field_rights_preserve_unknown() -> TestRe
     let mut store = Store::open(dir.path(), policy())?;
     let actor = operator();
     let target = create(&store, &actor, K::Device, "Dated measurement")?;
+    static EXPLAINED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     store.set_diagnostic_query_check(|db, statement| {
-        if statement.contains("n.layer='observed'") || statement.contains("n.layer='freshness'") {
+        if statement.contains("AS lookup MATCH (n:OmSourceClaim")
+            || statement.contains("AS id MATCH (n:OmClaimFreshness")
+        {
+            EXPLAINED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let plan = db
                 .explain_plan(statement, None)
                 .expect("selected evidence plan")
                 .explain();
             assert!(
                 plan.contains("IndexScan"),
-                "selected evidence must use its parent index: {plan}"
+                "selected evidence must be found through an index: {plan}"
             );
         }
     });
@@ -1174,6 +1133,7 @@ fn requirements_observation_expiry_and_field_rights_preserve_unknown() -> TestRe
     field.layer = api::RequirementLayer::Observed as i32;
     let before = store.usage()?;
     let result = evaluate(&store, &actor, &target, vec![node.clone()], 0)?;
+    assert_eq!(EXPLAINED.load(std::sync::atomic::Ordering::Relaxed), 2);
     assert_eq!(result.reason, api::RequirementReason::Stale as i32);
     assert!(
         !result.results[0]
@@ -1291,7 +1251,7 @@ fn requirements_many_sources_use_two_bounded_evidence_queries() -> TestResult {
         60,
     )?;
     store.set_diagnostic_query_check(|_, statement| {
-        if statement.contains("n.layer='observed'") || statement.contains("n.layer='freshness'") {
+        if statement.contains("n:OmSourceClaim") || statement.contains("n:OmClaimFreshness") {
             QUERIES.fetch_add(1, Ordering::Relaxed);
         }
     });

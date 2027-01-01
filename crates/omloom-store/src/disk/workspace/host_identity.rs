@@ -1,43 +1,37 @@
 //! Current layer-specific source claims. Equality supplies comparison evidence,
 //! never an identity decision, a grant or permission to retarget an operation.
-use super::*;
+use super::{
+    table::{Column, Table, Type, table},
+    *,
+};
 pub(in crate::disk) mod matching;
 
 const MAX_CLAIMS: usize = 4;
-const FIELD: &str = "identity_evidence";
+/// Claims one resource may hold across all of its sources.
+pub(super) const MAX_EVIDENCE: usize = MAX_CLAIMS * current_facts::MAX_SOURCES;
+/// The right that covers them.
+pub(super) const FIELD: &str = "identity_evidence";
+
+/// One identifier a source reports for a resource. Two resources may report the
+/// same one: it finds candidates and never decides that they are one.
+pub(super) static IDENTITY_CLAIM: Table = table!(
+    "OmHostIdentityClaim",
+    "claim_id",
+    |_| Ok(Class::Inventory),
+    &[
+        stored::ASSET_ID.indexed(),
+        stored::INCARNATION,
+        Column::new("source", Type::Text).required(),
+        Column::new("observed_at", Type::Int).required(),
+        Column::new("boot_basis", Type::Text).required(),
+        Column::new("payload", Type::Bytes).required(),
+        // Equal for equal identifiers of one kind and namespace.
+        Column::new("identifier", Type::Text).required().indexed(),
+    ],
+);
+
 fn lookup(claim: &api::HostIdentityClaim) -> String {
     format!("{}/{}/{}", claim.kind, claim.namespace, claim.digest)
-}
-pub(in crate::disk) fn upgrade(store: &Store) -> Result<()> {
-    let mut after = String::new();
-    loop {
-        let mut tx = store.begin()?;
-        let rows=tx.query("MATCH (n:OmRow {class:0}) WHERE n.key>$after AND n.parent ENDS WITH '/identity-evidence' RETURN properties(n) AS p ORDER BY n.key LIMIT 128",params([("after",text(&after))]))?;
-        if rows.is_empty() {
-            tx.commit()?;
-            return Ok(());
-        }
-        for old in rows {
-            let key = string(&old, "key")?;
-            let parent = string(&old, "parent")?;
-            let claim = api::HostIdentityClaim::decode(binary(&old, "payload")?)
-                .map_err(|_| Error::Corrupt)?;
-            let mut data = old.clone();
-            operations::strip_envelope(&mut data);
-            data.insert("claim".into(), text(lookup(&claim)));
-            tx.put_projection(&key, &parent, Class::Inventory, data, Some(&old))?;
-            after = key;
-        }
-        tx.commit()?;
-    }
-}
-
-pub(super) fn parent(target: AssetRef) -> String {
-    format!(
-        "{}/{}/identity-evidence",
-        asset_key(target),
-        target.incarnation
-    )
 }
 
 pub(super) struct Source<'a> {
@@ -101,24 +95,22 @@ impl Tx<'_> {
         source: Source<'_>,
         claims: &[api::HostIdentityClaim],
     ) -> Result<()> {
-        // An empty old-format report supplies no statement about identity.
-        // It cannot erase claims collected by a newer, selected source profile.
+        // A report without claims states nothing about identity: a source that
+        // cannot read them this time does not take back what it reported before.
         if claims.is_empty() {
             return Ok(());
         }
         if !context.field(target, kind, FIELD, true) {
             return Err(Error::Denied);
         }
-        let parent = parent(target);
-        let rows = self.fact_rows(&parent, MAX_CLAIMS * current_facts::MAX_SOURCES)?;
-        let mut count = rows.len();
+        let mut count = self.identity_claims(target)?.len();
         for claim in claims {
             let slot = format!("{}/{}/{}", source.mapping, claim.kind, claim.namespace);
-            let key = format!("host-identity/{}", current_facts::digest(slot.as_bytes()));
-            let old = self.get(&key)?;
+            let key = current_facts::digest(slot.as_bytes());
+            let old = self.find(&IDENTITY_CLAIM, &key)?;
             let payload = claim.encode_to_vec();
             if let Some(old) = &old {
-                let observed = number(old, "observed")?;
+                let observed = number(old, "observed_at")?;
                 if observed > source.observed
                     || (observed == source.observed && binary(old, "payload")? != payload)
                 {
@@ -126,23 +118,35 @@ impl Tx<'_> {
                 }
             }
             if old.is_none() {
-                if count == MAX_CLAIMS * current_facts::MAX_SOURCES {
+                if count == MAX_EVIDENCE {
                     return Err(Error::Limit);
                 }
                 count += 1;
             }
-            let mut data = target_props(target);
+            let mut data = stored::resource_props(target);
             data.extend(props([
                 ("source", text(source.name)),
-                ("binding", text(source.mapping)),
-                ("observed", int(source.observed)?),
-                ("vtext", text(source.boot)),
+                ("observed_at", int(source.observed)?),
+                ("boot_basis", text(source.boot)),
                 ("payload", Value::Binary(payload)),
-                ("claim", text(lookup(claim))),
+                ("identifier", text(lookup(claim))),
             ]));
-            self.put_projection(&key, &parent, Class::Inventory, data, old.as_ref())?;
+            self.save_against(&IDENTITY_CLAIM, &key, data, old.as_ref())?;
         }
         Ok(())
+    }
+
+    /// What every source reports to identify one resource.
+    pub(super) fn identity_claims(&self, target: AssetRef) -> Result<Vec<Properties>> {
+        let rows = self.find_by(
+            &IDENTITY_CLAIM,
+            &stored::ASSET_ID.indexed(),
+            asset_key(target),
+        )?;
+        if rows.len() > MAX_EVIDENCE {
+            return Err(Error::Limit);
+        }
+        Ok(rows)
     }
 
     pub(super) fn host_identity(
@@ -154,7 +158,7 @@ impl Tx<'_> {
         if !context.field(target, kind, FIELD, false) {
             return Ok(Vec::new());
         }
-        self.fact_rows(&parent(target), MAX_CLAIMS * current_facts::MAX_SOURCES)?
+        self.identity_claims(target)?
             .into_iter()
             .map(|row| {
                 Ok(api::HostIdentityObservation {
@@ -163,8 +167,8 @@ impl Tx<'_> {
                             .map_err(|_| Error::Corrupt)?,
                     ),
                     source: string(&row, "source")?,
-                    observed_at: number(&row, "observed")?,
-                    boot_basis: string(&row, "vtext")?,
+                    observed_at: number(&row, "observed_at")?,
+                    boot_basis: string(&row, "boot_basis")?,
                 })
             })
             .collect()
@@ -188,32 +192,28 @@ impl Tx<'_> {
         ) {
             return Err(Error::Invalid);
         }
-        let rows = self.query(
-            "MATCH (n:OmRow {parent:$parent}) WHERE n.layer='intent' RETURN properties(n) AS p LIMIT 33",
-            params([("parent", text(asset_key(target)))]),
-        )?;
-        if rows.len() > MAX_FIELDS {
+        let accepted = self.accepted_fields(target, &row, |name| {
+            context.field(target, kind, name, false)
+        })?;
+        if accepted.len() > MAX_FIELDS {
             return Err(Error::Limit);
         }
-        let mut fields = Vec::with_capacity(rows.len());
-        for row in rows {
-            let name = string(&row, "field")?;
-            if context.field(target, kind, &name, false) {
-                fields.push(inventory::read_field(&row)?);
-            }
-        }
+        let fields = accepted
+            .into_iter()
+            .filter_map(|accepted| accepted.field)
+            .collect();
         Ok(api::HostIdentitySubject {
             domain_labels: Vec::new(),
             domain_fields: if kind == wire::AssetKind::Prefix as i32 {
-                let network = self
-                    .get(&format!("network/{}", network::identity(target)))?
-                    .ok_or(Error::Missing)?;
+                if !resource::of_row(&row)?.holds_facts(&row) {
+                    return Err(Error::Missing);
+                }
                 let columns = ["cidr", "address_space", "link_scope", "routing_context"]
                     .into_iter()
                     .filter(|f| context.field(target, kind, f, false))
                     .map(str::to_owned)
                     .collect::<Vec<_>>();
-                network::projection(&network, &columns)?
+                network::projection(&row, &columns)?
             } else {
                 Vec::new()
             },
@@ -254,14 +254,13 @@ impl Tx<'_> {
             if !context.field(target, number(&row, "kind")? as i32, "name", false) {
                 continue;
             }
-            let Some(name) = self.get(&format!("{}/intent/name", asset_key(target)))? else {
-                continue;
-            };
-            let name = inventory::read_field(&name)?;
-            if matches!(name.value, Some(wire::field::Value::Text(_))) {
+            let name = resource::accepted_value(&row, "name")?
+                .and_then(|accepted| accepted.field)
+                .and_then(|name| name.value);
+            if matches!(name, Some(wire::field::Value::Text(_))) {
                 labels.push(wire::Field {
                     name: field.name.clone(),
-                    value: name.value,
+                    value: name,
                 });
             }
         }
@@ -284,8 +283,8 @@ impl Store {
             if !seen.insert(current) {
                 return Err(Error::Corrupt);
             }
-            if let Some(row) = tx.get(&asset_key(current))? {
-                if super::super::target(&row)? != current {
+            if let Some(row) = tx.resource(current.asset)? {
+                if stored::resource(&row)? != current {
                     return Err(Error::Conflict);
                 }
                 let mut selector = working.clone();
@@ -313,23 +312,12 @@ impl Store {
                     },
                 )));
             }
-            let fence = tx
-                .get(&format!("removed/{}", current.asset))?
-                .ok_or(Error::Missing)?;
-            if !fence.contains_key("to_asset") {
-                return Err(Error::Missing);
-            }
-            if super::super::target(&fence)? != current {
+            let removed = tx.removed(current.asset)?.ok_or(Error::Missing)?;
+            let retained = removed.retained.ok_or(Error::Missing)?;
+            if removed.target != current {
                 return Err(Error::Conflict);
             }
-            current = AssetRef {
-                asset: string(&fence, "to_asset")?
-                    .parse()
-                    .map_err(|_| Error::Corrupt)?,
-                incarnation: string(&fence, "to_incarnation")?
-                    .parse()
-                    .map_err(|_| Error::Corrupt)?,
-            };
+            current = retained;
         }
         Err(Error::Limit)
     }
@@ -424,17 +412,17 @@ impl Store {
                 "members".into(),
                 Value::Array(members.into_iter().map(|t| text(asset_key(t))).collect()),
             );
-            "a.key IN $members"
+            "a.asset_id IN $members"
         } else {
             "true"
         };
-        let rows=tx.query(&format!("UNWIND $claims AS claim MATCH (n:OmRow {{claim:claim}}) MATCH (a:OmRow {{key:'asset/'+n.asset}}) WHERE NOT a.key IN $excluded AND a.kind=$kind AND a.incarnation=n.incarnation AND n.parent=a.key+'/'+a.incarnation+'/identity-evidence' AND a.adoption=$adopted AND {visible} AND {readable} AND {scope} RETURN DISTINCT properties(a) AS p LIMIT 129"),Some(values))?;
+        let rows=tx.query(&format!("UNWIND $claims AS claim MATCH (n:OmHostIdentityClaim {{identifier:claim}}) MATCH (a:OmAsset {{asset_id:n.asset_id}}) WHERE NOT a.asset_id IN $excluded AND a.kind=$kind AND a.incarnation=n.incarnation AND a.adoption=$adopted AND {visible} AND {readable} AND {scope} RETURN DISTINCT properties(a) AS p LIMIT 129"),Some(values))?;
         if rows.len() > 128 {
             return Err(Error::Limit);
         }
         let mut items = Vec::new();
         for row in rows {
-            let candidate = super::super::target(&row)?;
+            let candidate = stored::resource(&row)?;
             match selection.contains(candidate, &tx) {
                 Ok(()) => {}
                 Err(Error::Denied) => continue,
@@ -494,24 +482,16 @@ impl Store {
                 let target = parse_target(item.target.as_ref())?;
                 let mut sources = BTreeSet::new();
                 if context.field(target, item.kind, "identity_evidence", false) {
-                    for row in tx.fact_rows(&format!("{}/host-mappings", asset_key(target)), 128)? {
-                        sources.insert(
-                            row.get("namespace")
-                                .and_then(Value::as_str)
-                                .unwrap_or(&string(&row, "source")?)
-                                .to_owned(),
-                        );
+                    for row in tx.host_mappings(target, 128)? {
+                        sources.insert(mappings::label(&row)?.to_owned());
                     }
                 }
-                for (family, field) in [
-                    ("address-sources", "current_addresses"),
-                    ("network-sources", "network_evidence"),
+                for family in [
+                    source_layout::Family::Addresses,
+                    source_layout::Family::Network,
                 ] {
-                    if context.field(target, item.kind, field, false) {
-                        for row in tx.fact_rows(
-                            &format!("{}/{}/{family}", asset_key(target), target.incarnation),
-                            8,
-                        )? {
+                    if context.field(target, item.kind, family.field(), false) {
+                        for row in tx.current_sources(family, target)? {
                             sources.insert(string(&row, "source")?);
                         }
                     }
