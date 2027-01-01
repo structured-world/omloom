@@ -469,12 +469,14 @@ impl Store {
                 .parse::<OperationId>()
                 .map_err(|_| Error::Invalid)?
         };
-        let key = operation_key(id);
-        let mut operation = tx.get(&key)?.ok_or(Error::Missing)?;
-        if operation.get("request_account") != Some(&text(network::identity(account))) {
+        let key = id.to_string();
+        let mut operation = tx
+            .find(&operations::OPERATION, &key)?
+            .ok_or(Error::Missing)?;
+        if !operations::requested_from(&operation, account) {
             return Err(Error::Denied);
         }
-        let target = super::super::target(&operation)?;
+        let target = stored::resource(&operation)?;
         if action == Action::Lookup {
             if string(&operation, "action")?.strip_prefix("owner.")
                 == Some(request_preparation::PROPERTY_CHANGE)
@@ -504,17 +506,10 @@ impl Store {
             return Err(Error::Denied);
         }
         let target_kind = number(&target_row, "kind")? as i32;
-        let mut arguments = Vec::new();
-        let mut arguments_complete = true;
-        for row in tx.workspace_rows(&key, MAX_FIELDS)? {
-            if let Some(name) = row.get("field").and_then(Value::as_str) {
-                if context.field(target, target_kind, name, false) {
-                    arguments.push(inventory::read_field(&row)?);
-                } else {
-                    arguments_complete = false;
-                }
-            }
-        }
+        let mut arguments = operations::arguments(&operation)?;
+        let accepted = arguments.len();
+        arguments.retain(|argument| context.field(target, target_kind, &argument.name, false));
+        let arguments_complete = arguments.len() == accepted;
         if !arguments_complete && matches!(action, Action::Approve | Action::Report) {
             return Err(Error::Denied);
         }
@@ -544,7 +539,6 @@ impl Store {
                 return Err(Error::Expired);
             }
             let mut data = operation.clone();
-            operations::strip_envelope(&mut data);
             let event = if action == Action::Approve {
                 data.insert("approved".into(), Value::Bool(true));
                 "owner-request.approved"
@@ -576,17 +570,14 @@ impl Store {
                 data.insert("outcome".into(), int(request.reported_outcome as u64)?);
                 "owner-request.reported"
             };
-            let changed = data
-                .iter()
-                .any(|(name, value)| operation.get(name) != Some(value));
-            if changed {
+            if data != operation {
                 let revision = number(&operation, "revision")?
                     .checked_add(1)
                     .ok_or(Error::Limit)?;
                 data.insert("revision".into(), int(revision)?);
-                tx.put_against(&key, "operations", Class::Pending, data, Some(&operation))?;
-                tx.audit(&key, &context.actor, event, revision, now)?;
-                operation = tx.get(&key)?.ok_or(Error::Corrupt)?;
+                tx.save_against(&operations::OPERATION, &key, data.clone(), Some(&operation))?;
+                tx.audit(&operation_key(id), &context.actor, event, revision, now)?;
+                operation = data;
             }
         } else if action == Action::Read
             && (request.expected.is_some()
@@ -626,10 +617,7 @@ impl Store {
 
 impl Tx<'_> {
     pub(in super::super) fn require_no_account_references(&self, target: AssetRef) -> Result<()> {
-        let pending=self.query("MATCH (n:OmRow {request_account:$account}) WHERE n.class=$class RETURN properties(n) AS p LIMIT 1",params([("account",text(network::identity(target))),("class",int(Class::Pending as u64)?)]))?;
-        if !pending.is_empty() {
-            return Err(Error::UnsafeTransition);
-        }
+        self.require_no_account_request(target)?;
         let references=self.query("MATCH (n:OmRow {asset:$asset}) WHERE n.incarnation=$incarnation AND n.link_kind IS NOT NULL RETURN properties(n) AS p LIMIT 1",params([("asset",text(target.asset.to_string())),("incarnation",text(target.incarnation.to_string()))]))?;
         if !references.is_empty() {
             return Err(Error::Conflict);

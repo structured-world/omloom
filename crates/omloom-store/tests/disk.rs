@@ -289,6 +289,97 @@ fn bounded_cleanup_preserves_recovery_and_pin() -> TestResult {
     Ok(())
 }
 
+// A pass never inspects more than its batch, and its cursor carries the work on
+// from one record type to the next until nothing expired is left.
+#[test]
+fn cleanup_resumes_across_record_types_in_bounded_passes() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(
+        dir.path(),
+        Policy {
+            batch_rows: 2,
+            ..policy()
+        },
+    )?;
+    let mut targets = Vec::new();
+    for _ in 0..5 {
+        let asset = asset();
+        targets.push(target(&asset));
+        store.save_asset(&admit(record::Body::Asset(asset)), None, "admin", 1)?;
+    }
+    let id = store.accept(&plan(targets[0], &[]), 10)?;
+    let lease = store.claim(id, "worker", 20, 50)?;
+    store.reconcile(
+        &lease,
+        1,
+        OperationState::Cancelled,
+        EffectOutcome::NotSent,
+        None,
+        21,
+    )?;
+    let expired = store.usage()?.rows[Class::Detail as usize];
+    let (mut cursor, mut removed) = (None, 0);
+    for _ in 0..32 {
+        let report = store.cleanup(200_000, cursor.as_deref())?;
+        assert!(report.removed <= 2, "one pass removed {}", report.removed);
+        removed += u64::from(report.removed);
+        cursor = report.cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert!(cursor.is_none(), "cleanup must finish");
+    assert_eq!(removed, expired);
+    assert_eq!(store.usage()?.rows[Class::Detail as usize], 0);
+    assert_eq!(store.usage()?.bytes[Class::Detail as usize], 0);
+    assert!(matches!(store.operation(id), Err(Error::Missing)));
+    for target in targets {
+        assert!(
+            store
+                .activity(&format!("asset/{}", target.asset), 10)?
+                .is_empty()
+        );
+        assert_eq!(store.asset(target)?.revision, 1);
+    }
+    Ok(())
+}
+
+// A cursor is the caller's input: a damaged one is refused, never read as a start.
+#[test]
+fn cleanup_refuses_a_cursor_it_did_not_issue() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    for cursor in ["", "0", "x:00", "9:", "0:0", "0:zz", "d:", "r:00"] {
+        assert!(
+            matches!(store.cleanup(10_000, Some(cursor)), Err(Error::Invalid)),
+            "{cursor:?}"
+        );
+    }
+    Ok(())
+}
+
+// Only retained detail can be pinned. Pending work has its own lifecycle.
+#[test]
+fn pending_operation_cannot_be_pinned_as_detail() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let asset = asset();
+    let target = target(&asset);
+    store.save_asset(&admit(record::Body::Asset(asset)), None, "admin", 1)?;
+    let id = store.accept(&plan(target, &[]), 10)?;
+    let before = store.usage()?;
+    assert!(matches!(
+        store.pin_detail(&format!("operation/{id}"), true, before.revision),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        store.pin_detail("audit/asset/absent/1", true, before.revision),
+        Err(Error::Missing)
+    ));
+    assert_eq!(store.usage()?, before);
+    Ok(())
+}
+
 // Another operation must not steal a target while a prior effect is unknown.
 #[test]
 fn another_operation_cannot_bypass_uncertain_target() -> TestResult {

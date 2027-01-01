@@ -40,12 +40,16 @@ const PHYSICAL_NUMBERS: &[&str] = &[
     "cooling_capacity_mw",
 ];
 const MAX_CHILDREN: usize = 2048;
+mod audit;
 mod deltas;
 mod field_violation;
 mod inventory;
 mod lifecycle;
 mod operations;
 mod scans;
+mod schema;
+mod stored;
+mod table;
 #[cfg(test)]
 mod tests;
 pub mod workspace;
@@ -229,15 +233,6 @@ fn charged_row(key: &str, parent: &str, class: Class, mut data: Properties) -> R
     Ok(data)
 }
 
-fn audit_data(actor: &str, action: &str, revision: u64, now: u64) -> Result<Properties> {
-    Ok(props([
-        ("actor", text(actor)),
-        ("action", text(action)),
-        ("revision", int(revision)?),
-        ("at", int(now)?),
-        ("pinned", Value::Bool(false)),
-    ]))
-}
 fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(bytes.len() * 2);
@@ -700,7 +695,9 @@ impl Store {
             };
         }
         let publication = db.publish_schema(SchemaPackage {
-            labels: vec![LabelDeclaration { schema, intent }],
+            labels: core::iter::once(LabelDeclaration { schema, intent })
+                .chain(schema::labels())
+                .collect(),
             edge_types: vec![
                 EdgeTypeDeclaration {
                     schema: EdgeTypeSchema::new("OmRelationFrom"),
@@ -711,14 +708,16 @@ impl Store {
                     intent: Intent::Ensure,
                 },
             ],
-            constraints: vec![PackageConstraint {
+            constraints: core::iter::once(PackageConstraint {
                 name: Some("omloom_key".into()),
                 label: "OmRow".into(),
                 properties: vec!["key".into()],
                 kind: ConstraintKind::Unique,
                 scope: None,
                 on_duplicate_rename: None,
-            }],
+            })
+            .chain(schema::constraints())
+            .collect(),
         })?;
         if !db
             .await_schema(&publication, Duration::from_secs(20))?
@@ -737,16 +736,20 @@ impl Store {
             ("omloom_topology_pair", "topology_pair"),
             ("omloom_group", "group"),
             ("omloom_party_lookup", "party_lookup"),
-            ("omloom_request_account", "request_account"),
             ("omloom_claim", "claim"),
-        ] {
-            match db.execute_cypher_shared(
-                &format!("CREATE INDEX {name} ON :OmRow({property})"),
-                None,
-                None,
-                None,
-                None,
-            ) {
+        ]
+        .map(|(name, property)| {
+            (
+                name.to_owned(),
+                format!("CREATE INDEX {name} ON :OmRow({property})"),
+            )
+        })
+        .into_iter()
+        .chain(schema::indexes().map(|index| {
+            let statement = index.statement();
+            (index.name, statement)
+        })) {
+            match db.execute_cypher_shared(&property, None, None, None, None) {
                 Ok(_) => {}
                 Err(DatabaseError::CatalogObjectExists {
                     object: coordinode_embed::CatalogObject::Index,
@@ -836,7 +839,6 @@ impl Store {
             "MATCH (n:OmRow {to_asset:'probe'}) RETURN n.key AS key LIMIT 1",
             "MATCH (n:OmRow {group:'probe'}) RETURN n.key AS key LIMIT 1",
             "MATCH (n:OmRow {party_lookup:'probe'}) RETURN n.key AS key LIMIT 1",
-            "MATCH (n:OmRow {request_account:'probe'}) RETURN n.key AS key LIMIT 1",
             "MATCH (n:OmRow {claim:'probe'}) RETURN n.key AS key LIMIT 1",
         ] {
             store
@@ -1255,23 +1257,6 @@ impl Tx<'_> {
             return Err(Error::Conflict);
         }
         Ok(p)
-    }
-    fn audit(
-        &mut self,
-        owner: &str,
-        actor: &str,
-        action: &str,
-        revision: u64,
-        now: u64,
-    ) -> Result<()> {
-        bounded(actor)?;
-        self.put(
-            &format!("audit/{owner}/{revision}"),
-            &format!("detail/{owner}"),
-            Class::Detail,
-            audit_data(actor, action, revision, now)?,
-        )?;
-        Ok(())
     }
 }
 impl Drop for Tx<'_> {

@@ -463,8 +463,7 @@ impl Store {
         }
         if asset.adoption == wire::Adoption::Archived as i32 {
             let old = old.as_ref().ok_or(Error::Invalid)?;
-            let pending=tx.query("MATCH (n:OmRow) WHERE n.parent='operations' AND n.class=$class AND n.asset=$asset RETURN properties(n) AS p LIMIT 1",params([("class",int(Class::Pending as u64)?),("asset",text(target.asset.to_string()))]))?;
-            if !pending.is_empty() {
+            if tx.has_open_operation(&target.asset.to_string(), None)? {
                 return Err(Error::Conflict);
             }
             if number(old, "adoption")? == wire::Adoption::Archived as u64 {
