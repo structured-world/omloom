@@ -22,9 +22,10 @@ impl Tx<'_> {
         }
         for row in rows {
             let kind = number(row, "kind")? as i32;
-            let key = string(row, "key")?;
+            let target = stored::resource(row)?;
+            let key = asset_key(target);
             if owners.iter().any(|kinds| kinds.contains(&kind)) && !parents.contains(&key) {
-                undecided.insert(key, (target(row)?, kind));
+                undecided.insert(key, (target, kind));
             }
         }
         for (reverse, parents) in [false, true].into_iter().zip(&owners) {
@@ -35,17 +36,17 @@ impl Tx<'_> {
             let owned = browse_clause(context, &mut values, Some(reverse), &[], &[]);
             let visible = visible_clause(context, None, &mut values);
             let owned = format!(
-                "a.parent='assets' AND a.adoption={} AND {visible} AND {owned}",
+                "a.adoption={} AND {visible} AND {owned}",
                 wire::Adoption::Adopted as i32
             );
             let [relations, resources] = ownership_steps(true, reverse, &[]);
             // The database follows every relation before a final limit applies, so the
             // relations are limited first.
             let some = format!(
-                "UNWIND $keys AS key {relations} LIMIT {OWNED_READ} {resources} RETURN p.key AS key, ({owned}) AS owned"
+                "UNWIND $keys AS key {relations} LIMIT {OWNED_READ} {resources} RETURN p.asset_id AS key, ({owned}) AS owned"
             );
             let all = format!(
-                "UNWIND $keys AS key {relations} {resources} WHERE {owned} RETURN p.key AS key, true AS owned LIMIT {OWNED_READ}"
+                "UNWIND $keys AS key {relations} {resources} WHERE {owned} RETURN p.asset_id AS key, true AS owned LIMIT {OWNED_READ}"
             );
             let mut statement = &some;
             loop {

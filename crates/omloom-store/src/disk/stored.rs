@@ -57,7 +57,7 @@ impl Tx<'_> {
         value: impl Into<String>,
     ) -> Result<Vec<Properties>> {
         debug_assert!(
-            owner.is_indexed() && table.columns.iter().any(|column| column.name == owner.name),
+            owner.is_indexed() && table.columns().any(|column| column.name == owner.name),
             "{}.{} is read by owner without an index",
             table.label,
             owner.name

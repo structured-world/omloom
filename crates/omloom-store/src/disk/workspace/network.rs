@@ -1014,13 +1014,12 @@ impl Tx<'_> {
     ) -> Result<()> {
         let key = asset_key(target);
         let old = self.asset(target)?;
-        let mut data = old.clone();
-        super::super::operations::strip_envelope(&mut data);
+        let mut row = old.clone();
         let revision = number(&old, "revision")?
             .checked_add(1)
             .ok_or(Error::Limit)?;
-        data.insert("revision".into(), int(revision)?);
-        self.put_against(&key, "assets", Class::Inventory, data, Some(&old))?;
+        row.insert("revision".into(), int(revision)?);
+        self.save_resource(target, row, Some(&old))?;
         self.audit(&key, actor, action, revision, now)
     }
 }

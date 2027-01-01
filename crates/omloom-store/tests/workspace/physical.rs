@@ -268,8 +268,8 @@ fn resource_removal_reclaims_its_current_physical_profile() -> TestResult {
     )?;
     assert_eq!(
         store.usage()?.rows[omloom_store::Class::Inventory as usize],
-        before.rows[omloom_store::Class::Inventory as usize] - 3,
-        "Asset, name and physical profile are one removal lifecycle"
+        before.rows[omloom_store::Class::Inventory as usize] - 2,
+        "The resource with its name and its physical profile are one removal lifecycle"
     );
     Ok(())
 }

@@ -96,7 +96,7 @@ impl Candidate {
     /// its relations may be read.
     pub(super) fn columns(order: &str, readable: &str) -> String {
         format!(
-            "a.asset AS asset, a.incarnation AS incarnation, a.kind AS kind, {readable} AS readable, {order} AS ordering"
+            "a.asset_id AS asset, a.incarnation AS incarnation, a.kind AS kind, {readable} AS readable, {order} AS ordering"
         )
     }
 
@@ -110,17 +110,10 @@ impl Candidate {
             ordering: row.remove("ordering").ok_or(Error::Corrupt)?,
         })
     }
-
-    pub(super) fn target(&self) -> Result<AssetRef> {
-        Ok(AssetRef {
-            asset: self.asset.parse().map_err(|_| Error::Corrupt)?,
-            incarnation: self.incarnation.parse().map_err(|_| Error::Corrupt)?,
-        })
-    }
 }
 
 /// Reading a resource in sequence costs about a fifth of finding it by its key, and a
-/// resource holds at least two inventory rows. So scanning all resources pays off while
+/// placed resource accounts for two inventory rows, itself and its relation. So scanning all resources pays off while
 /// the inventory stays within this many rows for each wanted one.
 pub(super) const SCANNED_ROWS_PER_RESOURCE: u64 = 10;
 
@@ -141,14 +134,11 @@ impl Tx<'_> {
         let inventory = usage(&self.root)?.rows[Class::Inventory as usize];
         let mut values = read.values.clone();
         let entry = if inventory <= wanted.len() as u64 * SCANNED_ROWS_PER_RESOURCE {
-            "MATCH (a:OmRow {parent:'assets'})".to_owned()
+            ALL_RESOURCES.to_owned()
         } else {
-            let keys = wanted
-                .keys()
-                .map(|asset| text(format!("asset/{asset}")))
-                .collect();
+            let keys = wanted.keys().map(text).collect();
             let keys = parameter(&mut values, Value::Array(keys));
-            format!("UNWIND {keys} AS wanted_key MATCH (a:OmRow {{key:wanted_key}})")
+            format!("UNWIND {keys} AS wanted_key MATCH (a:OmAsset {{asset_id:wanted_key}})")
         };
         self.candidates(read, &entry, values, |asset| wanted.contains_key(asset))
     }

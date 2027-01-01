@@ -1202,9 +1202,6 @@ fn scoped_prefix_search_never_returns_unrelated_addresses() -> TestResult {
     store.set_diagnostic_query_check(|db, statement| {
         if statement.contains("prefix_scope") {
             let plan = db.explain_cypher(statement).expect("scoped search plan");
-            if statement.contains("(s:OmRow") {
-                assert!(plan.contains("IndexScan(s:"), "{plan}");
-            }
             if statement.contains("(ip:OmRow") {
                 assert!(plan.contains("IndexScan(ip:"), "{plan}");
             }
@@ -2731,8 +2728,8 @@ fn canonical_prefix_scope_qualifies_mixed_current_members() -> TestResult {
         ..Default::default()
     };
     store.set_diagnostic_query_check(|db, statement| {
-        if statement.contains("count(DISTINCT a.key)") {
-            assert!(!statement.starts_with("MATCH (a:OmRow {parent:'assets'})"));
+        if statement.contains("count(DISTINCT a.asset_id)") {
+            assert!(!statement.starts_with("MATCH (a:OmAsset) "), "{statement}");
             eprintln!(
                 "canonical prefix count plan:\n{}",
                 db.explain_plan(statement, None)
@@ -3050,7 +3047,7 @@ fn known_prefix_scope_is_explicit_visible_and_survives_address_removal() -> Test
             "prefix browse must start from its incoming memberships: {outer}"
         );
         assert!(
-            !outer.contains("IndexScan(a:OmRow ON omloom_parent(parent))"),
+            !outer.contains("NodeScan(a:OmAsset"),
             "prefix browse must not scan the global asset population: {outer}"
         );
     });

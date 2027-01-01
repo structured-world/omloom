@@ -40,11 +40,13 @@ const PHYSICAL_NUMBERS: &[&str] = &[
 ];
 const MAX_CHILDREN: usize = 2048;
 mod audit;
+mod custom;
 mod deltas;
 mod field_violation;
 mod inventory;
 mod lifecycle;
 mod operations;
+mod resource;
 mod scans;
 mod schema;
 mod stored;
@@ -300,8 +302,9 @@ fn bounded(s: &str) -> Result<()> {
         Ok(())
     }
 }
+/// How every other record names the resource it belongs to.
 fn asset_key(target: AssetRef) -> String {
-    format!("asset/{}", target.asset)
+    target.asset.to_string()
 }
 fn operation_key(id: OperationId) -> String {
     format!("operation/{id}")
@@ -683,9 +686,9 @@ impl Store {
             Class::Inventory as usize
         );
         for query in [
-            "MATCH (n:OmRow {parent:'assets'}) RETURN n.key AS key LIMIT 1",
+            "MATCH (n:OmRow {parent:'relations'}) RETURN n.key AS key LIMIT 1",
             &class_probe,
-            "MATCH (n:OmRow {layer:'intent'}) RETURN n.key AS key LIMIT 1",
+            "MATCH (n:OmRow {layer:'mapping'}) RETURN n.key AS key LIMIT 1",
             "MATCH (n:OmRow {asset:'probe'}) RETURN n.key AS key LIMIT 1",
             "MATCH (n:OmRow {to_asset:'probe'}) RETURN n.key AS key LIMIT 1",
             "MATCH (n:OmRow {group:'probe'}) RETURN n.key AS key LIMIT 1",
@@ -703,6 +706,15 @@ impl Store {
             None,
             None,
         )?;
+        for index in schema::readable() {
+            store.db.execute_cypher_shared(
+                &index.probe(),
+                params([("value", text(""))]),
+                None,
+                None,
+                None,
+            )?;
+        }
         Ok(store)
     }
     fn policy_identity(&self) -> String {
@@ -794,7 +806,7 @@ impl Store {
     pub fn query_plan(&self) -> Result<String> {
         Ok(self
             .db
-            .explain_cypher("MATCH (n:OmRow {key:'asset/example'}) RETURN n")?)
+            .explain_cypher("MATCH (n:OmAsset {asset_id:'example'}) RETURN n")?)
     }
     /// Opt-in inspection for consumer tests; no default-build instrumentation.
     #[cfg(feature = "diagnostics")]
@@ -1045,8 +1057,8 @@ impl Tx<'_> {
         Ok(revision)
     }
     fn asset(&self, target: AssetRef) -> Result<Properties> {
-        let p = self.get(&asset_key(target))?.ok_or(Error::Missing)?;
-        if crate::disk::target(&p)? != target {
+        let p = self.resource(target.asset)?.ok_or(Error::Missing)?;
+        if stored::resource(&p)? != target {
             return Err(Error::Conflict);
         }
         Ok(p)

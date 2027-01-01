@@ -547,10 +547,10 @@ impl Tx<'_> {
         if !mass_limits.is_empty() {
             let selected: BTreeSet<_> = mass_limits.iter().map(|(item, _)| *item).collect();
             let keys = selected.iter().map(|item| text(asset_key(*item))).collect();
-            let metadata = self.query("UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation,kind:n.kind} AS p LIMIT 64", params([("keys", Value::Array(keys))]))?;
+            let metadata = self.query("UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN {asset_id:n.asset_id,incarnation:n.incarnation,kind:n.kind} AS p LIMIT 64", params([("keys", Value::Array(keys))]))?;
             let metadata = metadata
                 .into_iter()
-                .map(|row| Ok((target(&row)?, row)))
+                .map(|row| Ok((stored::resource(&row)?, row)))
                 .collect::<Result<BTreeMap<_, _>>>()?;
             for item in &selected {
                 let row = metadata.get(item).ok_or(Error::Conflict)?;
@@ -558,21 +558,10 @@ impl Tx<'_> {
                     return Err(Error::Denied.into());
                 }
             }
-            let keys = selected
-                .iter()
-                .map(|item| text(format!("{}/intent/weight", asset_key(*item))))
-                .collect();
-            let rows = self.query(
-                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 64",
-                params([("keys", Value::Array(keys))]),
-            )?;
-            let rows = rows
-                .into_iter()
-                .map(|row| Ok((string(&row, "key")?, row)))
-                .collect::<Result<BTreeMap<_, _>>>()?;
+            let weights = self.accepted_weights(&selected)?;
             for &(item, limit) in mass_limits {
-                let row = rows.get(&format!("{}/intent/weight", asset_key(item)));
-                let demand = equipment::row_loads(None, row, [true, false, false])?[0]
+                let weight = weights.get(&item);
+                let demand = equipment::item_loads(None, weight, [true, false, false])?[0]
                     .ok_or(Error::Incomplete)?;
                 if demand > limit {
                     return Err(Failure::mismatch());

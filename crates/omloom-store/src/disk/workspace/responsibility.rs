@@ -315,11 +315,11 @@ impl Store {
                 .map(|target| text(asset_key(*target)))
                 .collect();
             tx.query(
-                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption,revision:n.revision} AS p",
+                "UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN {asset_id:n.asset_id,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption,revision:n.revision} AS p",
                 params([("keys", Value::Array(keys))]),
             )?
             .into_iter()
-            .map(|row| super::super::target(&row).map(|target| (target, row)))
+            .map(|row| stored::resource(&row).map(|target| (target, row)))
             .collect::<Result<BTreeMap<_, _>>>()?
         } else {
             BTreeMap::new()
@@ -621,11 +621,11 @@ impl Tx<'_> {
                 .collect();
             let parent_rows = tx
                 .query(
-                    "UNWIND $keys AS key MATCH (p:OmRow {key:key}) RETURN properties(p) AS p",
+                    "UNWIND $keys AS key MATCH (p:OmAsset {asset_id:key}) RETURN properties(p) AS p",
                     params([("keys", Value::Array(keys))]),
                 )?
                 .into_iter()
-                .map(|row| super::super::target(&row).map(|target| (target, row)))
+                .map(|row| stored::resource(&row).map(|target| (target, row)))
                 .collect::<Result<BTreeMap<_, _>>>()?;
             for (relation, parent) in candidates {
                 let Some(parent_row) = parent_rows.get(&parent) else {

@@ -281,15 +281,21 @@ fn descriptive_candidates_are_explained_paged_scoped_and_read_only() -> TestResu
     #[cfg(feature = "diagnostics")]
     let mut store = store;
     #[cfg(feature = "diagnostics")]
+    #[cfg(feature = "diagnostics")]
+    static PROBED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    #[cfg(feature = "diagnostics")]
     store.set_diagnostic_query_check(|database, query| {
-        if query.starts_with("UNWIND $probes") {
+        if query.contains(" AS priority WHERE priority>0") {
+            PROBED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let plan = database.explain_cypher(query).expect("candidate plan");
-            assert!(plan.contains("omloom_claim"), "{plan}");
-            assert!(plan.contains("omloom_key"), "{plan}");
+            assert!(plan.contains("IndexScan("), "{plan}");
+            assert!(!plan.contains("NodeScan("), "{plan}");
             assert!(!plan.contains("Traverse"), "{plan}");
         }
     });
     let first = candidates(&store, &operator(), finding.clone(), None)?;
+    #[cfg(feature = "diagnostics")]
+    assert!(PROBED.load(std::sync::atomic::Ordering::Relaxed) > 0);
     assert_eq!(first.items.len(), 25);
     assert_eq!(first.explanations.len(), 25);
     assert!(
@@ -357,6 +363,99 @@ fn claim(kind: api::HostIdentityKind, digest: char) -> api::HostIdentityClaim {
         digest: digest.to_string().repeat(64),
         quality: api::HostIdentityQuality::Movable as i32,
     }
+}
+
+// The strongest evidence the reader may see decides the place of a candidate, and one that
+// agrees in several ways is listed once. Evidence that is hidden neither ranks nor admits.
+#[test]
+fn candidates_are_ranked_by_the_evidence_their_reader_may_see() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let mut input = host_import::draft();
+    let report = input.report.as_mut().ok_or("report")?;
+    report.findings[0].identity = vec![claim(api::HostIdentityKind::HardwareUuid, '1')];
+    let identified = host_import::accept(&store, &host_import::preview(&store, input)?)?
+        .targets
+        .remove(0);
+    let device = |fields: &[(&str, &str)]| -> Result<wire::AssetRef, Error> {
+        let write = api::Write {
+            kind: K::Device as i32,
+            changes: fields.iter().map(|(n, v)| text_field(n, v)).collect(),
+            ..Default::default()
+        };
+        match call(&store, &operator(), Command::Write(write))? {
+            Reply::Mutation(mut created) => Ok(created.targets.remove(0)),
+            _ => Err(Error::Corrupt),
+        }
+    };
+    let named = device(&[("name", "Rack twin")])?;
+    let described = device(&[("name", "Rack twin"), ("model", "Same chassis")])?;
+    device(&[("name", "Unrelated"), ("model", "Other chassis")])?;
+    let finding = api::HostFinding {
+        key: "hardware".into(),
+        kind: K::Device as i32,
+        identity: vec![claim(api::HostIdentityKind::HardwareUuid, '1')],
+        fields: vec![
+            text_field("name", "Rack twin"),
+            text_field("model", "Same chassis"),
+        ],
+        ..Default::default()
+    };
+    // Only a source reports the model of this one; nobody accepted it.
+    let mut reported = asset();
+    reported.observed = vec![observation(
+        &omloom_contracts::ids::SourceId::generate().to_string(),
+        50,
+        vec![text_field("model", "Same chassis")],
+    )];
+    let observed = reported.target.clone().ok_or("target")?;
+    store.save_asset(
+        &admit(wire::record::Body::Asset(reported)),
+        None,
+        "provider",
+        50,
+    )?;
+    let mut modelled = vec![&described, &observed];
+    modelled.sort_by(|a, b| a.asset_id.cmp(&b.asset_id));
+    let before = store.usage()?;
+    let mut reader = operator();
+    for (read, expected) in [
+        (
+            Fields::All,
+            [vec![&identified], modelled.clone(), vec![&named]].concat(),
+        ),
+        (
+            Fields::Selected(vec!["name".into(), "model".into()]),
+            [modelled.clone(), vec![&named]].concat(),
+        ),
+        (
+            Fields::Selected(vec!["model".into(), "identity_evidence".into()]),
+            [vec![&identified], modelled.clone()].concat(),
+        ),
+        (Fields::Selected(vec!["description".into()]), vec![]),
+    ] {
+        reader.grants[0].read = read;
+        let found = candidates(&store, &reader, finding.clone(), None)?;
+        let found: Vec<_> = found
+            .items
+            .iter()
+            .filter_map(|v| v.target.as_ref())
+            .collect();
+        assert_eq!(found, expected);
+    }
+    // Without the model both twins agree by name alone, so only identity orders them.
+    reader.grants[0].read = Fields::Selected(vec!["name".into()]);
+    let mut twins = vec![&named, &described];
+    twins.sort_by(|a, b| a.asset_id.cmp(&b.asset_id));
+    let found = candidates(&store, &reader, finding, None)?;
+    let found: Vec<_> = found
+        .items
+        .iter()
+        .filter_map(|v| v.target.as_ref())
+        .collect();
+    assert_eq!(found, twins);
+    assert_eq!(store.usage()?, before);
+    Ok(())
 }
 
 // Clones and moved components can repeat real identifiers. Layer-specific

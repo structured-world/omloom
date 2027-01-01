@@ -1392,7 +1392,7 @@ fn editing_preserves_partial_source_evidence_without_writes() -> TestResult {
         vec![text_field("description", "source value")],
     )];
     store.save_asset(&admit(record::Body::Asset(original)), None, "operator", 50)?;
-    let evidence_key = format!("asset/{}/observed/{source}/description", target.asset);
+    let evidence_key = format!("{}/observed/{source}/description", target.asset);
     let before = row_version(&store, &evidence_key)?;
     call(
         &store,
@@ -1452,7 +1452,7 @@ fn removal_preserves_the_last_edit_audit() -> TestResult {
             ..Default::default()
         }),
     )?;
-    let owner = format!("asset/{}", target.asset_id);
+    let owner = target.asset_id.clone();
     let before = store.activity(&owner, 10)?;
     actor.actor = "remover".into();
     call(

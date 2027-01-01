@@ -101,10 +101,10 @@ impl Tx<'_> {
         let selection = self.selection(context, working, write)?;
         if !references.is_empty() {
             let keys = references.keys().map(|r| text(asset_key(*r))).collect();
-            let metadata=self.query("UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption} AS p LIMIT 64",params([("keys",Value::Array(keys))]))?;
+            let metadata=self.query("UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN {asset_id:n.asset_id,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption} AS p LIMIT 64",params([("keys",Value::Array(keys))]))?;
             let by_target = metadata
                 .into_iter()
-                .map(|row| Ok((target(&row)?, row)))
+                .map(|row| Ok((stored::resource(&row)?, row)))
                 .collect::<Result<BTreeMap<_, _>>>()?;
             for (target, expected) in references {
                 selection.contains(target, self)?;

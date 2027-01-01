@@ -137,7 +137,7 @@ impl Tx<'_> {
     ) -> Result<()> {
         let position = parse_target(replacement.position.as_ref())?;
         if destination_kind == wire::AssetKind::PhysicalPosition {
-            let rows=self.query("MATCH (p:OmRow {key:$key})<-[:OmRelationTo]-(r:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2",params([("key",text(asset_key(position))),("kind",int(wire::RelationKind::InstalledIn as u64)?)]))?;
+            let rows=self.query("MATCH (p:OmAsset {asset_id:$key})<-[:OmRelationTo]-(r:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2",params([("key",text(asset_key(position))),("kind",int(wire::RelationKind::InstalledIn as u64)?)]))?;
             if rows.len() > 1 {
                 return Err(Error::Conflict);
             }
@@ -401,12 +401,12 @@ impl Tx<'_> {
         let keys = ports.iter().map(|p| text(asset_key(*p))).collect();
         let mut values = HashMap::from([("keys".into(), Value::Array(keys))]);
         let visible = assets::visible_clause_for(context, Some("physical"), &mut values, "a");
-        let rows=self.query(&format!("UNWIND $keys AS key MATCH (a:OmRow {{key:key}}) WHERE {visible} RETURN {{asset:a.asset,incarnation:a.incarnation,kind:a.kind,adoption:a.adoption}} AS p LIMIT 128"),Some(values))?;
+        let rows=self.query(&format!("UNWIND $keys AS key MATCH (a:OmAsset {{asset_id:key}}) WHERE {visible} RETURN {{asset_id:a.asset_id,incarnation:a.incarnation,kind:a.kind,adoption:a.adoption}} AS p LIMIT 128"),Some(values))?;
         if rows.len() != ports.len() {
             return Err(Error::Denied);
         }
         for row in rows {
-            let target = target(&row)?;
+            let target = stored::resource(&row)?;
             if !ports.contains(&target) {
                 return Err(Error::Conflict);
             }

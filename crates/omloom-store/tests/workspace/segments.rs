@@ -753,8 +753,8 @@ fn selected_membership_plans_start_with_indexed_keys() -> TestResult {
             .expect("membership plan")
             .explain();
         assert!(
-            plan.contains("ON omloom_key(key)"),
-            "selected root must use its key: {plan}"
+            plan.contains("ON omasset_asset_id(asset_id)"),
+            "selected root must use its identity: {plan}"
         );
         assert!(
             !plan.contains("NodeScan("),

@@ -659,10 +659,10 @@ fn service_owner_lookup_does_not_read_sibling_resources() -> TestResult {
     let sibling = child(&store, &actor, &os, K::Service, "unselected sibling")?;
     // Unrelated corrupt content must not enter this selected resource's projection.
     store.diagnostic_database().execute_cypher_shared(
-        "MATCH (n:OmRow {key:$key}) SET n.kind=999",
+        "MATCH (n:OmAsset {asset_id:$asset}) SET n.kind=999",
         Some(std::collections::HashMap::from([(
-            "key".into(),
-            Value::String(format!("asset/{}", sibling.asset_id)),
+            "asset".into(),
+            Value::String(sibling.asset_id.clone()),
         )])),
         None,
         None,
@@ -856,12 +856,16 @@ fn level_browse_small_estate_has_bounded_latency() -> TestResult {
                 "RETURN r.asset AS asset",
                 "IndexScan(r:OmRow ON omloom_parent(parent))",
             ),
-            ("AS owner_key", "IndexScan(p:OmRow ON omloom_key(key))"),
-            ("AS readable", "IndexScan(a:OmRow ON omloom_parent(parent))"),
+            (
+                "AS owner_key",
+                "IndexScan(p:OmAsset ON omasset_asset_id(asset_id))",
+            ),
+            // A whole small level is one pass over the resources and nothing else.
+            ("AS readable", "NodeScan(a:OmAsset"),
         ] {
             if statement.contains(marker) {
                 let plan = db.explain_cypher(statement).expect("browse plan");
-                assert!(plan.contains(scan), "{marker} must use its index: {plan}");
+                assert!(plan.contains(scan), "{marker} must read by {scan}: {plan}");
                 assert!(!plan.contains("Traverse("), "{plan}");
             }
         }

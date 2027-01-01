@@ -370,13 +370,13 @@ impl Tx<'_> {
         if keys.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let rows=self.query("UNWIND $keys AS key MATCH (s:OmRow {key:key})<-[x:OmRelationTo]-(r:OmRow)<-[y:OmRelationFrom]-(p:OmRow {key:$parent}) WHERE r.kind=$contains AND s.kind=$service AND s.adoption=$adopted RETURN DISTINCT properties(s) AS p LIMIT 2049",params([
+        let rows=self.query("UNWIND $keys AS key MATCH (s:OmAsset {asset_id:key})<-[x:OmRelationTo]-(r:OmRow)<-[y:OmRelationFrom]-(p:OmAsset {asset_id:$parent}) WHERE r.kind=$contains AND s.kind=$service AND s.adoption=$adopted RETURN DISTINCT properties(s) AS p LIMIT 2049",params([
             ("keys",Value::Array(keys.iter().map(text).collect())),("parent",text(asset_key(installation))),
             ("contains",Value::Int(wire::RelationKind::Contains as i64)),("service",Value::Int(wire::AssetKind::Service as i64)),("adopted",Value::Int(wire::Adoption::Adopted as i64)),
         ]))?;
         let mut labels = BTreeMap::new();
         for row in rows {
-            let service = target(&row)?;
+            let service = stored::resource(&row)?;
             if context.field(service, wire::AssetKind::Service as i32, FIELD, false)
                 && context.field(service, wire::AssetKind::Service as i32, "relations", false)
                 && context.field(service, wire::AssetKind::Service as i32, "name", false)
@@ -619,12 +619,12 @@ impl Tx<'_> {
         context: &Context,
         service: AssetRef,
     ) -> Result<Vec<AssetRef>> {
-        let rows=self.query("MATCH (s:OmRow {key:$key})<-[x:OmRelationTo]-(r:OmRow)<-[y:OmRelationFrom]-(p:OmRow) WHERE r.kind=$kind AND p.kind=$installation RETURN properties(p) AS p LIMIT 9",params([("key",text(asset_key(service))),("kind",Value::Int(wire::RelationKind::Contains as i64)),("installation",Value::Int(wire::AssetKind::SoftwareInstallation as i64))]))?;
+        let rows=self.query("MATCH (s:OmAsset {asset_id:$key})<-[x:OmRelationTo]-(r:OmRow)<-[y:OmRelationFrom]-(p:OmAsset) WHERE r.kind=$kind AND p.kind=$installation RETURN properties(p) AS p LIMIT 9",params([("key",text(asset_key(service))),("kind",Value::Int(wire::RelationKind::Contains as i64)),("installation",Value::Int(wire::AssetKind::SoftwareInstallation as i64))]))?;
         if rows.len() > 8 {
             return Err(Error::Limit);
         }
         rows.into_iter()
-            .filter_map(|r| match target(&r) {
+            .filter_map(|r| match stored::resource(&r) {
                 Ok(t)
                     if context.field(
                         t,

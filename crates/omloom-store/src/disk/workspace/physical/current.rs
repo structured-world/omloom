@@ -78,7 +78,7 @@ impl Tx<'_> {
         enclosure: AssetRef,
         limit: u64,
     ) -> Result<Vec<Properties>> {
-        self.query("MATCH (p:OmRow {key:$key})<-[:OmRelationTo]-(r:OmRow) WHERE r.parent='relations' AND r.kind=$kind AND r.to_asset=$asset AND r.to_incarnation=$incarnation RETURN properties(r) AS p LIMIT $limit",params([("key",text(asset_key(enclosure))),("kind",int(wire::RelationKind::InstalledIn as u64)?),("asset",text(enclosure.asset.to_string())),("incarnation",text(enclosure.incarnation.to_string())),("limit",int(limit)?)]))
+        self.query("MATCH (p:OmAsset {asset_id:$key})<-[:OmRelationTo]-(r:OmRow) WHERE r.parent='relations' AND r.kind=$kind AND r.to_asset=$asset AND r.to_incarnation=$incarnation RETURN properties(r) AS p LIMIT $limit",params([("key",text(asset_key(enclosure))),("kind",int(wire::RelationKind::InstalledIn as u64)?),("asset",text(enclosure.asset.to_string())),("incarnation",text(enclosure.incarnation.to_string())),("limit",int(limit)?)]))
     }
     pub(super) fn physical_use(
         &self,
@@ -274,9 +274,13 @@ impl Tx<'_> {
                     continue;
                 }
                 if needed.iter().any(|v| *v) {
-                    output.future_loads.push(equipment::row_loads(
+                    let weight = rows
+                        .get(&format!("{key}/field/weight"))
+                        .map(inventory::read_field)
+                        .transpose()?;
+                    output.future_loads.push(equipment::item_loads(
                         Some(profile),
-                        rows.get(&format!("{key}/field/weight")),
+                        weight.as_ref(),
                         needed,
                     )?);
                 }
@@ -359,7 +363,7 @@ impl Tx<'_> {
             ("adopted".into(), int(wire::Adoption::Adopted as u64)?),
         ]);
         let visible = assets::visible_clause_for(context, Some("physical"), &mut values, "a");
-        let mut rows=self.query(&format!("MATCH (p:OmRow {{key:$key}})<-[:OmRelationTo]-(r:OmRow) WHERE r.parent='relations' AND r.kind=$kind AND r.to_asset=$asset AND r.to_incarnation=$incarnation WITH r, 'asset/'+r.asset AS key MATCH (a:OmRow {{key:key}}) WHERE a.incarnation=r.incarnation AND a.adoption=$adopted AND {visible} RETURN {{binding:properties(r), item:properties(a)}} AS p ORDER BY p.binding.key SKIP $offset LIMIT 26"),Some(values))?;
+        let mut rows=self.query(&format!("MATCH (p:OmAsset {{asset_id:$key}})<-[:OmRelationTo]-(r:OmRow) WHERE r.parent='relations' AND r.kind=$kind AND r.to_asset=$asset AND r.to_incarnation=$incarnation MATCH (a:OmAsset {{asset_id:r.asset}}) WHERE a.incarnation=r.incarnation AND a.adoption=$adopted AND {visible} RETURN {{binding:properties(r), item:properties(a)}} AS p ORDER BY p.binding.key SKIP $offset LIMIT 26"),Some(values))?;
         if rows.len() > 25 {
             rows.truncate(25);
             view.next = Some(format!(
@@ -390,7 +394,7 @@ impl Tx<'_> {
         for row in rows {
             let relation = map(&row, "binding")?;
             let item = map(&row, "item")?;
-            let target = target(item)?;
+            let target = stored::resource(item)?;
             let kind = i32::try_from(number(item, "kind")?).map_err(|_| Error::Corrupt)?;
             let id = binding_id(relation)?;
             let pose = poses.get(&pose_key(&id));

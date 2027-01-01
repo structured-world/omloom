@@ -55,7 +55,7 @@ impl Tx<'_> {
             return Ok(());
         }
         let roots = self.query(
-            "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 2049",
+            "UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN properties(n) AS p LIMIT 2049",
             params([(
                 "keys",
                 Value::Array(memberships.keys().map(|t| text(asset_key(*t))).collect()),
@@ -64,7 +64,7 @@ impl Tx<'_> {
         let mut direct = Vec::new();
         let mut groups = Vec::new();
         for root in roots {
-            let owner = target(&root)?;
+            let owner = stored::resource(&root)?;
             let kind = number(&root, "kind")? as i32;
             if number(&root, "adoption")? != wire::Adoption::Adopted as u64
                 || !context.field(owner, kind, "network", false)
@@ -88,7 +88,7 @@ impl Tx<'_> {
                 .map(|field| assets::visible_clause_for(context, Some(field), &mut values, "a"))
                 .join(" AND ");
             let rows = self.query(
-                &format!("UNWIND $keys AS key MATCH (n:OmRow {{{property}:key}}) WHERE n.parent='networks' WITH n, 'asset/'+n.asset AS asset_key MATCH (a:OmRow {{key:asset_key}}) WHERE a.incarnation=n.incarnation AND a.kind={} AND a.adoption={} AND {visible} RETURN properties(n) AS p LIMIT 2049", wire::AssetKind::IpAddress as i32, wire::Adoption::Adopted as i32),
+                &format!("UNWIND $keys AS key MATCH (n:OmRow {{{property}:key}}) WHERE n.parent='networks' MATCH (a:OmAsset {{asset_id:n.asset}}) WHERE a.incarnation=n.incarnation AND a.kind={} AND a.adoption={} AND {visible} RETURN properties(n) AS p LIMIT 2049", wire::AssetKind::IpAddress as i32, wire::Adoption::Adopted as i32),
                 Some(values),
             )?;
             if rows.len() > MAX_CONTEXT {
@@ -139,7 +139,7 @@ impl Tx<'_> {
             let assigned = if children && reverse {
                 other = &[wire::RelationKind::AssignedTo];
                 format!(
-                    "(p.kind={} AND a.kind={} AND r.kind={} AND r.to_asset=p.asset AND r.to_incarnation=p.incarnation AND r.asset=a.asset AND r.incarnation=a.incarnation)",
+                    "(p.kind={} AND a.kind={} AND r.kind={} AND r.to_asset=p.asset_id AND r.to_incarnation=p.incarnation AND r.asset=a.asset_id AND r.incarnation=a.incarnation)",
                     wire::AssetKind::Interface as i32,
                     wire::AssetKind::IpAddress as i32,
                     wire::RelationKind::AssignedTo as i32
@@ -164,7 +164,7 @@ impl Tx<'_> {
             values.insert("keys".into(), Value::Array(keys.iter().map(text).collect()));
             let path = assets::ownership_match(children, reverse, other);
             let (root, other) = if children { ("p", "a") } else { ("a", "p") };
-            rows.extend(self.raw(&format!("UNWIND $keys AS key {path} WHERE p.parent='assets' AND a.parent='assets' AND p.key<>a.key AND p.adoption={} AND a.adoption={} AND {parent_visible} AND {child_visible} AND {name} AND {carrier} AND ({owned} OR {assigned}) RETURN properties({root}) AS a, properties({other}) AS b, properties(r) AS r LIMIT 2049",wire::Adoption::Adopted as i32,wire::Adoption::Adopted as i32),values)?);
+            rows.extend(self.raw(&format!("UNWIND $keys AS key {path} WHERE p.asset_id<>a.asset_id AND p.adoption={} AND a.adoption={} AND {parent_visible} AND {child_visible} AND {name} AND {carrier} AND ({owned} OR {assigned}) RETURN properties({root}) AS a, properties({other}) AS b, properties(r) AS r LIMIT 2049",wire::Adoption::Adopted as i32,wire::Adoption::Adopted as i32),values)?);
             if rows.len() > MAX_CONTEXT {
                 return Err(Error::Limit);
             }
@@ -181,7 +181,7 @@ impl Tx<'_> {
                 continue;
             }
             let (parent, child) = if children { (&a, &b) } else { (&b, &a) };
-            let parent_ref = target(parent)?;
+            let parent_ref = stored::resource(parent)?;
             let parent_kind = wire::AssetKind::try_from(number(parent, "kind")? as i32)
                 .map_err(|_| Error::Corrupt)?;
             let child_kind = wire::AssetKind::try_from(number(child, "kind")? as i32)
@@ -214,19 +214,19 @@ impl Tx<'_> {
             .chain(query.focus.iter())
             .map(|r| parse_target(Some(r)))
             .collect::<Result<_>>()?;
-        let mut reached = rows.iter().map(target).collect::<Result<BTreeSet<_>>>()?;
+        let mut reached = rows
+            .iter()
+            .map(stored::resource)
+            .collect::<Result<BTreeSet<_>>>()?;
         let mut shown = BTreeMap::new();
         let mut parents: BTreeMap<AssetRef, BTreeSet<AssetRef>> = BTreeMap::new();
-        let mut frontier: BTreeSet<_> = rows
-            .iter()
-            .map(|r| string(r, "key"))
-            .collect::<Result<_>>()?;
+        let mut frontier: BTreeSet<_> = reached.iter().map(|t| asset_key(*t)).collect();
         // Six owners up to a host, then the places around it.
         for _ in 0..12 {
             let mut next = BTreeSet::new();
             for (child, parent, _) in self.context_edges(context, &frontier, false)? {
-                let c = target(&child)?;
-                let p = target(&parent)?;
+                let c = stored::resource(&child)?;
+                let p = stored::resource(&parent)?;
                 let ck = number(&child, "kind")? as i32;
                 let pk = number(&parent, "kind")? as i32;
                 if stops.contains(&c)
@@ -254,7 +254,7 @@ impl Tx<'_> {
             }
         }
         // Address hints belong only to displayed services/interfaces, never their ancestors.
-        let roots: Vec<_> = rows.iter().filter(|r|matches!(number(r,"kind").ok(),Some(n) if [wire::AssetKind::Service as u64,wire::AssetKind::Interface as u64].contains(&n))).map(target).collect::<Result<_>>()?;
+        let roots: Vec<_> = rows.iter().filter(|r|matches!(number(r,"kind").ok(),Some(n) if [wire::AssetKind::Service as u64,wire::AssetKind::Interface as u64].contains(&n))).map(stored::resource).collect::<Result<_>>()?;
         let mut owners: BTreeMap<AssetRef, BTreeSet<AssetRef>> =
             roots.iter().map(|r| (*r, BTreeSet::from([*r]))).collect();
         let mut frontier: BTreeSet<_> = roots.iter().map(|r| asset_key(*r)).collect();
@@ -262,13 +262,13 @@ impl Tx<'_> {
         let mut interfaces: BTreeSet<_> = rows
             .iter()
             .filter(|r| number(r, "kind").ok() == Some(wire::AssetKind::Interface as u64))
-            .map(target)
+            .map(stored::resource)
             .collect::<Result<_>>()?;
         for _ in 0..3 {
             let mut next = BTreeSet::new();
             for (parent, child, _) in self.context_edges(context, &frontier, true)? {
-                let p = target(&parent)?;
-                let c = target(&child)?;
+                let p = stored::resource(&parent)?;
+                let c = stored::resource(&child)?;
                 let pk = number(&parent, "kind")? as i32;
                 let ck = number(&child, "kind")? as i32;
                 if !context.field(p, pk, "relations", false)
@@ -393,7 +393,7 @@ impl Tx<'_> {
         let layers = rows
             .iter()
             .filter(|r| number(r, "kind").ok() == Some(wire::AssetKind::Service as u64))
-            .map(|r| target(r).map(|t| text(network_facts::socket_layer(t))))
+            .map(|r| stored::resource(r).map(|t| text(network_facts::socket_layer(t))))
             .collect::<Result<Vec<_>>>()?;
         let mut endpoints: BTreeMap<AssetRef, Vec<api::SocketBind>> = BTreeMap::new();
         if !layers.is_empty() {
@@ -448,7 +448,7 @@ impl Tx<'_> {
         let owner = |resource: &AssetRef| shown.get(resource).ok_or(Error::Corrupt);
         rows.iter()
             .map(|row| {
-                let t = target(row)?;
+                let t = stored::resource(row)?;
                 let mut chain = Vec::new();
                 let mut alternatives = Vec::new();
                 let mut cursor = t;
@@ -526,12 +526,12 @@ impl Tx<'_> {
             return Ok(Default::default());
         }
         let rows = self.query(
-            "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p",
+            "UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN properties(n) AS p",
             params([("keys", Value::Array(frontier.iter().map(text).collect()))]),
         )?;
         let mut nodes = BTreeMap::new();
         for row in &rows {
-            let resource = target(row)?;
+            let resource = stored::resource(row)?;
             let mut shown = related(resource, row)?;
             if !context.field(resource, shown.kind, "name", false) {
                 shown.name.clear();
@@ -543,7 +543,7 @@ impl Tx<'_> {
             let mut next = BTreeSet::new();
             let mut edges = Vec::new();
             for (child, parent, _) in self.context_edges(context, &frontier, false)? {
-                let (child, owner) = (target(&child)?, target(&parent)?);
+                let (child, owner) = (stored::resource(&child)?, stored::resource(&parent)?);
                 parents.entry(child).or_default().insert(owner);
                 edges.push((child, owner, parent));
             }
@@ -682,35 +682,21 @@ impl Tx<'_> {
         context: &Context,
         resources: &BTreeMap<AssetRef, i32>,
     ) -> Result<BTreeMap<AssetRef, String>> {
-        let keys: BTreeMap<_, _> = resources
+        let keys: Vec<_> = resources
             .iter()
             .filter(|(target, kind)| context.field(**target, **kind, "description", false))
-            .map(|(target, _)| {
-                (
-                    format!("{}/intent/description", asset_key(*target)),
-                    *target,
-                )
-            })
+            .map(|(target, _)| text(asset_key(*target)))
             .collect();
         if keys.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let rows = self.query(
-            "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p",
-            params([("keys", Value::Array(keys.keys().map(text).collect()))]),
-        )?;
-        let mut descriptions = BTreeMap::new();
-        for row in &rows {
-            let target = keys.get(&string(row, "key")?).ok_or(Error::Corrupt)?;
-            match inventory::read_field(row)?.value {
-                Some(wire::field::Value::Text(description)) => {
-                    descriptions.insert(*target, description);
-                }
-                Some(wire::field::Value::Clear(_)) => {}
-                _ => return Err(Error::Corrupt),
-            }
-        }
-        Ok(descriptions)
+        self.query(
+            "UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) WHERE n.description IS NOT NULL RETURN {asset_id:n.asset_id,incarnation:n.incarnation,description:n.description} AS p",
+            params([("keys", Value::Array(keys))]),
+        )?
+        .iter()
+        .map(|row| Ok((stored::resource(row)?, string(row, "description")?)))
+        .collect()
     }
 
     /// What the listed physical positions currently hold, read for the whole page at once.
@@ -722,13 +708,13 @@ impl Tx<'_> {
         let mut positions = BTreeSet::new();
         for row in rows {
             if number(row, "kind")? == wire::AssetKind::PhysicalPosition as u64 {
-                positions.insert(string(row, "key")?);
+                positions.insert(string(row, "asset_id")?);
             }
         }
         let mut occupants: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for (position, occupant, _) in self.context_edges(context, &positions, true)? {
-            let position = target(&position)?;
-            let resource = target(&occupant)?;
+            let position = stored::resource(&position)?;
+            let resource = stored::resource(&occupant)?;
             if context.field(resource, number(&occupant, "kind")? as i32, "name", false) {
                 occupants
                     .entry(position)

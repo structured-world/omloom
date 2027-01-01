@@ -8,7 +8,8 @@ use super::{
 use crate::Class;
 use coordinode_core::graph::types::Value;
 
-/// What the entry is about, for example `asset/<id>` or `operation/<id>`.
+/// What the entry is about: the identifier of a resource alone, or
+/// `operation/<id>` and the like for anything else.
 pub(super) const SUBJECT: Column = Column::new("subject", Type::Text).required().indexed();
 
 pub(super) static AUDIT: Table = table!(

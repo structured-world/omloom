@@ -441,7 +441,7 @@ impl Tx<'_> {
             return Err(Error::Denied);
         }
         let root_key = asset_key(target);
-        let old_root = self.get(&root_key)?;
+        let old_root = self.resource(target.asset)?;
         if request.target.is_some() && old_root.is_none() {
             return Err(Error::Missing);
         }
@@ -460,7 +460,7 @@ impl Tx<'_> {
             return Err(Error::Conflict);
         }
         if let Some(old) = &old_root
-            && (super::super::target(old)? != target
+            && (stored::resource(old)? != target
                 || number(old, "kind")? != kind as u64
                 || number(old, "adoption")? != wire::Adoption::Adopted as u64)
         {
@@ -674,33 +674,19 @@ impl Tx<'_> {
         }
         let mut changed =
             self.put_against(&key, "networks", Class::Inventory, data, old.as_ref())?;
-        for value in &request.changes {
-            let key = format!("{root_key}/intent/{}", value.name);
-            let prior = self.get(&key)?;
-            if prior
-                .as_ref()
-                .is_some_and(|r| super::super::inventory::field_matches(value, r))
-            {
-                continue;
-            }
-            let mut data = super::super::inventory::field_props(value)?;
-            data.extend(props([
-                ("layer", text("intent")),
-                ("authority", text(self.workspace_authority()?)),
-            ]));
-            changed |= self.put_against(&key, &root_key, Class::Inventory, data, prior.as_ref())?;
-        }
+        let mut root = old_root
+            .clone()
+            .unwrap_or_else(|| stored::resource_props(target));
+        // The kind decides which values the resource can accept.
+        root.insert("kind".into(), Value::Int(kind as i32 as i64));
+        changed |= self.accept_changes(target, &mut root, &request.changes)?;
         if changed {
             let revision = request
                 .expected
                 .unwrap_or(0)
                 .checked_add(1)
                 .ok_or(Error::Limit)?;
-            let mut root = old_root.clone().unwrap_or_default();
-            super::super::operations::strip_envelope(&mut root);
-            root.extend(target_props(target));
             root.extend(props([
-                ("kind", Value::Int(kind as i32 as i64)),
                 (
                     "adoption",
                     Value::Int(wire::Adoption::Adopted as i32 as i64),
@@ -709,13 +695,7 @@ impl Tx<'_> {
                 ("name", text(address.to_string())),
                 ("name_sort", text(address.to_string())),
             ]));
-            self.put_against(
-                &root_key,
-                "assets",
-                Class::Inventory,
-                root,
-                old_root.as_ref(),
-            )?;
+            self.save_resource(target, root, old_root.as_ref())?;
             self.attach_created(context, target, kind, parent, now)?;
             self.audit(&root_key, &context.actor, "address.accepted", revision, now)?;
         }

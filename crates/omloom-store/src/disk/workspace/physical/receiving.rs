@@ -167,10 +167,10 @@ impl Tx<'_> {
                 .iter()
                 .map(|target| text(asset_key(*target)))
                 .collect();
-            let rows = self.query("UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption} AS p LIMIT 64", params([("keys", Value::Array(keys))]))?;
+            let rows = self.query("UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN {asset_id:n.asset_id,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption} AS p LIMIT 64", params([("keys", Value::Array(keys))]))?;
             let metadata = rows
                 .into_iter()
-                .map(|row| Ok((target(&row)?, row)))
+                .map(|row| Ok((stored::resource(&row)?, row)))
                 .collect::<Result<BTreeMap<_, _>>>()?;
             for target in &allocations {
                 self.require_visible_asset(

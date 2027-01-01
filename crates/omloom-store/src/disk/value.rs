@@ -32,16 +32,26 @@ fn claimed(row: &Properties) -> impl Iterator<Item = (&'static str, &Value)> {
         .filter(|(_, value)| **value != Value::Null)
 }
 
+/// The value alone, for a record that names its field in a property of its own.
+pub(in crate::disk) fn claim(value: &field::Value) -> Result<Properties> {
+    Ok(stored(value)?
+        .into_iter()
+        .map(|(name, value)| (name.into(), value))
+        .collect())
+}
+
 pub(in crate::disk) fn properties(field: &wire::Field) -> Result<Properties> {
-    let mut row = props([(FIELD.name, text(&field.name))]);
-    if let Some((name, value)) = stored(field.value.as_ref().ok_or(Error::Invalid)?)? {
-        row.insert(name.into(), value);
-    }
+    let mut row = claim(field.value.as_ref().ok_or(Error::Invalid)?)?;
+    row.extend(props([(FIELD.name, text(&field.name))]));
     Ok(row)
 }
 
 pub(in crate::disk) fn read(row: &Properties) -> Result<wire::Field> {
-    let name = string(row, FIELD.name)?;
+    read_as(string(row, FIELD.name)?, row)
+}
+
+/// The claimed value as the value of the field called `name`.
+pub(in crate::disk) fn read_as(name: String, row: &Properties) -> Result<wire::Field> {
     let mut claimed = claimed(row);
     let value = match claimed.next() {
         None => field::Value::Clear(0),
@@ -64,6 +74,20 @@ pub(in crate::disk) fn read(row: &Properties) -> Result<wire::Field> {
     Ok(wire::Field {
         name,
         value: Some(value),
+    })
+}
+
+/// Holds for the records bound to `alias` that claim exactly this value.
+pub(in crate::disk) fn condition(
+    alias: &str,
+    field: &wire::Field,
+    parameter: impl FnOnce(Value) -> String,
+) -> Result<String> {
+    Ok(match stored(field.value.as_ref().ok_or(Error::Invalid)?)? {
+        Some((column, value)) => format!("{alias}.{column}={}", parameter(value)),
+        None => [TEXT, INTEGER, FLAG]
+            .map(|column| format!("{alias}.{} IS NULL", column.name))
+            .join(" AND "),
     })
 }
 

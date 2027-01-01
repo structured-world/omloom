@@ -138,10 +138,7 @@ fn equal_and_partial_refresh_keep_current_only_field_windows() -> TestResult {
     host_import::accept(&store, &host_import::preview(&store, request.clone())?)?;
     let evidence = read(&store, &accepted.targets[2])?;
     let source = &evidence.observed[0].evidence.as_ref().unwrap().source_id;
-    let value_key = format!(
-        "asset/{}/observed/{source}/name",
-        accepted.targets[2].asset_id
-    );
+    let value_key = format!("{}/observed/{source}/name", accepted.targets[2].asset_id);
     let value_version = row_version(&store, &value_key)?;
     let before = store.usage()?;
     assert!(matches!(
@@ -421,7 +418,7 @@ fn source_options_and_refresh_do_not_cross_hidden_ownership_edges() -> TestResul
     let mut request = refresh(&store, &accepted.targets[0])?;
     let mut actor = operator();
     store.set_diagnostic_query_check(|db, statement| {
-        if statement.contains("AS parent, a.key AS child")
+        if statement.contains("AS parent, a.asset_id AS child")
             || statement.starts_with("UNWIND $keys AS key MATCH (n:OmRow {key:key})")
         {
             let plan = db.explain_cypher(statement).expect("source lookup plan");

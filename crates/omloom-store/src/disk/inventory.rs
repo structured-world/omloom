@@ -142,9 +142,12 @@ pub(super) fn field_matches(field: &wire::Field, p: &Properties) -> bool {
 }
 
 type EvidenceWindow<'a> = (Option<&'a str>, Option<&'a str>, u64, u64);
+/// A resource as its callers see it: `custom` are its accepted values of defined
+/// fields, `rows` the evidence and source identities recorded beside it.
 pub(super) fn asset_projection(
     target: AssetRef,
     root: &Properties,
+    custom: &[Properties],
     rows: &[Properties],
     include: impl Fn(&str) -> bool,
 ) -> Result<wire::Asset> {
@@ -156,6 +159,7 @@ pub(super) fn asset_projection(
         kind: number(root, "kind")? as i32,
         adoption: number(root, "adoption")? as i32,
         revision: number(root, "revision")?,
+        intended: custom::accepted(root, custom, &include)?,
         ..Default::default()
     };
     let by_key: BTreeMap<&str, &Properties> = rows
@@ -171,7 +175,7 @@ pub(super) fn asset_projection(
         let Some(Value::String(layer)) = p.get("layer") else {
             continue;
         };
-        if matches!(layer.as_str(), "intent" | "observed" | "imported")
+        if matches!(layer.as_str(), "observed" | "imported")
             && !include(
                 p.get("field")
                     .and_then(Value::as_str)
@@ -181,10 +185,6 @@ pub(super) fn asset_projection(
             continue;
         }
         match layer.as_str() {
-            "intent" => output.intended.push(wire::IntendedField {
-                field: Some(read_field(p)?),
-                authority_id: string(p, "authority")?,
-            }),
             "mapping" => output.sources.push(wire::SourceIdentity {
                 connection_id: string(p, "connection")?,
                 object: Some(wire::SourceObject {
@@ -423,11 +423,11 @@ impl Store {
         if projection.is_some_and(|r| number(&tx.root, "revision").ok() != Some(r)) {
             return Err(Error::Conflict);
         }
-        let old = tx.get(&key)?;
+        let old = tx.resource(target.asset)?;
         match (&old, expected) {
             (None, None) => {}
             (Some(p), Some(rev))
-                if number(p, "revision")? == rev && super::target(p)? == target => {}
+                if number(p, "revision")? == rev && stored::resource(p)? == target => {}
             _ => return Err(Error::Conflict),
         }
         if asset.kind == wire::AssetKind::PhysicalPosition as i32 {
@@ -484,13 +484,14 @@ impl Store {
             let revision = number(old, "revision")?
                 .checked_add(1)
                 .ok_or(Error::Limit)?;
-            let mut data = target_props(target);
-            data.extend(props([
+            let mut row = stored::resource_props(target);
+            row.extend(props([
                 ("kind", Value::Int(asset.kind.into())),
                 ("adoption", int(wire::Adoption::Archived as u64)?),
                 ("revision", int(revision)?),
             ]));
-            tx.put(&key, "assets", Class::Inventory, data)?;
+            tx.withdraw_fields(target, &mut row, |_| false)?;
+            tx.save_resource(target, row, Some(old))?;
             tx.audit(&key, actor, "inventory.archived", revision, now)?;
             tx.commit()?;
             return Ok(revision);
@@ -518,24 +519,32 @@ impl Store {
             p.get("kind") != Some(&Value::Int(asset.kind.into()))
                 || p.get("adoption") != Some(&Value::Int(asset.adoption.into()))
         });
+        // Another kind holds other values, so its record starts without the old ones.
+        let mut row = match &old {
+            Some(p) if !kind_changed => p.clone(),
+            _ => stored::resource_props(target),
+        };
+        row.extend(props([
+            ("kind", Value::Int(asset.kind.into())),
+            ("adoption", Value::Int(asset.adoption.into())),
+        ]));
         let mut keep = std::collections::BTreeSet::new();
         let mut runtime_identity_changed = false;
         for intended in &asset.intended {
             let field = intended.field.as_ref().ok_or(Error::Invalid)?;
-            let child = format!("{key}/intent/{}", field.name);
-            keep.insert(child.clone());
-            let previous = by_key.get(child.as_str()).copied();
-            let same_value = previous.is_some_and(|p| field_matches(field, p));
+            keep.insert(field.name.as_str());
+            let previous = match &old {
+                Some(p) => tx.accepted_field(target, p, &field.name)?,
+                None => None,
+            };
+            let same_value = previous
+                .as_ref()
+                .is_some_and(|prior| prior.field.as_ref() == Some(field));
             let same_claim = same_value
-                && previous.is_some_and(|p| {
-                    p.get("authority").and_then(Value::as_str)
-                        == Some(intended.authority_id.as_str())
-                });
+                && previous
+                    .as_ref()
+                    .is_some_and(|prior| prior.authority_id == intended.authority_id);
             tx.validate_equipment_change(asset.kind, field, kind_changed || !same_claim)?;
-            if same_claim {
-                continue;
-            }
-            let mut p = subject_field_props(asset.kind, field)?;
             if asset.kind == wire::AssetKind::Container as i32
                 && matches!(
                     field.name.as_str(),
@@ -545,16 +554,9 @@ impl Store {
             {
                 runtime_identity_changed = true;
             }
-            p.insert("layer".into(), text("intent"));
-            p.insert("authority".into(), text(&intended.authority_id));
-            intent_changed |= tx.put_against(&child, &key, Class::Inventory, p, previous)?;
+            intent_changed |= tx.accept_field(target, &mut row, field, &intended.authority_id)?;
         }
-        for p in &children {
-            if p.get("layer") == Some(&text("intent")) && !keep.contains(&string(p, "key")?) {
-                tx.delete(&string(p, "key")?)?;
-                intent_changed = true;
-            }
-        }
+        intent_changed |= tx.withdraw_fields(target, &mut row, |name| keep.contains(name))?;
         let mut mapping_keys = std::collections::BTreeSet::new();
         for source in &asset.sources {
             let object = source.object.as_ref().ok_or(Error::Invalid)?;
@@ -625,14 +627,8 @@ impl Store {
             revision = revision.checked_add(1).ok_or(Error::Limit)?;
         }
         if intent_changed {
-            let mut data = target_props(target);
-            data.extend(props([
-                ("kind", Value::Int(asset.kind.into())),
-                ("adoption", Value::Int(asset.adoption.into())),
-                ("revision", int(revision)?),
-            ]));
-            workspace::hot_fields(asset, &mut data);
-            tx.put_against(&key, "assets", Class::Inventory, data, old.as_ref())?;
+            row.insert("revision".into(), int(revision)?);
+            tx.save_resource(target, row, old.as_ref())?;
             if runtime_identity_changed {
                 tx.bind_container_runtime(target, None)?;
             }
@@ -646,9 +642,9 @@ impl Store {
     pub fn asset(&self, target: AssetRef) -> Result<wire::Asset> {
         let tx = self.begin()?;
         let root = tx.asset(target)?;
-        let key = asset_key(target);
-        let rows = tx.children(&key)?;
-        let output = asset_projection(target, &root, &rows, |_| true)?;
+        let custom = tx.custom_values(target.asset)?;
+        let rows = tx.children(&asset_key(target))?;
+        let output = asset_projection(target, &root, &custom, &rows, |_| true)?;
         tx.commit()?;
         Ok(output)
     }
@@ -668,11 +664,17 @@ impl Store {
             return Err(Error::Expired);
         }
         let after = after.unwrap_or(""); // The first page has an explicit empty lower bound.
-        let rows=tx.query("MATCH (n:OmRow) WHERE n.parent='assets' AND n.key>$after RETURN properties(n) AS p, n.key AS ordering ORDER BY ordering LIMIT $limit",params([("after",text(after)),("limit",int(u64::from(limit)+1)?)]))?;
+        let rows = tx.query(
+            "MATCH (n:OmAsset) WHERE n.asset_id>$after RETURN properties(n) AS p, n.asset_id AS ordering ORDER BY ordering LIMIT $limit",
+            params([
+                ("after", text(after)),
+                ("limit", int(u64::from(limit) + 1)?),
+            ]),
+        )?;
         let mut assets = Vec::with_capacity(rows.len().min(usize::from(limit)));
         for p in rows.iter().take(usize::from(limit)) {
             assets.push(AssetSummary {
-                target: target(p)?,
+                target: stored::resource(p)?,
                 kind: wire::AssetKind::try_from(number(p, "kind")? as i32)
                     .map_err(|_| Error::Corrupt)?,
                 revision: number(p, "revision")?,
@@ -680,7 +682,7 @@ impl Store {
         }
         let next = if rows.len() > usize::from(limit) {
             rows.get(usize::from(limit) - 1)
-                .map(|p| string(p, "key"))
+                .map(|p| string(p, "asset_id"))
                 .transpose()?
         } else {
             None
@@ -727,8 +729,8 @@ impl Store {
         let mut result = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for query in [
-            "MATCH (a:OmRow {key:$asset})-[:OmRelationFrom]->(r:OmRow) RETURN properties(r) AS p LIMIT $limit",
-            "MATCH (a:OmRow {key:$asset})<-[:OmRelationTo]-(r:OmRow) RETURN properties(r) AS p LIMIT $limit",
+            "MATCH (a:OmAsset {asset_id:$asset})-[:OmRelationFrom]->(r:OmRow) RETURN properties(r) AS p LIMIT $limit",
+            "MATCH (a:OmAsset {asset_id:$asset})<-[:OmRelationTo]-(r:OmRow) RETURN properties(r) AS p LIMIT $limit",
         ] {
             let rows = tx.query(
                 query,
@@ -991,7 +993,7 @@ impl Tx<'_> {
             }
             // The shared transaction serializes the address owner's single selected prefix.
             let occupied = self.query(
-                "MATCH (r:OmRow {asset:$asset}) WHERE r.parent='relations' AND r.incarnation=$incarnation AND r.kind=$kind AND r.key<>$key MATCH (p:OmRow {key:'asset/'+r.to_asset}) WHERE p.kind=$prefix AND p.incarnation=r.to_incarnation RETURN {} AS p LIMIT 1",
+                "MATCH (r:OmRow {asset:$asset}) WHERE r.parent='relations' AND r.incarnation=$incarnation AND r.kind=$kind AND r.key<>$key MATCH (p:OmAsset {asset_id:r.to_asset}) WHERE p.kind=$prefix AND p.incarnation=r.to_incarnation RETURN {} AS p LIMIT 1",
                 params([
                     ("asset", text(from.asset.to_string())),
                     ("incarnation", text(from.incarnation.to_string())),
@@ -1038,7 +1040,7 @@ impl Tx<'_> {
                 RelationEdit::Physical { actual: true, .. } => {}
                 _ => self.check_physical_lock("physical-slot", to, None)?,
             }
-            let occupied=self.query("MATCH (p:OmRow {key:$position})<-[:OmRelationTo]-(r:OmRow) WHERE r.kind=$kind AND r.key<>$key RETURN properties(r) AS p LIMIT 1",params([("position",text(asset_key(to))),("kind",int(wire::RelationKind::InstalledIn as u64)?),("key",text(&key))]))?;
+            let occupied=self.query("MATCH (p:OmAsset {asset_id:$position})<-[:OmRelationTo]-(r:OmRow) WHERE r.kind=$kind AND r.key<>$key RETURN properties(r) AS p LIMIT 1",params([("position",text(asset_key(to))),("kind",int(wire::RelationKind::InstalledIn as u64)?),("key",text(&key))]))?;
             if !occupied.is_empty() {
                 return Err(Error::Conflict);
             }
@@ -1112,7 +1114,7 @@ impl Tx<'_> {
                     params([("key", text(&key))]),
                 )?;
             }
-            self.store.db.execute_in_transaction(self.id.ok_or(Error::Corrupt)?, "MATCH (a:OmRow {key:$from}), (r:OmRow {key:$key}) CREATE (a)-[:OmRelationFrom]->(r)", params([("from", text(asset_key(from))), ("key", text(&key))]))?;
+            self.store.db.execute_in_transaction(self.id.ok_or(Error::Corrupt)?, "MATCH (a:OmAsset {asset_id:$from}), (r:OmRow {key:$key}) CREATE (a)-[:OmRelationFrom]->(r)", params([("from", text(asset_key(from))), ("key", text(&key))]))?;
         }
         if target_changed {
             if old.is_some() {
@@ -1124,7 +1126,7 @@ impl Tx<'_> {
             }
             self.store.db.execute_in_transaction(
                 self.id.ok_or(Error::Corrupt)?,
-                "MATCH (r:OmRow {key:$key}), (a:OmRow {key:$to}) CREATE (r)-[:OmRelationTo]->(a)",
+                "MATCH (r:OmRow {key:$key}), (a:OmAsset {asset_id:$to}) CREATE (r)-[:OmRelationTo]->(a)",
                 params([("to", text(asset_key(to))), ("key", text(&key))]),
             )?;
         }
@@ -1135,12 +1137,12 @@ impl Tx<'_> {
         let mut parents = Vec::with_capacity(2);
         for (query, kinds, incoming) in [
             (
-                "MATCH (a:OmRow {key:$asset})-[:OmRelationFrom]->(r:OmRow) WHERE r.kind IN $kinds AND ($skip IS NULL OR r.key<>$skip) RETURN properties(r) AS p LIMIT 2",
+                "MATCH (a:OmAsset {asset_id:$asset})-[:OmRelationFrom]->(r:OmRow) WHERE r.kind IN $kinds AND ($skip IS NULL OR r.key<>$skip) RETURN properties(r) AS p LIMIT 2",
                 vec![wire::RelationKind::InstalledIn],
                 false,
             ),
             (
-                "MATCH (a:OmRow {key:$asset})<-[:OmRelationTo]-(r:OmRow) WHERE r.kind IN $kinds AND ($skip IS NULL OR r.key<>$skip) RETURN properties(r) AS p LIMIT 2",
+                "MATCH (a:OmAsset {asset_id:$asset})<-[:OmRelationTo]-(r:OmRow) WHERE r.kind IN $kinds AND ($skip IS NULL OR r.key<>$skip) RETURN properties(r) AS p LIMIT 2",
                 vec![wire::RelationKind::Contains, wire::RelationKind::HasPort],
                 true,
             ),
@@ -1195,7 +1197,7 @@ impl Tx<'_> {
         skip: Option<&str>,
     ) -> Result<()> {
         // Execution placement and containment have opposite stored arrows but share ancestry.
-        // Legacy multiple hosts are still traversed; None excludes no existing relation.
+        // A service may run on several hosts; None excludes no existing relation.
         let mut pending = vec![parent];
         let mut seen = std::collections::BTreeSet::from([parent]);
         while let Some(node) = pending.pop() {
@@ -1204,7 +1206,7 @@ impl Tx<'_> {
             }
             let physical = self.physical_parent(node, skip)?;
             let hosts = self.query(
-                "MATCH (a:OmRow {key:$asset})-[:OmRelationFrom]->(r:OmRow)-[:OmRelationTo]->(p:OmRow) WHERE r.kind=$kind AND ($skip IS NULL OR r.key<>$skip) RETURN properties(p) AS p LIMIT 129",
+                "MATCH (a:OmAsset {asset_id:$asset})-[:OmRelationFrom]->(r:OmRow)-[:OmRelationTo]->(p:OmAsset) WHERE r.kind=$kind AND ($skip IS NULL OR r.key<>$skip) RETURN properties(p) AS p LIMIT 129",
                 params([("asset", text(asset_key(node))), ("skip", skip.map_or(Value::Null, text)), ("kind", Value::Int(wire::RelationKind::RunsOn as i32 as i64))]),
             )?;
             if hosts.len() > 128 {
@@ -1213,7 +1215,7 @@ impl Tx<'_> {
             for ancestor in physical
                 .into_iter()
                 .map(Ok)
-                .chain(hosts.iter().map(super::target))
+                .chain(hosts.iter().map(stored::resource))
             {
                 let ancestor = ancestor?;
                 if seen.contains(&ancestor) {

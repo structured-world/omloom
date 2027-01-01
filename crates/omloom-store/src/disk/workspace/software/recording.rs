@@ -233,8 +233,9 @@ impl Tx<'_> {
                 return Err(Error::Denied);
             }
             if self
-                .software_value(runtime, Changes::Partial(&[]), "installation_kind")?
-                .as_deref()
+                .asset(runtime)?
+                .get("installation_kind")
+                .and_then(Value::as_str)
                 != Some(wire::InstallationKind::ContainerRuntime.as_str_name())
             {
                 return Err(Error::Invalid);
@@ -284,8 +285,8 @@ impl Tx<'_> {
             if bound_runtime.is_some() && bound_runtime != runtime {
                 return Err(Error::Conflict);
             }
-            if let Some(row) = self.get(&format!("{}/intent/lifecycle", asset_key(existing)))? {
-                let lifecycle = inventory::read_field(&row)?;
+            if let Some(accepted) = resource::accepted_value(&self.asset(existing)?, "lifecycle")? {
+                let lifecycle = accepted.field.ok_or(Error::Corrupt)?;
                 // Exact identity does not make an explicitly retired or disposed
                 // instance a current replacement. Its lifecycle needs separate correction.
                 if mutation
@@ -386,9 +387,9 @@ impl Tx<'_> {
     ) -> Result<Option<AssetRef>> {
         let key = asset_key(target);
         let query = if incoming {
-            "MATCH (a:OmRow {key:$key})<-[:OmRelationTo]-(r:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2"
+            "MATCH (a:OmAsset {asset_id:$key})<-[:OmRelationTo]-(r:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2"
         } else {
-            "MATCH (a:OmRow {key:$key})-[:OmRelationFrom]->(r:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2"
+            "MATCH (a:OmAsset {asset_id:$key})-[:OmRelationFrom]->(r:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2"
         };
         let rows = self.query(
             query,

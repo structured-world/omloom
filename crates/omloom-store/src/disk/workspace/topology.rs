@@ -43,7 +43,7 @@ fn assignment_link(from: AssetRef, to: AssetRef) -> api::NetworkLink {
 }
 
 fn neighborhood_item(context: &Context, row: &Properties) -> Result<api::Item> {
-    let subject = target(row)?;
+    let subject = stored::resource(row)?;
     let kind = number(row, "kind")? as i32;
     let fields = if context.field(subject, kind, "name", false) {
         row.get("name")
@@ -182,7 +182,7 @@ impl Store {
             let values = HashMap::from([("keys".into(), keys)]);
             let unplaced = tx.unplaced_candidates(
                 context,
-                &["UNWIND $keys AS key MATCH (a:OmRow {key:key})".into()],
+                &["UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key})".into()],
                 &values,
             )?;
             admitted.retain(|subject| unplaced.contains(&asset_key(*subject)));
@@ -318,8 +318,8 @@ impl Tx<'_> {
             let mut values = HashMap::new();
             let permitted =
                 assets::visible_clause_for(context, Some("relations"), &mut values, "a");
-            let from = "r.asset=p.asset AND r.incarnation=p.incarnation AND r.to_asset=a.asset AND r.to_incarnation=a.incarnation";
-            let to = "r.to_asset=p.asset AND r.to_incarnation=p.incarnation AND r.asset=a.asset AND r.incarnation=a.incarnation";
+            let from = "r.asset=p.asset_id AND r.incarnation=p.incarnation AND r.to_asset=a.asset_id AND r.to_incarnation=a.incarnation";
+            let to = "r.to_asset=p.asset_id AND r.to_incarnation=p.incarnation AND r.asset=a.asset_id AND r.incarnation=a.incarnation";
             let orientation = match direction {
                 api::NetworkDirection::Both => format!("(({from}) OR ({to}))"),
                 api::NetworkDirection::Outgoing => from.into(),
@@ -336,7 +336,7 @@ impl Tx<'_> {
                 ),
             );
             values.insert("after".into(), text(after));
-            for mut row in self.raw(&format!("MATCH (p:OmRow {{key:$key}})-[:OmRelationFrom|OmRelationTo]-(r:OmRow)-[:OmRelationFrom|OmRelationTo]-(a:OmRow) WHERE r.parent='relations' AND r.key>$after AND r.kind IN $kinds AND a.parent='assets' AND a.key<>p.key AND a.adoption={} AND {permitted} AND {orientation} RETURN DISTINCT properties(r) AS r, {{asset:a.asset,incarnation:a.incarnation,kind:a.kind,revision:a.revision,name:a.name}} AS a ORDER BY r.key LIMIT {}", wire::Adoption::Adopted as i32, NEIGHBOR_PAGE+1), values)? {
+            for mut row in self.raw(&format!("MATCH (p:OmAsset {{asset_id:$key}})-[:OmRelationFrom|OmRelationTo]-(r:OmRow)-[:OmRelationFrom|OmRelationTo]-(a:OmAsset) WHERE r.parent='relations' AND r.key>$after AND r.kind IN $kinds AND a.asset_id<>p.asset_id AND a.adoption={} AND {permitted} AND {orientation} RETURN DISTINCT properties(r) AS r, {{asset_id:a.asset_id,incarnation:a.incarnation,kind:a.kind,revision:a.revision,name:a.name}} AS a ORDER BY r.key LIMIT {}", wire::Adoption::Adopted as i32, NEIGHBOR_PAGE+1), values)? {
                 let (Some(Value::Map(relation)), Some(Value::Map(peer))) = (row.remove("r"), row.remove("a")) else { return Err(Error::Corrupt); };
                 let relation = inventory::relation_projection(&relation)?;
                 rows.push(NeighborRecord { position: format!("relation/{}", relation.relation_id), item: neighborhood_item(context, &peer)?, link: api::NetworkLink { relation_id: relation.relation_id, from: relation.from, to: relation.to, kind: relation.kind } });
@@ -384,7 +384,7 @@ impl Tx<'_> {
         let permitted = assets::visible_clause_for(context, Some("relations"), &mut values, "a");
         let network = assets::visible_clause_for(context, Some("network"), &mut values, "a");
         let mut filters = format!(
-            "a.key>$after AND a.adoption={} AND {permitted}",
+            "a.asset_id>$after AND a.adoption={} AND {permitted}",
             wire::Adoption::Adopted as i32
         );
         let entry = match K::try_from(kind).map_err(|_| Error::Corrupt)? {
@@ -420,7 +420,7 @@ impl Tx<'_> {
                     text(format!("members/{}", network::identity(owner))),
                 );
                 filters.push_str(&format!(" AND a.kind={}", K::Interface as i32));
-                "MATCH (m:OmRow {parent:$parent}) MATCH (a:OmRow) WHERE a.key='asset/'+m.asset AND a.incarnation=m.incarnation".to_owned()
+                "MATCH (m:OmRow {parent:$parent}) MATCH (a:OmAsset {asset_id:m.asset}) WHERE a.incarnation=m.incarnation".to_owned()
             }
             K::Interface if direction != D::Outgoing => {
                 values.insert("asset".into(), text(root.asset.to_string()));
@@ -435,20 +435,20 @@ impl Tx<'_> {
                     let group_visible =
                         assets::visible_clause_for(context, Some("network"), &mut values, "gasset");
                     format!(
-                        "{members} MATCH (g:OmRow) WHERE g.key='group/'+m.group MATCH (gasset:OmRow) WHERE gasset.key='asset/'+g.asset AND gasset.incarnation=g.incarnation AND gasset.kind={} AND gasset.adoption={} AND {group_visible} MATCH (n:OmRow {{group:m.group}}) WHERE n.parent='networks' MATCH (a:OmRow) WHERE a.key='asset/'+n.asset AND a.incarnation=n.incarnation",
+                        "{members} MATCH (g:OmRow) WHERE g.key='group/'+m.group MATCH (gasset:OmAsset {{asset_id:g.asset}}) WHERE gasset.incarnation=g.incarnation AND gasset.kind={} AND gasset.adoption={} AND {group_visible} MATCH (n:OmRow {{group:m.group}}) WHERE n.parent='networks' MATCH (a:OmAsset {{asset_id:n.asset}}) WHERE a.incarnation=n.incarnation",
                         K::AddressGroup as i32,
                         wire::Adoption::Adopted as i32
                     )
                 } else {
                     format!(
-                        "{members} UNWIND ['network/','group/'] AS prefix WITH m,prefix MATCH (n:OmRow) WHERE n.key=prefix+m.group MATCH (a:OmRow) WHERE a.key='asset/'+n.asset AND a.incarnation=n.incarnation"
+                        "{members} UNWIND ['network/','group/'] AS prefix WITH m,prefix MATCH (n:OmRow) WHERE n.key=prefix+m.group MATCH (a:OmAsset {{asset_id:n.asset}}) WHERE a.incarnation=n.incarnation"
                     )
                 }
             }
             _ => return Ok(Vec::new()),
         };
         values.insert("after".into(), text(after));
-        let rows = self.raw(&format!("{entry} WITH a WHERE {filters} RETURN DISTINCT a.key AS key, {{asset:a.asset,incarnation:a.incarnation,kind:a.kind,revision:a.revision,name:a.name}} AS p ORDER BY key LIMIT {limit}"), values)?;
+        let rows = self.raw(&format!("{entry} WITH a WHERE {filters} RETURN DISTINCT a.asset_id AS key, {{asset_id:a.asset_id,incarnation:a.incarnation,kind:a.kind,revision:a.revision,name:a.name}} AS p ORDER BY key LIMIT {limit}"), values)?;
         let stage = if aliases {
             "assignment-alias/"
         } else {
@@ -557,8 +557,8 @@ impl Tx<'_> {
             if !groups.is_empty() {
                 // Many addresses can share an owner. Read only the state needed for validation.
                 let rows = self.raw(
-                    "UNWIND $keys AS key MATCH (n:OmRow {key:key})
-                     RETURN key AS key, n.asset AS asset, n.incarnation AS incarnation, n.adoption AS adoption",
+                    "UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key})
+                     RETURN n.asset_id AS asset_id, n.incarnation AS incarnation, n.adoption AS adoption",
                     [(
                         "keys".into(),
                         Value::Array(groups.iter().map(|&group| text(asset_key(group))).collect()),
@@ -569,8 +569,8 @@ impl Tx<'_> {
                     return Err(Error::Missing);
                 }
                 for row in rows {
-                    let group = target(&row)?;
-                    if string(&row, "key")? != asset_key(group) || !groups.contains(&group) {
+                    let group = stored::resource(&row)?;
+                    if !groups.contains(&group) {
                         return Err(Error::Conflict);
                     }
                     if number(&row, "adoption")? != wire::Adoption::Adopted as u64 {
@@ -651,13 +651,14 @@ impl Tx<'_> {
         let mut located = BTreeSet::new();
         for base in bases {
             let rows = self.raw(
-                &format!("{base} RETURN DISTINCT a.key AS key, a.asset AS asset, a.incarnation AS incarnation, a.kind AS kind LIMIT {}", CANDIDATES + 1),
+                &format!("{base} RETURN DISTINCT a.asset_id AS asset_id, a.incarnation AS incarnation, a.kind AS kind LIMIT {}", CANDIDATES + 1),
                 values.clone(),
             )?;
             for row in rows {
-                let key = string(&row, "key")?;
+                let subject = stored::resource(&row)?;
+                let key = asset_key(subject);
                 if number(&row, "kind")? == site as u64
-                    && context.field(target(&row)?, site, "relations", false)
+                    && context.field(subject, site, "relations", false)
                 {
                     located.insert(key.clone());
                 }
@@ -680,7 +681,7 @@ impl Tx<'_> {
                 let path = assets::ownership_match(false, reverse, &[]);
                 values.insert("keys".into(), Value::Array(keys.iter().map(text).collect()));
                 let rows = self.raw(&format!(
-                    "UNWIND $keys AS key {path} WHERE {owned} RETURN DISTINCT key AS child,p.key AS parent,p.kind AS kind LIMIT {}", BATCH_EDGES + 1
+                    "UNWIND $keys AS key {path} WHERE {owned} RETURN DISTINCT key AS child,p.asset_id AS parent,p.kind AS kind LIMIT {}", BATCH_EDGES + 1
                 ), values)?;
                 if rows.len() > BATCH_EDGES {
                     return Err(Error::Limit);

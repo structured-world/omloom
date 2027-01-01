@@ -4,7 +4,8 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Inputs {
     pub assets: BTreeMap<String, Properties>,
-    pub accepted: BTreeMap<String, Properties>,
+    /// Accepted values by resource and field name.
+    pub accepted: BTreeMap<(String, String), wire::IntendedField>,
     pub observed: BTreeMap<(String, String), Vec<Properties>>,
     pub freshness: BTreeMap<String, Properties>,
 }
@@ -33,10 +34,10 @@ impl Inputs {
             return Ok(input);
         }
         for row in tx.query(
-            "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {key:n.key,asset:n.asset,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption,revision:n.revision} AS p LIMIT 65",
+            "UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN properties(n) AS p LIMIT 65",
             params([("keys", Value::Array(keys.iter().map(text).collect()))]),
         )? {
-            input.assets.insert(string(&row, "key")?, row);
+            input.assets.insert(string(&row, "asset_id")?, row);
         }
         let mut accepted = BTreeSet::new();
         let mut observed = BTreeSet::new();
@@ -48,8 +49,8 @@ impl Inputs {
             };
             let kind = number(row, "kind")? as i32;
             let field = &condition.expected.as_ref().ok_or(Error::Invalid)?.name;
-            // Do not fetch a protected field payload, even if another requested field is allowed.
-            if crate::disk::target(row)? != target
+            // A protected value is not taken, even if another requested field is allowed.
+            if stored::resource(row)? != target
                 || !context.readable(target, kind)
                 || !context.field(target, kind, field, false)
                 || number(row, "adoption")? != wire::Adoption::Adopted as u64
@@ -58,7 +59,7 @@ impl Inputs {
             }
             match api::RequirementLayer::try_from(condition.layer).map_err(|_| Error::Invalid)? {
                 api::RequirementLayer::Accepted => {
-                    accepted.insert(format!("{parent}/intent/{field}"));
+                    accepted.insert((parent, field.clone()));
                 }
                 api::RequirementLayer::Observed => {
                     observed.insert((parent, field.clone()));
@@ -66,14 +67,7 @@ impl Inputs {
                 _ => return Err(Error::Invalid),
             }
         }
-        if !accepted.is_empty() {
-            for row in tx.query(
-                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 65",
-                params([("keys", Value::Array(accepted.iter().map(text).collect()))]),
-            )? {
-                input.accepted.insert(string(&row, "key")?, row);
-            }
-        }
+        input.accepted = tx.accepted_selected(&input.assets, accepted)?;
         if observed.is_empty() {
             return Ok(input);
         }

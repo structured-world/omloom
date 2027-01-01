@@ -117,9 +117,9 @@ impl Tx<'_> {
         let kind = number(&row, "kind")? as i32;
         let mut fields = Vec::new();
         if context.field(target, kind, "name", false)
-            && let Some(field) = self.get(&format!("{}/intent/name", asset_key(target)))?
+            && let Some(accepted) = resource::accepted_value(&row, "name")?
         {
-            fields.push(inventory::read_field(&field)?);
+            fields.extend(accepted.field);
         }
         Ok(api::Item {
             target: Some(target_wire(target)),

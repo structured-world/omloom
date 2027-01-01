@@ -245,8 +245,11 @@ fn identity_evidence_never_collapses_reinstall_clone_or_movable_interface() -> T
         .identity
         .clone();
     let before = store.usage()?;
-    let plan=store.diagnostic_database().explain_cypher("UNWIND $claims AS claim MATCH (n:OmRow {claim:claim}) MATCH (a:OmRow {key:'asset/'+n.asset}) WHERE a.kind=$kind RETURN DISTINCT properties(a) AS p LIMIT 129")?;
-    assert!(plan.contains("omloom_claim"), "{plan}");
+    let plan=store.diagnostic_database().explain_cypher("UNWIND $claims AS claim MATCH (n:OmRow {claim:claim}) MATCH (a:OmAsset {asset_id:n.asset}) WHERE a.kind=$kind RETURN DISTINCT properties(a) AS p LIMIT 129")?;
+    assert!(
+        plan.contains("omloom_claim") && plan.contains("omasset_asset_id"),
+        "{plan}"
+    );
     let started = std::time::Instant::now();
     let Reply::IdentityCandidates(candidates) = call(
         &store,

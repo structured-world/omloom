@@ -254,8 +254,8 @@ fn navigator_pages_read_a_bounded_number_of_keys() -> TestResult {
             assert!(statement.contains("RETURN count("), "{statement}");
         }
         assert!(
-            !statement.contains("s.parent AS key, s.field AS field")
-                && !statement.contains("count(DISTINCT a.key)")
+            !statement.contains("(s:OmCustomValue")
+                && !statement.contains("count(DISTINCT a.asset_id)")
                 && !statement.contains("local_ip"),
             "unexpected population read: {statement}"
         );
@@ -480,7 +480,7 @@ fn level_presence_stops_at_one_permitted_match() -> TestResult {
             !statement.contains(" AS ordering") && !statement.contains("r.to_asset AS to_asset"),
             "presence must not retrieve an ordered level or collect its edges: {statement}"
         );
-        if statement.contains("RETURN a.key AS key") {
+        if statement.contains("RETURN a.asset_id AS key") {
             assert!(statement.ends_with(" LIMIT 1"), "{statement}");
         }
     });
@@ -1144,10 +1144,12 @@ fn a_text_lists_each_permitted_match_once() -> TestResult {
     }
     // An empty selection probes relaxed filters. One readable match suffices,
     // even if many resources and several fields per resource match the text.
+    static PROBES: AtomicI64 = AtomicI64::new(0);
     store.set_diagnostic_query_check(|_, statement| {
-        if statement.contains("toLower(s.vtext)") {
+        if statement.contains("a.name_sort CONTAINS") {
+            PROBES.fetch_add(1, Ordering::Relaxed);
             assert!(
-                statement.ends_with("RETURN a.key AS key LIMIT 1"),
+                statement.ends_with("RETURN a.asset_id AS key LIMIT 1"),
                 "presence must not retrieve all matching fields: {statement}"
             );
         }
@@ -1162,6 +1164,88 @@ fn a_text_lists_each_permitted_match_once() -> TestResult {
     assert!(!present(&names_only, "border")?);
     assert!(!present(&actor, "edge 127.0.0.1")?);
     assert!(present(&actor, "edge 192.0.2.7")?);
+    assert!(PROBES.load(Ordering::Relaxed) > 0);
+    Ok(())
+}
+
+// A search looks into built-in values and into searchable defined ones together. A match in
+// either lists the resource once, and only through a value its reader may see.
+#[test]
+fn a_text_is_found_in_built_in_and_defined_values() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let define = |name: &str, searchable| -> Result<String, Error> {
+        let definition = api::Definition {
+            name: name.into(),
+            kinds: vec![K::Device as i32],
+            r#type: api::FieldType::Text as i32,
+            searchable,
+            ..Default::default()
+        };
+        match call(&store, &actor, Command::Definition(definition))? {
+            Reply::Definitions(saved) => saved
+                .items
+                .into_iter()
+                .find(|item| item.name == name)
+                .map(|item| item.id)
+                .ok_or(Error::Missing),
+            _ => Err(Error::Corrupt),
+        }
+    };
+    let note = define("Note", true)?;
+    let unsearched = define("Unsearched", false)?;
+    let device = |fields: &[(&str, &str)]| -> Result<String, Error> {
+        let write = api::Write {
+            kind: K::Device as i32,
+            changes: fields.iter().map(|(n, v)| text_field(n, v)).collect(),
+            ..Default::default()
+        };
+        match call(&store, &actor, Command::Write(write))? {
+            Reply::Mutation(created) => Ok(created.targets[0].asset_id.clone()),
+            _ => Err(Error::Corrupt),
+        }
+    };
+    let named = device(&[("name", "a edge")])?;
+    let noted = device(&[("name", "b spine"), (&note, "Behind the EDGE")])?;
+    let both = device(&[("name", "c edge"), (&note, "edge again")])?;
+    device(&[("name", "d spine"), (&unsearched, "edge")])?;
+    let before = store.usage()?;
+    for (read, expected) in [
+        (Fields::All, vec![&named, &noted, &both]),
+        (Fields::Selected(vec!["name".into()]), vec![&named, &both]),
+        (
+            Fields::Selected(vec!["name".into(), note.clone()]),
+            vec![&named, &noted, &both],
+        ),
+        (Fields::Selected(vec![unsearched.clone()]), vec![]),
+    ] {
+        let mut reader = operator();
+        reader.grants[0].read = read;
+        for limit in [1, 25] {
+            let query = api::Query {
+                search: "Edge".into(),
+                limit,
+                ..query()
+            };
+            let found = browsed_ids(&browse_all(&store, &reader, &query)?);
+            assert_eq!(found.iter().collect::<Vec<_>>(), expected);
+            assert_eq!(found, counted_ids(&store, &reader, &query)?);
+        }
+    }
+    // A reader of the note alone sees no names to order by, but the same resources.
+    let mut reader = operator();
+    reader.grants[0].read = Fields::Selected(vec![note]);
+    let query = api::Query {
+        search: "edge".into(),
+        limit: 25,
+        ..query()
+    };
+    let found: BTreeSet<_> = browsed_ids(&browse_all(&store, &reader, &query)?)
+        .into_iter()
+        .collect();
+    assert_eq!(found, BTreeSet::from([noted, both]));
+    assert_eq!(store.usage()?, before);
     Ok(())
 }
 

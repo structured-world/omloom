@@ -22,37 +22,30 @@ impl Tx<'_> {
             if count == 0 {
                 return Ok(());
             }
-            let mut keys = Vec::with_capacity(count * 2);
-            for member in &members[..count] {
-                let address = crate::disk::target(member)?;
-                keys.push(text(asset_key(address)));
-                keys.push(text(format!("network/{}", identity(address))));
-            }
-            let rows = self.query(
-                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p",
-                params([("keys", Value::Array(keys))]),
-            )?;
-            let by_key = rows
+            let addresses = members[..count]
                 .iter()
-                .map(|row| {
-                    let key = row
-                        .get("key")
-                        .and_then(Value::as_str)
-                        .ok_or(Error::Corrupt)?;
-                    Ok((key, row))
-                })
+                .map(crate::disk::target)
+                .collect::<Result<Vec<_>>>()?;
+            let resources = self.resources_by_id(addresses.iter().copied())?;
+            let keys = addresses
+                .iter()
+                .map(|address| text(format!("network/{}", identity(*address))))
+                .collect();
+            let facts = self
+                .query(
+                    "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p",
+                    params([("keys", Value::Array(keys))]),
+                )?
+                .into_iter()
+                .map(|row| Ok((crate::disk::target(&row)?, row)))
                 .collect::<Result<BTreeMap<_, _>>>()?;
-            for member in &members[..count] {
-                let address = crate::disk::target(member)?;
-                let row = by_key
-                    .get(asset_key(address).as_str())
-                    .ok_or(Error::Missing)?;
+            for address in addresses {
+                let row = resources.get(&address.asset).ok_or(Error::Missing)?;
                 self.require_visible_asset(context, address, row)?;
                 if number(row, "kind")? != wire::AssetKind::AddressReference as u64 {
                     continue;
                 }
-                let key = format!("network/{}", identity(address));
-                let fact = by_key.get(key.as_str()).ok_or(Error::Missing)?;
+                let fact = facts.get(&address).ok_or(Error::Missing)?;
                 if !context.field(prefix, wire::AssetKind::Prefix as i32, "relations", false)
                     || !context.field(
                         address,

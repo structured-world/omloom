@@ -35,6 +35,22 @@ fn disk_queries_preserve_three_valued_boolean_results() -> TestResult {
     Ok(())
 }
 
+// Ranking asks for each row whether a related record exists and chooses by the answer, so
+// the answer must be a value of its row that a later CASE can use.
+#[test]
+fn disk_queries_project_the_existence_of_related_rows() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut db = Database::open(dir.path())?;
+    db.execute_cypher("CREATE (:Owner {key:'one'}), (:Owner {key:'two'}), (:Fact {owner:'one'})")?;
+    let rows = db.execute_cypher(
+        "MATCH (a:Owner) WITH a, (a.key='one' AND EXISTS { MATCH (f:Fact) WHERE f.owner=a.key }) AS known \
+         WITH a, CASE WHEN known THEN 1 ELSE 0 END AS rank RETURN a.key AS key, rank ORDER BY key",
+    )?;
+    let ranks: Vec<_> = rows.iter().map(|row| row.get("rank")).collect();
+    assert_eq!(ranks, [Some(&Value::Int(1)), Some(&Value::Int(0))]);
+    Ok(())
+}
+
 // Conditional network/group keys must correlate per asset, before and after reopen.
 #[test]
 fn disk_queries_correlate_case_in_and_subscript_keys() -> TestResult {

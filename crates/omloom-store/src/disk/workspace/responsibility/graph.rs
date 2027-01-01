@@ -62,11 +62,11 @@ impl Graph {
                 }
                 if !keys.is_empty() {
                     let rows = tx.query(
-                    "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption,revision:n.revision} AS p",
+                    "UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN {asset_id:n.asset_id,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption,revision:n.revision} AS p",
                         params([("keys", Value::Array(keys.clone()))]),
                     )?;
                     for row in rows {
-                        let target = super::super::super::target(&row)?;
+                        let target = stored::resource(&row)?;
                         if let Some(node) = graph.nodes.get_mut(&target)
                             && number(&row, "adoption")? == wire::Adoption::Adopted as u64
                         {
@@ -206,8 +206,8 @@ impl Graph {
             .map(|target| text(asset_key(*target)))
             .collect();
         let mut kinds = BTreeMap::new();
-        for row in tx.query("UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation,kind:n.kind} AS p", params([("keys", Value::Array(keys))]))? {
-            kinds.insert(super::super::super::target(&row)?, wire::AssetKind::try_from(number(&row, "kind")? as i32).map_err(|_| Error::Corrupt)?);
+        for row in tx.query("UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN {asset_id:n.asset_id,incarnation:n.incarnation,kind:n.kind} AS p", params([("keys", Value::Array(keys))]))? {
+            kinds.insert(stored::resource(&row)?, wire::AssetKind::try_from(number(&row, "kind")? as i32).map_err(|_| Error::Corrupt)?);
         }
         for (relation, from, to, children) in relations {
             for child in children {
@@ -413,12 +413,12 @@ impl Tx<'_> {
             .map(|r| r.get("parent").cloned().ok_or(Error::Corrupt))
             .collect::<Result<_>>()?;
         let rows = self.query(
-            "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation} AS p",
+            "UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN {asset_id:n.asset_id,incarnation:n.incarnation} AS p",
             params([("keys", Value::Array(keys))]),
         )?;
         let mut candidates = BTreeSet::new();
         for row in rows {
-            candidates.insert(super::super::super::target(&row)?);
+            candidates.insert(stored::resource(&row)?);
         }
         let mut pending: Vec<_> = candidates.iter().copied().collect();
         let mut edges = 0;
@@ -483,8 +483,8 @@ impl Tx<'_> {
                     .map(|target| text(asset_key(*target)))
                     .collect();
                 let mut kinds = BTreeMap::new();
-                for row in self.query("UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation,kind:n.kind} AS p", params([("keys", Value::Array(keys))]))? {
-                    kinds.insert(super::super::super::target(&row)?, wire::AssetKind::try_from(number(&row,"kind")? as i32).map_err(|_| Error::Corrupt)?);
+                for row in self.query("UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN {asset_id:n.asset_id,incarnation:n.incarnation,kind:n.kind} AS p", params([("keys", Value::Array(keys))]))? {
+                    kinds.insert(stored::resource(&row)?, wire::AssetKind::try_from(number(&row,"kind")? as i32).map_err(|_| Error::Corrupt)?);
                 }
                 for (parent, target, relation) in relations {
                     let (Some(pk), Some(ck)) = (kinds.get(&parent), kinds.get(&target)) else {
@@ -510,7 +510,7 @@ impl Tx<'_> {
             .map(|target| text(asset_key(*target)))
             .collect();
         let rows = self.query(
-            "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption} AS p",
+            "UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN {asset_id:n.asset_id,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption} AS p",
             params([("keys", Value::Array(keys))]),
         )?;
         self.responsibility_filter_rows(context, filter, rows)
@@ -528,7 +528,7 @@ impl Tx<'_> {
         let field = field_name(facet)?;
         let mut targets = Vec::new();
         for row in rows {
-            let target = super::super::super::target(&row)?;
+            let target = stored::resource(&row)?;
             if number(&row, "adoption")? == wire::Adoption::Adopted as u64
                 && context.field(target, number(&row, "kind")? as i32, field, false)
             {

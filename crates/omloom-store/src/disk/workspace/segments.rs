@@ -189,12 +189,12 @@ impl Tx<'_> {
             }
         }
         let rows = tx.query(
-            "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p",
+            "UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN properties(n) AS p",
             params([("keys", Value::Array(keys.iter().map(text).collect()))]),
         )?;
         let rows: BTreeMap<_, _> = rows
             .iter()
-            .map(|row| Ok((string(row, "key")?, row)))
+            .map(|row| Ok((string(row, "asset_id")?, row)))
             .collect::<Result<_>>()?;
         let checked = |target: AssetRef, kind: wire::AssetKind| -> Result<&Properties> {
             let row = *rows.get(&asset_key(target)).ok_or(Error::Missing)?;

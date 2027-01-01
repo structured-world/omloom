@@ -298,7 +298,7 @@ fn selected_facts_share_bounded_indexed_reads() -> TestResult {
 fn selected_facts_do_not_decode_denied_values() -> TestResult {
     // A denied field must not be read or decoded as collateral to another allowed condition.
     let dir = tempfile::tempdir()?;
-    let mut store = Store::open(dir.path(), policy())?;
+    let store = Store::open(dir.path(), policy())?;
     let actor = operator();
     let target = create(&store, &actor, K::Device, "Allowed label")?;
     let old = store.asset(AssetRef::try_from(&target)?)?;
@@ -314,40 +314,23 @@ fn selected_facts_do_not_decode_denied_values() -> TestResult {
         }),
     )?;
     store.diagnostic_database().execute_cypher_shared(
-        "MATCH (n:OmRow {key:$key}) SET n.vtype=999 RETURN n.key",
-        Some(std::collections::HashMap::from([(
-            "key".into(),
-            coordinode_core::graph::types::Value::String(format!(
-                "asset/{}/intent/manufacturer",
-                target.asset_id
-            )),
-        )])),
+        "MATCH (n:OmAsset {asset_id:$asset}) SET n.manufacturer_claim=$payload",
+        Some(std::collections::HashMap::from([
+            (
+                "asset".into(),
+                coordinode_core::graph::types::Value::String(target.asset_id.clone()),
+            ),
+            (
+                "payload".into(),
+                coordinode_core::graph::types::Value::Binary(vec![255]),
+            ),
+        ])),
         None,
         None,
         None,
     )?;
-    let mut limited = actor;
+    let mut limited = actor.clone();
     limited.grants[0].read = Fields::Selected(vec!["name".into()]);
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static FIELD_FETCH: AtomicBool = AtomicBool::new(false);
-    store.set_diagnostic_query_inputs_check(|statement, parameters| {
-        if statement
-            == "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 65"
-        {
-            let Some(coordinode_core::graph::types::Value::Array(keys)) =
-                parameters.and_then(|p| p.get("keys"))
-            else {
-                panic!("bound field keys")
-            };
-            assert_eq!(keys.len(), 1);
-            assert!(
-                keys[0]
-                    .as_str()
-                    .is_some_and(|key| key.ends_with("/intent/name"))
-            );
-            FIELD_FETCH.store(true, Ordering::Relaxed);
-        }
-    });
     let before = store.usage()?;
     let nodes = vec![
         condition(
@@ -370,6 +353,8 @@ fn selected_facts_do_not_decode_denied_values() -> TestResult {
             )),
         },
     ];
+    // The damage is real: whoever may read the value is told about it.
+    assert!(evaluate(&store, &actor, &target, nodes.clone(), 2).is_err());
     let result = evaluate(&store, &limited, &target, nodes, 2)?;
     assert_eq!(
         result.results[0].state,
@@ -386,7 +371,6 @@ fn selected_facts_do_not_decode_denied_values() -> TestResult {
     assert!(result.results[1].evidence.is_empty());
     assert!(result.results[1].target.is_none());
     assert!(!result.results[1].field_writable);
-    assert!(FIELD_FETCH.load(Ordering::Relaxed));
     assert_eq!(store.usage()?, before);
     Ok(())
 }

@@ -48,7 +48,7 @@ pub(super) fn root_filters(
         let children = Vec::from_iter(groups.values().flatten().collect::<BTreeSet<_>>());
         let owner = browse_clause(context, values, Some(reverse), &[], child_kinds);
         checks.push(format!(
-            " WITH a WHERE NOT EXISTS {{ MATCH (r:OmRow {{{endpoint}:CASE WHEN a.kind IN {children:?} THEN a.asset ELSE null END}}), (p:OmRow {{key:CASE WHEN r.parent='relations' AND r.kind IN {kinds:?} THEN 'asset/'+r.{parent} ELSE null END}}) WHERE {owner}{grouping} }}"
+            " WITH a WHERE NOT EXISTS {{ MATCH (r:OmRow {{{endpoint}:CASE WHEN a.kind IN {children:?} THEN a.asset_id ELSE null END}}), (p:OmAsset {{asset_id:CASE WHEN r.parent='relations' AND r.kind IN {kinds:?} THEN r.{parent} ELSE null END}}) WHERE {owner}{grouping} }}"
         ));
     }
     checks
@@ -174,7 +174,7 @@ impl Tx<'_> {
         let mut keys = Vec::new();
         for asset in assets {
             if !owners.contains_key(asset) {
-                keys.push(text(format!("asset/{asset}")));
+                keys.push(text(asset));
                 owners.insert(asset.to_owned(), None);
             }
         }
@@ -192,7 +192,7 @@ impl Tx<'_> {
         let keys = parameter(&mut values, Value::Array(keys));
         for row in self.raw(
             &format!(
-                "UNWIND {keys} AS owner_key MATCH (p:OmRow {{key:owner_key}}) WHERE p.parent='assets' AND p.adoption={} AND {visible} RETURN p.asset AS asset, p.incarnation AS incarnation, p.kind AS kind, ({role_visible} AND p.virtualization_role={role}) AS hypervisor",
+                "UNWIND {keys} AS owner_key MATCH (p:OmAsset {{asset_id:owner_key}}) WHERE p.adoption={} AND {visible} RETURN p.asset_id AS asset, p.incarnation AS incarnation, p.kind AS kind, ({role_visible} AND p.virtualization_role={role}) AS hypervisor",
                 wire::Adoption::Adopted as i32
             ),
             values,

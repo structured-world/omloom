@@ -192,8 +192,8 @@ impl Tx<'_> {
     ) -> Result<Option<wire::Relation>> {
         let mut bindings = Vec::with_capacity(2);
         for pattern in [
-            "(p:OmRow {key:$port})-[:OmRelationFrom]->(r:OmRow)",
-            "(p:OmRow {key:$port})<-[:OmRelationTo]-(r:OmRow)",
+            "(p:OmAsset {asset_id:$port})-[:OmRelationFrom]->(r:OmRow)",
+            "(p:OmAsset {asset_id:$port})<-[:OmRelationTo]-(r:OmRow)",
         ] {
             let query = format!(
                 "MATCH {pattern} WHERE r.parent='relations' AND r.kind=$kind RETURN properties(r) AS p LIMIT 2"

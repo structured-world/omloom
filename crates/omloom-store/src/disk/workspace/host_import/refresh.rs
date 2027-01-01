@@ -217,16 +217,16 @@ impl Store {
                 .iter()
                 .map(|v| parse_target(Some(v)))
                 .collect::<Result<BTreeSet<_>>>()?;
-            let mut keys = Vec::with_capacity(targets.len() * 2);
-            for target in &targets {
-                keys.push(text(asset_key(*target)));
-                keys.push(text(manual_mapping(importer, &name, *target)));
-            }
-            let rows = tx.query(
-                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 50",
-                params([("keys", Value::Array(keys))]),
-            )?;
-            let rows = rows
+            let assets = tx.resources_by_id(targets.iter().copied())?;
+            let keys = targets
+                .iter()
+                .map(|target| text(manual_mapping(importer, &name, *target)))
+                .collect();
+            let rows = tx
+                .query(
+                    "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 25",
+                    params([("keys", Value::Array(keys))]),
+                )?
                 .into_iter()
                 .map(|row| Ok((string(&row, "key")?, row)))
                 .collect::<Result<BTreeMap<_, _>>>()?;
@@ -237,7 +237,7 @@ impl Store {
             )?;
             let mut matchable = Vec::new();
             for candidate in targets {
-                let Some(asset) = rows.get(&asset_key(candidate)) else {
+                let Some(asset) = assets.get(&candidate.asset) else {
                     continue;
                 };
                 match tx.require_visible_asset(context, candidate, asset) {
@@ -334,22 +334,11 @@ impl Store {
                 .iter()
                 .map(|row| Ok((string(row, "key")?, row)))
                 .collect::<Result<BTreeMap<_, _>>>()?;
-            let asset_keys = mapped
-                .iter()
-                .map(|row| super::super::super::target(row).map(|target| text(asset_key(target))))
-                .collect::<Result<Vec<_>>>()?;
-            let assets = tx.query(
-                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 129",
-                params([("keys", Value::Array(asset_keys))]),
-            )?;
-            let assets = assets
-                .iter()
-                .map(|row| Ok((string(row, "key")?, row)))
-                .collect::<Result<BTreeMap<_, _>>>()?;
             let targets = mapped
                 .iter()
                 .map(super::super::super::target)
                 .collect::<Result<Vec<_>>>()?;
+            let assets = tx.resources_by_id(targets.iter().copied())?;
             let within_host = tx.owned_focuses(context, &scope.roots, &targets)?;
             for node in &report.findings {
                 let Some(mapped) =
@@ -358,7 +347,7 @@ impl Store {
                     continue;
                 };
                 let target = super::super::super::target(mapped)?;
-                let Some(asset) = assets.get(&asset_key(target)).copied() else {
+                let Some(asset) = assets.get(&target.asset) else {
                     continue;
                 };
                 match tx.require_visible_asset(context, target, asset) {

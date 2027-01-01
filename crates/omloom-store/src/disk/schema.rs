@@ -1,13 +1,14 @@
 //! Every type this store declares in the database it was given.
 use super::{
-    audit, operations, scans,
-    table::{Index, Table},
+    audit, custom, operations, resource, scans,
+    table::{ASSET, Index, Table, unique},
     workspace,
 };
 use coordinode_embed::{LabelDeclaration, PackageConstraint};
 
-static TABLES: [&Table; 8] = [
+static TABLES: [&Table; 9] = [
     &audit::AUDIT,
+    &custom::CUSTOM_VALUE,
     &operations::OPERATION,
     &operations::WORK,
     &operations::LEASE,
@@ -23,17 +24,33 @@ fn tables() -> impl Iterator<Item = &'static Table> {
 
 /// The type a retained inverse names.
 pub(super) fn table(label: &str) -> Option<&'static Table> {
-    tables().find(|table| table.label == label)
+    tables()
+        .chain(resource::RESOURCES.iter().map(|resource| &resource.table))
+        .find(|table| table.label == label)
 }
 
 pub(super) fn labels() -> impl Iterator<Item = LabelDeclaration> {
-    tables().map(Table::declaration)
+    tables()
+        .map(Table::declaration)
+        .chain(resource::declarations())
 }
 
+/// A resource is unique across every kind, so its identity is constrained once,
+/// on the type all kinds imply.
 pub(super) fn constraints() -> impl Iterator<Item = PackageConstraint> {
-    tables().map(Table::unique)
+    tables()
+        .map(Table::unique)
+        .chain([unique(ASSET, "asset_id")])
 }
 
 pub(super) fn indexes() -> impl Iterator<Item = Index> {
-    tables().flat_map(Table::indexes)
+    tables().flat_map(Table::indexes).chain(resource::indexes())
+}
+
+/// Every index a reader can meet, those behind the unique keys included.
+pub(super) fn readable() -> impl Iterator<Item = Index> {
+    tables()
+        .map(|table| Index::new(table.label, table.key))
+        .chain([Index::new(ASSET, "asset_id")])
+        .chain(indexes())
 }

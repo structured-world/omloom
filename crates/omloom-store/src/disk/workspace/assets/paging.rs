@@ -149,7 +149,7 @@ impl Boundary {
         let visible = visible_clause(context, None, &mut values);
         let mut rows = tx.raw(
             &format!(
-                "MATCH (a:OmRow {{key:{boundary}}}) WHERE a.parent='assets' AND a.incarnation={incarnation} AND a.revision={revision} AND a.adoption={} AND {visible} RETURN {order} AS ordering",
+                "MATCH (a:OmAsset {{asset_id:{boundary}}}) WHERE a.incarnation={incarnation} AND a.revision={revision} AND a.adoption={} AND {visible} RETURN {order} AS ordering",
                 wire::Adoption::Adopted as i32
             ),
             values,
@@ -171,7 +171,7 @@ impl Boundary {
     ) -> String {
         let key = parameter(values, text(self.key));
         if self.ordering == Value::Null {
-            let tied = format!("({order} IS NULL AND a.key>{key})");
+            let tied = format!("({order} IS NULL AND a.asset_id>{key})");
             return if descending {
                 format!("({tied} OR {order} IS NOT NULL)")
             } else {
@@ -179,7 +179,7 @@ impl Boundary {
             };
         }
         let ordering = parameter(values, self.ordering);
-        let tied = format!("({order}={ordering} AND a.key>{key})");
+        let tied = format!("({order}={ordering} AND a.asset_id>{key})");
         if descending {
             format!("({order}<{ordering} OR {tied})")
         } else {
@@ -246,7 +246,7 @@ pub(super) fn select_whole(
         .iter()
         .skip(start)
         .take(limit as usize)
-        .map(|(_, asset)| props([("key", text(format!("asset/{asset}")))]))
+        .map(|(_, asset)| props([("key", text(*asset))]))
         .collect();
     let extent = Extent::Counted {
         total: places.len() as u64,
@@ -311,7 +311,7 @@ fn read_page(
     let direction = if descending { "DESC" } else { "ASC" };
     values.insert("offset".into(), int(offset)?);
     values.insert("limit".into(), int(limit)?);
-    tx.raw(&format!("{base} RETURN DISTINCT a.key AS key, {order} AS ordering ORDER BY ordering {direction}, key ASC SKIP $offset LIMIT $limit"), values)
+    tx.raw(&format!("{base} RETURN DISTINCT a.asset_id AS key, {order} AS ordering ORDER BY ordering {direction}, key ASC SKIP $offset LIMIT $limit"), values)
 }
 
 /// The first portion a level is looked for in. Many resources around it may belong
@@ -399,11 +399,13 @@ fn read_kept(
         }
         let missing = wanted as usize - kept.len();
         for row in rows.into_iter().take(missing) {
-            let key = format!("asset/{}", row.asset);
             if row.parent {
-                portions.parents.insert(key.clone());
+                portions.parents.insert(row.asset.clone());
             }
-            kept.push(props([("key", text(key)), ("ordering", row.ordering)]));
+            kept.push(props([
+                ("key", text(row.asset)),
+                ("ordering", row.ordering),
+            ]));
         }
         if ended || kept.len() as u64 == wanted {
             return Ok(kept);
@@ -468,7 +470,7 @@ pub(super) fn select(
     let mut totals = [0u64; 2];
     for (index, base) in bases.iter().enumerate() {
         let count = tx.raw(
-            &format!("{base} RETURN count(DISTINCT a.key) AS total"),
+            &format!("{base} RETURN count(DISTINCT a.asset_id) AS total"),
             values.clone(),
         )?;
         totals[index] = count

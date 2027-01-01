@@ -340,7 +340,7 @@ fn recorded_power_input_choices_are_bounded_and_authorized() -> TestResult {
     store.set_diagnostic_query_check(|db, statement| {
         if statement.contains("to_incarnation:r.to_incarnation")
             || statement.contains(
-                "RETURN {asset:d.asset,incarnation:d.incarnation,kind:d.kind,adoption:d.adoption}",
+                "RETURN {asset_id:d.asset_id,incarnation:d.incarnation,kind:d.kind,adoption:d.adoption}",
             )
             || statement.contains("adoption:n.adoption,name:n.name")
         {
@@ -349,7 +349,7 @@ fn recorded_power_input_choices_are_bounded_and_authorized() -> TestResult {
                 .expect("bounded power input plan")
                 .explain();
             assert!(
-                plan.contains("IndexScan(") && plan.contains("ON omloom_key(key)"),
+                plan.contains("IndexScan(") && plan.contains("ON omasset_asset_id(asset_id)"),
                 "{plan}"
             );
             assert!(!plan.contains("NodeScan("), "{plan}");

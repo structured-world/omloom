@@ -43,7 +43,7 @@ pub(super) fn child_sources(
             })
             .collect();
         sources.push(format!(
-            "UNWIND {rows} AS owner MATCH (r:OmRow {{{near}asset:owner.asset}}) WHERE r.parent='relations' AND r.kind IN {relations:?} AND r.{near}incarnation=owner.incarnation AND r.{far}asset<>owner.asset MATCH (a:OmRow {{key:'asset/'+r.{far}asset}}) WHERE a.incarnation=r.{far}incarnation AND ({})",
+            "UNWIND {rows} AS owner MATCH (r:OmRow {{{near}asset:owner.asset}}) WHERE r.parent='relations' AND r.kind IN {relations:?} AND r.{near}incarnation=owner.incarnation AND r.{far}asset<>owner.asset MATCH (a:OmAsset {{asset_id:r.{far}asset}}) WHERE a.incarnation=r.{far}incarnation AND ({})",
             rules.join(" OR ")
         ));
     }

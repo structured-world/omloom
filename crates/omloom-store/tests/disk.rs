@@ -63,7 +63,7 @@ fn independent_partial_freshness_and_conflicting_sources() -> TestResult {
         100,
     )?;
     asset.observed = vec![observation(&source, 200, vec![text_field("b", "current")])];
-    let value_key = format!("asset/{}/observed/{source}/b", target.asset);
+    let value_key = format!("{}/observed/{source}/b", target.asset);
     let before = row_version(&store, &value_key)?;
     assert_eq!(
         store.refresh_asset(
@@ -275,7 +275,7 @@ fn bounded_cleanup_preserves_recovery_and_pin() -> TestResult {
     let asset = asset();
     let target = target(&asset);
     store.save_asset(&admit(record::Body::Asset(asset)), None, "admin", 1)?;
-    let audit = format!("audit/asset/{}/1", target.asset);
+    let audit = format!("audit/{}/1", target.asset);
     store.pin_detail(&audit, true, store.usage()?.revision)?;
     let id = store.accept(&plan(target, &[]), 10)?;
     let cleanup = store.cleanup(10_000, None)?;
@@ -334,11 +334,7 @@ fn cleanup_resumes_across_record_types_in_bounded_passes() -> TestResult {
     assert_eq!(store.usage()?.bytes[Class::Detail as usize], 0);
     assert!(matches!(store.operation(id), Err(Error::Missing)));
     for target in targets {
-        assert!(
-            store
-                .activity(&format!("asset/{}", target.asset), 10)?
-                .is_empty()
-        );
+        assert!(store.activity(&target.asset.to_string(), 10)?.is_empty());
         assert_eq!(store.asset(target)?.revision, 1);
     }
     Ok(())
@@ -378,7 +374,7 @@ fn pending_operation_cannot_be_pinned_as_detail() -> TestResult {
         Err(Error::Invalid)
     ));
     assert!(matches!(
-        store.pin_detail("audit/asset/absent/1", true, before.revision),
+        store.pin_detail("audit/absent/1", true, before.revision),
         Err(Error::Missing)
     ));
     assert_eq!(store.usage()?, before);
@@ -606,7 +602,7 @@ fn pin_cleanup_race_is_serializable() -> TestResult {
     let asset = asset();
     let target = target(&asset);
     store.save_asset(&admit(record::Body::Asset(asset)), None, "admin", 1)?;
-    let key = format!("audit/asset/{}/1", target.asset);
+    let key = format!("audit/{}/1", target.asset);
     let revision = store.usage()?.revision;
     let barrier = std::sync::Barrier::new(2);
     let (pin, cleanup) = std::thread::scope(|scope| {
@@ -652,23 +648,31 @@ fn current_fields_do_not_scan_activity_history() -> TestResult {
             revision + 1,
         )?;
     }
-    let rows = store
-        .diagnostic_database()
-        .execute_cypher_shared(
-            "MATCH (n:OmRow) WHERE n.parent=$parent RETURN n.key AS key",
-            Some(std::collections::HashMap::from([(
-                "parent".into(),
-                coordinode_core::graph::types::Value::String(format!("asset/{}", target.asset)),
-            )])),
-            None,
-            None,
-            None,
-        )?
-        .rows;
+    use coordinode_core::graph::types::Value;
+    let read = |statement: &str| {
+        store
+            .diagnostic_database()
+            .execute_cypher_shared(
+                statement,
+                Some(std::collections::HashMap::from([(
+                    "asset".into(),
+                    Value::String(target.asset.to_string()),
+                )])),
+                None,
+                None,
+                None,
+            )
+            .map(|result| result.rows)
+    };
+    let resources = read("MATCH (n:OmAsset {asset_id:$asset}) RETURN n.name AS name")?;
+    assert_eq!(resources.len(), 1, "a resource has one current record");
     assert_eq!(
-        rows.len(),
-        1,
-        "the current-field index must contain only the one live intended field"
+        resources[0].get("name"),
+        Some(&Value::String("edit-5".into()))
+    );
+    assert!(
+        read("MATCH (n:OmRow) WHERE n.parent=$asset RETURN n.key AS key")?.is_empty(),
+        "retained history must not stand among the current facts"
     );
     assert_eq!(store.asset(target)?.revision, 6);
     Ok(())
@@ -747,10 +751,10 @@ fn typed_relations_validate_endpoints_and_reopen() -> TestResult {
     let graph = store
         .diagnostic_database()
         .execute_cypher_shared(
-            "MATCH (a:OmRow {key:$key})-[:OmRelationFrom]->(r:OmRow)-[:OmRelationTo]->(b:OmRow) RETURN r.key AS key",
+            "MATCH (a:OmVirtualMachine {asset_id:$asset})-[:OmRelationFrom]->(r:OmRow)-[:OmRelationTo]->(b:OmDevice) RETURN r.key AS key",
             Some(std::collections::HashMap::from([(
-                "key".into(),
-                coordinode_core::graph::types::Value::String(format!("asset/{}", vm_target.asset)),
+                "asset".into(),
+                coordinode_core::graph::types::Value::String(vm_target.asset.to_string()),
             )])),
             None,
             None,
@@ -893,7 +897,7 @@ fn archive_reclaims_claims_without_releasing_unknown_effects() -> TestResult {
         store.accept(&plan(target, &[]), 100_000),
         Err(Error::Expired)
     ));
-    let activity = store.activity(&format!("asset/{}", target.asset), 10)?;
+    let activity = store.activity(&target.asset.to_string(), 10)?;
     assert_eq!(activity[0].action, "inventory.archived");
     Ok(())
 }

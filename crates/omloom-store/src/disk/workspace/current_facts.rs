@@ -33,7 +33,7 @@ impl Tx<'_> {
             }
             self.delete(&key)?;
         }
-        if self.get(&asset_key(target))?.is_some_and(|row| {
+        if self.resource(target.asset)?.is_some_and(|row| {
             row.get("kind").and_then(Value::as_int)
                 == Some(wire::AssetKind::SoftwareInstallation as i64)
         }) {

@@ -1148,10 +1148,7 @@ fn compose_pending_recreation_keeps_material_payload() -> TestResult {
             "MATCH (n:OmRow {parent:$parent}) RETURN n.vtext AS boot",
             Some(std::collections::HashMap::from([(
                 "parent".into(),
-                Value::String(format!(
-                    "asset/{}/host-mappings",
-                    accepted.targets[0].asset_id
-                )),
+                Value::String(format!("{}/host-mappings", accepted.targets[0].asset_id)),
             )])),
             None,
             None,
@@ -1813,7 +1810,7 @@ fn compose_instance_removal_reclaims_workload_alias() -> TestResult {
                     "MATCH (n:OmRow {parent:$parent}) RETURN n.key AS key",
                     Some(std::collections::HashMap::from([(
                         "parent".into(),
-                        Value::String(format!("asset/{}/host-mappings", workload.asset_id)),
+                        Value::String(format!("{}/host-mappings", workload.asset_id)),
                     )])),
                     None,
                     None,
@@ -1914,7 +1911,7 @@ fn compose_instance_cleanup_preserves_rebound_workload_mapping() -> TestResult {
                 "MATCH (n:OmRow {parent:$parent}) RETURN n.key AS key",
                 Some(std::collections::HashMap::from([(
                     "parent".into(),
-                    Value::String(format!("asset/{}/host-mappings", workload.asset_id)),
+                    Value::String(format!("{}/host-mappings", workload.asset_id)),
                 )])),
                 None,
                 None,

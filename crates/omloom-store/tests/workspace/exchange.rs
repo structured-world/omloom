@@ -30,10 +30,10 @@ fn selected_csv_is_exact_revision_bound_and_read_only() -> TestResult {
                 .expect("exact export plan")
                 .explain();
             assert!(
-                plan.contains("IndexScan(a:OmRow ON omloom_key(key))"),
+                plan.contains("IndexScan(a:OmAsset ON omasset_asset_id(asset_id))"),
                 "{plan}"
             );
-            assert!(!plan.contains("NodeScan(a:OmRow"), "{plan}");
+            assert!(!plan.contains("NodeScan("), "{plan}");
         }
     });
     let before = store.usage()?;

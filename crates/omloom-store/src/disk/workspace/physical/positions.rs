@@ -152,7 +152,7 @@ impl Tx<'_> {
             ("limit".into(), int(u64::from(limit) + 1)?),
         ]);
         let visible = assets::visible_clause_for(context, Some("physical"), &mut values, "a");
-        let rows=self.query(&format!("MATCH (p:OmRow {{parent:$parent}}) WITH p, 'asset/'+p.asset AS key MATCH (a:OmRow {{key:key}}) WHERE a.incarnation=p.incarnation AND p.key>$after AND {visible} RETURN properties(p) AS p ORDER BY p.key LIMIT $limit"),Some(values))?;
+        let rows=self.query(&format!("MATCH (p:OmRow {{parent:$parent}}) MATCH (a:OmAsset {{asset_id:p.asset}}) WHERE a.incarnation=p.incarnation AND p.key>$after AND {visible} RETURN properties(p) AS p ORDER BY p.key LIMIT $limit"),Some(values))?;
         let mut output = Vec::with_capacity(rows.len().min(limit as usize));
         for row in rows.iter().take(limit as usize) {
             output.push(position(row, owner)?);
@@ -257,9 +257,9 @@ impl Tx<'_> {
             Value::Array(targets.iter().map(|t| text(asset_key(*t))).collect()),
         )]);
         let visible = assets::visible_clause_for(context, None, &mut values, "a");
-        let rows=self.query(&format!("UNWIND $keys AS key MATCH (a:OmRow {{key:key}}) WHERE {visible} RETURN properties(a) AS p LIMIT 256"),Some(values))?;
+        let rows=self.query(&format!("UNWIND $keys AS key MATCH (a:OmAsset {{asset_id:key}}) WHERE {visible} RETURN properties(a) AS p LIMIT 256"),Some(values))?;
         for row in rows {
-            let target = target(&row)?;
+            let target = stored::resource(&row)?;
             if !targets.contains(&target) {
                 continue;
             }
@@ -290,16 +290,18 @@ impl Tx<'_> {
                 let target = parse_target(item.target.as_ref())?;
                 if context.field(target, item.kind, "serial", false) {
                     let key = asset_key(target);
-                    keys.push(text(format!("{key}/intent/serial")));
+                    keys.push(text(&key));
                     owners.insert(key, index);
                 }
             }
             if !keys.is_empty() {
-                let rows=self.query("UNWIND $keys AS key MATCH (f:OmRow {key:key}) RETURN properties(f) AS p LIMIT 256",params([("keys",Value::Array(keys))]))?;
+                let rows=self.query("UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key}) RETURN properties(a) AS p LIMIT 256",params([("keys",Value::Array(keys))]))?;
                 for row in rows {
-                    let owner = string(&row, "parent")?;
-                    if let Some(&index) = owners.get(&owner) {
-                        view.items[index].fields.push(inventory::read_field(&row)?);
+                    if let Some(&index) = owners.get(&asset_key(stored::resource(&row)?)) {
+                        let serial = resource::accepted_value(&row, "serial")?;
+                        view.items[index]
+                            .fields
+                            .extend(serial.and_then(|accepted| accepted.field));
                     }
                 }
             }

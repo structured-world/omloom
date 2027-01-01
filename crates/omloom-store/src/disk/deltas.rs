@@ -58,6 +58,13 @@ impl Capture {
         self.rows.insert(key.into(), before);
         Ok(())
     }
+    /// The resource as it was before, when the correction changed or removed it.
+    pub fn resource(&self, asset: omloom_contracts::ids::AssetId) -> Option<&Properties> {
+        let key = asset.to_string();
+        resource::RESOURCES
+            .iter()
+            .find_map(|resource| self.records.get(resource.table.label)?.get(&key)?.as_ref())
+    }
     fn len(&self) -> usize {
         self.rows.len() + self.records.values().map(BTreeMap::len).sum::<usize>()
     }

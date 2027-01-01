@@ -1,6 +1,9 @@
 use super::*;
 use crate::disk::table::{Column, Table, Type, table};
 
+/// Stored values one change of a definition may rewrite in its transaction.
+const MAX_MIGRATED_VALUES: usize = 10_000;
+
 /// A field an administrator added. Its identifier names the field on resources.
 pub(in crate::disk) static DEFINITION: Table = table!(
     "OmFieldDefinition",
@@ -333,28 +336,28 @@ impl Store {
         }
         // One bounded atomic migration. Failure/crash leaves definition and values
         // together on their prior generation, requiring no application history.
-        let values = tx.query("MATCH (n:OmRow {layer:'intent'}) WHERE n.field=$field RETURN properties(n) AS p LIMIT 10001", params([("field", text(&next.id))]))?;
-        if values.len() > 10_000 {
+        let values = tx.values_of_definition(&next.id, MAX_MIGRATED_VALUES)?;
+        if values.len() > MAX_MIGRATED_VALUES {
             return Err(Error::Limit);
         }
         let mut staged = Vec::with_capacity(values.len());
         let mut bytes = 0usize;
+        let mut unchanged = true;
         let mut preview = api::MigrationPreview {
             revision: migration.expected,
             affected: values.len() as u64,
             ..Default::default()
         };
         for row in &values {
-            let parent = string(row, "parent")?;
-            let asset = tx.get(&parent)?.ok_or(Error::Corrupt)?;
-            let target = super::super::target(&asset)?;
+            let asset = tx.resource(custom::owner(row)?)?.ok_or(Error::Corrupt)?;
+            let target = stored::resource(&asset)?;
             let kind = number(&asset, "kind")? as i32;
             if !context.field(target, kind, &next.id, false)
                 || !context.field(target, kind, &next.id, true)
             {
                 return Err(Error::Denied);
             }
-            let value = super::super::inventory::read_field(row)?;
+            let value = custom::read(row)?.field.ok_or(Error::Corrupt)?;
             let applicable = next.kinds.contains(&kind);
             let replacement = if !applicable && migration.remove_inapplicable {
                 preview.removed += 1;
@@ -377,7 +380,7 @@ impl Store {
                         if preview.issues.len() < 32 {
                             preview.issues.push(api::MigrationIssue {
                                 target: Some(target_wire(target)),
-                                value: Some(value),
+                                value: Some(value.clone()),
                                 diagnostic: if applicable {
                                     "Repair this value or supply an explicit valid conversion.".into()
                                 } else {
@@ -396,7 +399,8 @@ impl Store {
             if bytes > 8 * 1_048_576 {
                 return Err(Error::Limit);
             }
-            staged.push(replacement);
+            unchanged &= replacement.as_ref() == Some(&value);
+            staged.push((target, replacement));
         }
         let affected = staged.len() as u64;
         if !migration.apply {
@@ -406,13 +410,7 @@ impl Store {
         if preview.invalid != 0 {
             return Err(Error::Invalid);
         }
-        if next == previous
-            && values.iter().zip(&staged).all(|(row, value)| {
-                value
-                    .as_ref()
-                    .is_some_and(|value| super::super::inventory::field_matches(value, row))
-            })
-        {
+        if next == previous && unchanged {
             return Ok(reply(api::reply::Result::Mutation(api::Mutation {
                 revision: tx.commit()?,
                 targets: Vec::new(),
@@ -425,33 +423,9 @@ impl Store {
             }
             next.revision = next.revision.checked_add(1).ok_or(Error::Limit)?;
             tx.require_definition_capacity(&next)?;
-            for (row, value) in values.iter().zip(&staged) {
-                let changed = if let Some(value) = value {
-                    let mut data = super::super::inventory::field_props(value)?;
-                    data.extend(props([
-                        ("layer", text("intent")),
-                        ("authority", text(string(row, "authority")?)),
-                    ]));
-                    tx.put_against(
-                        &string(row, "key")?,
-                        &string(row, "parent")?,
-                        Class::Inventory,
-                        data,
-                        Some(row),
-                    )?
-                } else {
-                    tx.delete(&string(row, "key")?)?;
-                    true
-                };
-                let parent = string(row, "parent")?;
-                let asset = tx.get(&parent)?.ok_or(Error::Corrupt)?;
-                if changed || meaning_changed {
-                    tx.workspace_advance(
-                        super::super::target(&asset)?,
-                        &context.actor,
-                        "definition.value-migrated",
-                        now,
-                    )?;
+            for (row, (target, value)) in values.iter().zip(staged) {
+                if tx.replace_custom_value(row, value.as_ref())? || meaning_changed {
+                    tx.workspace_advance(target, &context.actor, "definition.value-migrated", now)?;
                 }
             }
             tx.save_against(&DEFINITION, &next.id, properties(&next)?, Some(&old))?;
@@ -496,11 +470,11 @@ impl Store {
         let mut pinned = 0;
         for row in rows {
             let id = string(&row, "definition_id")?;
-            let current = tx.query(
-                "MATCH (n:OmRow) WHERE n.field=$field RETURN properties(n) AS p LIMIT 1",
+            let claimed = tx.query(
+                "MATCH (n:OmRow) WHERE n.field=$field RETURN {} AS p LIMIT 1",
                 params([("field", text(&id))]),
             )?;
-            if current.is_empty() {
+            if claimed.is_empty() && tx.values_of_definition(&id, 0)?.is_empty() {
                 tx.remove_against(&DEFINITION, &id, &row)?;
                 removed += 1;
             } else {
@@ -625,12 +599,6 @@ impl Tx<'_> {
                 _ => Err(mistyped(value)),
             },
             "virtualization_role" => {
-                // Existing on-disk device fields may be explicitly retired, never reassigned.
-                if kind == wire::AssetKind::Device as i32
-                    && matches!(value.value, Some(field::Value::Clear(EXPLICIT_CLEAR)))
-                {
-                    return Ok(());
-                }
                 if kind != wire::AssetKind::SoftwareInstallation as i32 {
                     return refused(FieldReason::NotApplicable);
                 }

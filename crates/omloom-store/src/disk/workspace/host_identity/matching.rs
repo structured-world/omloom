@@ -65,6 +65,78 @@ pub(in crate::disk) fn descriptor(field: &wire::Field) -> Option<String> {
     ))
 }
 
+/// Indexed ways to reach the resources `a` that a finding may describe, and the clauses
+/// that give such a resource its `priority` among them: 1 for a reported identifier, 2 for a described value, 3 for
+/// the name alone, 0 when nothing the caller may read agrees.
+fn candidate_probes(
+    context: &Context,
+    kinds: &[i32],
+    identifiers: Vec<Value>,
+    descriptors: &[(&wire::Field, String)],
+    values: &mut HashMap<String, Value>,
+) -> Result<(Vec<String>, String)> {
+    let mut entries = Vec::new();
+    let mut ranks = [const { Vec::new() }; 3];
+    if !identifiers.is_empty() {
+        values.insert("identifiers".into(), Value::Array(identifiers));
+        let visible = assets::visible_clause_for(context, Some(FIELD), values, "a");
+        entries.push(
+            "UNWIND $identifiers AS claim MATCH (n:OmRow {claim:claim}) MATCH (a:OmAsset {asset_id:n.asset})"
+                .to_owned(),
+        );
+        ranks[0].push(format!("({visible} AND EXISTS {{ MATCH (i:OmRow {{parent:a.asset_id+'/'+a.incarnation+'/identity-evidence'}}) WHERE i.claim IN $identifiers }})"));
+    }
+    if !descriptors.is_empty() {
+        entries.push(
+            "UNWIND $descriptors AS claim MATCH (n:OmRow {claim:claim}) MATCH (a:OmAsset {asset_id:n.parent})"
+                .to_owned(),
+        );
+    }
+    for (index, (field, probe)) in descriptors.iter().enumerate() {
+        let name = field.name.as_str();
+        let visible = assets::visible_clause_for(context, Some(name), values, "a");
+        values.insert(format!("probe{index}"), text(probe));
+        let mut reported = format!(
+            "EXISTS {{ MATCH (o:OmRow {{parent:a.asset_id}}) WHERE o.layer IN ['observed','imported'] AND o.claim=$probe{index} }}"
+        );
+        let mut labels = resource::candidate_labels(kinds, name).peekable();
+        if labels.peek().is_some() {
+            let accepted = resource::built_in(name).ok_or(Error::Corrupt)?;
+            let condition = accepted.condition("a", field, |value| {
+                values.insert(format!("accepted{index}"), value);
+                format!("$accepted{index}")
+            })?;
+            reported = format!("(({condition}) OR {reported})");
+            entries.extend(
+                labels.map(|label| format!("MATCH (a:{label} {{{name}:$accepted{index}}})")),
+            );
+        }
+        ranks[if name == "name" { 2 } else { 1 }].push(format!("({visible} AND {reported})"));
+    }
+    values.insert(
+        "descriptors".into(),
+        Value::Array(descriptors.iter().map(|(_, probe)| text(probe)).collect()),
+    );
+    // The conditions are projected first: the engine answers `EXISTS` with false when it
+    // stands inside `CASE WHEN`.
+    let mut agreed = Vec::new();
+    let mut cases = Vec::new();
+    for (conditions, rank) in ranks.iter().zip(1..) {
+        if !conditions.is_empty() {
+            agreed.push(format!("({}) AS agreed{rank}", conditions.join(" OR ")));
+            cases.push(format!("WHEN agreed{rank} THEN {rank}"));
+        }
+    }
+    Ok((
+        entries,
+        format!(
+            "WITH a, {} WITH a, CASE {} ELSE 0 END AS priority",
+            agreed.join(", "),
+            cases.join(" ")
+        ),
+    ))
+}
+
 impl Store {
     pub(super) fn workspace_descriptive_candidates(
         &self,
@@ -147,27 +219,18 @@ impl Store {
             let (priority, key) = after.split_once(',').ok_or(Error::Invalid)?;
             (priority.parse::<u64>().map_err(|_| Error::Invalid)?, key)
         };
-        let mut probes = Vec::with_capacity(MAX_FIELDS + MAX_CLAIMS);
-        for claim in &finding.identity {
-            if claim.quality != api::HostIdentityQuality::Unreliable as i32 {
-                probes.push(Value::Map(BTreeMap::from([
-                    ("key".into(), text(lookup(claim))),
-                    ("rank".into(), Value::Int(1)),
-                ])));
-            }
-        }
-        for field in &finding.fields {
-            if let Some(probe) = descriptor(field) {
-                probes.push(Value::Map(BTreeMap::from([
-                    ("key".into(), text(probe)),
-                    (
-                        "rank".into(),
-                        Value::Int(if field.name == "name" { 3 } else { 2 }),
-                    ),
-                ])));
-            }
-        }
-        if probes.is_empty() {
+        let identifiers: Vec<_> = finding
+            .identity
+            .iter()
+            .filter(|claim| claim.quality != api::HostIdentityQuality::Unreliable as i32)
+            .map(|claim| text(lookup(claim)))
+            .collect();
+        let descriptors: Vec<_> = finding
+            .fields
+            .iter()
+            .filter_map(|field| Some((field, descriptor(field)?)))
+            .collect();
+        if identifiers.is_empty() && descriptors.is_empty() {
             return Ok(reply(api::reply::Result::IdentityCandidates(
                 api::IdentityCandidates {
                     revision,
@@ -175,29 +238,30 @@ impl Store {
                 },
             )));
         }
+        let kinds = if unclassified {
+            vec![
+                wire::AssetKind::Device as i32,
+                wire::AssetKind::VirtualMachine as i32,
+            ]
+        } else {
+            vec![kind]
+        };
         let mut values = HashMap::from([
-            ("probes".into(), Value::Array(probes)),
             (
                 "kinds".into(),
-                Value::Array(if unclassified {
-                    vec![
-                        Value::Int(wire::AssetKind::Device as i32 as i64),
-                        Value::Int(wire::AssetKind::VirtualMachine as i32 as i64),
-                    ]
-                } else {
-                    vec![Value::Int(kind.into())]
-                }),
+                Value::Array(
+                    kinds
+                        .iter()
+                        .map(|kind| Value::Int((*kind).into()))
+                        .collect(),
+                ),
             ),
             ("priority".into(), int(priority)?),
             ("after".into(), text(key)),
         ]);
         let readable = assets::visible_clause_for(context, None, &mut values, "a");
-        let identity = assets::visible_clause_for(context, Some(FIELD), &mut values, "a");
-        let mut permitted = Vec::with_capacity(DESCRIPTORS.len());
-        for name in DESCRIPTORS {
-            let field = assets::visible_clause_for(context, Some(name), &mut values, "a");
-            permitted.push(format!("(n.field='{name}' AND {field})"));
-        }
+        let (entries, ranking) =
+            candidate_probes(context, &kinds, identifiers, &descriptors, &mut values)?;
         let members = if let Some(focus) = selection.focus {
             let mut members = BTreeSet::from([focus]);
             members.extend(tx.local_children(context, focus)?);
@@ -210,26 +274,35 @@ impl Store {
                 "members".into(),
                 Value::Array(members.into_iter().map(|v| text(asset_key(v))).collect()),
             );
-            "a.key IN $members"
+            "a.asset_id IN $members"
         } else {
             "true"
         };
         let rooted = selection.focus.is_none() && !working.roots.is_empty();
-        values.insert(
-            "batch".into(),
-            int(if rooted { (MAX_BULK + 1) as u64 } else { 26 })?,
-        );
-        // Group only authorized evidence. Prove rooted membership from indexed
-        // candidates upward, not by expanding the entire selected estate.
-        let query = format!(
-            "UNWIND $probes AS probe MATCH (n:OmRow {{claim:probe.key}}) MATCH (a:OmRow {{key:CASE WHEN probe.rank=1 THEN 'asset/'+n.asset ELSE n.parent END}}) WHERE a.parent='assets' AND a.kind IN $kinds AND a.adoption={} AND {readable} AND {scope} AND ((probe.rank=1 AND n.incarnation=a.incarnation AND n.parent=a.key+'/'+a.incarnation+'/identity-evidence' AND {identity}) OR (probe.rank>1 AND n.layer IN ['intent','observed','imported'] AND ({}))) WITH a.key AS key,a.asset AS asset,a.incarnation AS incarnation,a.kind AS kind,a.revision AS revision,min(probe.rank) AS priority WHERE priority>$priority OR (priority=$priority AND key>$after) RETURN {{key:key, asset:asset, incarnation:incarnation, kind:kind, revision:revision, priority:priority}} AS p ORDER BY priority,key LIMIT $batch",
-            wire::Adoption::Adopted as i32,
-            permitted.join(" OR ")
-        );
+        let limit = if rooted { MAX_BULK + 1 } else { 26 };
+        values.insert("batch".into(), int(limit as u64)?);
+        // Every entry ranks a resource by all of its permitted evidence, so the pages
+        // merged from them agree about its place. Rooted membership is then proved from
+        // the candidates upward, not by expanding the entire selected estate.
+        let queries: Vec<_> = entries
+            .iter()
+            .map(|entry| {
+                format!(
+                    "{entry} WHERE a.kind IN $kinds AND a.adoption={} AND {readable} AND {scope} WITH DISTINCT a {ranking} WHERE priority>0 AND (priority>$priority OR (priority=$priority AND a.asset_id>$after)) RETURN {{asset_id:a.asset_id, incarnation:a.incarnation, kind:a.kind, revision:a.revision, priority:priority}} AS p ORDER BY p.priority,p.asset_id LIMIT $batch",
+                    wire::Adoption::Adopted as i32
+                )
+            })
+            .collect();
         let mut rows = Vec::with_capacity(26);
         let mut examined = 0;
         loop {
-            let batch = tx.query(&query, Some(values.clone()))?;
+            let mut merged = BTreeMap::new();
+            for query in &queries {
+                for row in tx.query(query, Some(values.clone()))? {
+                    merged.insert((number(&row, "priority")?, string(&row, "asset_id")?), row);
+                }
+            }
+            let batch: Vec<_> = merged.into_values().take(limit).collect();
             if !rooted {
                 rows = batch;
                 break;
@@ -237,7 +310,7 @@ impl Store {
             let targets = batch
                 .iter()
                 .take(MAX_BULK)
-                .map(super::super::super::target)
+                .map(stored::resource)
                 .collect::<Result<Vec<_>>>()?;
             let allowed = tx.owned_focuses(context, &working.roots, &targets)?;
             examined += targets.len();
@@ -257,12 +330,14 @@ impl Store {
             }
             let last = &batch[MAX_BULK - 1];
             values.insert("priority".into(), int(number(last, "priority")?)?);
-            values.insert("after".into(), text(string(last, "key")?));
+            values.insert("after".into(), text(string(last, "asset_id")?));
         }
         let more = rows.len() > 25;
         let mut parents = Vec::with_capacity(50);
+        let mut shown = Vec::with_capacity(25);
         for row in rows.iter().take(25) {
-            let target = super::super::super::target(row)?;
+            let target = stored::resource(row)?;
+            shown.push(text(asset_key(target)));
             for parent in [asset_key(target), parent(target)] {
                 parents.push(Value::Map(BTreeMap::from([
                     ("parent".into(), text(parent)),
@@ -270,6 +345,14 @@ impl Store {
                 ])));
             }
         }
+        let resources = tx
+            .query(
+                "UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key}) RETURN properties(a) AS p",
+                params([("keys", Value::Array(shown))]),
+            )?
+            .into_iter()
+            .map(|row| Ok((stored::resource(&row)?, row)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
         let mut fact_values = HashMap::from([
             ("parents".into(), Value::Array(parents)),
             (
@@ -284,7 +367,7 @@ impl Store {
             allowed_fields.push(format!("(n.field='{field}' AND {allowed})"));
         }
         let facts = tx.query(
-            &format!("UNWIND $parents AS subject MATCH (n:OmRow {{parent:subject.parent}}) MATCH (a:OmRow {{key:subject.asset_key}}) WHERE (n.layer IN ['intent','observed','imported'] AND n.field IN $fields AND ({})) OR (n.parent ENDS WITH '/identity-evidence' AND {identity}) RETURN properties(n) AS p LIMIT 2049", allowed_fields.join(" OR ")),
+            &format!("UNWIND $parents AS subject MATCH (n:OmRow {{parent:subject.parent}}) MATCH (a:OmAsset {{asset_id:subject.asset_key}}) WHERE (n.layer IN ['observed','imported'] AND n.field IN $fields AND ({})) OR (n.parent ENDS WITH '/identity-evidence' AND {identity}) RETURN properties(n) AS p LIMIT 2049", allowed_fields.join(" OR ")),
             Some(fact_values),
         )?;
         if facts.len() > MAX_CHILDREN {
@@ -294,15 +377,22 @@ impl Store {
         let mut explanations = Vec::with_capacity(rows.len().min(25));
         let mut position = String::new();
         for row in rows.iter().take(25) {
-            let target = super::super::super::target(row)?;
+            let target = stored::resource(row)?;
             let kind = number(row, "kind")? as i32;
             let asset = asset_key(target);
             let identity_parent = parent(target);
-            let mut item = api::Item {
+            let accepted =
+                resource::accepted_values(resources.get(&target).ok_or(Error::Corrupt)?, |name| {
+                    DESCRIPTORS.contains(&name) && context.field(target, kind, name, false)
+                })?;
+            let item = api::Item {
                 target: Some(target_wire(target)),
                 kind,
                 revision: number(row, "revision")?,
-                fields: Vec::new(),
+                fields: accepted
+                    .into_iter()
+                    .filter_map(|accepted| accepted.field)
+                    .collect(),
             };
             let mut identity = Vec::with_capacity(MAX_CLAIMS * current_facts::MAX_SOURCES);
             let mut observations = Vec::new();
@@ -319,12 +409,7 @@ impl Store {
                     if !context.field(target, kind, &name, false) {
                         continue;
                     }
-                    let field = inventory::read_field(fact)?;
-                    if fact.get("layer").and_then(Value::as_str) == Some("intent") {
-                        item.fields.push(field);
-                    } else {
-                        observations.push((field, string(fact, "source")?));
-                    }
+                    observations.push((inventory::read_field(fact)?, string(fact, "source")?));
                 }
             }
             let mut explanation = api::IdentityCandidateExplanation::default();
@@ -403,7 +488,7 @@ impl Store {
                         .push(format!("{}: no current declared value", proposed.name));
                 }
             }
-            position = format!("{},{}", number(row, "priority")?, string(row, "key")?);
+            position = format!("{},{}", number(row, "priority")?, asset);
             items.push(item);
             explanations.push(explanation);
         }

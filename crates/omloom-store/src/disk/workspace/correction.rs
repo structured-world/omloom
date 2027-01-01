@@ -90,22 +90,24 @@ impl Tx<'_> {
         }
         let mut used = BTreeSet::new();
         let mut changes = Vec::new();
+        for accepted in self.accepted_fields(from, &self.asset(from)?, |_| true)? {
+            let field = accepted.field.ok_or(Error::Corrupt)?;
+            let take = choices.get(field.name.as_str()).ok_or(Error::Conflict)?;
+            for target in [from, to] {
+                if !context.field(target, kind, &field.name, false)
+                    || ((target == from || *take)
+                        && !context.field(target, kind, &field.name, true))
+                {
+                    return Err(Error::Denied);
+                }
+            }
+            used.insert(field.name.clone());
+            if *take {
+                changes.push(field);
+            }
+        }
         for row in rows {
-            if row.get("layer") == Some(&text("intent")) {
-                let name = string(&row, "field")?;
-                let take = choices.get(name.as_str()).ok_or(Error::Conflict)?;
-                for target in [from, to] {
-                    if !context.field(target, kind, &name, false)
-                        || ((target == from || *take) && !context.field(target, kind, &name, true))
-                    {
-                        return Err(Error::Denied);
-                    }
-                }
-                used.insert(name);
-                if *take {
-                    changes.push(inventory::read_field(&row)?);
-                }
-            } else if matches!(
+            if matches!(
                 row.get("layer").and_then(Value::as_str),
                 Some("observed" | "imported" | "freshness")
             ) {

@@ -89,7 +89,8 @@ pub(in crate::disk) struct Table {
     /// The budget a record is admitted to. Most families have one; an operation
     /// moves from pending work to retained detail when it settles.
     pub(in crate::disk) class: fn(&Properties) -> Result<Class>,
-    pub(in crate::disk) columns: &'static [Column],
+    /// In groups, so that types holding the same facts declare them once.
+    pub(in crate::disk) columns: &'static [&'static [Column]],
     pub(in crate::disk) statements: Statements,
 }
 
@@ -108,7 +109,7 @@ macro_rules! table {
             label: $label,
             key: $key,
             class: $class,
-            columns: $columns,
+            columns: &[$columns],
             statements: $crate::disk::table::Statements {
                 find: concat!(
                     "MATCH (n:",
@@ -126,11 +127,15 @@ macro_rules! table {
 pub(in crate::disk) use table;
 
 impl Table {
+    pub(in crate::disk) fn columns(&self) -> impl Iterator<Item = &'static Column> + use<> {
+        self.columns.iter().copied().flatten()
+    }
+
     pub(in crate::disk) fn declaration(&self) -> LabelDeclaration {
         let mut schema = LabelSchema::new_node_id(self.label);
         schema.set_mode(SchemaMode::Strict);
         schema.add_property(PropertyDef::new(self.key, PropertyType::String).not_null());
-        for column in self.columns {
+        for column in self.columns() {
             schema.add_property(column.definition());
         }
         LabelDeclaration {
@@ -159,8 +164,7 @@ impl Table {
 
     /// The secondary indexes its readers filter by.
     pub(in crate::disk) fn indexes(&self) -> impl Iterator<Item = Index> + '_ {
-        self.columns
-            .iter()
+        self.columns()
             .filter(|column| column.indexed)
             .map(|column| Index::new(self.label, column.name))
     }
@@ -169,8 +173,7 @@ impl Table {
     /// so the record carries no accounting of its own.
     pub(in crate::disk) fn charge(&self, row: &Properties) -> Result<u64> {
         charge(row, |name| {
-            self.columns
-                .iter()
+            self.columns()
                 .find(|column| column.name == name)
                 .and_then(|column| column.reserved)
         })
@@ -208,6 +211,13 @@ impl Index {
         format!(
             "CREATE INDEX {} ON :{}({})",
             self.name, self.label, self.property
+        )
+    }
+    /// Finds nothing and makes the engine use the index once.
+    pub(in crate::disk) fn probe(&self) -> String {
+        format!(
+            "MATCH (n:{} {{{}:$value}}) RETURN n.{} AS value LIMIT 1",
+            self.label, self.property, self.property
         )
     }
 }

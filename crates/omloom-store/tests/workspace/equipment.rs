@@ -425,9 +425,9 @@ fn equipment_csv_empty_cells_preserve_unknown_and_existing_values() -> TestResul
 }
 
 #[test]
-fn legacy_equipment_evidence_survives_full_save_and_freshness_refresh() -> TestResult {
-    // Older stores admitted scalar evidence that new equipment edits must reject.
-    use coordinode_core::graph::types::Value;
+fn equipment_evidence_survives_full_save_and_freshness_refresh() -> TestResult {
+    // A rename or a newer window must not disturb what sources and the operator said,
+    // and a refused value must leave every one of them as it was.
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path(), policy())?;
     let mut record = asset();
@@ -454,28 +454,13 @@ fn legacy_equipment_evidence_survives_full_save_and_freshness_refresh() -> TestR
         "fixture",
         100,
     )?;
-    let legacy = "x".repeat(200);
-    for suffix in [
-        format!("observed/{observed}/manufacturer"),
-        format!("imported/{imported}/manufacturer"),
-        "intent/manufacturer".into(),
-    ] {
-        store.diagnostic_database().execute_cypher_shared(
-            "MATCH (n:OmRow {key:$key}) SET n.vtext=$value RETURN n.key",
-            Some(std::collections::HashMap::from([
-                (
-                    "key".into(),
-                    Value::String(format!("asset/{}/{suffix}", identity.asset)),
-                ),
-                ("value".into(), Value::String(legacy.clone())),
-            ])),
-            None,
-            None,
-            None,
-        )?;
-    }
     let mut current = store.asset(identity)?;
-    current.intended[0].field = Some(text_field("name", "Renamed legacy device"));
+    current
+        .intended
+        .iter_mut()
+        .find(|v| v.field.as_ref().is_some_and(|f| f.name == "name"))
+        .ok_or("name")?
+        .field = Some(text_field("name", "Renamed device"));
     store.save_asset(
         &admit(wire::record::Body::Asset(current.clone())),
         Some(current.revision),
@@ -498,7 +483,7 @@ fn legacy_equipment_evidence_survives_full_save_and_freshness_refresh() -> TestR
     let mut after = store.asset(identity)?;
     for group in after.observed.iter().chain(&after.imported) {
         let evidence = group.evidence.as_ref().ok_or("evidence")?;
-        assert_eq!(evidence.fields, vec![text_field("manufacturer", &legacy)]);
+        assert_eq!(evidence.fields, vec![text_field("manufacturer", "HPE")]);
         assert_eq!(evidence.observed_at_ms, 300);
     }
     let before = store.usage()?;
@@ -523,24 +508,25 @@ fn legacy_equipment_evidence_survives_full_save_and_freshness_refresh() -> TestR
             .asset(identity)?
             .intended
             .iter()
-            .any(|v| v.field == Some(text_field("manufacturer", &legacy)))
+            .any(|v| v.field == Some(text_field("manufacturer", "HPE")))
     );
-    let mut reassigned = store.asset(identity)?;
-    reassigned
+    let mut lengthened = store.asset(identity)?;
+    lengthened
         .intended
         .iter_mut()
         .find(|v| v.field.as_ref().is_some_and(|f| f.name == "manufacturer"))
         .ok_or("manufacturer")?
-        .authority_id = omloom_contracts::ids::AuthorityId::generate().to_string();
+        .field = Some(text_field("manufacturer", &"y".repeat(200)));
     assert_eq!(
         refused_field(store.save_asset(
-            &admit(wire::record::Body::Asset(reassigned.clone())),
-            Some(reassigned.revision),
+            &admit(wire::record::Body::Asset(lengthened.clone())),
+            Some(lengthened.revision),
             "fixture",
             400
         )),
         ("manufacturer".into(), FieldReason::TooLong { bytes: 160 })
     );
+    assert_eq!(store.usage()?, before);
     Ok(())
 }
 
@@ -690,12 +676,9 @@ fn hidden_equipment_payload_is_not_decoded_or_explained() -> TestResult {
     let target = create(&store, &actor, K::Device, "Visible device")?;
     write(&store, &actor, &target, vec![possibilities()])?;
     store.diagnostic_database().execute_cypher_shared(
-        "MATCH (n:OmRow {key:$key}) SET n.payload=$payload RETURN n.key",
+        "MATCH (n:OmAsset {asset_id:$asset}) SET n.model_claim=$payload",
         Some(std::collections::HashMap::from([
-            (
-                "key".into(),
-                Value::String(format!("asset/{}/intent/model", target.asset_id)),
-            ),
+            ("asset".into(), Value::String(target.asset_id.clone())),
             ("payload".into(), Value::Binary(vec![255])),
         ])),
         None,
@@ -755,8 +738,9 @@ fn equivalent_measurements_do_not_rewrite_the_field() -> TestResult {
     };
     write(&store, &actor, &target, vec![field.clone()])?;
     let before = store.usage()?;
-    let key = format!("asset/{}/intent/height", target.asset_id);
-    let version = row_version(&store, &key)?;
+    // The value lives in the one record of its resource.
+    const RESOURCE: &str = "MATCH (n:OmAsset {asset_id:$key}) RETURN id(n) AS id";
+    let version = record_version(&store, RESOURCE, &target.asset_id)?;
     let Some(V::Equipment(c)) = &mut field.value else {
         panic!()
     };
@@ -767,7 +751,7 @@ fn equivalent_measurements_do_not_rewrite_the_field() -> TestResult {
     q.scale = 0;
     write(&store, &actor, &target, vec![field.clone()])?;
     assert_eq!(store.usage()?, before);
-    assert_eq!(row_version(&store, &key)?, version);
+    assert_eq!(record_version(&store, RESOURCE, &target.asset_id)?, version);
     assert!(
         read(&store, &actor, &target)?
             .item

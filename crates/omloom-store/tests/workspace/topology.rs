@@ -165,7 +165,7 @@ fn neighborhood_pages_preserve_exact_peers_and_authorized_links() -> TestResult 
                 .expect("neighborhood plan")
                 .explain();
             assert!(
-                plan.contains("IndexScan(p:OmRow ON omloom_key(key))"),
+                plan.contains("IndexScan(p:OmAsset ON omasset_asset_id(asset_id))"),
                 "{plan}"
             );
         }
@@ -515,10 +515,7 @@ fn topology_scope_accepts_shared_workloads_across_a_wide_frontier() -> TestResul
                             "key".into(),
                             Value::String(format!("relation/{}", RelationId::generate())),
                         ),
-                        (
-                            "service".into(),
-                            Value::String(format!("asset/{}", service.asset_id)),
-                        ),
+                        ("service".into(), Value::String(service.asset_id.clone())),
                     ]
                     .into_iter()
                     .collect(),
@@ -526,9 +523,9 @@ fn topology_scope_accepts_shared_workloads_across_a_wide_frontier() -> TestResul
             })
             .collect();
         store.diagnostic_database().execute_cypher_shared(
-            "MATCH (h:OmRow {key:$host}) UNWIND $rows AS row MATCH (s:OmRow {key:row.service}) CREATE (s)-[:OmRelationFrom]->(r:OmRow {key:row.key,parent:'relations',asset:s.asset,incarnation:s.incarnation,to_asset:h.asset,to_incarnation:h.incarnation,kind:$kind,revision:1,authority:'fixture'})-[:OmRelationTo]->(h)",
+            "MATCH (h:OmAsset {asset_id:$host}) UNWIND $rows AS row MATCH (s:OmAsset {asset_id:row.service}) CREATE (s)-[:OmRelationFrom]->(r:OmRow {key:row.key,parent:'relations',asset:s.asset_id,incarnation:s.incarnation,to_asset:h.asset_id,to_incarnation:h.incarnation,kind:$kind,revision:1,authority:'fixture'})-[:OmRelationTo]->(h)",
             Some([
-                ("host".into(), Value::String(format!("asset/{}", host.asset_id))),
+                ("host".into(), Value::String(host.asset_id.clone())),
                 ("rows".into(), Value::Array(rows)),
                 ("kind".into(), Value::Int(wire::RelationKind::RunsOn as i64)),
             ].into_iter().collect()), None, None, None,
@@ -608,13 +605,10 @@ fn topology_never_attaches_links_to_a_different_incarnation() -> TestResult {
     );
     let incarnation = omloom_contracts::ids::IncarnationId::generate().to_string();
     store.diagnostic_database().execute_cypher_shared(
-        "MATCH (n:OmRow {key:$key}) SET n.incarnation=$incarnation",
+        "MATCH (n:OmAsset {asset_id:$asset}) SET n.incarnation=$incarnation",
         Some(
             [
-                (
-                    "key".into(),
-                    Value::String(format!("asset/{}", segment.asset_id)),
-                ),
+                ("asset".into(), Value::String(segment.asset_id.clone())),
                 ("incarnation".into(), Value::String(incarnation.clone())),
             ]
             .into_iter()

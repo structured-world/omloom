@@ -81,11 +81,19 @@ pub fn plan<'a>(target: AssetRef, arguments: &'a [wire::Field]) -> Plan<'a> {
     }
 }
 pub fn row_version(store: &Store, key: &str) -> Result<Option<u64>, Box<dyn std::error::Error>> {
+    record_version(store, "MATCH (n:OmRow {key:$key}) RETURN id(n) AS id", key)
+}
+/// Version of the one record the statement finds by `$key`.
+pub fn record_version(
+    store: &Store,
+    statement: &str,
+    key: &str,
+) -> Result<Option<u64>, Box<dyn std::error::Error>> {
     use coordinode_core::graph::{node::NodeId, types::Value};
     let rows = store
         .diagnostic_database()
         .execute_cypher_shared(
-            "MATCH (n:OmRow {key:$key}) RETURN id(n) AS id",
+            statement,
             Some(std::collections::HashMap::from([(
                 "key".into(),
                 Value::String(key.into()),

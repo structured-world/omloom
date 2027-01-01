@@ -1,7 +1,6 @@
 //! Current software and equipment facts use ordinary field authority, CAS, CSV and audit
 //! pipeline. Catalog references are relations, not copied installation snapshots.
 use super::*;
-use alloc::borrow::Cow;
 use wire::AssetKind as K;
 mod recording;
 
@@ -63,9 +62,11 @@ impl<'a> Changes<'a> {
     fn touches(self, name: &str) -> bool {
         matches!(self, Self::Full(_)) || self.get(name).is_some()
     }
-    fn preserves(self, name: &str, prior: &Properties) -> bool {
+    fn preserves(self, name: &str, prior: &str) -> bool {
         match self.get(name) {
-            Some(field) => inventory::field_matches(field, prior),
+            Some(field) => {
+                matches!(&field.value, Some(field::Value::Text(value)) if value == prior)
+            }
             None => matches!(self, Self::Partial(_)),
         }
     }
@@ -253,11 +254,11 @@ impl Tx<'_> {
         } else {
             None
         };
-        if let (Some(id), Some(lifetime)) = (
-            self.software_value(container, Changes::Partial(&[]), "runtime_object_id")?,
-            self.software_value(container, Changes::Partial(&[]), "runtime_lifetime")?,
-        ) {
-            let claim_key = runtime_instance_key(runtime, &id, &lifetime);
+        let stored = self.asset(container)?;
+        let [id, lifetime] =
+            CONTAINER_IDENTITY.map(|name| stored.get(name).and_then(Value::as_str));
+        if let (Some(id), Some(lifetime)) = (id, lifetime) {
+            let claim_key = runtime_instance_key(runtime, id, lifetime);
             let prior = self.get(&claim_key)?;
             if let Some(prior) = &prior
                 && stored_reference(prior, "asset", "incarnation")? != container
@@ -302,7 +303,7 @@ impl Tx<'_> {
         value: &wire::Field,
         changed: bool,
     ) -> Result<()> {
-        // Retained legacy claims survive unrelated saves; retyping changes their interpretation.
+        // An unrelated save repeats stored claims as they are; retyping changes their meaning.
         if changed && is_equipment_field(kind, value) {
             self.validate_field(kind, value)
         } else {
@@ -393,35 +394,6 @@ impl Tx<'_> {
         }
         Ok(())
     }
-    fn software_value<'a>(
-        &self,
-        target: AssetRef,
-        changes: Changes<'a>,
-        name: &str,
-    ) -> Result<Option<Cow<'a, str>>> {
-        if let Some(field) = changes.get(name) {
-            return match field.value.as_ref() {
-                Some(field::Value::Text(value)) => Ok(Some(Cow::Borrowed(value))),
-                Some(field::Value::Clear(EXPLICIT_CLEAR)) => Ok(None),
-                _ => Err(Error::Corrupt),
-            };
-        }
-        if matches!(changes, Changes::Full(_)) {
-            return Ok(None);
-        }
-        let Some(mut row) = self.get(&format!("{}/intent/{name}", asset_key(target)))? else {
-            return Ok(None);
-        };
-        match number(&row, "vtype")? {
-            1 => match row.remove("vtext") {
-                Some(Value::String(value)) => Ok(Some(Cow::Owned(value))),
-                _ => Err(Error::Corrupt),
-            },
-            4 => Ok(None),
-            _ => Err(Error::Corrupt),
-        }
-    }
-
     pub(super) fn validate_software_state(
         &self,
         target: AssetRef,
@@ -437,34 +409,28 @@ impl Tx<'_> {
         kind: K,
         changes: Changes<'_>,
     ) -> Result<()> {
-        if kind == K::SoftwareRelease
-            && RELEASE_IDENTITY.iter().any(|name| changes.touches(name))
-            && self.release_is_installed(target)?
-        {
-            for name in RELEASE_IDENTITY {
-                if changes.touches(name)
-                    && let Some(prior) =
-                        self.get(&format!("{}/intent/{name}", asset_key(target)))?
-                    && prior.get("vtext").and_then(Value::as_str).is_some()
-                    && !changes.preserves(name, &prior)
-                {
-                    return Err(Error::Conflict);
-                }
-            }
+        // A concrete runtime ID/lifetime cannot mutate into a replacement.
+        // A deployment keeps continuity; a new container gets a new identity.
+        let identity: &[&str] = match kind {
+            K::SoftwareRelease => &RELEASE_IDENTITY,
+            K::Container => &CONTAINER_IDENTITY,
+            _ => return Ok(()),
+        };
+        if !identity.iter().any(|name| changes.touches(name)) {
+            return Ok(());
         }
-        if kind == K::Container {
-            // A concrete runtime ID/lifetime cannot mutate into a replacement.
-            // A deployment keeps continuity; a new container gets a new identity.
-            for name in CONTAINER_IDENTITY {
-                if changes.touches(name)
-                    && let Some(prior) =
-                        self.get(&format!("{}/intent/{name}", asset_key(target)))?
-                    && prior.get("vtext").and_then(Value::as_str).is_some()
-                    && !changes.preserves(name, &prior)
-                {
-                    return Err(Error::Conflict);
-                }
-            }
+        let Some(stored) = self.resource(target.asset)? else {
+            return Ok(());
+        };
+        let replaced = identity.iter().any(|name| {
+            changes.touches(name)
+                && stored
+                    .get(*name)
+                    .and_then(Value::as_str)
+                    .is_some_and(|prior| !changes.preserves(name, prior))
+        });
+        if replaced && (kind == K::Container || self.release_is_installed(target)?) {
+            return Err(Error::Conflict);
         }
         Ok(())
     }

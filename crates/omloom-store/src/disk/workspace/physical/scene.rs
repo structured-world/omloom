@@ -81,7 +81,7 @@ impl Tx<'_> {
         }
         let keys = targets.iter().map(|v| text(asset_key(*v))).collect();
         let rows = self.query(
-            "UNWIND $keys AS key MATCH (a:OmRow {key:key}) RETURN properties(a) AS p LIMIT 128",
+            "UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key}) RETURN properties(a) AS p LIMIT 128",
             params([("keys", Value::Array(keys))]),
         )?;
         if rows.len() != targets.len() {
@@ -89,7 +89,7 @@ impl Tx<'_> {
         }
         let mut kinds = BTreeMap::new();
         for row in &rows {
-            let subject = target(row)?;
+            let subject = stored::resource(row)?;
             if !targets.contains(&subject) {
                 return Err(Error::Conflict);
             }
@@ -200,7 +200,7 @@ impl Tx<'_> {
         let mut bindings = BTreeMap::new();
         let mut cables = BTreeSet::new();
         for edge in ["OmRelationFrom", "OmRelationTo"] {
-            let rows=self.query(&format!("UNWIND $ports AS key MATCH (p:OmRow {{key:key}})<-[:{edge}]-(r:OmRow) WHERE r.parent='relations' AND r.kind=$kind RETURN properties(r) AS p LIMIT 257"),params([("ports",Value::Array(ports.clone())),("kind",int(wire::RelationKind::ConnectedTo as u64)?)]))?;
+            let rows=self.query(&format!("UNWIND $ports AS key MATCH (p:OmAsset {{asset_id:key}})-[:{edge}]-(r:OmRow) WHERE r.parent='relations' AND r.kind=$kind RETURN properties(r) AS p LIMIT 257"),params([("ports",Value::Array(ports.clone())),("kind",int(wire::RelationKind::ConnectedTo as u64)?)]))?;
             if rows.len() > 256 {
                 return Err(Error::Limit);
             }
@@ -226,7 +226,7 @@ impl Tx<'_> {
             return Err(Error::Limit);
         }
         let rows = self.query(
-            "UNWIND $keys AS key MATCH (a:OmRow {key:key}) RETURN properties(a) AS p LIMIT 64",
+            "UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key}) RETURN properties(a) AS p LIMIT 64",
             params([(
                 "keys",
                 Value::Array(cables.iter().map(|v| text(asset_key(*v))).collect()),
@@ -235,7 +235,7 @@ impl Tx<'_> {
         let mut allowed = BTreeMap::new();
         let mut parents = Vec::new();
         for row in rows {
-            let cable = target(&row)?;
+            let cable = stored::resource(&row)?;
             let kind = wire::AssetKind::Cable as i32;
             if cables.contains(&cable)
                 && number(&row, "kind")? == kind as u64

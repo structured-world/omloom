@@ -212,7 +212,7 @@ impl RecordedGraph {
 
 impl Tx<'_> {
     fn power_upstream(&self, keys: Vec<Value>, limit: usize) -> Result<Vec<Properties>> {
-        self.query("UNWIND $keys AS key MATCH (a:OmRow {key:key})-[:OmRelationFrom]->(r:OmRow) WHERE r.parent='relations' AND r.kind=$kind AND r.incarnation=a.incarnation RETURN {asset:r.asset,incarnation:r.incarnation,to_asset:r.to_asset,to_incarnation:r.to_incarnation} AS p LIMIT $limit", params([("keys",Value::Array(keys)),("kind",int(wire::RelationKind::PoweredBy as u64)?),("limit",int(limit as u64)?)]))
+        self.query("UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key})-[:OmRelationFrom]->(r:OmRow) WHERE r.parent='relations' AND r.kind=$kind AND r.incarnation=a.incarnation RETURN {asset:r.asset,incarnation:r.incarnation,to_asset:r.to_asset,to_incarnation:r.to_incarnation} AS p LIMIT $limit", params([("keys",Value::Array(keys)),("kind",int(wire::RelationKind::PoweredBy as u64)?),("limit",int(limit as u64)?)]))
     }
     pub(in crate::disk::workspace) fn power_inputs(
         &self,
@@ -231,9 +231,9 @@ impl Tx<'_> {
         if rack {
             // A rack has no direct supply assertion. Offer inputs of explicitly installed devices, without inferring an A/B pair.
             subjects.clear();
-            let installed = self.query("MATCH (a:OmRow {key:$rack})<-[:OmRelationTo]-(r:OmRow)<-[:OmRelationFrom]-(d:OmRow) WHERE r.parent='relations' AND r.kind=$kind AND r.to_incarnation=a.incarnation AND r.incarnation=d.incarnation RETURN {asset:d.asset,incarnation:d.incarnation,kind:d.kind,adoption:d.adoption} AS p LIMIT 64", params([("rack",text(asset_key(anchor))),("kind",int(wire::RelationKind::InstalledIn as u64)?)]))?;
+            let installed = self.query("MATCH (a:OmAsset {asset_id:$rack})<-[:OmRelationTo]-(r:OmRow)<-[:OmRelationFrom]-(d:OmAsset) WHERE r.parent='relations' AND r.kind=$kind AND r.to_incarnation=a.incarnation AND r.incarnation=d.incarnation RETURN {asset_id:d.asset_id,incarnation:d.incarnation,kind:d.kind,adoption:d.adoption} AS p LIMIT 64", params([("rack",text(asset_key(anchor))),("kind",int(wire::RelationKind::InstalledIn as u64)?)]))?;
             for row in installed {
-                let asset = target(&row)?;
+                let asset = stored::resource(&row)?;
                 let kind = number(&row, "kind")? as i32;
                 if eligible(kind)
                     && number(&row, "adoption")? == wire::Adoption::Adopted as u64
@@ -277,9 +277,9 @@ impl Tx<'_> {
             .iter()
             .map(|&target| text(asset_key(target)))
             .collect();
-        let rows = self.query("UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption,name:n.name} AS p LIMIT 128", params([("keys",Value::Array(keys))]))?;
+        let rows = self.query("UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN {asset_id:n.asset_id,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption,name:n.name} AS p LIMIT 128", params([("keys",Value::Array(keys))]))?;
         for row in rows {
-            let asset = target(&row)?;
+            let asset = stored::resource(&row)?;
             let kind = number(&row, "kind")? as i32;
             if !targets.contains(&asset)
                 || !eligible(kind)
@@ -327,14 +327,14 @@ impl Tx<'_> {
                 .map(|&n| text(asset_key(n)))
                 .collect();
             let rows = self.query(
-                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption,name:n.name} AS p LIMIT 128",
+                "UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN {asset_id:n.asset_id,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption,name:n.name} AS p LIMIT 128",
                 params([("keys", Value::Array(keys))]),
             )?;
             let mut restricted = rows.len() != width;
             let mut unsupported = false;
             let mut seen = [false; graph::MAX_NODES];
             for row in rows {
-                let asset = target(&row)?;
+                let asset = stored::resource(&row)?;
                 let Some(&index) = recorded.indices.get(&asset) else {
                     restricted = true;
                     continue;

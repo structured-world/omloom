@@ -440,7 +440,7 @@ impl Tx<'_> {
     ) -> Result<wire::AssetKind> {
         self.selection(context, working, write)?
             .contains(target, self)?;
-        let row = self.get(&asset_key(target))?.ok_or(Error::Missing)?;
+        let row = self.resource(target.asset)?.ok_or(Error::Missing)?;
         Self::physical_metadata_access(context, target, &row, write)
     }
     fn physical_metadata_access(
@@ -449,7 +449,7 @@ impl Tx<'_> {
         row: &Properties,
         write: bool,
     ) -> Result<wire::AssetKind> {
-        if target(row)? != expected {
+        if stored::resource(row)? != expected {
             return Err(Error::Conflict);
         }
         if number(row, "adoption")? != wire::Adoption::Adopted as u64 {

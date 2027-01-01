@@ -331,8 +331,8 @@ impl Tx<'_> {
         let mut visible = BTreeSet::new();
         if !ports.is_empty() {
             let keys = ports.iter().map(|p| text(asset_key(*p))).collect();
-            for row in self.query("UNWIND $keys AS key MATCH (p:OmRow {key:key}) RETURN {asset:p.asset,incarnation:p.incarnation,kind:p.kind,adoption:p.adoption} AS p LIMIT 50",params([("keys",Value::Array(keys))]))? {
-                let target=target(&row)?;
+            for row in self.query("UNWIND $keys AS key MATCH (p:OmAsset {asset_id:key}) RETURN {asset_id:p.asset_id,incarnation:p.incarnation,kind:p.kind,adoption:p.adoption} AS p LIMIT 50",params([("keys",Value::Array(keys))]))? {
+                let target=stored::resource(&row)?;
                 if number(&row,"kind")?==wire::AssetKind::Port as u64&&number(&row,"adoption")?==wire::Adoption::Adopted as u64&&context.readable(target,wire::AssetKind::Port as i32)&&context.field(target,wire::AssetKind::Port as i32,"relations",false){visible.insert(target);}
             }
         }

@@ -7,6 +7,9 @@ mod owned;
 mod paging;
 mod unowned;
 
+/// Binds every stored resource to `a`; each of its callers narrows it further.
+const ALL_RESOURCES: &str = "MATCH (a:OmAsset)";
+
 struct ContextWrite {
     target: AssetRef,
     prefix: Option<AssetRef>,
@@ -162,9 +165,9 @@ pub(super) fn ownership_clause(
             continue;
         }
         let owner = if reverse {
-            "r.to_asset=p.asset AND r.to_incarnation=p.incarnation AND r.asset=a.asset AND r.incarnation=a.incarnation"
+            "r.to_asset=p.asset_id AND r.to_incarnation=p.incarnation AND r.asset=a.asset_id AND r.incarnation=a.incarnation"
         } else {
-            "r.asset=p.asset AND r.incarnation=p.incarnation AND r.to_asset=a.asset AND r.to_incarnation=a.incarnation"
+            "r.asset=p.asset_id AND r.incarnation=p.incarnation AND r.to_asset=a.asset_id AND r.to_incarnation=a.incarnation"
         };
         terms.push(format!(
             "({owner} AND (CASE {} ELSE false END))",
@@ -197,19 +200,19 @@ fn ownership_steps(children: bool, reverse: bool, other: &[wire::RelationKind]) 
         .collect();
     let kinds = Vec::from_iter(kinds);
     let start = if children {
-        format!("MATCH ({near}:OmRow {{key:key}})")
+        format!("MATCH ({near}:OmAsset {{asset_id:key}})")
     } else {
         debug_assert!(other.is_empty(), "other relations lead only to children");
         let owned = Vec::from_iter(groups.values().flatten().collect::<BTreeSet<_>>());
         format!(
-            "MATCH ({near}:OmRow {{key:key}}) WHERE {near}.kind IN {owned:?} WITH key, {near} MATCH ({near})"
+            "MATCH ({near}:OmAsset {{asset_id:key}}) WHERE {near}.kind IN {owned:?} WITH key, {near} MATCH ({near})"
         )
     };
     [
         format!(
             "{start}{first}(r:OmRow) WHERE r.parent='relations' AND r.kind IN {kinds:?} WITH key, {near}, r"
         ),
-        format!("MATCH (r){second}({far}:OmRow)"),
+        format!("MATCH (r){second}({far}:OmAsset)"),
     ]
 }
 
@@ -229,7 +232,7 @@ pub(super) fn browse_clause(
     child_kinds: &[wire::AssetKind],
 ) -> String {
     format!(
-        "r.parent='relations' AND p.parent='assets' AND p.key<>a.key AND p.adoption={} AND {} AND {} AND {}",
+        "r.parent='relations' AND p.asset_id<>a.asset_id AND p.adoption={} AND {} AND {} AND {}",
         wire::Adoption::Adopted as i32,
         visible_clause_for(context, Some("relations"), values, "p"),
         visible_clause_for(context, Some("relations"), values, "a"),
@@ -305,7 +308,7 @@ impl Tx<'_> {
         };
         values.insert("key".into(), text(asset_key(target)));
         values.insert("offset".into(), int(offset)?);
-        let mut rows=self.raw(&format!("MATCH (p:OmRow {{key:$key}})-[:OmRelationFrom|OmRelationTo]-(r:OmRow)-[:OmRelationFrom|OmRelationTo]-(a:OmRow) WHERE a.parent='assets' AND a.key<>p.key AND a.adoption={} AND {permitted} AND {local} RETURN DISTINCT properties(r) AS r, properties(a) AS a ORDER BY r.key SKIP $offset LIMIT 26",wire::Adoption::Adopted as i32),values)?;
+        let mut rows=self.raw(&format!("MATCH (p:OmAsset {{asset_id:$key}})-[:OmRelationFrom|OmRelationTo]-(r:OmRow)-[:OmRelationFrom|OmRelationTo]-(a:OmAsset) WHERE a.asset_id<>p.asset_id AND a.adoption={} AND {permitted} AND {local} RETURN DISTINCT properties(r) AS r, properties(a) AS a ORDER BY r.key SKIP $offset LIMIT 26",wire::Adoption::Adopted as i32),values)?;
         let next = if rows.len() > 25 {
             rows.truncate(25);
             Some(format!(
@@ -323,7 +326,7 @@ impl Tx<'_> {
             else {
                 return Err(Error::Corrupt);
             };
-            related.insert(super::super::target(&a)?, a);
+            related.insert(stored::resource(&a)?, a);
             relations.push(super::super::inventory::relation_projection(&r)?);
         }
         Ok(RelationPage {
@@ -357,7 +360,7 @@ impl Tx<'_> {
                     Value::Array(frontier.iter().map(text).collect()),
                 );
                 let path = ownership_match(false, reverse, &[]);
-                let rows = self.raw(&format!("UNWIND $keys AS key {path} WHERE {owner} RETURN DISTINCT p.key AS key LIMIT 1025"), values)?;
+                let rows = self.raw(&format!("UNWIND $keys AS key {path} WHERE {owner} RETURN DISTINCT p.asset_id AS key LIMIT 1025"), values)?;
                 for row in rows {
                     next.insert(string(&row, "key")?);
                 }
@@ -409,7 +412,7 @@ impl Tx<'_> {
                     Value::Array(frontier.iter().map(text).collect()),
                 );
                 let path = ownership_match(false, reverse, &[]);
-                let rows=self.raw(&format!("UNWIND $keys AS key {path} WHERE {owner} RETURN DISTINCT p.key AS parent, a.key AS child LIMIT 1025"),values)?;
+                let rows=self.raw(&format!("UNWIND $keys AS key {path} WHERE {owner} RETURN DISTINCT p.asset_id AS parent, a.asset_id AS child LIMIT 1025"),values)?;
                 for row in rows {
                     let parent = string(&row, "parent")?;
                     let child = string(&row, "child")?;
@@ -476,7 +479,7 @@ fn scope_clause(scope: &Scope, values: &mut HashMap<String, Value>, alias: &str)
                 .iter()
                 .map(|t| {
                     format!(
-                        "({alias}.key={} AND {alias}.incarnation={})",
+                        "({alias}.asset_id={} AND {alias}.incarnation={})",
                         parameter(values, text(asset_key(*t))),
                         parameter(values, text(t.incarnation.to_string()))
                     )
@@ -601,23 +604,6 @@ pub(super) fn kind_for_view(view: api::View) -> &'static [wire::AssetKind] {
             K::Container,
         ],
     }
-}
-fn value_clause(
-    value: &wire::Field,
-    alias: &str,
-    values: &mut HashMap<String, Value>,
-) -> Result<String> {
-    let (kind, column, value) = match value.value.as_ref().ok_or(Error::Invalid)? {
-        field::Value::Text(s) => (1, "vtext", text(s)),
-        field::Value::Integer(n) => (2, "vint", Value::Int(*n)),
-        field::Value::Flag(b) => (3, "vflag", Value::Bool(*b)),
-        field::Value::Clear(EXPLICIT_CLEAR) => return Ok(format!("{alias}.vtype=4")),
-        _ => return Err(Error::Invalid),
-    };
-    Ok(format!(
-        "{alias}.vtype={kind} AND {alias}.{column}={}",
-        parameter(values, value)
-    ))
 }
 
 impl Store {
@@ -768,16 +754,13 @@ impl Store {
         let mut values = HashMap::new();
         let sort = match query.sort.as_str() {
             "" | "name" => format!(
-                "CASE WHEN {} THEN a.name_sort ELSE a.asset END",
+                "CASE WHEN {} THEN a.name_sort ELSE a.asset_id END",
                 visible_clause(context, Some("name"), &mut values)
             ),
             "kind" => "a.kind".into(),
             _ => return Err(Error::Invalid),
         };
-        let mut clauses = vec![
-            "a.parent='assets'".to_owned(),
-            visible_clause(context, None, &mut values),
-        ];
+        let mut clauses = vec![visible_clause(context, None, &mut values)];
         if let Reading::Uncounted { after: Some(shown) } = reading {
             // Placed with the resource's own conditions, so that rows already shown
             // are dropped before any parent probe or join is paid for them.
@@ -806,7 +789,7 @@ impl Store {
                         .collect(),
                 ),
             );
-            clauses.push(format!("a.key IN {sites}"));
+            clauses.push(format!("a.asset_id IN {sites}"));
             site_entry = Some(sites);
         }
         if query.require_physical_read {
@@ -836,10 +819,10 @@ impl Store {
                     ),
                 );
                 format!(
-                    "UNWIND {keys} AS selected_ref MATCH (a:OmRow {{key:selected_ref.key}}) WHERE a.incarnation=selected_ref.incarnation"
+                    "UNWIND {keys} AS selected_ref MATCH (a:OmAsset {{asset_id:selected_ref.key}}) WHERE a.incarnation=selected_ref.incarnation"
                 )
             }
-            None => "MATCH (a:OmRow {parent:'assets'})".to_owned(),
+            None => ALL_RESOURCES.to_owned(),
         };
         let mut prefix_membership_entry = false;
         // Alternative entries sharing one tail. Those of a counted reading cannot overlap.
@@ -1011,15 +994,16 @@ impl Store {
                         view,
                         &child_kinds,
                     ));
-                    clauses.push("a.parent='assets'".into());
+                    clauses.push("true".into());
                 } else if query.responsibility.is_none() {
                     let sources = owned::child_sources(context, &mut values, &owners, &child_kinds);
                     if sources.is_empty() {
                         // Nothing can be below: start from no key rather than from every
                         // resource.
                         let keys = parameter(&mut values, Value::Array(Vec::new()));
-                        entry =
-                            format!("UNWIND {keys} AS level_key MATCH (a:OmRow {{key:level_key}})");
+                        entry = format!(
+                            "UNWIND {keys} AS level_key MATCH (a:OmAsset {{asset_id:level_key}})"
+                        );
                     } else {
                         clauses.push(visible_clause(context, Some("relations"), &mut values));
                         separate_entries = Some(sources);
@@ -1033,7 +1017,7 @@ impl Store {
                     let keys = parameter(&mut values, Value::Array(keys));
                     let kinds: Vec<_> = owners.iter().map(|(_, kind)| *kind).collect();
                     entry = format!(
-                        "UNWIND {keys} AS root_key MATCH (p:OmRow {{key:root_key}})-[:OmRelationFrom|OmRelationTo]-(r:OmRow)-[:OmRelationFrom|OmRelationTo]-(a:OmRow)"
+                        "UNWIND {keys} AS root_key MATCH (p:OmAsset {{asset_id:root_key}})-[:OmRelationFrom|OmRelationTo]-(r:OmRow)-[:OmRelationFrom|OmRelationTo]-(a:OmAsset)"
                     );
                     bindings.extend(["p".into(), "r".into()]);
                     clauses.push(browse_clause(
@@ -1055,8 +1039,9 @@ impl Store {
                 };
                 let resources = if browse_roots.is_empty() {
                     if let Some(sites) = &site_entry {
-                        entry =
-                            format!("UNWIND {sites} AS site_key MATCH (a:OmRow {{key:site_key}})");
+                        entry = format!(
+                            "UNWIND {sites} AS site_key MATCH (a:OmAsset {{asset_id:site_key}})"
+                        );
                     }
                     tx.unowned(&read, &entry, view, &child_kinds)?
                 } else {
@@ -1073,11 +1058,13 @@ impl Store {
                     // Every condition so far is settled by the selected keys.
                     let keys = resources
                         .iter()
-                        .map(|resource| text(format!("asset/{}", resource.asset)))
+                        .map(|resource| text(resource.asset.to_string()))
                         .collect();
                     let keys = parameter(&mut values, Value::Array(keys));
-                    entry = format!("UNWIND {keys} AS level_key MATCH (a:OmRow {{key:level_key}})");
-                    clauses = vec!["a.parent='assets'".to_owned()];
+                    entry = format!(
+                        "UNWIND {keys} AS level_key MATCH (a:OmAsset {{asset_id:level_key}})"
+                    );
+                    clauses = vec!["true".to_owned()];
                 }
             }
         }
@@ -1121,12 +1108,12 @@ impl Store {
                     ),
                 );
                 entry = format!(
-                    "UNWIND {scopes} AS prefix_scope MATCH (membership:OmRow {{to_asset:prefix_scope.asset}}) WHERE membership.parent='relations' AND membership.kind={} AND membership.to_incarnation=prefix_scope.incarnation MATCH (a:OmRow {{key:'asset/'+membership.asset}}) WHERE a.incarnation=membership.incarnation WITH a",
+                    "UNWIND {scopes} AS prefix_scope MATCH (membership:OmRow {{to_asset:prefix_scope.asset}}) WHERE membership.parent='relations' AND membership.kind={} AND membership.to_incarnation=prefix_scope.incarnation MATCH (a:OmAsset {{asset_id:membership.asset}}) WHERE a.incarnation=membership.incarnation WITH a",
                     wire::RelationKind::MemberOf as i32
                 );
             }
             let mut selected = vec![format!(
-                "a.key IN {}",
+                "a.asset_id IN {}",
                 parameter(
                     &mut values,
                     Value::Array(roots.iter().map(|t| text(asset_key(*t))).collect())
@@ -1147,7 +1134,7 @@ impl Store {
                     } else {
                         let owner_id = parameter(&mut values, text(owner.asset.to_string()));
                         let owner_inc = parameter(&mut values, text(owner.incarnation.to_string()));
-                        selected.push(format!("(a.kind={} AND {member_visible} AND EXISTS {{ MATCH (membership:OmRow {{asset:a.asset}}) WHERE membership.parent='relations' AND membership.kind={} AND membership.incarnation=a.incarnation AND membership.to_asset={owner_id} AND membership.to_incarnation={owner_inc} }})", wire::AssetKind::AddressReference as i32, wire::RelationKind::MemberOf as i32));
+                        selected.push(format!("(a.kind={} AND {member_visible} AND EXISTS {{ MATCH (membership:OmRow {{asset:a.asset_id}}) WHERE membership.parent='relations' AND membership.kind={} AND membership.incarnation=a.incarnation AND membership.to_asset={owner_id} AND membership.to_incarnation={owner_inc} }})", wire::AssetKind::AddressReference as i32, wire::RelationKind::MemberOf as i32));
                     }
                 }
                 let space = match scope {
@@ -1227,7 +1214,7 @@ impl Store {
                     ),
                 );
                 let members = format!(
-                    "UNWIND {scopes} AS prefix_scope MATCH (membership:OmRow {{to_asset:prefix_scope.asset}}) WHERE membership.parent='relations' AND membership.kind={} AND membership.to_incarnation=prefix_scope.incarnation MATCH (a:OmRow {{key:'asset/'+membership.asset}}) WHERE a.incarnation=membership.incarnation AND a.kind={} OPTIONAL MATCH (ns:OmRow {{key:'network/'+a.asset+'/'+a.incarnation}}) WITH a, ns",
+                    "UNWIND {scopes} AS prefix_scope MATCH (membership:OmRow {{to_asset:prefix_scope.asset}}) WHERE membership.parent='relations' AND membership.kind={} AND membership.to_incarnation=prefix_scope.incarnation MATCH (a:OmAsset {{asset_id:membership.asset}}) WHERE a.incarnation=membership.incarnation AND a.kind={} OPTIONAL MATCH (ns:OmRow {{key:'network/'+a.asset_id+'/'+a.incarnation}}) WITH a, ns",
                     wire::RelationKind::MemberOf as i32,
                     wire::AssetKind::AddressReference as i32
                 );
@@ -1240,7 +1227,7 @@ impl Store {
                     )
                 };
                 let allocations = format!(
-                    "{network_entry} MATCH (a:OmRow {{key:'asset/'+ns.asset}}) WHERE a.incarnation=ns.incarnation AND a.kind IN [{},{}] WITH a, ns",
+                    "{network_entry} MATCH (a:OmAsset {{asset_id:ns.asset}}) WHERE a.incarnation=ns.incarnation AND a.kind IN [{},{}] WITH a, ns",
                     wire::AssetKind::Prefix as i32,
                     wire::AssetKind::IpAddress as i32
                 );
@@ -1282,7 +1269,7 @@ impl Store {
                             .collect::<Result<_>>()?,
                     ),
                 );
-                clauses.push(format!("NOT a.key IN {excluded}"));
+                clauses.push(format!("NOT a.asset_id IN {excluded}"));
             }
         }
         let term = query.search.trim().to_lowercase();
@@ -1303,7 +1290,7 @@ impl Store {
             && (!level_only || reading != Reading::Counted)
             && !text_only
         {
-            predicate_joins.push(" OPTIONAL MATCH (local_ip:OmRow) WHERE local_ip.key='network/'+a.asset+'/'+a.incarnation".into());
+            predicate_joins.push(" OPTIONAL MATCH (local_ip:OmRow) WHERE local_ip.key='network/'+a.asset_id+'/'+a.incarnation".into());
             bindings.push("local_ip".into());
             clauses.push(format!(
                 "(NOT (a.kind IN [{},{}]) OR NOT ({}))",
@@ -1314,20 +1301,23 @@ impl Store {
         }
         if !term.is_empty() {
             if term.parse::<AssetId>().is_ok() {
-                clauses.push(format!("a.asset={}", parameter(&mut values, text(&term))));
+                clauses.push(format!(
+                    "a.asset_id={}",
+                    parameter(&mut values, text(&term))
+                ));
             } else if let Ok(ip) = term.parse::<std::net::IpAddr>() {
                 let literal = parameter(&mut values, text(ip.to_string()));
                 let cidr = parameter(&mut values, text(format!("{ip}/")));
                 if level_only || prefix_membership_entry {
                     predicate_joins.push(
-                        " MATCH (ip:OmRow {key:'network/'+a.asset+'/'+a.incarnation})".into(),
+                        " MATCH (ip:OmRow {key:'network/'+a.asset_id+'/'+a.incarnation})".into(),
                     );
                     clauses.push(format!(
                         "(ip.cidr STARTS WITH {cidr} OR ip.address={literal})"
                     ));
                 } else {
                     entry = format!(
-                        "MATCH (ip:OmRow {{parent:'networks'}}) WHERE ip.cidr STARTS WITH {cidr} OR ip.address={literal} MATCH (a:OmRow) WHERE a.key='asset/'+ip.asset"
+                        "MATCH (ip:OmRow {{parent:'networks'}}) WHERE ip.cidr STARTS WITH {cidr} OR ip.address={literal} MATCH (a:OmAsset {{asset_id:ip.asset}})"
                     );
                 }
                 clauses.push("ip.incarnation=a.incarnation".into());
@@ -1340,39 +1330,12 @@ impl Store {
                     wire::AssetKind::AddressReference as i32
                 ));
             } else {
-                let mut searchable = vec![
-                    "name".to_owned(),
-                    "description".to_owned(),
-                    "serial".to_owned(),
-                    "dns_name".to_owned(),
-                ];
-                searchable.extend(
-                    definitions
-                        .iter()
-                        .filter(|d| d.searchable && !d.retired)
-                        .map(|d| d.id.clone()),
-                );
-                let mut value_matches = vec![format!(
-                    "(CASE WHEN s.vtype=1 THEN toLower(s.vtext) CONTAINS {} ELSE false END)",
-                    parameter(&mut values, text(&term))
-                )];
-                if let Ok(integer) = term.parse::<i64>() {
-                    value_matches.push(format!(
-                        "(CASE WHEN s.vtype=2 THEN s.vint={} ELSE false END)",
-                        parameter(&mut values, Value::Int(integer))
-                    ));
+                let narrowed = level_only || prefix_membership_entry;
+                let search = tx.text_search(context, &term, &definitions, narrowed, &mut values)?;
+                if let Some(found) = search.entry {
+                    entry = found;
                 }
-                if term == "true" || term == "false" {
-                    value_matches.push(format!(
-                        "(CASE WHEN s.vtype=3 THEN s.vflag={} ELSE false END)",
-                        parameter(&mut values, Value::Bool(term == "true"))
-                    ));
-                }
-                let fields = parameter(&mut values, strings(&searchable));
-                let matches = value_matches.join(" OR ");
-                let matching = format!(
-                    "MATCH (s:OmRow {{layer:'intent'}}) WHERE s.field IN {fields} AND ({matches})"
-                );
+                clauses.push(search.clause);
                 if text_only {
                     clauses.retain(|clause| clause != "true");
                     let read = level::LevelRead {
@@ -1382,38 +1345,12 @@ impl Store {
                         values: &values,
                         omit_host_local,
                     };
-                    whole = Some(tx.found(&read, &matching)?);
+                    whole = Some(tx.candidates(&read, &entry, values.clone(), |_| true)?);
                 }
-                if level_only || prefix_membership_entry {
-                    predicate_joins.push(format!(" MATCH (s:OmRow {{parent:a.key}}) WHERE s.layer='intent' AND s.field IN {fields} AND ({matches})"));
-                } else {
-                    entry = format!("{matching} MATCH (a:OmRow) WHERE a.key=s.parent");
-                }
-                bindings.push("s".into());
-                let search_scopes: Vec<_> = searchable
-                    .iter()
-                    .filter_map(|f| {
-                        let allowed = visible_clause(context, Some(f), &mut values);
-                        if allowed == "false" {
-                            return None;
-                        }
-                        let field = format!("s.field={}", parameter(&mut values, text(f)));
-                        Some(if allowed == "true" {
-                            field
-                        } else {
-                            format!("({field} AND {allowed})")
-                        })
-                    })
-                    .collect();
-                clauses.push(if search_scopes.is_empty() {
-                    "false".into()
-                } else {
-                    format!("({})", search_scopes.join(" OR "))
-                });
             }
         }
         if network_scope && separate_entries.is_none() {
-            predicate_joins.push(format!(" WITH {}, 'network/'+a.asset+'/'+a.incarnation AS scope_key OPTIONAL MATCH (ns:OmRow) WHERE ns.key=scope_key",bindings.join(", ")));
+            predicate_joins.push(format!(" WITH {}, 'network/'+a.asset_id+'/'+a.incarnation AS scope_key OPTIONAL MATCH (ns:OmRow) WHERE ns.key=scope_key",bindings.join(", ")));
             bindings.push("ns".into());
         }
         if query.unplaced {
@@ -1426,12 +1363,12 @@ impl Store {
             // Preserve search and namespace bindings before the indexed placement probes.
             for (path, kinds, flag) in [
                 (
-                    "(probe:OmRow {key:a.key})-[:OmRelationFrom]->(placement:OmRow)",
+                    "(probe:OmAsset {asset_id:a.asset_id})-[:OmRelationFrom]->(placement:OmRow)",
                     &[wire::RelationKind::InstalledIn as i32][..],
                     "installed",
                 ),
                 (
-                    "(probe:OmRow {key:a.key})<-[:OmRelationTo]-(placement:OmRow)",
+                    "(probe:OmAsset {asset_id:a.asset_id})<-[:OmRelationTo]-(placement:OmRow)",
                     &[
                         wire::RelationKind::Contains as i32,
                         wire::RelationKind::HasPort as i32,
@@ -1454,37 +1391,41 @@ impl Store {
                     .as_ref()
                     .and_then(|value| value.value.as_ref())
             {
-                // Display/sort names already live on the root, including derived
-                // address labels that have no intent/name row.
+                // The name of an address is derived from it, not accepted, and is
+                // matched as well.
                 clauses.push(visible_clause(context, Some("name"), &mut values));
                 clauses.push(format!("a.name={}", parameter(&mut values, text(name))));
                 continue;
             }
+            let value = predicate.value.as_ref().ok_or(Error::Invalid)?;
+            if let Some(accepted) = resource::built_in(&predicate.field) {
+                clauses.push(visible_clause(context, Some(&predicate.field), &mut values));
+                clauses.push(
+                    accepted.condition("a", value, |operand| parameter(&mut values, operand))?,
+                );
+                continue;
+            }
             let alias = format!("f{index}");
             let network = network_column(&predicate.field);
-            let lookup = if network {
-                format!(
-                    "CASE WHEN a.kind={} THEN 'group/'+a.asset+'/'+a.incarnation ELSE 'network/'+a.asset+'/'+a.incarnation END",
-                    wire::AssetKind::AddressGroup as i32
-                )
-            } else {
-                format!(
-                    "a.key+'/intent/'+{}",
-                    parameter(&mut values, text(&predicate.field))
-                )
-            };
             // Bind conditional keys before point MATCH so every branch uses
             // the same correlated indexed access path.
             if network {
+                let lookup = format!(
+                    "CASE WHEN a.kind={} THEN 'group/'+a.asset_id+'/'+a.incarnation ELSE 'network/'+a.asset_id+'/'+a.incarnation END",
+                    wire::AssetKind::AddressGroup as i32
+                );
                 predicate_joins.push(format!(" WITH {}, {lookup} AS nk{index} MATCH ({alias}:OmRow) WHERE {alias}.key=nk{index}", bindings.join(", ")));
             } else {
-                predicate_joins.push(format!(" MATCH ({alias}:OmRow) WHERE {alias}.key={lookup}"));
+                let field = parameter(&mut values, text(&predicate.field));
+                predicate_joins.push(format!(
+                    " MATCH ({alias}:OmCustomValue) WHERE {alias}.value_id=a.asset_id+'/'+{field}"
+                ));
             }
             bindings.push(alias.clone());
             let value_alias = if predicate.field == "vrid" {
                 let group_alias = format!("g{index}");
                 let root_alias = format!("ga{index}");
-                predicate_joins.push(format!(" WITH {}, CASE WHEN a.kind={} THEN {alias}.key ELSE 'group/'+{alias}.group END AS gk{index} MATCH ({group_alias}:OmRow) WHERE {group_alias}.key=gk{index} MATCH ({root_alias}:OmRow) WHERE {root_alias}.key='asset/'+{group_alias}.asset", bindings.join(", "), wire::AssetKind::AddressGroup as i32));
+                predicate_joins.push(format!(" WITH {}, CASE WHEN a.kind={} THEN {alias}.key ELSE 'group/'+{alias}.group END AS gk{index} MATCH ({group_alias}:OmRow) WHERE {group_alias}.key=gk{index} MATCH ({root_alias}:OmAsset {{asset_id:{group_alias}.asset}})", bindings.join(", "), wire::AssetKind::AddressGroup as i32));
                 bindings.extend([group_alias.clone(), root_alias.clone()]);
                 clauses.push(format!("{root_alias}.incarnation={group_alias}.incarnation AND {root_alias}.adoption={}", wire::Adoption::Adopted as i32));
                 clauses.push(visible_clause_for(
@@ -1498,7 +1439,6 @@ impl Store {
                 alias.clone()
             };
             clauses.push(visible_clause(context, Some(&predicate.field), &mut values));
-            let value = predicate.value.as_ref().ok_or(Error::Invalid)?;
             if network {
                 let operand = match value.value.as_ref() {
                     Some(field::Value::Text(s)) => text(s),
@@ -1511,8 +1451,9 @@ impl Store {
                     parameter(&mut values, operand)
                 ));
             } else {
-                clauses.push(format!("{alias}.layer='intent'"));
-                clauses.push(value_clause(value, &alias, &mut values)?);
+                clauses.push(value::condition(&alias, value, |operand| {
+                    parameter(&mut values, operand)
+                })?);
             }
         }
         if let Some(filter) = &query.responsibility {
@@ -1526,7 +1467,7 @@ impl Store {
                 tx.responsibility_filter(context, filter)?
             } else {
                 let scoped = format!(
-                    "{entry}{} WITH {} WHERE {} RETURN DISTINCT {{asset:a.asset,incarnation:a.incarnation,kind:a.kind,adoption:a.adoption}} AS p LIMIT 4097",
+                    "{entry}{} WITH {} WHERE {} RETURN DISTINCT {{asset_id:a.asset_id,incarnation:a.incarnation,kind:a.kind,adoption:a.adoption}} AS p LIMIT 4097",
                     predicate_joins.join(""),
                     bindings.join(", "),
                     clauses.join(" AND ")
@@ -1538,20 +1479,24 @@ impl Store {
                 &mut values,
                 Value::Array(keys.into_iter().map(text).collect()),
             );
-            if entry == "MATCH (a:OmRow {parent:'assets'})" {
+            if entry == ALL_RESOURCES {
                 entry = format!(
-                    "UNWIND {keys} AS responsibility_key MATCH (a:OmRow {{key:responsibility_key}})"
+                    "UNWIND {keys} AS responsibility_key MATCH (a:OmAsset {{asset_id:responsibility_key}})"
                 );
             } else {
-                clauses.push(format!("a.key IN {keys}"));
+                clauses.push(format!("a.asset_id IN {keys}"));
             }
         }
         if let Some(keys) = site_entry
-            && entry == "MATCH (a:OmRow {parent:'assets'})"
+            && entry == ALL_RESOURCES
         {
-            entry = format!("UNWIND {keys} AS site_key MATCH (a:OmRow {{key:site_key}})");
+            entry = format!("UNWIND {keys} AS site_key MATCH (a:OmAsset {{asset_id:site_key}})");
         }
         clauses.retain(|clause| clause != "true");
+        if clauses.is_empty() {
+            // The entry already settled everything there was to check.
+            clauses.push("true".into());
+        }
         let tail = format!(
             "{} WITH {} WHERE {}",
             predicate_joins.join(""),
@@ -1572,7 +1517,7 @@ impl Store {
                 Value::Array(keys.into_iter().map(text).collect()),
             );
             for base in &mut bases {
-                base.push_str(&format!(" AND a.key IN {keys}"));
+                base.push_str(&format!(" AND a.asset_id IN {keys}"));
             }
         }
         if reading == Reading::Presence {
@@ -1580,7 +1525,7 @@ impl Store {
             for base in &bases {
                 if !tx
                     .raw(
-                        &format!("{base} RETURN a.key AS key LIMIT 1"),
+                        &format!("{base} RETURN a.asset_id AS key LIMIT 1"),
                         values.clone(),
                     )?
                     .is_empty()
@@ -1627,58 +1572,33 @@ impl Store {
             .map(|p| string(p, "key").map(text))
             .collect::<Result<_>>()?;
         let fetched = tx.query(
-            "UNWIND $keys AS key MATCH (a:OmRow) WHERE a.key=key RETURN properties(a) AS p LIMIT $ceiling",
-            params([("keys", Value::Array(keys.clone())), ("ceiling", Value::Int((MAX_PAGE + 1) as i64))]),
+            "UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key}) RETURN properties(a) AS p LIMIT $ceiling",
+            params([("keys", Value::Array(keys)), ("ceiling", Value::Int((MAX_PAGE + 1) as i64))]),
         )?;
         let mut by_key = fetched
             .into_iter()
-            .map(|row| Ok((string(&row, "key")?, row)))
+            .map(|row| Ok((string(&row, "asset_id")?, row)))
             .collect::<Result<BTreeMap<_, _>>>()?;
         let rows = selected
             .rows
             .iter()
             .map(|item| by_key.remove(&string(item, "key")?).ok_or(Error::Corrupt))
             .collect::<Result<Vec<_>>>()?;
-        let fields = tx.query("UNWIND $keys AS owner UNWIND $fields AS name MATCH (f:OmRow) WHERE f.key=owner+'/intent/'+name RETURN properties(f) AS p LIMIT $ceiling", params([
-            ("keys", Value::Array(keys)), ("fields", strings(&query.columns)),
-            ("ceiling", Value::Int((MAX_PAGE * MAX_FIELDS + 1) as i64)),
-        ]))?;
-        if fields.len() > MAX_PAGE * MAX_FIELDS {
-            return Err(Error::Limit);
-        }
-        let owners = rows
-            .iter()
-            .map(|row| {
-                let key = row
-                    .get("key")
-                    .and_then(Value::as_str)
-                    .ok_or(Error::Corrupt)?;
-                Ok((key, (target(row)?, number(row, "kind")? as i32)))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
+        let mut owners = BTreeMap::new();
         let mut grouped: BTreeMap<String, Vec<wire::Field>> = BTreeMap::new();
-        for f in &fields {
-            let key = f
-                .get("parent")
-                .and_then(Value::as_str)
-                .ok_or(Error::Corrupt)?;
-            let (owner, kind) = owners.get(key).ok_or(Error::Corrupt)?;
-            let name = f
-                .get("field")
-                .and_then(Value::as_str)
-                .ok_or(Error::Corrupt)?;
-            if !context.field(*owner, *kind, name, false) {
-                continue;
-            }
-            grouped
-                .entry(key.to_owned())
-                .or_default()
-                .push(super::super::inventory::read_field(f)?);
+        let accepted = tx.accepted_columns(&rows, &query.columns, |target, kind, name| {
+            context.field(target, kind, name, false)
+        })?;
+        for (row, fields) in rows.iter().zip(accepted) {
+            let target = stored::resource(row)?;
+            let kind = number(row, "kind")? as i32;
+            grouped.insert(asset_key(target), fields);
+            owners.insert(asset_key(target), (target, kind));
         }
         let network_keys = rows
             .iter()
             .map(|p| {
-                target(p).and_then(|t| {
+                stored::resource(p).and_then(|t| {
                     Ok(text(format!(
                         "{}/{}",
                         if number(p, "kind")? == wire::AssetKind::AddressGroup as u64 {
@@ -1710,7 +1630,7 @@ impl Store {
                 .map(|t| text(network::identity(t)))
                 .collect::<Vec<_>>();
             if !group_refs.is_empty() {
-                let settings = tx.query("UNWIND $groups AS selected MATCH (g:OmRow) WHERE g.key='group/'+selected MATCH (a:OmRow) WHERE a.key='asset/'+g.asset WITH a,g WHERE a.incarnation=g.incarnation AND a.adoption=$adopted RETURN properties(g) AS p LIMIT $ceiling", params([("groups", Value::Array(group_refs)), ("adopted", Value::Int(wire::Adoption::Adopted as i32 as i64)), ("ceiling", Value::Int((MAX_PAGE + 1) as i64))]))?;
+                let settings = tx.query("UNWIND $groups AS selected MATCH (g:OmRow) WHERE g.key='group/'+selected MATCH (a:OmAsset {asset_id:g.asset}) WITH a,g WHERE a.incarnation=g.incarnation AND a.adoption=$adopted RETURN properties(g) AS p LIMIT $ceiling", params([("groups", Value::Array(group_refs)), ("adopted", Value::Int(wire::Adoption::Adopted as i32 as i64)), ("ceiling", Value::Int((MAX_PAGE + 1) as i64))]))?;
                 for row in settings {
                     group_metadata.insert(target(&row)?, row);
                 }
@@ -1748,13 +1668,9 @@ impl Store {
         }
         let mut items = Vec::with_capacity(rows.len());
         for row in &rows {
-            let target = target(row)?;
+            let target = stored::resource(row)?;
             let kind = number(row, "kind")? as i32;
-            let key = row
-                .get("key")
-                .and_then(Value::as_str)
-                .ok_or(Error::Corrupt)?;
-            let fields = grouped.remove(key).unwrap_or_default();
+            let fields = grouped.remove(&asset_key(target)).unwrap_or_default();
             items.push(api::Item {
                 target: Some(target_wire(target)),
                 kind,
@@ -1922,9 +1838,10 @@ impl Store {
                 return Err(Error::Denied);
             }
             let mut fields = Vec::with_capacity(2);
-            if let Some(value) = tx.get(&format!("{}/intent/{name}", asset_key(target)))? {
-                fields.push(inventory::read_field(&value)?);
-            }
+            fields.extend(
+                tx.accepted_field(target, &row, name)?
+                    .and_then(|accepted| accepted.field),
+            );
             if name != "name"
                 && context.field(target, kind, "name", false)
                 && let Some(value) = row.get("name").and_then(Value::as_str)
@@ -1947,10 +1864,13 @@ impl Store {
             tx.commit()?;
             return Ok(detail);
         }
-        let asset =
-            inventory::asset_projection(target, &row, &tx.children(&asset_key(target))?, |name| {
-                context.field(target, kind, name, false)
-            })?;
+        let asset = inventory::asset_projection(
+            target,
+            &row,
+            &tx.custom_values(target.asset)?,
+            &tx.children(&asset_key(target))?,
+            |name| context.field(target, kind, name, false),
+        )?;
         let mut fields: Vec<_> = asset.intended.into_iter().filter_map(|f| f.field).collect();
         let mut relations = Vec::new();
         let mut related_keys = BTreeSet::new();
@@ -2495,7 +2415,7 @@ impl Store {
             return Err(Error::Denied);
         }
         if relation.revision == 0 {
-            let rows=tx.query("MATCH (a:OmRow {key:$from})-[:OmRelationFrom]->(r:OmRow)-[:OmRelationTo]->(b:OmRow {key:$to}) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 1",params([("from",text(asset_key(from))),("to",text(asset_key(to))),("kind",Value::Int(relation.kind as i64))]))?;
+            let rows=tx.query("MATCH (a:OmAsset {asset_id:$from})-[:OmRelationFrom]->(r:OmRow)-[:OmRelationTo]->(b:OmAsset {asset_id:$to}) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 1",params([("from",text(asset_key(from))),("to",text(asset_key(to))),("kind",Value::Int(relation.kind as i64))]))?;
             for row in rows {
                 let existing = super::super::inventory::relation_projection(&row)?;
                 if existing.from == relation.from
@@ -2571,7 +2491,7 @@ impl Tx<'_> {
             return Err(Error::Invalid);
         }
         let key = asset_key(target);
-        let old = self.get(&key)?;
+        let old = self.resource(target.asset)?;
         if write.target.is_some() && old.is_none() {
             return Err(Error::Missing);
         }
@@ -2585,7 +2505,7 @@ impl Tx<'_> {
             if number(row, "adoption")? != wire::Adoption::Adopted as u64 {
                 return Err(Error::Conflict);
             }
-            if super::super::target(row)? != target || number(row, "kind")? as i32 != write.kind {
+            if stored::resource(row)? != target || number(row, "kind")? as i32 != write.kind {
                 return Err(Error::Conflict);
             }
             // Network forms echo a readable name; unchanged text needs no rename grant.
@@ -2611,40 +2531,19 @@ impl Tx<'_> {
             self.require_changes(context, target, write.kind, &write.changes)?;
         }
         self.validate_software_state(target, kind, &write.changes)?;
-        if old.is_none()
-            && kind == wire::AssetKind::Device
-            && write
-                .changes
-                .iter()
-                .any(|f| f.name == "virtualization_role")
-        {
-            return Err(Error::Invalid);
-        }
-        let authority = self.workspace_authority()?;
         let mut changed = old.is_none();
-        for field in &write.changes {
-            let field_key = format!("{key}/intent/{}", field.name);
-            let prior = self.get(&field_key)?;
-            if kind == wire::AssetKind::Device
-                && field.name == "virtualization_role"
-                && prior.is_none()
-            {
-                return Err(Error::Invalid);
+        let mut row = match &old {
+            Some(row) => row.clone(),
+            None => {
+                let mut row = stored::resource_props(target);
+                row.extend(props([
+                    ("kind", Value::Int(write.kind.into())),
+                    ("adoption", Value::Int(wire::Adoption::Adopted as i64)),
+                ]));
+                row
             }
-            if prior
-                .as_ref()
-                .is_some_and(|p| super::super::inventory::field_matches(field, p))
-            {
-                continue;
-            }
-            let mut data = super::super::inventory::subject_field_props(write.kind, field)?;
-            data.extend(props([
-                ("layer", text("intent")),
-                ("authority", text(&authority)),
-            ]));
-            changed |=
-                self.put_against(&field_key, &key, Class::Inventory, data, prior.as_ref())?;
-        }
+        };
+        changed |= self.accept_changes(target, &mut row, &write.changes)?;
         if !changed {
             return Ok(target);
         }
@@ -2653,21 +2552,8 @@ impl Tx<'_> {
             .unwrap_or(0)
             .checked_add(1)
             .ok_or(Error::Limit)?;
-        let mut row = target_props(target);
-        row.extend(props([
-            ("kind", Value::Int(write.kind.into())),
-            (
-                "adoption",
-                Value::Int(wire::Adoption::Adopted as i32 as i64),
-            ),
-            ("revision", int(revision)?),
-        ]));
-        for field in ["name", "virtualization_role"] {
-            if let Some(value) = self.get(&format!("{key}/intent/{field}"))? {
-                hot_field(&inventory::read_field(&value)?, &mut row);
-            }
-        }
-        self.put_against(&key, "assets", Class::Inventory, row, old.as_ref())?;
+        row.insert("revision".into(), int(revision)?);
+        self.save_resource(target, row, old.as_ref())?;
         if kind == wire::AssetKind::Container
             && write.changes.iter().any(|field| {
                 matches!(
@@ -2680,6 +2566,26 @@ impl Tx<'_> {
         }
         self.audit(&key, &context.actor, "inventory.accepted", revision, now)?;
         Ok(target)
+    }
+    /// Accepts the values into `row`, which the caller stores. An unchanged value keeps
+    /// the authority that accepted it first.
+    pub(super) fn accept_changes(
+        &mut self,
+        target: AssetRef,
+        row: &mut Properties,
+        changes: &[wire::Field],
+    ) -> Result<bool> {
+        let authority = self.workspace_authority()?;
+        let mut changed = false;
+        for field in changes {
+            let repeated = self
+                .accepted_field(target, row, &field.name)?
+                .is_some_and(|prior| prior.field.as_ref() == Some(field));
+            if !repeated {
+                changed |= self.accept_field(target, row, field, &authority)?;
+            }
+        }
+        Ok(changed)
     }
     pub(super) fn workspace_authority(&mut self) -> Result<String> {
         match self.get("workspace/authority")? {
@@ -2789,7 +2695,10 @@ impl Tx<'_> {
                 self.delete(&child_key)?;
             }
         }
-        self.delete(&key)?;
+        for value in self.custom_values(target.asset)? {
+            self.replace_custom_value(&value, None)?;
+        }
+        self.remove_resource(target, row)?;
         self.put(
             &format!("removed/{}", target.asset),
             "removed",

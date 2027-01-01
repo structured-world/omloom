@@ -78,14 +78,14 @@ fn visible_layouts<'a>(
             break;
         }
         let rows = tx.query(
-            "UNWIND $keys AS key MATCH (a:OmRow {key:key}) WHERE a.adoption=$adopted RETURN {asset:a.asset,incarnation:a.incarnation,kind:a.kind} AS p LIMIT 128",
+            "UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key}) WHERE a.adoption=$adopted RETURN {asset_id:a.asset_id,incarnation:a.incarnation,kind:a.kind} AS p LIMIT 128",
             params([
                 ("keys", Value::Array(batch)),
                 ("adopted", Value::Int(wire::Adoption::Adopted as i64)),
             ]),
         )?;
         for row in rows {
-            let reference = target(&row)?;
+            let reference = stored::resource(&row)?;
             current.insert(reference);
             if context.readable(reference, number(&row, "kind")? as i32) {
                 permitted.insert(reference);

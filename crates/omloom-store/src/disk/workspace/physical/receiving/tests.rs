@@ -200,7 +200,7 @@ fn unrelated_commit_loss_is_definitively_rejected()
     assert!(matches!(result, Err(Error::Rejected(cause)) if matches!(*cause, Error::Conflict)));
     assert_eq!(store.usage()?, before);
     let result = store.db.execute_cypher_shared(
-        "MATCH (n:OmRow {parent:'assets'}) RETURN n.key AS key",
+        "MATCH (n:OmAsset) RETURN n.asset_id AS asset",
         None,
         None,
         None,

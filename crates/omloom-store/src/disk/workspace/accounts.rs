@@ -682,12 +682,12 @@ impl Tx<'_> {
                 .map(|row| super::super::target(row).map(|t| text(asset_key(t))))
                 .collect::<Result<Vec<_>>>()?;
             let targets = self.query(
-                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p",
+                "UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN properties(n) AS p",
                 params([("keys", Value::Array(keys))]),
             )?;
             let targets = targets
                 .into_iter()
-                .map(|row| super::super::target(&row).map(|t| (t, row)))
+                .map(|row| stored::resource(&row).map(|t| (t, row)))
                 .collect::<Result<BTreeMap<_, _>>>()?;
             for link in rows {
                 let target = super::super::target(&link)?;
@@ -760,7 +760,7 @@ impl Tx<'_> {
             ]);
             let visible =
                 assets::visible_clause_for(context, Some("account.requests"), &mut values, "a");
-            let rows = self.query(&format!("MATCH (n:OmRow {{request_account:$account}}) MATCH (a:OmRow {{key:'asset/'+n.asset}}) WHERE a.incarnation=n.incarnation AND a.adoption={} AND n.key>$after AND {visible} RETURN properties(n) AS p ORDER BY n.key LIMIT 21", wire::Adoption::Adopted as i32), Some(values))?;
+            let rows = self.query(&format!("MATCH (n:OmRow {{request_account:$account}}) MATCH (a:OmAsset {{asset_id:n.asset}}) WHERE a.incarnation=n.incarnation AND a.adoption={} AND n.key>$after AND {visible} RETURN properties(n) AS p ORDER BY n.key LIMIT 21", wire::Adoption::Adopted as i32), Some(values))?;
             for operation in rows {
                 let key = string(&operation, "key")?;
                 if requests.len() == 20 {

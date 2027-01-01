@@ -190,29 +190,6 @@ fn field_value<'a>(fields: &'a [wire::Field], name: &str) -> Option<&'a field::V
         .find(|f| f.name == name)
         .and_then(|f| f.value.as_ref())
 }
-pub(super) fn hot_fields(asset: &wire::Asset, data: &mut Properties) {
-    for intended in &asset.intended {
-        if let Some(field) = &intended.field {
-            hot_field(field, data);
-        }
-    }
-}
-// Projection accepts the stored provider contract; workspace input limits apply before writes.
-fn hot_field(field: &wire::Field, data: &mut Properties) {
-    if let Some(field::Value::Text(value)) = &field.value {
-        match field.name.as_str() {
-            "name" => {
-                data.insert("name".into(), text(value));
-                data.insert("name_sort".into(), text(value.to_lowercase()));
-            }
-            "virtualization_role" => {
-                data.insert("virtualization_role".into(), text(value));
-            }
-            _ => {}
-        }
-    }
-}
-
 fn binary<'a>(p: &'a Properties, key: &str) -> Result<&'a [u8]> {
     match p.get(key) {
         Some(Value::Binary(bytes)) => Ok(bytes),
@@ -401,7 +378,7 @@ impl Tx<'_> {
         self.execute(query, Some(values))
     }
     fn visible_asset(&self, context: &Context, target: AssetRef) -> Result<Properties> {
-        let row = self.get(&asset_key(target))?.ok_or(Error::Missing)?;
+        let row = self.resource(target.asset)?.ok_or(Error::Missing)?;
         self.require_visible_asset(context, target, &row)?;
         Ok(row)
     }
@@ -411,7 +388,7 @@ impl Tx<'_> {
         target: AssetRef,
         row: &Properties,
     ) -> Result<()> {
-        if crate::disk::target(row)? != target {
+        if stored::resource(row)? != target {
             return Err(Error::Conflict);
         }
         if number(row, "adoption")? != wire::Adoption::Adopted as u64 {

@@ -58,7 +58,7 @@ impl Tx<'_> {
         Ok(())
     }
     pub(super) fn installed_bindings(&self, item: AssetRef) -> Result<Vec<wire::Relation>> {
-        let rows=self.query("MATCH (a:OmRow {key:$key})-[:OmRelationFrom]->(r:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2",params([("key",text(asset_key(item))),("kind",int(wire::RelationKind::InstalledIn as u64)?)]))?;
+        let rows=self.query("MATCH (a:OmAsset {asset_id:$key})-[:OmRelationFrom]->(r:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2",params([("key",text(asset_key(item))),("kind",int(wire::RelationKind::InstalledIn as u64)?)]))?;
         if rows.len() > 1 {
             return Err(Error::Conflict);
         }

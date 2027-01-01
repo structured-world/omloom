@@ -224,8 +224,8 @@ impl Tx<'_> {
             let owner =
                 assets::browse_clause(context, &mut values, Some(true), &[], &[K::Workload]);
             let path = assets::ownership_match(false, true, &[]);
-            return self.query(&format!("UNWIND $keys AS key {path} WHERE a.parent='assets' AND a.adoption={} AND {owner} RETURN DISTINCT {{asset:p.asset,incarnation:p.incarnation}} AS p LIMIT {}", wire::Adoption::Adopted as i32, MAX_PAGE+1), Some(values))?
-                .iter().map(target).collect();
+            return self.query(&format!("UNWIND $keys AS key {path} WHERE a.adoption={} AND {owner} RETURN DISTINCT {{asset_id:p.asset_id,incarnation:p.incarnation}} AS p LIMIT {}", wire::Adoption::Adopted as i32, MAX_PAGE+1), Some(values))?
+                .iter().map(stored::resource).collect();
         }
         let kinds = [
             K::Site,
@@ -274,17 +274,18 @@ impl Tx<'_> {
                     "keys".into(),
                     Value::Array(frontier.iter().map(text).collect()),
                 );
-                let rows=self.query(&format!("UNWIND $keys AS key {path} WHERE a.parent='assets' AND a.adoption={} AND {owner} RETURN {{key:a.key,asset:a.asset,incarnation:a.incarnation,kind:a.kind}} AS p LIMIT 2049",wire::Adoption::Adopted as i32),Some(values))?;
+                let rows=self.query(&format!("UNWIND $keys AS key {path} WHERE a.adoption={} AND {owner} RETURN {{asset_id:a.asset_id,incarnation:a.incarnation,kind:a.kind}} AS p LIMIT 2049",wire::Adoption::Adopted as i32),Some(values))?;
                 if rows.len() > MAX_CHILDREN {
                     return Err(Error::Limit);
                 }
                 for row in rows {
-                    let key = string(&row, "key")?;
+                    let resource = stored::resource(&row)?;
+                    let key = asset_key(resource);
                     if seen.contains(&key) {
                         continue;
                     }
                     if number(&row, "kind")? == K::SoftwareInstallation as u64 {
-                        runtimes.insert(target(&row)?);
+                        runtimes.insert(resource);
                     }
                     next.insert(key);
                     if seen.len() + next.len() > MAX_CHILDREN {
@@ -445,7 +446,7 @@ impl Tx<'_> {
             {
                 continue;
             }
-            let instance = target(&child)?;
+            let instance = stored::resource(&child)?;
             // Retirement requires reviewing the current lifecycle as well as
             // the identity. Exclude unreadable lifecycle uniformly.
             if Some(instance) == existing
@@ -453,18 +454,7 @@ impl Tx<'_> {
             {
                 continue;
             }
-            items.insert(
-                asset_key(instance),
-                (
-                    instance,
-                    api::Item {
-                        target: Some(target_wire(instance)),
-                        kind: K::Container as i32,
-                        revision: number(&child, "revision")?,
-                        fields: Vec::new(),
-                    },
-                ),
-            );
+            items.insert(asset_key(instance), (instance, child));
         }
         if items.is_empty()
             || !context.field(runtime, K::SoftwareInstallation as i32, "relations", false)
@@ -472,7 +462,7 @@ impl Tx<'_> {
             return Ok(Vec::new());
         }
         let runtime_bindings = self.query(
-            "UNWIND $keys AS key MATCH (a:OmRow {key:key})-[:OmRelationFrom]->(r:OmRow)-[:OmRelationTo]->(p:OmRow {key:$runtime}) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT $limit",
+            "UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key})-[:OmRelationFrom]->(r:OmRow)-[:OmRelationTo]->(p:OmAsset {asset_id:$runtime}) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT $limit",
             params([
                 ("keys", Value::Array(items.keys().map(text).collect())),
                 ("runtime", text(asset_key(runtime))),
@@ -498,36 +488,28 @@ impl Tx<'_> {
             "image_digest",
             "lifecycle",
         ];
-        let keys = items
-            .iter()
-            .flat_map(|(key, (instance, _))| {
-                fields
-                    .iter()
-                    .filter(move |name| context.field(*instance, K::Container as i32, name, false))
-                    .map(move |name| text(format!("{key}/intent/{name}")))
-            })
-            .collect::<Vec<_>>();
-        if !keys.is_empty() {
-            let rows = self.query(
-                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT $limit",
-                params([("limit", int((keys.len() + 1) as u64)?), ("keys", Value::Array(keys))]),
-            )?;
-            for row in rows {
-                let (_, item) = items
-                    .get_mut(&string(&row, "parent")?)
-                    .ok_or(Error::Corrupt)?;
-                item.fields.push(inventory::read_field(&row)?);
-            }
-        }
         let mut instances = Vec::new();
-        for (_, item) in items.into_values() {
+        for (instance, row) in items.into_values() {
+            let mut known = Vec::with_capacity(fields.len());
+            for name in fields {
+                if context.field(instance, K::Container as i32, name, false) {
+                    known.extend(
+                        resource::accepted_value(&row, name)?.and_then(|accepted| accepted.field),
+                    );
+                }
+            }
             if matches!(
-                field_text(&item.fields, "lifecycle").and_then(wire::AssetLifecycle::from_str_name),
+                field_text(&known, "lifecycle").and_then(wire::AssetLifecycle::from_str_name),
                 Some(wire::AssetLifecycle::Retired | wire::AssetLifecycle::Disposed)
             ) {
                 continue;
             }
-            instances.push(item);
+            instances.push(api::Item {
+                target: Some(target_wire(instance)),
+                kind: K::Container as i32,
+                revision: number(&row, "revision")?,
+                fields: known,
+            });
             if instances.len() > 25 {
                 return Err(Error::Limit);
             }
@@ -1255,11 +1237,10 @@ impl Tx<'_> {
         let owner = assets::browse_clause(context, &mut values, Some(true), &[], &[K::Workload]);
         let path = assets::ownership_match(selected.is_none(), true, &[]);
         let rows = self.query(
-            &format!("UNWIND $keys AS key {path} WHERE p.key=$runtime AND a.parent='assets' AND a.adoption={} AND {owner} RETURN DISTINCT {{asset:a.asset,incarnation:a.incarnation}} AS p LIMIT $limit", wire::Adoption::Adopted as i32),
+            &format!("UNWIND $keys AS key {path} WHERE p.asset_id=$runtime AND a.adoption={} AND {owner} RETURN DISTINCT properties(a) AS p LIMIT $limit", wire::Adoption::Adopted as i32),
             Some(values),
         )?;
-        let workloads = rows.iter().map(target).collect::<Result<BTreeSet<_>>>()?;
-        if workloads.len() > MAX_IMPORT {
+        if rows.len() > MAX_IMPORT {
             return Ok(None);
         }
         let names = [
@@ -1269,42 +1250,20 @@ impl Tx<'_> {
             "working_directory",
             "name",
         ];
-        let keys = workloads
-            .iter()
-            .flat_map(|workload| {
-                names
-                    .iter()
-                    .filter(|name| context.field(*workload, K::Workload as i32, name, false))
-                    .map(|name| text(format!("{}/intent/{name}", asset_key(*workload))))
-            })
-            .collect::<Vec<_>>();
-        if keys.is_empty() {
-            return Ok(Some(
-                workloads
-                    .into_iter()
-                    .map(|workload| (workload, Vec::new()))
-                    .collect(),
-            ));
+        let mut workloads = BTreeMap::new();
+        for row in &rows {
+            let workload = stored::resource(row)?;
+            let mut fields = Vec::with_capacity(names.len());
+            for name in names {
+                if context.field(workload, K::Workload as i32, name, false) {
+                    fields.extend(
+                        resource::accepted_value(row, name)?.and_then(|accepted| accepted.field),
+                    );
+                }
+            }
+            workloads.insert(workload, fields);
         }
-        let rows = self.query(
-            "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 641",
-            params([("keys", Value::Array(keys))]),
-        )?;
-        let mut fields = BTreeMap::<String, Vec<wire::Field>>::new();
-        for row in rows {
-            fields
-                .entry(string(&row, "parent")?)
-                .or_default()
-                .push(inventory::read_field(&row)?);
-        }
-        let mut entries = Vec::new();
-        for workload in workloads {
-            entries.push((
-                workload,
-                fields.remove(&asset_key(workload)).unwrap_or_default(),
-            ));
-        }
-        Ok(Some(entries))
+        Ok(Some(workloads.into_iter().collect()))
     }
 }
 
@@ -1386,7 +1345,7 @@ impl Store {
         let host_visible =
             assets::visible_clause_for(context, Some("identity_evidence"), &mut values, "h");
         let adopted = wire::Adoption::Adopted as i32;
-        let rows=tx.query(&format!("{start} MATCH (r:OmRow {{asset:n.asset_id}}), (s:OmRow {{key:n.source_ref}}), (h:OmRow {{asset:s.asset}}) WHERE r.parent='assets' AND r.incarnation=n.incarnation AND r.adoption={adopted} AND h.parent='assets' AND h.incarnation=s.incarnation AND h.adoption={adopted} AND {runtime_visible} AND {host_visible} RETURN properties(n) AS p ORDER BY n.candidate_id LIMIT 129"),Some(values))?;
+        let rows=tx.query(&format!("{start} MATCH (r:OmAsset {{asset_id:n.asset_id}}), (s:OmRow {{key:n.source_ref}}), (h:OmAsset {{asset_id:s.asset}}) WHERE r.incarnation=n.incarnation AND r.adoption={adopted} AND h.incarnation=s.incarnation AND h.adoption={adopted} AND {runtime_visible} AND {host_visible} RETURN properties(n) AS p ORDER BY n.candidate_id LIMIT 129"),Some(values))?;
         if request.indicators_only {
             let indicated =
                 tx.recreation_indicators(context, &scope, &rows[..rows.len().min(128)], now)?;

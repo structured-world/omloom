@@ -165,20 +165,16 @@ impl Tx<'_> {
         ) {
             return Err(Error::Invalid);
         }
-        let rows = self.query(
-            "MATCH (n:OmRow {parent:$parent}) WHERE n.layer='intent' RETURN properties(n) AS p LIMIT 33",
-            params([("parent", text(asset_key(target)))]),
-        )?;
-        if rows.len() > MAX_FIELDS {
+        let accepted = self.accepted_fields(target, &row, |name| {
+            context.field(target, kind, name, false)
+        })?;
+        if accepted.len() > MAX_FIELDS {
             return Err(Error::Limit);
         }
-        let mut fields = Vec::with_capacity(rows.len());
-        for row in rows {
-            let name = string(&row, "field")?;
-            if context.field(target, kind, &name, false) {
-                fields.push(inventory::read_field(&row)?);
-            }
-        }
+        let fields = accepted
+            .into_iter()
+            .filter_map(|accepted| accepted.field)
+            .collect();
         Ok(api::HostIdentitySubject {
             domain_labels: Vec::new(),
             domain_fields: if kind == wire::AssetKind::Prefix as i32 {
@@ -231,14 +227,13 @@ impl Tx<'_> {
             if !context.field(target, number(&row, "kind")? as i32, "name", false) {
                 continue;
             }
-            let Some(name) = self.get(&format!("{}/intent/name", asset_key(target)))? else {
-                continue;
-            };
-            let name = inventory::read_field(&name)?;
-            if matches!(name.value, Some(wire::field::Value::Text(_))) {
+            let name = resource::accepted_value(&row, "name")?
+                .and_then(|accepted| accepted.field)
+                .and_then(|name| name.value);
+            if matches!(name, Some(wire::field::Value::Text(_))) {
                 labels.push(wire::Field {
                     name: field.name.clone(),
-                    value: name.value,
+                    value: name,
                 });
             }
         }
@@ -261,8 +256,8 @@ impl Store {
             if !seen.insert(current) {
                 return Err(Error::Corrupt);
             }
-            if let Some(row) = tx.get(&asset_key(current))? {
-                if super::super::target(&row)? != current {
+            if let Some(row) = tx.resource(current.asset)? {
+                if stored::resource(&row)? != current {
                     return Err(Error::Conflict);
                 }
                 let mut selector = working.clone();
@@ -401,17 +396,17 @@ impl Store {
                 "members".into(),
                 Value::Array(members.into_iter().map(|t| text(asset_key(t))).collect()),
             );
-            "a.key IN $members"
+            "a.asset_id IN $members"
         } else {
             "true"
         };
-        let rows=tx.query(&format!("UNWIND $claims AS claim MATCH (n:OmRow {{claim:claim}}) MATCH (a:OmRow {{key:'asset/'+n.asset}}) WHERE NOT a.key IN $excluded AND a.kind=$kind AND a.incarnation=n.incarnation AND n.parent=a.key+'/'+a.incarnation+'/identity-evidence' AND a.adoption=$adopted AND {visible} AND {readable} AND {scope} RETURN DISTINCT properties(a) AS p LIMIT 129"),Some(values))?;
+        let rows=tx.query(&format!("UNWIND $claims AS claim MATCH (n:OmRow {{claim:claim}}) MATCH (a:OmAsset {{asset_id:n.asset}}) WHERE NOT a.asset_id IN $excluded AND a.kind=$kind AND a.incarnation=n.incarnation AND n.parent=a.asset_id+'/'+a.incarnation+'/identity-evidence' AND a.adoption=$adopted AND {visible} AND {readable} AND {scope} RETURN DISTINCT properties(a) AS p LIMIT 129"),Some(values))?;
         if rows.len() > 128 {
             return Err(Error::Limit);
         }
         let mut items = Vec::new();
         for row in rows {
-            let candidate = super::super::target(&row)?;
+            let candidate = stored::resource(&row)?;
             match selection.contains(candidate, &tx) {
                 Ok(()) => {}
                 Err(Error::Denied) => continue,

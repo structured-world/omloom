@@ -276,7 +276,7 @@ impl Tx<'_> {
             return Ok(false);
         };
         let path = assets::ownership_match(false, reverse, &[]);
-        let rows=self.query(&format!("UNWIND [$child] AS key {path} WHERE p.key=$parent AND r.kind=$kind RETURN properties(r) AS p LIMIT 129"),params([("parent",text(asset_key(parent))),("child",text(asset_key(child))),("kind",Value::Int(kind as i64))]))?;
+        let rows=self.query(&format!("UNWIND [$child] AS key {path} WHERE p.asset_id=$parent AND r.kind=$kind RETURN properties(r) AS p LIMIT 129"),params([("parent",text(asset_key(parent))),("child",text(asset_key(child))),("kind",Value::Int(kind as i64))]))?;
         if rows.len() > 128 {
             return Err(Error::Limit);
         }
@@ -365,7 +365,7 @@ impl Tx<'_> {
 
     pub(super) fn working_relations(&self, target: AssetRef) -> Result<Vec<wire::Relation>> {
         let rows = self.query(
-            "MATCH (a:OmRow {key:$key})-[:OmRelationFrom|OmRelationTo]-(r:OmRow) RETURN properties(r) AS p LIMIT 129",
+            "MATCH (a:OmAsset {asset_id:$key})-[:OmRelationFrom|OmRelationTo]-(r:OmRow) RETURN properties(r) AS p LIMIT 129",
             params([("key", text(asset_key(target)))]),
         )?;
         if rows.len() > 128 {
@@ -447,8 +447,8 @@ impl Tx<'_> {
                     result => result?,
                 };
                 for (parent, child, relation) in edges {
-                    let child_ref = crate::disk::target(&child)?;
-                    let parent_ref = crate::disk::target(&parent)?;
+                    let child_ref = stored::resource(&child)?;
+                    let parent_ref = stored::resource(&parent)?;
                     let parent_kind = wire::AssetKind::try_from(number(&parent, "kind")? as i32)
                         .map_err(|_| Error::Corrupt)?;
                     let child_kind = wire::AssetKind::try_from(number(&child, "kind")? as i32)
@@ -552,11 +552,11 @@ impl Tx<'_> {
                 roots.insert(parse_target(Some(root))?);
             }
             let keys = roots.iter().map(|root| text(asset_key(*root))).collect();
-            let rows = self.query("UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {key:n.key,asset:n.asset,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption} AS p LIMIT $limit",
+            let rows = self.query("UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN {asset_id:n.asset_id,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption} AS p LIMIT $limit",
                 params([("keys", Value::Array(keys)), ("limit", int(MAX_BULK as u64)?)]))?;
             let rows = rows
                 .into_iter()
-                .map(|row| Ok((string(&row, "key")?, row)))
+                .map(|row| Ok((string(&row, "asset_id")?, row)))
                 .collect::<Result<BTreeMap<_, _>>>()?;
             for target in &roots {
                 let row = rows.get(&asset_key(*target)).ok_or(Error::Missing)?;
@@ -703,10 +703,8 @@ impl Store {
                     continue;
                 }
                 let mut fields: Vec<wire::Field> = if context.field(parent, kind, "name", false) {
-                    tx.get(&format!("{}/intent/name", asset_key(parent)))?
-                        .as_ref()
-                        .map(super::super::inventory::read_field)
-                        .transpose()?
+                    resource::accepted_value(&row, "name")?
+                        .and_then(|accepted| accepted.field)
                         .into_iter()
                         .collect()
                 } else {
@@ -950,18 +948,7 @@ impl Store {
             let row = tx.asset(focus)?;
             let kind = wire::AssetKind::try_from(number(&row, "kind")? as i32)
                 .map_err(|_| Error::Corrupt)?;
-            let mut fields = writable_fields(context, focus, kind, &definitions);
-            if kind == wire::AssetKind::Device
-                && row
-                    .get("virtualization_role")
-                    .and_then(Value::as_str)
-                    .is_some()
-                && context.field(focus, kind as i32, "virtualization_role", false)
-                && context.field(focus, kind as i32, "virtualization_role", true)
-            {
-                fields.push("virtualization_role".into());
-            }
-            fields
+            writable_fields(context, focus, kind, &definitions)
         } else {
             Vec::new()
         };

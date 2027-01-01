@@ -14,19 +14,26 @@ impl Tx<'_> {
                     5 => Class::Checkpoint,
                     _ => return Err(Error::Corrupt),
                 };
-                let mut data = strip(before.clone());
-                if parent == "assets" {
-                    let prior = number(before, "revision")?;
-                    let revision = match self.get(key)? {
-                        Some(current) => number(&current, "revision")?.max(prior).checked_add(1),
-                        None => prior.checked_add(2),
-                    }
-                    .ok_or(Error::Limit)?;
-                    data.insert("revision".into(), int(revision)?);
-                }
-                self.put(key, &parent, class, data)?;
+                self.put(key, &parent, class, strip(before.clone()))?;
             }
         }
+        Ok(())
+    }
+
+    /// Brings back what a resource was. Its revision goes on instead of returning, so
+    /// that an edit prepared before or during the correction is still refused.
+    fn restore_corrected_resource(&mut self, before: &Properties) -> Result<()> {
+        let target = stored::resource(before)?;
+        let current = self.resource(target.asset)?;
+        let prior = number(before, "revision")?;
+        let revision = match &current {
+            Some(current) => number(current, "revision")?.max(prior).checked_add(1),
+            None => prior.checked_add(2),
+        }
+        .ok_or(Error::Limit)?;
+        let mut row = before.clone();
+        row.insert("revision".into(), int(revision)?);
+        self.save_resource(target, row, current.as_ref())?;
         Ok(())
     }
 }
@@ -61,11 +68,7 @@ impl Store {
         let inverse = deltas::Capture::decode(binary(&row, "inverse")?)?;
         for mapping in &input.mappings {
             let (from, to) = pair(mapping)?;
-            let original = inverse
-                .rows
-                .get(&asset_key(from))
-                .and_then(Option::as_ref)
-                .ok_or(Error::Corrupt)?;
+            let original = inverse.resource(from.asset).ok_or(Error::Corrupt)?;
             let kind = number(original, "kind")? as i32;
             for target in [from, to] {
                 if !context.readable(target, kind) {
@@ -178,6 +181,9 @@ impl Store {
             let table = schema::table(label).ok_or(Error::Corrupt)?;
             for (key, before) in records {
                 match before {
+                    Some(before) if resource::is_kind(table) => {
+                        tx.restore_corrected_resource(before)?;
+                    }
                     Some(before) => {
                         tx.save(table, key, before.clone())?;
                     }
