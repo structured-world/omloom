@@ -1237,6 +1237,167 @@ fn a_text_is_found_in_built_in_and_defined_values() -> TestResult {
     Ok(())
 }
 
+// A page and a presence probe keep a search inside their own bounded statement. Handing
+// the matches back as a parameter would cost the whole selection for one row, whether they
+// match in a defined value, in a built-in one or by address.
+#[test]
+fn an_uncounted_search_never_collects_its_matches() -> TestResult {
+    const MATCHES: usize = 12;
+    const LIMIT: u32 = 2;
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let definition = api::Definition {
+        name: "Note".into(),
+        kinds: vec![K::Device as i32],
+        r#type: api::FieldType::Text as i32,
+        searchable: true,
+        ..Default::default()
+    };
+    let Reply::Definitions(saved) = call(&store, &actor, Command::Definition(definition))? else {
+        panic!("definitions")
+    };
+    let note = saved
+        .items
+        .iter()
+        .find(|item| item.name == "Note")
+        .ok_or("definition")?
+        .id
+        .clone();
+    for index in 0..MATCHES {
+        let write = api::Write {
+            kind: K::Device as i32,
+            changes: vec![
+                text_field("name", &format!("edge {index:02}")),
+                text_field(&note, "on the edge"),
+            ],
+            ..Default::default()
+        };
+        call(&store, &actor, Command::Write(write))?;
+        let address = api::Address {
+            address: Some("192.0.2.7".into()),
+            ..Default::default()
+        };
+        call(&store, &actor, Command::Address(address))?;
+    }
+    store.set_diagnostic_query_inputs_check(|statement, values| {
+        for value in values.into_iter().flat_map(|values| values.values()) {
+            if let coordinode_core::graph::types::Value::Array(items) = value {
+                // The page itself reads one row more to learn whether anything follows.
+                assert!(
+                    items.len() <= LIMIT as usize + 1,
+                    "{} values are handed to {statement}",
+                    items.len()
+                );
+            }
+        }
+    });
+    for search in ["edge", "192.0.2.7"] {
+        let query = api::Query {
+            search: search.into(),
+            limit: LIMIT,
+            ..query()
+        };
+        let page = browse(&store, &actor, query.clone())?;
+        assert_eq!((page.items.len(), page.more), (LIMIT as usize, true));
+        let Reply::QueryPresence(found) = call(&store, &actor, Command::QueryPresence(query))?
+        else {
+            panic!("presence")
+        };
+        assert!(found.present);
+    }
+    Ok(())
+}
+
+// A search combines with the filter by responsibility: a resource found both by its name
+// and by a defined value is one candidate, and both ways of matching count.
+#[test]
+fn a_search_keeps_to_the_responsible_party() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let definition = api::Definition {
+        name: "Note".into(),
+        kinds: vec![K::Device as i32],
+        r#type: api::FieldType::Text as i32,
+        searchable: true,
+        ..Default::default()
+    };
+    let Reply::Definitions(saved) = call(&store, &actor, Command::Definition(definition))? else {
+        panic!("definitions")
+    };
+    let note = saved
+        .items
+        .iter()
+        .find(|item| item.name == "Note")
+        .ok_or("definition")?
+        .id
+        .clone();
+    let mut owned = Vec::new();
+    for (name, text, owner) in [
+        ("a edge", "edge", true),
+        ("b spine", "edge", true),
+        ("c edge", "core", true),
+        ("d edge", "edge", false),
+        ("e spine", "core", true),
+    ] {
+        let write = api::Write {
+            kind: K::Device as i32,
+            changes: vec![text_field("name", name), text_field(&note, text)],
+            ..Default::default()
+        };
+        let Reply::Mutation(created) = call(&store, &actor, Command::Write(write))? else {
+            panic!("device")
+        };
+        let target = created.targets[0].clone();
+        if owner {
+            if name != "e spine" {
+                owned.push(target.asset_id.clone());
+            }
+            let assignment = api::Responsibility {
+                expected: Some(store.asset((&target).try_into()?)?.revision),
+                target: Some(target),
+                action: api::ResponsibilityAction::Apply as i32,
+                changes: vec![api::ResponsibilityAssignment {
+                    facet: api::ResponsibilityFacet::ClaimedOwner as i32,
+                    mode: api::AssignmentMode::Explicit as i32,
+                    party: Some(api::PartyRef {
+                        issuer: "company.example".into(),
+                        subject: "network".into(),
+                        kind: api::PartyKind::Team as i32,
+                        name: "Network".into(),
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let request = api::Request {
+                command: Some(Command::Responsibility(assignment)),
+                working: Some(api::WorkingContext {
+                    expected: Some(store.usage()?.revision),
+                    ..Default::default()
+                }),
+            };
+            store.workspace(&actor, request, 100)?;
+        }
+    }
+    for limit in [1, 25] {
+        let query = api::Query {
+            search: "edge".into(),
+            limit,
+            responsibility: Some(api::ResponsibilityFilter {
+                facet: api::ResponsibilityFacet::ClaimedOwner as i32,
+                issuer: "company.example".into(),
+                subject: "network".into(),
+            }),
+            ..query()
+        };
+        assert_eq!(browsed_ids(&browse_all(&store, &actor, &query)?), owned);
+        assert_eq!(counted_ids(&store, &actor, &query)?, owned);
+    }
+    Ok(())
+}
+
 // A place in the order is a permitted, current identity: a hidden, replaced or removed
 // one must not reveal where it would be sorted or silently stand for another resource.
 #[test]

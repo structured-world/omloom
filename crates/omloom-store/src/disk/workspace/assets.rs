@@ -1247,22 +1247,28 @@ impl Store {
             && !query.unplaced
             && !without_site;
         if !term.is_empty() {
-            let narrowed = level_only || prefix_membership_entry;
+            let reach = if level_only || prefix_membership_entry {
+                found::Reach::Checked
+            } else if reading == Reading::Counted {
+                found::Reach::Collected
+            } else {
+                found::Reach::Limited
+            };
             if term.parse::<AssetId>().is_ok() {
                 clauses.push(format!(
                     "a.asset_id={}",
                     parameter(&mut values, text(&term))
                 ));
-            } else if let Ok(ip) = term.parse::<std::net::IpAddr>() {
-                let search = tx.address_search(context, ip, narrowed, &mut values)?;
-                if let Some(found) = search.entry {
-                    entry = found;
-                }
-                clauses.push(search.clause);
             } else {
-                let search = tx.text_search(context, &term, &definitions, narrowed, &mut values)?;
-                if let Some(found) = search.entry {
-                    entry = found;
+                let search = if let Ok(ip) = term.parse::<std::net::IpAddr>() {
+                    found::address_search(context, ip, reach, &mut values)
+                } else {
+                    tx.text_search(context, &term, &definitions, reach, &mut values)?
+                };
+                match search.entries.map(<[String; 1]>::try_from) {
+                    Some(Ok([only])) => entry = only,
+                    Some(Err(several)) => separate_entries = Some(several),
+                    None => {}
                 }
                 clauses.push(search.clause);
                 if text_only {
@@ -1364,20 +1370,29 @@ impl Store {
             {
                 tx.responsibility_filter(context, filter)?
             } else {
-                let scoped = format!(
-                    "{entry}{} WITH {} WHERE {} RETURN DISTINCT {{asset_id:a.asset_id,incarnation:a.incarnation,kind:a.kind,adoption:a.adoption}} AS p LIMIT 4097",
-                    predicate_joins.join(""),
-                    bindings.join(", "),
-                    clauses.join(" AND ")
-                );
-                let rows = tx.query(&scoped, Some(values.clone()))?;
-                tx.responsibility_filter_rows(context, filter, rows)?
+                // Ownership is resolved for one population, in which a resource found by
+                // two alternatives of a search is a single candidate.
+                let mut rows = BTreeMap::new();
+                let alone = core::slice::from_ref(&entry);
+                for entry in separate_entries.as_deref().unwrap_or(alone) {
+                    let scoped = format!(
+                        "{entry}{} WITH {} WHERE {} RETURN DISTINCT {{asset_id:a.asset_id,incarnation:a.incarnation,kind:a.kind,adoption:a.adoption}} AS p LIMIT 4097",
+                        predicate_joins.join(""),
+                        bindings.join(", "),
+                        clauses.join(" AND ")
+                    );
+                    for row in tx.query(&scoped, Some(values.clone()))? {
+                        rows.insert(string(&row, "asset_id")?, row);
+                    }
+                }
+                tx.responsibility_filter_rows(context, filter, rows.into_values().collect())?
             };
             let keys = parameter(
                 &mut values,
                 Value::Array(keys.into_iter().map(text).collect()),
             );
-            if entry == ALL_RESOURCES {
+            // The keys already meet every condition of the alternatives they came from.
+            if separate_entries.take().is_some() || entry == ALL_RESOURCES {
                 entry = format!(
                     "UNWIND {keys} AS responsibility_key MATCH (a:OmAsset {{asset_id:responsibility_key}})"
                 );

@@ -158,6 +158,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         before.rows.iter().sum::<u64>()
     );
     level_case(&policy, &context, count, memory_mib * 1_048_576)?;
+    defined_search_case(&policy, &context, count)?;
     projection_cases(&policy, &context)?;
     network_case(&policy, &context)?;
     responsibility_case(&policy, &context)?;
@@ -190,6 +191,96 @@ fn limited_page(
     );
     if p99 >= LIMIT {
         return Err(format!("{name}: P99 {p99:?} exceeds {LIMIT:?}").into());
+    }
+    Ok(())
+}
+
+/// Searches a defined field that holds one text on every device and another on one of a
+/// hundred: first whether anything matches, then for the first page.
+fn defined_search_case(
+    policy: &Policy,
+    context: &Context,
+    count: usize,
+) -> Result<(), Box<dyn Error>> {
+    use api::{reply::Result as Reply, request::Command};
+    let directory = tempfile::tempdir()?;
+    let store = Store::open(directory.path(), policy.clone())?;
+    let execute = |command| -> Result<Reply, Box<dyn Error>> {
+        let request = api::Request {
+            command: Some(command),
+            working: Some(api::WorkingContext::default()),
+        };
+        let reply = store.workspace(context, request, 100)?;
+        reply.result.ok_or_else(|| "Expected reply".into())
+    };
+    let Reply::Definitions(definitions) = execute(Command::Definition(api::Definition {
+        name: "Note".into(),
+        kinds: vec![AssetKind::Device as i32],
+        r#type: api::FieldType::Text as i32,
+        searchable: true,
+        ..Default::default()
+    }))?
+    else {
+        return Err("Expected definitions".into());
+    };
+    let note = definitions
+        .items
+        .iter()
+        .find(|definition| definition.name == "Note")
+        .ok_or("Missing definition")?
+        .id
+        .clone();
+    for base in (0..count).step_by(128) {
+        let mut csv = String::from("external_id,name,note\n");
+        for index in base..(base + 128).min(count) {
+            let rare = if index % 100 == 0 { " rare" } else { "" };
+            csv.push_str(&format!("host-{index},edge-{index:05},common{rare}\n"));
+        }
+        let mapping = |source: &str, field: &str| api::Mapping {
+            source: source.into(),
+            field: field.into(),
+        };
+        let Reply::Preview(preview) = execute(Command::Import(api::Import {
+            csv,
+            source: "qualification".into(),
+            kind: AssetKind::Device as i32,
+            mappings: vec![mapping("name", "name"), mapping("note", &note)],
+            ..Default::default()
+        }))?
+        else {
+            return Err("Expected preview".into());
+        };
+        execute(Command::Import(api::Import {
+            preview: Some(preview.id.ok_or("Invalid fixture CSV")?),
+            ..Default::default()
+        }))?;
+    }
+    for (search, matching) in [("common", count), ("rare", count.div_ceil(100))] {
+        let query = api::Query {
+            limit: 25,
+            search: search.into(),
+            columns: vec!["name".into()],
+            ..Default::default()
+        };
+        limited_page(&format!("defined {search} presence"), 30, || {
+            let Reply::QueryPresence(found) = execute(Command::QueryPresence(query.clone()))?
+            else {
+                return Err("Expected presence".into());
+            };
+            assert!(found.present);
+            Ok(())
+        })?;
+        limited_page(&format!("defined {search} page"), 30, || {
+            let Reply::BrowsePage(page) = execute(Command::Browse(api::Browse {
+                query: Some(query.clone()),
+                after: None,
+            }))?
+            else {
+                return Err("Expected page".into());
+            };
+            assert_eq!(page.items.len(), matching.min(25));
+            Ok(())
+        })?;
     }
     Ok(())
 }
