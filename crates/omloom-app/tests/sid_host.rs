@@ -1,6 +1,5 @@
 use std::{path::Path, sync::Arc};
 
-use coordinode_embed::Database;
 use omloom_app::{fixture, identity, policy};
 use omloom_contracts::{wire, workspace as api};
 use omloom_store::Store;
@@ -11,11 +10,9 @@ async fn open(
     path: &Path,
     master_key: &Path,
 ) -> Result<(Store, Installation), Box<dyn std::error::Error + Send + Sync>> {
-    eprintln!("Opening database");
-    let db = Arc::new(Database::open(path)?);
-    eprintln!("Attaching inventory and SID");
+    omloom_store::skip_diagnostic_drive_cache_flush();
     identity::attach(
-        db,
+        Arc::new(omloom_store::open_diagnostic_database(path)?),
         policy(),
         InstallationSettings {
             issuer_selection: sid::IssuerSelection::ProvisionAtRoot {
@@ -46,7 +43,6 @@ async fn embedded_sid_reopens_alongside_inventory()
     let path = directory.path().join("db");
     let master_key = directory.path().join("sid-master");
     let (inventory, installation) = open(&path, &master_key).await?;
-    eprintln!("Writing inventory");
     let context = fixture("operator")?;
     let created = inventory.workspace(
         &context,
@@ -70,14 +66,11 @@ async fn embedded_sid_reopens_alongside_inventory()
     let usage = inventory.usage()?;
     let organization = installation.organization.id;
     let issuer = installation.issuer.id;
-    eprintln!("Checking administrator claim");
     assert!(installation.admin_claim().await?.is_some());
-    eprintln!("Closing SID and inventory");
     installation.close().await;
     drop(inventory);
 
     let (inventory, installation) = open(&path, &master_key).await?;
-    eprintln!("Checking restored state");
     assert_eq!(inventory.usage()?, usage);
     assert_eq!(installation.organization.id, organization);
     assert_eq!(installation.issuer.id, issuer);
@@ -97,7 +90,6 @@ async fn embedded_sid_reopens_alongside_inventory()
         return Err("Inventory read returned no detail".into());
     };
     assert_eq!(restored.item.and_then(|item| item.target), Some(target));
-    eprintln!("Closing reopened installation");
     installation.close().await;
     Ok(())
 }

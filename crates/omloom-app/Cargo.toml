@@ -52,4 +52,4 @@ tokio = { version = "1", features = ["test-util"] }
 
 [[test]]
 name = "sid_host"
-required-features = ["embedded-sid"]
+required-features = ["embedded-sid", "diagnostics"]

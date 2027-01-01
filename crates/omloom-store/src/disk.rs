@@ -118,6 +118,12 @@ pub fn skip_diagnostic_drive_cache_flush() {
     SKIPS_DRIVE_CACHE_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Opens a database for a test to share between the inventory and another host.
+#[cfg(feature = "diagnostics")]
+pub fn open_diagnostic_database(path: &Path) -> Result<Database> {
+    open_database(path)
+}
+
 fn open_database(path: &Path) -> Result<Database> {
     #[cfg(feature = "diagnostics")]
     if SKIPS_DRIVE_CACHE_FLUSH.load(std::sync::atomic::Ordering::Relaxed) {
