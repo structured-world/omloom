@@ -8,6 +8,15 @@ edition = "2024"
 license = "AGPL-3.0-only"
 repository = "https://github.com/structured-world/omloom"
 
+# Tests spend their time in the embedded database, not in our crates. Workspace tests on a
+# 12-core Linux runner without a compiler cache, one run each, build then tests:
+#   opt-level 0:  5m46s, 137 s with 21 of 762 tests over their 10 s limit
+#   opt-level 1: 12m07s,  48 s
+#   opt-level 2: 14m13s,  45 s
+# Dependencies are rebuilt rarely and the tests run after every change, so 1 is chosen.
+[profile.dev.package."*"]
+opt-level = 1
+
 [workspace.dependencies]
 prost = "0.14.4"
 prost-build = "0.14.4"
