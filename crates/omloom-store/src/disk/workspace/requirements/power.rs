@@ -211,8 +211,13 @@ impl RecordedGraph {
 }
 
 impl Tx<'_> {
-    fn power_upstream(&self, keys: Vec<Value>, limit: usize) -> Result<Vec<Properties>> {
-        self.query("UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key})-[:OmRelationFrom]->(r:OmRow) WHERE r.parent='relations' AND r.kind=$kind AND r.incarnation=a.incarnation RETURN {asset:r.asset,incarnation:r.incarnation,to_asset:r.to_asset,to_incarnation:r.to_incarnation} AS p LIMIT $limit", params([("keys",Value::Array(keys)),("kind",int(wire::RelationKind::PoweredBy as u64)?),("limit",int(limit as u64)?)]))
+    fn power_upstream(&self, keys: Vec<Value>, limit: usize) -> Result<Vec<Link>> {
+        self.links(
+            &format!(
+                "UNWIND $keys AS key MATCH (s:OmAsset {{asset_id:key}})-[r:POWERED_BY]->(o:OmAsset) RETURN {FACTS} AS p LIMIT $limit"
+            ),
+            params([("keys", Value::Array(keys)), ("limit", int(limit as u64)?)]),
+        )
     }
     pub(in crate::disk::workspace) fn power_inputs(
         &self,
@@ -231,7 +236,7 @@ impl Tx<'_> {
         if rack {
             // A rack has no direct supply assertion. Offer inputs of explicitly installed devices, without inferring an A/B pair.
             subjects.clear();
-            let installed = self.query("MATCH (a:OmAsset {asset_id:$rack})<-[:OmRelationTo]-(r:OmRow)<-[:OmRelationFrom]-(d:OmAsset) WHERE r.parent='relations' AND r.kind=$kind AND r.to_incarnation=a.incarnation AND r.incarnation=d.incarnation RETURN {asset_id:d.asset_id,incarnation:d.incarnation,kind:d.kind,adoption:d.adoption} AS p LIMIT 64", params([("rack",text(asset_key(anchor))),("kind",int(wire::RelationKind::InstalledIn as u64)?)]))?;
+            let installed = self.query("MATCH (a:OmAsset {asset_id:$rack})<-[r:INSTALLED_IN]-(d:OmAsset) RETURN {asset_id:d.asset_id,incarnation:d.incarnation,kind:d.kind,adoption:d.adoption} AS p LIMIT 64", params([("rack",text(asset_key(anchor)))]))?;
             for row in installed {
                 let asset = stored::resource(&row)?;
                 let kind = number(&row, "kind")? as i32;
@@ -268,7 +273,7 @@ impl Tx<'_> {
                 choices.complete = false;
                 break;
             }
-            targets.insert(upstream_target(&row)?);
+            targets.insert(row.to);
         }
         if targets.len() > graph::MAX_SOURCES {
             choices.complete = false;
@@ -430,20 +435,8 @@ impl Tx<'_> {
                 return Ok(core::Decision::unknown(core::Reason::Incomplete));
             }
             budget.edges -= rows.len();
-            rows.sort_by(|a, b| {
-                let compare = |field: &str| {
-                    a.get(field)
-                        .and_then(Value::as_str)
-                        .cmp(&b.get(field).and_then(Value::as_str))
-                };
-                compare("asset")
-                    .then_with(|| compare("incarnation"))
-                    .then_with(|| compare("to_asset"))
-                    .then_with(|| compare("to_incarnation"))
-            });
-            for row in rows {
-                let from = target(&row)?;
-                let to = upstream_target(&row)?;
+            rows.sort_unstable_by_key(|link| (link.from, link.to));
+            for Link { from, to, .. } in rows {
                 let &child = recorded.indices.get(&from).ok_or(Error::Corrupt)?;
                 if boundaries.contains(&from) {
                     cut_boundary = Some(child);
@@ -495,14 +488,4 @@ impl Tx<'_> {
         }
         recorded.assessment(assessment, response)
     }
-}
-fn upstream_target(row: &Properties) -> Result<AssetRef> {
-    Ok(AssetRef {
-        asset: string(row, "to_asset")?
-            .parse()
-            .map_err(|_| Error::Corrupt)?,
-        incarnation: string(row, "to_incarnation")?
-            .parse()
-            .map_err(|_| Error::Corrupt)?,
-    })
 }

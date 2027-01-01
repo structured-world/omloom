@@ -12,18 +12,6 @@ pub(super) struct PhysicalUse {
     pub future_loads: Vec<[Option<u64>; 3]>,
     pub inspected: usize,
 }
-fn map<'a>(row: &'a Properties, name: &str) -> Result<&'a Properties> {
-    match row.get(name) {
-        Some(Value::Map(value)) => Ok(value),
-        _ => Err(Error::Corrupt),
-    }
-}
-fn binding_id(row: &Properties) -> Result<String> {
-    let key = string(row, "key")?;
-    let id = key.strip_prefix("relation/").ok_or(Error::Corrupt)?;
-    RelationId::parse(id).map_err(|_| Error::Corrupt)?;
-    Ok(id.into())
-}
 impl Tx<'_> {
     pub(in crate::disk) fn require_no_physical_reservations(&self, target: AssetRef) -> Result<()> {
         let identity = network::identity(target);
@@ -73,13 +61,6 @@ impl Tx<'_> {
         self.put(&key, &parent, Class::Inventory, row)?;
         Ok(())
     }
-    pub(super) fn current_physical_rows(
-        &self,
-        enclosure: AssetRef,
-        limit: u64,
-    ) -> Result<Vec<Properties>> {
-        self.query("MATCH (p:OmAsset {asset_id:$key})<-[:OmRelationTo]-(r:OmRow) WHERE r.parent='relations' AND r.kind=$kind AND r.to_asset=$asset AND r.to_incarnation=$incarnation RETURN properties(r) AS p LIMIT $limit",params([("key",text(asset_key(enclosure))),("kind",int(wire::RelationKind::InstalledIn as u64)?),("asset",text(enclosure.asset.to_string())),("incarnation",text(enclosure.incarnation.to_string())),("limit",int(limit)?)]))
-    }
     pub(super) fn physical_use(
         &self,
         enclosure: AssetRef,
@@ -92,8 +73,10 @@ impl Tx<'_> {
         let definition = self
             .physical_definition(enclosure)?
             .ok_or(Error::Incomplete)?;
-        let current = self.current_physical_rows(
+        let current = self.links_at(
             enclosure,
+            true,
+            wire::RelationKind::InstalledIn,
             u64::try_from(remaining + 1).map_err(|_| Error::Limit)?,
         )?;
         if current.len() > remaining {
@@ -126,8 +109,8 @@ impl Tx<'_> {
             }
         }
         let mut bindings = Vec::with_capacity(current.len());
-        for row in current {
-            let id = binding_id(&row)?;
+        for link in current {
+            let id = link.id.to_string();
             let removal = removed.get(id.as_str()).copied();
             if let Some(removal) = removal {
                 let mut always_before = true;
@@ -144,7 +127,7 @@ impl Tx<'_> {
                     continue;
                 }
             }
-            bindings.push((id, target(&row)?, removal));
+            bindings.push((id, link.from, removal));
         }
         let mut keys =
             Vec::with_capacity(pending.len() + if geometry { bindings.len() } else { 0 });
@@ -325,6 +308,27 @@ impl Tx<'_> {
         self.put(&key, "physical-poses", Class::Inventory, row)?;
         Ok(())
     }
+    /// Where a page of occupants continues. The cursor names the last occupant shown,
+    /// because the reader may be denied the relation the page is ordered by.
+    fn occupant_binding(
+        &self,
+        context: &Context,
+        enclosure: AssetRef,
+        occupant: &str,
+    ) -> Result<String> {
+        let row = self
+            .resource(occupant.parse().map_err(|_| Error::Invalid)?)?
+            .ok_or(Error::Expired)?;
+        let occupant = stored::resource(&row)?;
+        let kind = i32::try_from(number(&row, "kind")?).map_err(|_| Error::Corrupt)?;
+        if !context.readable(occupant, kind) || !context.field(occupant, kind, "physical", false) {
+            return Err(Error::Expired);
+        }
+        let binding = self
+            .link_between(occupant, enclosure, wire::RelationKind::InstalledIn)?
+            .ok_or(Error::Expired)?;
+        Ok(binding.id.to_string())
+    }
     pub(super) fn read_physical_current(
         &self,
         context: &Context,
@@ -337,50 +341,46 @@ impl Tx<'_> {
         // including direct-child scope checks; occupants remain independently filtered below.
         let fingerprint =
             assets::detail_page_fingerprint(context, working, enclosure, "physical-occupants");
-        let offset = if let Some(cursor) = after {
-            let value = assets::page_position(
-                cursor,
-                view.revision,
-                &fingerprint,
-                context.authority_revision,
-            )?;
-            value.parse::<u64>().map_err(|_| Error::Invalid)?
-        } else {
-            0
+        let after = match after {
+            Some(cursor) => {
+                let occupant = assets::page_position(
+                    cursor,
+                    view.revision,
+                    &fingerprint,
+                    context.authority_revision,
+                )?;
+                self.occupant_binding(context, enclosure, occupant)?
+            }
+            None => String::new(),
         };
-        if offset > 100_000 {
-            return Err(Error::Limit);
-        }
-        let mut values = HashMap::from([
-            ("offset".into(), int(offset)?),
-            ("key".into(), text(asset_key(enclosure))),
-            ("asset".into(), text(enclosure.asset.to_string())),
-            (
-                "incarnation".into(),
-                text(enclosure.incarnation.to_string()),
-            ),
-            ("kind".into(), int(wire::RelationKind::InstalledIn as u64)?),
-            ("adopted".into(), int(wire::Adoption::Adopted as u64)?),
-        ]);
+        let mut values = HashMap::new();
         let visible = assets::visible_clause_for(context, Some("physical"), &mut values, "a");
-        let mut rows=self.query(&format!("MATCH (p:OmAsset {{asset_id:$key}})<-[:OmRelationTo]-(r:OmRow) WHERE r.parent='relations' AND r.kind=$kind AND r.to_asset=$asset AND r.to_incarnation=$incarnation MATCH (a:OmAsset {{asset_id:r.asset}}) WHERE a.incarnation=r.incarnation AND a.adoption=$adopted AND {visible} RETURN {{binding:properties(r), item:properties(a)}} AS p ORDER BY p.binding.key SKIP $offset LIMIT 26"),Some(values))?;
+        let occupants = format!(
+            "a.adoption={} AND {visible}",
+            wire::Adoption::Adopted as i32
+        );
+        let mut rows = self.adjacent(
+            enclosure,
+            &[wire::RelationKind::InstalledIn],
+            [None, Some(occupants)],
+            "properties(a)",
+            &values,
+            (&after, 26),
+        )?;
         if rows.len() > 25 {
             rows.truncate(25);
-            view.next = Some(format!(
-                "{}:{fingerprint}:{}:{}",
-                view.revision,
-                context.authority_revision,
-                offset + 25
-            ));
+            view.next = rows.last().map(|(last, _)| {
+                format!(
+                    "{}:{fingerprint}:{}:{}",
+                    view.revision, context.authority_revision, last.from.asset
+                )
+            });
         }
         let mut poses = BTreeMap::new();
-        let keys = rows
+        let keys: Vec<_> = rows
             .iter()
-            .map(|row| {
-                let relation = map(row, "binding")?;
-                Ok(text(pose_key(&binding_id(relation)?)))
-            })
-            .collect::<Result<Vec<_>>>()?;
+            .map(|(link, _)| text(pose_key(&link.id.to_string())))
+            .collect();
         if !keys.is_empty() {
             for row in self.query(
                 "UNWIND $keys AS key MATCH (p:OmRow {key:key}) RETURN properties(p) AS p LIMIT 128",
@@ -391,13 +391,10 @@ impl Tx<'_> {
         }
         let enclosure_kind =
             i32::try_from(number(&self.asset(enclosure)?, "kind")?).map_err(|_| Error::Corrupt)?;
-        for row in rows {
-            let relation = map(&row, "binding")?;
-            let item = map(&row, "item")?;
-            let target = stored::resource(item)?;
-            let kind = i32::try_from(number(item, "kind")?).map_err(|_| Error::Corrupt)?;
-            let id = binding_id(relation)?;
-            let pose = poses.get(&pose_key(&id));
+        for (link, item) in rows {
+            let target = link.from;
+            let kind = i32::try_from(number(&item, "kind")?).map_err(|_| Error::Corrupt)?;
+            let pose = poses.get(&pose_key(&link.id.to_string()));
             let fields = if context.field(target, kind, "name", false) {
                 item.get("name")
                     .and_then(Value::as_str)
@@ -413,13 +410,13 @@ impl Tx<'_> {
             view.items.push(api::Item {
                 target: Some(target_wire(target)),
                 kind,
-                revision: number(item, "revision")?,
+                revision: number(&item, "revision")?,
                 fields,
             });
             let binding = if context.field(target, kind, "relations", false)
                 && context.field(enclosure, enclosure_kind, "relations", false)
             {
-                Some(inventory::relation_projection(relation)?)
+                Some(link.wire())
             } else {
                 None
             };
@@ -430,15 +427,8 @@ impl Tx<'_> {
                     enclosure: Some(target_wire(enclosure)),
                     volume: pose.map(read_volume).transpose()?.flatten(),
                 }),
-                reported_by: relation
-                    .get("actor")
-                    .map(|_| string(relation, "actor"))
-                    .transpose()?,
-                revision: if binding.is_some() {
-                    number(relation, "revision")?
-                } else {
-                    0
-                },
+                reported_by: link.actor,
+                revision: if binding.is_some() { link.revision } else { 0 },
                 binding,
                 pose_revision: pose.map(|row| number(row, "revision")).transpose()?,
                 pose_reported_by: pose.map(|row| string(row, "actor")).transpose()?,

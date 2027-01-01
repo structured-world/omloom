@@ -42,6 +42,15 @@ fn assignment_link(from: AssetRef, to: AssetRef) -> api::NetworkLink {
     }
 }
 
+fn network_link(link: &Link) -> api::NetworkLink {
+    api::NetworkLink {
+        relation_id: link.id.to_string(),
+        from: Some(target_wire(link.from)),
+        to: Some(target_wire(link.to)),
+        kind: link.kind as i32,
+    }
+}
+
 fn neighborhood_item(context: &Context, row: &Properties) -> Result<api::Item> {
     let subject = stored::resource(row)?;
     let kind = number(row, "kind")? as i32;
@@ -268,32 +277,6 @@ impl Store {
     }
 }
 
-fn pair_key(from: AssetRef, to: AssetRef) -> Value {
-    let mut bytes = Vec::with_capacity(64);
-    bytes.extend_from_slice(&from.to_bytes());
-    bytes.extend_from_slice(&to.to_bytes());
-    Value::Binary(bytes)
-}
-
-pub(in crate::disk) fn derive_pair(data: &mut Properties) -> Result<()> {
-    let kind = R::try_from(number(data, "kind")? as i32).map_err(|_| Error::Corrupt)?;
-    if RELATIONS.contains(&kind) {
-        let from = target(data)?;
-        let to = AssetRef {
-            asset: string(data, "to_asset")?
-                .parse()
-                .map_err(|_| Error::Corrupt)?,
-            incarnation: string(data, "to_incarnation")?
-                .parse()
-                .map_err(|_| Error::Corrupt)?,
-        };
-        data.insert("topology_pair".into(), pair_key(from, to));
-    } else {
-        data.remove("topology_pair");
-    }
-    Ok(())
-}
-
 impl Tx<'_> {
     fn neighborhood_records(
         &self,
@@ -318,28 +301,32 @@ impl Tx<'_> {
             let mut values = HashMap::new();
             let permitted =
                 assets::visible_clause_for(context, Some("relations"), &mut values, "a");
-            let from = "r.asset=p.asset_id AND r.incarnation=p.incarnation AND r.to_asset=a.asset_id AND r.to_incarnation=a.incarnation";
-            let to = "r.to_asset=p.asset_id AND r.to_incarnation=p.incarnation AND r.asset=a.asset_id AND r.incarnation=a.incarnation";
-            let orientation = match direction {
-                api::NetworkDirection::Both => format!("(({from}) OR ({to}))"),
-                api::NetworkDirection::Outgoing => from.into(),
-                api::NetworkDirection::Incoming => to.into(),
-            };
-            values.insert("key".into(), text(asset_key(root)));
-            values.insert(
-                "kinds".into(),
-                Value::Array(
-                    kinds
-                        .iter()
-                        .map(|kind| Value::Int((*kind).into()))
-                        .collect(),
-                ),
+            let permitted = format!(
+                "a.adoption={} AND {permitted}",
+                wire::Adoption::Adopted as i32
             );
-            values.insert("after".into(), text(after));
-            for mut row in self.raw(&format!("MATCH (p:OmAsset {{asset_id:$key}})-[:OmRelationFrom|OmRelationTo]-(r:OmRow)-[:OmRelationFrom|OmRelationTo]-(a:OmAsset) WHERE r.parent='relations' AND r.key>$after AND r.kind IN $kinds AND a.asset_id<>p.asset_id AND a.adoption={} AND {permitted} AND {orientation} RETURN DISTINCT properties(r) AS r, {{asset_id:a.asset_id,incarnation:a.incarnation,kind:a.kind,revision:a.revision,name:a.name}} AS a ORDER BY r.key LIMIT {}", wire::Adoption::Adopted as i32, NEIGHBOR_PAGE+1), values)? {
-                let (Some(Value::Map(relation)), Some(Value::Map(peer))) = (row.remove("r"), row.remove("a")) else { return Err(Error::Corrupt); };
-                let relation = inventory::relation_projection(&relation)?;
-                rows.push(NeighborRecord { position: format!("relation/{}", relation.relation_id), item: neighborhood_item(context, &peer)?, link: api::NetworkLink { relation_id: relation.relation_id, from: relation.from, to: relation.to, kind: relation.kind } });
+            let conditions = [
+                (direction != api::NetworkDirection::Incoming).then(|| permitted.clone()),
+                (direction != api::NetworkDirection::Outgoing).then_some(permitted),
+            ];
+            let kinds = kinds
+                .iter()
+                .map(|kind| R::try_from(*kind).map_err(|_| Error::Invalid))
+                .collect::<Result<Vec<_>>>()?;
+            let after = after.strip_prefix(stages[0]).unwrap_or_default();
+            for (link, peer) in self.adjacent(
+                root,
+                &kinds,
+                conditions,
+                "{asset_id:a.asset_id,incarnation:a.incarnation,kind:a.kind,revision:a.revision,name:a.name}",
+                &values,
+                (after, NEIGHBOR_PAGE + 1),
+            )? {
+                rows.push(NeighborRecord {
+                    position: format!("relation/{}", link.id),
+                    item: neighborhood_item(context, &peer)?,
+                    link: network_link(&link),
+                });
             }
         }
         if kinds.contains(&(R::AssignedTo as i32)) {
@@ -728,47 +715,43 @@ impl Tx<'_> {
         for item in items {
             let target = parse_target(item.target.as_ref())?;
             if context.field(target, item.kind, "relations", false) {
-                authorized.push((
-                    target,
-                    wire::AssetKind::try_from(item.kind).map_err(|_| Error::Corrupt)?,
-                ));
+                authorized.push(text(asset_key(target)));
             }
         }
         let mut topology = api::NetworkTopology::default();
-        // The initial schema includes the pair index, and relation writes supply its keys.
-        // Exact pair probes keep off-page adjacency out of the read even for hubs.
-        let mut pairs = Vec::new();
-        for &(from, source_kind) in &authorized {
-            for &(to, target_kind) in &authorized {
-                if RELATIONS
-                    .iter()
-                    .any(|&kind| inventory::compatible(source_kind, target_kind, kind))
-                {
-                    pairs.push(pair_key(from, to));
-                }
+        // Entering from the end that has few relations keeps the adjacency of a hub
+        // outside the page out of the read.
+        let (by_object, by_subject): (Vec<_>, Vec<_>) = RELATIONS
+            .iter()
+            .copied()
+            .partition(|kind| link::object_is_leaf(*kind));
+        let mut links = Vec::new();
+        if !authorized.is_empty() {
+            for pattern in [
+                format!(
+                    "(o:OmAsset {{asset_id:item}})<-[r:{}]-(s:OmAsset) WHERE s.asset_id IN $items",
+                    link::edges(&by_object)
+                ),
+                format!(
+                    "(s:OmAsset {{asset_id:item}})-[r:{}]->(o:OmAsset) WHERE o.asset_id IN $items",
+                    link::edges(&by_subject)
+                ),
+            ] {
+                links.extend(self.query(
+                    &format!(
+                        "UNWIND $items AS item MATCH {pattern} RETURN {FACTS} AS p, r.relation_id AS ordering ORDER BY ordering LIMIT $limit"
+                    ),
+                    params([
+                        ("items", Value::Array(authorized.clone())),
+                        ("limit", Value::Int((MAX_EDGES + 1) as i64)),
+                    ]),
+                )?);
             }
         }
-        let rows = if pairs.is_empty() {
-            Vec::new()
-        } else {
-            self.query(
-            "UNWIND $pairs AS pair MATCH (r:OmRow {topology_pair:pair}) RETURN properties(r) AS p ORDER BY r.key LIMIT $limit",
-            params([
-                ("pairs", Value::Array(pairs)),
-                ("limit", Value::Int((MAX_EDGES + 1) as i64)),
-            ]),
-        )?
-        };
-        let mut edges = Vec::with_capacity(rows.len());
-        for row in rows {
-            let relation = super::super::inventory::relation_projection(&row)?;
-            edges.push(api::NetworkLink {
-                relation_id: relation.relation_id,
-                from: relation.from,
-                to: relation.to,
-                kind: relation.kind,
-            });
-        }
+        let mut links = links.iter().map(Link::read).collect::<Result<Vec<_>>>()?;
+        links.sort_unstable_by_key(|link| link.id);
+        links.truncate(MAX_EDGES + 1);
+        let mut edges: Vec<_> = links.iter().map(network_link).collect();
         if edges.len() <= MAX_EDGES {
             edges.extend(self.topology_assignments(context, items)?);
         }

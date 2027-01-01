@@ -1,11 +1,11 @@
 use crate::{CLASSES, Class, Policy};
 use coordinode_core::{
     graph::{node::NodeId, types::Value},
-    schema::definition::{ConstraintKind, EdgeTypeSchema, LabelSchema, PropertyDef, PropertyType},
+    schema::definition::{ConstraintKind, LabelSchema, PropertyDef, PropertyType},
 };
 use coordinode_embed::{
-    Database, DatabaseError, EdgeTypeDeclaration, Intent, LabelDeclaration, PackageConstraint,
-    SchemaPackage, TransactionId,
+    Database, DatabaseError, Intent, LabelDeclaration, PackageConstraint, SchemaPackage,
+    TransactionId,
 };
 use omloom_contracts::{
     Record,
@@ -46,6 +46,7 @@ mod evidence;
 mod field_violation;
 mod inventory;
 mod lifecycle;
+mod link;
 mod operations;
 mod resource;
 mod scans;
@@ -249,9 +250,6 @@ fn property_charge(name: &str, value: &Value, parent: &str) -> u64 {
 }
 
 fn charged_row(key: &str, parent: &str, class: Class, mut data: Properties) -> Result<Properties> {
-    if parent == "relations" {
-        workspace::topology::derive_pair(&mut data)?;
-    }
     data.insert("key".into(), text(key));
     data.insert("parent".into(), text(parent));
     data.insert("class".into(), int(class as u64)?);
@@ -260,9 +258,6 @@ fn charged_row(key: &str, parent: &str, class: Class, mut data: Properties) -> R
         size = size
             .checked_add(property_charge(name, value, parent))
             .ok_or(Error::Limit)?;
-    }
-    if parent == "relations" {
-        size = size.checked_add(384).ok_or(Error::Limit)?;
     }
     data.insert("size".into(), int(size)?);
     Ok(data)
@@ -583,7 +578,6 @@ impl Store {
         schema.add_property(PropertyDef::new("query", PropertyType::Binary));
         schema.add_property(PropertyDef::new("working", PropertyType::Binary));
         schema.add_property(PropertyDef::new("payload", PropertyType::Binary));
-        schema.add_property(PropertyDef::new("topology_pair", PropertyType::Binary));
         for name in ["choices", "audiences", "editors", "columns"] {
             schema.add_property(PropertyDef::new(
                 name,
@@ -609,16 +603,7 @@ impl Store {
             })
             .chain(schema::labels())
             .collect(),
-            edge_types: vec![
-                EdgeTypeDeclaration {
-                    schema: EdgeTypeSchema::new("OmRelationFrom"),
-                    intent: Intent::Ensure,
-                },
-                EdgeTypeDeclaration {
-                    schema: EdgeTypeSchema::new("OmRelationTo"),
-                    intent: Intent::Ensure,
-                },
-            ],
+            edge_types: link::declarations(),
             constraints: core::iter::once(PackageConstraint {
                 name: Some("omloom_key".into()),
                 label: "OmRow".into(),
@@ -642,9 +627,7 @@ impl Store {
             ("omloom_layer", "layer"),
             // Reverse membership lookup and shared-address expansion for visible interface hints.
             ("omloom_asset", "asset"),
-            // Reverse administrative inheritance follows exact relation endpoints.
             ("omloom_to_asset", "to_asset"),
-            ("omloom_topology_pair", "topology_pair"),
             ("omloom_group", "group"),
             ("omloom_party_lookup", "party_lookup"),
             ("omloom_claim", "claim"),
@@ -714,7 +697,7 @@ impl Store {
             Class::Inventory as usize
         );
         for query in [
-            "MATCH (n:OmRow {parent:'relations'}) RETURN n.key AS key LIMIT 1",
+            "MATCH (n:OmRow {parent:'probe'}) RETURN n.key AS key LIMIT 1",
             &class_probe,
             "MATCH (n:OmRow {layer:'probe'}) RETURN n.key AS key LIMIT 1",
             "MATCH (n:OmRow {asset:'probe'}) RETURN n.key AS key LIMIT 1",
@@ -727,13 +710,6 @@ impl Store {
                 .db
                 .execute_cypher_shared(query, None, None, None, None)?;
         }
-        store.db.execute_cypher_shared(
-            "MATCH (n:OmRow {topology_pair:$pair}) RETURN n.key AS key LIMIT 1",
-            params([("pair", Value::Binary(vec![0; 64]))]),
-            None,
-            None,
-            None,
-        )?;
         for index in schema::readable() {
             store.db.execute_cypher_shared(
                 &index.probe(),

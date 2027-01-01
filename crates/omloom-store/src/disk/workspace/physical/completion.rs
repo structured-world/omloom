@@ -58,11 +58,11 @@ impl Tx<'_> {
         Ok(())
     }
     pub(super) fn installed_bindings(&self, item: AssetRef) -> Result<Vec<wire::Relation>> {
-        let rows=self.query("MATCH (a:OmAsset {asset_id:$key})-[:OmRelationFrom]->(r:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2",params([("key",text(asset_key(item))),("kind",int(wire::RelationKind::InstalledIn as u64)?)]))?;
-        if rows.len() > 1 {
+        let links = self.links_at(item, false, wire::RelationKind::InstalledIn, 2)?;
+        if links.len() > 1 {
             return Err(Error::Conflict);
         }
-        rows.iter().map(inventory::relation_projection).collect()
+        Ok(links.iter().map(Link::wire).collect())
     }
     pub(super) fn record_physical_placement(
         &mut self,

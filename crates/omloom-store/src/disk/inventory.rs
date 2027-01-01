@@ -1,7 +1,9 @@
 use super::{
     evidence::{Evidence, Layer},
+    link::Link,
     *,
 };
+use omloom_contracts::ids::RelationId;
 use prost::Message;
 
 #[derive(Clone, Copy)]
@@ -11,7 +13,8 @@ enum RelationEdit<'a> {
     /// so it cannot close a cycle. Its physical parent, if any, is its first.
     Created,
     Record,
-    Rebound,
+    /// Taken down in this transaction; this is how it stood.
+    Rebound(&'a Link),
     RetainingEnd(&'a str),
     Physical {
         plan: &'a str,
@@ -222,7 +225,13 @@ impl Store {
             {
                 return Err(Error::Conflict);
             }
-            let attached=tx.query("MATCH (n:OmRow) WHERE n.parent='relations' AND (n.asset=$asset OR n.to_asset=$asset) RETURN {} AS p LIMIT 1",params([("asset",text(target.asset.to_string()))]))?;
+            let attached = tx.query(
+                &format!(
+                    "MATCH (a:OmAsset {{asset_id:$asset}})-[r:{}]-(other:OmAsset) RETURN {{}} AS p LIMIT 1",
+                    link::edges(&link::KINDS)
+                ),
+                params([("asset", text(target.asset.to_string()))]),
+            )?;
             if !attached.is_empty() {
                 return Err(Error::Conflict);
             }
@@ -426,10 +435,10 @@ impl Store {
     }
 
     pub fn relation(&self, id: omloom_contracts::ids::RelationId) -> Result<wire::Relation> {
-        let p = self
-            .read(&format!("relation/{id}"))?
-            .ok_or(Error::Missing)?;
-        relation_projection(&p)
+        let tx = self.begin()?;
+        let link = tx.link(id)?.ok_or(Error::Missing)?;
+        tx.commit()?;
+        Ok(link.wire())
     }
     /// One bounded native adjacency expansion; excess results are explicitly
     /// unavailable rather than an incomplete dependency set presented as complete.
@@ -439,48 +448,10 @@ impl Store {
         }
         let tx = self.begin()?;
         tx.asset(target)?;
-        let mut result = Vec::new();
-        let mut seen = std::collections::BTreeSet::new();
-        for query in [
-            "MATCH (a:OmAsset {asset_id:$asset})-[:OmRelationFrom]->(r:OmRow) RETURN properties(r) AS p LIMIT $limit",
-            "MATCH (a:OmAsset {asset_id:$asset})<-[:OmRelationTo]-(r:OmRow) RETURN properties(r) AS p LIMIT $limit",
-        ] {
-            let rows = tx.query(
-                query,
-                params([
-                    ("asset", text(asset_key(target))),
-                    ("limit", int(u64::from(limit) + 1)?),
-                ]),
-            )?;
-            for row in rows {
-                if seen.insert(string(&row, "key")?) {
-                    result.push(relation_projection(&row)?);
-                }
-            }
-            if result.len() > usize::from(limit) {
-                return Err(Error::Limit);
-            }
-        }
+        let links = tx.links_of(target, usize::from(limit))?;
         tx.commit()?;
-        Ok(result)
+        Ok(links.iter().map(Link::wire).collect())
     }
-}
-pub(super) fn relation_projection(p: &Properties) -> Result<wire::Relation> {
-    let key = p.get("key").and_then(Value::as_str).ok_or(Error::Corrupt)?;
-    Ok(wire::Relation {
-        relation_id: key.strip_prefix("relation/").ok_or(Error::Corrupt)?.into(),
-        from: Some(wire::AssetRef {
-            asset_id: string(p, "asset")?,
-            incarnation: string(p, "incarnation")?,
-        }),
-        to: Some(wire::AssetRef {
-            asset_id: string(p, "to_asset")?,
-            incarnation: string(p, "to_incarnation")?,
-        }),
-        kind: number(p, "kind")? as i32,
-        revision: number(p, "revision")?,
-        authority_id: string(p, "authority")?,
-    })
 }
 
 impl Tx<'_> {
@@ -517,28 +488,16 @@ impl Tx<'_> {
         now: u64,
         end: Option<&str>,
     ) -> Result<()> {
-        let id = omloom_contracts::ids::RelationId::parse(&relation.relation_id)
-            .map_err(|_| Error::Invalid)?;
-        let key = format!("relation/{id}");
-        let row = self.get(&key)?.ok_or(Error::Conflict)?;
-        if relation_projection(&row)? != *relation {
+        let id = RelationId::parse(&relation.relation_id).map_err(|_| Error::Invalid)?;
+        let link = self.link(id)?.ok_or(Error::Conflict)?;
+        if link.wire() != *relation {
             return Err(Error::Conflict);
         }
         self.remove_physical_pose(&relation.relation_id)?;
         self.invalidate_cable_attachment(relation, end, None)?;
-        for query in [
-            "MATCH (r:OmRow {key:$key})<-[e:OmRelationFrom]-() DELETE e",
-            "MATCH (r:OmRow {key:$key})-[e:OmRelationTo]->() DELETE e",
-        ] {
-            self.store.db.execute_in_transaction(
-                self.id.ok_or(Error::Corrupt)?,
-                query,
-                params([("key", text(&key))]),
-            )?;
-        }
-        self.delete(&key)?;
+        self.delete_link(&link)?;
         self.audit(
-            &key,
+            &format!("relation/{id}"),
             actor,
             "relation.removed",
             relation.revision.checked_add(1).ok_or(Error::Limit)?,
@@ -565,14 +524,22 @@ impl Tx<'_> {
     ) -> Result<u64> {
         self.save_relation_inner(relation, None, actor, now, RelationEdit::Created)
     }
+    /// Stores again a relation this transaction took down: `prior` is how it
+    /// stood, with the revision the new one follows.
     pub(super) fn save_rebound_relation(
         &mut self,
         relation: &wire::Relation,
-        expected: u64,
+        prior: &Link,
         actor: &str,
         now: u64,
     ) -> Result<u64> {
-        self.save_relation_inner(relation, Some(expected), actor, now, RelationEdit::Rebound)
+        self.save_relation_inner(
+            relation,
+            Some(prior.revision),
+            actor,
+            now,
+            RelationEdit::Rebound(prior),
+        )
     }
     pub(super) fn save_relation_retaining_end(
         &mut self,
@@ -619,7 +586,7 @@ impl Tx<'_> {
             | RelationEdit::Created
             | RelationEdit::Record
             | RelationEdit::Physical { .. } => (false, None),
-            RelationEdit::Rebound => (true, None),
+            RelationEdit::Rebound(_) => (true, None),
             RelationEdit::RetainingEnd(end) => (true, Some(end)),
         };
         let from = AssetRef::try_from(relation.from.as_ref().ok_or(Error::Invalid)?)
@@ -662,18 +629,25 @@ impl Tx<'_> {
         {
             return Err(Error::Invalid);
         }
-        let key = format!("relation/{}", relation.relation_id);
-        let old = self.get(&key)?;
-        if old.as_ref().map(|p| number(p, "revision")).transpose()? != expected {
+        let id = RelationId::parse(&relation.relation_id).map_err(|_| Error::Invalid)?;
+        let stored = self.link(id)?;
+        let old = match edit {
+            RelationEdit::Rebound(prior) => {
+                if stored.is_some() || prior.id != id {
+                    return Err(Error::Corrupt);
+                }
+                Some(prior)
+            }
+            _ => stored.as_ref(),
+        };
+        if old.map(|old| old.revision) != expected {
             return Err(Error::Conflict);
         }
-        if let Some(old) = &old {
-            let previous = relation_projection(old)?;
-            if previous.from != relation.from
-                || previous.to != relation.to
-                || previous.kind != relation.kind
-            {
-                self.require_structural_relation_edit(&previous)?;
+        let same_place =
+            old.is_some_and(|old| old.from == from && old.to == to && old.kind == kind);
+        if let Some(old) = old {
+            if !same_place {
+                self.require_structural_relation_edit(&old.wire())?;
             }
             self.check_software_relation_replacement(old, from, from_kind, to, kind, detached)?;
         }
@@ -706,12 +680,10 @@ impl Tx<'_> {
             }
             // The shared transaction serializes the address owner's single selected prefix.
             let occupied = self.query(
-                "MATCH (r:OmRow {asset:$asset}) WHERE r.parent='relations' AND r.incarnation=$incarnation AND r.kind=$kind AND r.key<>$key MATCH (p:OmAsset {asset_id:r.to_asset}) WHERE p.kind=$prefix AND p.incarnation=r.to_incarnation RETURN {} AS p LIMIT 1",
+                "MATCH (a:OmAsset {asset_id:$asset})-[r:MEMBER_OF]->(p:OmAsset) WHERE p.kind=$prefix AND r.relation_id<>$id RETURN {} AS p LIMIT 1",
                 params([
                     ("asset", text(from.asset.to_string())),
-                    ("incarnation", text(from.incarnation.to_string())),
-                    ("kind", int(kind as u64)?),
-                    ("key", text(&key)),
+                    ("id", text(id.to_string())),
                     ("prefix", int(wire::AssetKind::Prefix as u64)?),
                 ]),
             )?;
@@ -736,10 +708,10 @@ impl Tx<'_> {
                 }
             }
             if !matches!(edit, RelationEdit::Created) {
-                self.check_physical_parent(child, parent, &key)?;
+                self.check_physical_parent(child, parent, id)?;
             }
         } else if kind == wire::RelationKind::RunsOn && !matches!(edit, RelationEdit::Created) {
-            self.check_placement_cycle(from, to, Some(&key))?;
+            self.check_placement_cycle(from, to, Some(id))?;
         }
         if kind == wire::RelationKind::InstalledIn && to_kind == wire::AssetKind::PhysicalPosition {
             match edit {
@@ -753,7 +725,13 @@ impl Tx<'_> {
                 RelationEdit::Physical { actual: true, .. } => {}
                 _ => self.check_physical_lock("physical-slot", to, None)?,
             }
-            let occupied=self.query("MATCH (p:OmAsset {asset_id:$position})<-[:OmRelationTo]-(r:OmRow) WHERE r.kind=$kind AND r.key<>$key RETURN properties(r) AS p LIMIT 1",params([("position",text(asset_key(to))),("kind",int(wire::RelationKind::InstalledIn as u64)?),("key",text(&key))]))?;
+            let occupied = self.query(
+                "MATCH (p:OmAsset {asset_id:$position})<-[r:INSTALLED_IN]-(item:OmAsset) WHERE r.relation_id<>$id RETURN {} AS p LIMIT 1",
+                params([
+                    ("position", text(asset_key(to))),
+                    ("id", text(id.to_string())),
+                ]),
+            )?;
             if !occupied.is_empty() {
                 return Err(Error::Conflict);
             }
@@ -765,41 +743,25 @@ impl Tx<'_> {
             // Validate the proposed owner before either explicit or automatic attachment commits.
             self.check_bound_address_owner(to, from)?;
         }
-        let mut data = target_props(from);
-        data.extend(props([
-            ("to_asset", text(to.asset.to_string())),
-            ("to_incarnation", text(to.incarnation.to_string())),
-            ("kind", Value::Int(relation.kind.into())),
-            ("authority", text(&relation.authority_id)),
-        ]));
         if !detached
-            && old
-                .as_ref()
-                .is_some_and(|prior| data.iter().all(|(k, v)| prior.get(k) == Some(v)))
+            && same_place
+            && old.is_some_and(|prior| prior.authority == relation.authority_id)
         {
             return expected.ok_or(Error::Corrupt);
         }
         let revision = expected.unwrap_or(0).checked_add(1).ok_or(Error::Limit)?;
-        if let Some(prior) = &old {
-            let prior = relation_projection(prior)?;
-            let same = prior.from == relation.from
-                && prior.to == relation.to
-                && prior.kind == relation.kind;
+        if let Some(prior) = old {
             self.invalidate_cable_attachment(
-                &prior,
+                &prior.wire(),
                 retained_end,
-                if same { Some(revision) } else { None },
+                same_place.then_some(revision),
             )?;
-            if prior.from != relation.from || prior.to != relation.to || prior.kind != relation.kind
-            {
+            if !same_place {
                 self.remove_physical_pose(&relation.relation_id)?;
             }
         }
-        if kind == wire::RelationKind::InstalledIn {
-            data.insert("actor".into(), text(actor));
-            if to_kind == wire::AssetKind::PhysicalPosition {
-                self.clear_position_empty_report(to)?;
-            }
+        if kind == wire::RelationKind::InstalledIn && to_kind == wire::AssetKind::PhysicalPosition {
+            self.clear_position_empty_report(to)?;
         }
         if kind == wire::RelationKind::RunsOn && from_kind == wire::AssetKind::VirtualMachine {
             self.require_no_pending_operations(from)?;
@@ -807,97 +769,51 @@ impl Tx<'_> {
         if kind == wire::RelationKind::RunsOn && from_kind == wire::AssetKind::Container {
             self.bind_container_runtime(from, Some(to))?;
         }
-        data.insert("revision".into(), int(revision)?);
-        let source_changed = detached
-            || old.as_ref().is_none_or(|p| {
-                p.get("asset") != data.get("asset")
-                    || p.get("incarnation") != data.get("incarnation")
-            });
-        let target_changed = detached
-            || old.as_ref().is_none_or(|p| {
-                p.get("to_asset") != data.get("to_asset")
-                    || p.get("to_incarnation") != data.get("to_incarnation")
-            });
-        self.put_against(&key, "relations", Class::Inventory, data, old.as_ref())?;
-        if source_changed {
-            if old.is_some() {
-                self.store.db.execute_in_transaction(
-                    self.id.ok_or(Error::Corrupt)?,
-                    "MATCH (r:OmRow {key:$key})<-[e:OmRelationFrom]-() DELETE e",
-                    params([("key", text(&key))]),
-                )?;
-            }
-            self.store.db.execute_in_transaction(self.id.ok_or(Error::Corrupt)?, "MATCH (a:OmAsset {asset_id:$from}), (r:OmRow {key:$key}) CREATE (a)-[:OmRelationFrom]->(r)", params([("from", text(asset_key(from))), ("key", text(&key))]))?;
-        }
-        if target_changed {
-            if old.is_some() {
-                self.store.db.execute_in_transaction(
-                    self.id.ok_or(Error::Corrupt)?,
-                    "MATCH (r:OmRow {key:$key})-[e:OmRelationTo]->() DELETE e",
-                    params([("key", text(&key))]),
-                )?;
-            }
-            self.store.db.execute_in_transaction(
-                self.id.ok_or(Error::Corrupt)?,
-                "MATCH (r:OmRow {key:$key}), (a:OmAsset {asset_id:$to}) CREATE (r)-[:OmRelationTo]->(a)",
-                params([("to", text(asset_key(to))), ("key", text(&key))]),
-            )?;
-        }
-        self.audit(&key, actor, "relation.accepted", revision, now)?;
+        self.put_link(
+            &Link {
+                id,
+                kind,
+                from,
+                to,
+                revision,
+                authority: relation.authority_id.clone(),
+                actor: (kind == wire::RelationKind::InstalledIn).then(|| actor.to_owned()),
+            },
+            stored.as_ref(),
+        )?;
+        self.audit(
+            &format!("relation/{id}"),
+            actor,
+            "relation.accepted",
+            revision,
+            now,
+        )?;
         Ok(revision)
     }
-    fn physical_parent(&self, child: AssetRef, skip: Option<&str>) -> Result<Option<AssetRef>> {
-        let mut parents = Vec::with_capacity(2);
-        for (query, kinds, incoming) in [
-            (
-                "MATCH (a:OmAsset {asset_id:$asset})-[:OmRelationFrom]->(r:OmRow) WHERE r.kind IN $kinds AND ($skip IS NULL OR r.key<>$skip) RETURN properties(r) AS p LIMIT 2",
-                vec![wire::RelationKind::InstalledIn],
-                false,
-            ),
-            (
-                "MATCH (a:OmAsset {asset_id:$asset})<-[:OmRelationTo]-(r:OmRow) WHERE r.kind IN $kinds AND ($skip IS NULL OR r.key<>$skip) RETURN properties(r) AS p LIMIT 2",
-                vec![wire::RelationKind::Contains, wire::RelationKind::HasPort],
-                true,
-            ),
+    fn physical_parent(
+        &self,
+        child: AssetRef,
+        skip: Option<RelationId>,
+    ) -> Result<Option<AssetRef>> {
+        let mut found = None;
+        for query in [
+            "MATCH (a:OmAsset {asset_id:$asset})-[r:INSTALLED_IN]->(p:OmAsset) WHERE $skip IS NULL OR r.relation_id<>$skip RETURN {asset_id:p.asset_id, incarnation:p.incarnation} AS p LIMIT 2",
+            "MATCH (a:OmAsset {asset_id:$asset})<-[r:`CONTAINS`|HAS_PORT]-(p:OmAsset) WHERE $skip IS NULL OR r.relation_id<>$skip RETURN {asset_id:p.asset_id, incarnation:p.incarnation} AS p LIMIT 2",
         ] {
-            let rows = self.query(
-                query,
-                params([
-                    ("asset", text(asset_key(child))),
-                    ("skip", skip.map_or(Value::Null, text)),
-                    (
-                        "kinds",
-                        Value::Array(
-                            kinds
-                                .into_iter()
-                                .map(|k| Value::Int(k as i32 as i64))
-                                .collect(),
-                        ),
-                    ),
-                ]),
-            )?;
-            for row in rows {
-                if parents.len() == 1 {
+            for row in self.query(query, ancestry(child, skip))? {
+                if found.replace(stored::resource(&row)?).is_some() {
                     return Err(Error::Conflict);
                 }
-                let parent = if incoming {
-                    super::target(&row)?
-                } else {
-                    AssetRef {
-                        asset: string(&row, "to_asset")?
-                            .parse()
-                            .map_err(|_| Error::Corrupt)?,
-                        incarnation: string(&row, "to_incarnation")?
-                            .parse()
-                            .map_err(|_| Error::Corrupt)?,
-                    }
-                };
-                parents.push(parent);
             }
         }
-        Ok(parents.pop())
+        Ok(found)
     }
-    fn check_physical_parent(&self, child: AssetRef, parent: AssetRef, skip: &str) -> Result<()> {
+    fn check_physical_parent(
+        &self,
+        child: AssetRef,
+        parent: AssetRef,
+        skip: RelationId,
+    ) -> Result<()> {
         if self.physical_parent(child, Some(skip))?.is_some() {
             return Err(Error::Conflict);
         }
@@ -907,7 +823,7 @@ impl Tx<'_> {
         &self,
         child: AssetRef,
         parent: AssetRef,
-        skip: Option<&str>,
+        skip: Option<RelationId>,
     ) -> Result<()> {
         // Execution placement and containment have opposite stored arrows but share ancestry.
         // A service may run on several hosts; None excludes no existing relation.
@@ -919,8 +835,8 @@ impl Tx<'_> {
             }
             let physical = self.physical_parent(node, skip)?;
             let hosts = self.query(
-                "MATCH (a:OmAsset {asset_id:$asset})-[:OmRelationFrom]->(r:OmRow)-[:OmRelationTo]->(p:OmAsset) WHERE r.kind=$kind AND ($skip IS NULL OR r.key<>$skip) RETURN properties(p) AS p LIMIT 129",
-                params([("asset", text(asset_key(node))), ("skip", skip.map_or(Value::Null, text)), ("kind", Value::Int(wire::RelationKind::RunsOn as i32 as i64))]),
+                "MATCH (a:OmAsset {asset_id:$asset})-[r:RUNS_ON]->(p:OmAsset) WHERE $skip IS NULL OR r.relation_id<>$skip RETURN {asset_id:p.asset_id, incarnation:p.incarnation} AS p LIMIT 129",
+                ancestry(node, skip),
             )?;
             if hosts.len() > 128 {
                 return Err(Error::Limit);
@@ -943,6 +859,13 @@ impl Tx<'_> {
         }
         Ok(())
     }
+}
+
+fn ancestry(asset: AssetRef, skip: Option<RelationId>) -> Option<HashMap<String, Value>> {
+    params([
+        ("asset", text(asset_key(asset))),
+        ("skip", skip.map_or(Value::Null, |id| text(id.to_string()))),
+    ])
 }
 
 pub(super) fn compatible(

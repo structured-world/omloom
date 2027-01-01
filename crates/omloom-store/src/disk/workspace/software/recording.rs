@@ -385,15 +385,13 @@ impl Tx<'_> {
         kind: R,
         incoming: bool,
     ) -> Result<Option<AssetRef>> {
-        let key = asset_key(target);
-        let query = if incoming {
-            "MATCH (a:OmAsset {asset_id:$key})<-[:OmRelationTo]-(r:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2"
-        } else {
-            "MATCH (a:OmAsset {asset_id:$key})-[:OmRelationFrom]->(r:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2"
-        };
+        let edge = link::edge_pattern(kind)?;
+        let (from, to) = if incoming { ("<-", "-") } else { ("-", "->") };
         let rows = self.query(
-            query,
-            params([("key", text(key)), ("kind", int(kind as u64)?)]),
+            &format!(
+                "MATCH (a:OmAsset {{asset_id:$key}}){from}[r:{edge}]{to}(b:OmAsset) RETURN {{asset_id:b.asset_id, incarnation:b.incarnation}} AS p LIMIT 2"
+            ),
+            params([("key", text(asset_key(target)))]),
         )?;
         if rows.len() > 1 {
             return Err(Error::Conflict);
@@ -401,12 +399,7 @@ impl Tx<'_> {
         let Some(row) = rows.first() else {
             return Ok(None);
         };
-        let relation = inventory::relation_projection(row)?;
-        let endpoint = parse_target(if incoming {
-            relation.from.as_ref()
-        } else {
-            relation.to.as_ref()
-        })?;
+        let endpoint = stored::resource(row)?;
         let item = self.placement_item(context, endpoint)?;
         if !context.field(endpoint, item.kind, "relations", false) {
             return Err(Error::Denied);

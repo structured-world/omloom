@@ -10,11 +10,9 @@ impl Tx<'_> {
         let mut after = String::new();
         loop {
             let members = self.query(
-                "MATCH (r:OmRow {to_asset:$prefix}) WHERE r.parent='relations' AND r.kind=$kind AND r.to_incarnation=$incarnation AND r.key>$after RETURN properties(r) AS p ORDER BY r.key LIMIT 129",
+                "MATCH (p:OmAsset {asset_id:$prefix})<-[r:MEMBER_OF]-(a:OmAsset) WHERE r.relation_id>$after RETURN {asset_id:a.asset_id, incarnation:a.incarnation, relation_id:r.relation_id} AS p, r.relation_id AS ordering ORDER BY ordering LIMIT 129",
                 params([
                     ("prefix", text(prefix.asset.to_string())),
-                    ("incarnation", text(prefix.incarnation.to_string())),
-                    ("kind", int(wire::RelationKind::MemberOf as u64)?),
                     ("after", text(&after)),
                 ]),
             )?;
@@ -24,7 +22,7 @@ impl Tx<'_> {
             }
             let addresses = members[..count]
                 .iter()
-                .map(crate::disk::target)
+                .map(stored::resource)
                 .collect::<Result<Vec<_>>>()?;
             let resources = self.resources_by_id(addresses.iter().copied())?;
             let keys = addresses
@@ -61,7 +59,7 @@ impl Tx<'_> {
             if members.len() == count {
                 return Ok(());
             }
-            after = string(&members[count - 1], "key")?;
+            after = string(&members[count - 1], "relation_id")?;
         }
     }
 

@@ -26,40 +26,42 @@ pub(super) struct Candidate {
     pub(super) parent: bool,
 }
 
-pub(super) struct End {
-    pub(super) asset: String,
-    pub(super) incarnation: String,
-}
-
+/// A relation between two resources by their identity. A resource keeps its incarnation
+/// for as long as anything is related to it.
 pub(super) struct Edge {
-    from: End,
-    to: End,
-    pub(super) kind: i32,
+    from: String,
+    to: String,
+    pub(super) kind: wire::RelationKind,
 }
 
 impl Edge {
-    const COLUMNS: &str = "r.asset AS asset, r.incarnation AS incarnation, r.to_asset AS to_asset, r.to_incarnation AS to_incarnation, r.kind AS kind";
+    const COLUMNS: &str = "s.asset_id AS subject, o.asset_id AS object, type(r) AS edge";
 
     fn read(row: &Properties) -> Result<Self> {
         Ok(Self {
-            from: End {
-                asset: string(row, "asset")?,
-                incarnation: string(row, "incarnation")?,
-            },
-            to: End {
-                asset: string(row, "to_asset")?,
-                incarnation: string(row, "to_incarnation")?,
-            },
-            kind: kind(row)?,
+            from: string(row, "subject")?,
+            to: string(row, "object")?,
+            kind: link::kind_of(row, "edge")?,
         })
     }
 
-    pub(super) fn child_and_owner(&self, reverse: bool) -> (&End, &End) {
+    pub(super) fn child_and_owner(&self, reverse: bool) -> (&str, &str) {
         if reverse {
             (&self.from, &self.to)
         } else {
             (&self.to, &self.from)
         }
+    }
+}
+
+/// Relations `r` from `s` to `o` of the resource `end_asset`, which is their subject or
+/// their object.
+fn relations_of_end(from: bool, relations: &BTreeSet<wire::RelationKind>) -> String {
+    let edges = link::edges(&Vec::from_iter(relations.iter().copied()));
+    if from {
+        format!("MATCH (s:OmAsset {{asset_id:end_asset}})-[r:{edges}]->(o:OmAsset)")
+    } else {
+        format!("MATCH (o:OmAsset {{asset_id:end_asset}})<-[r:{edges}]-(s:OmAsset)")
     }
 }
 
@@ -179,7 +181,8 @@ impl Tx<'_> {
     pub(super) fn scan_relations(&self, limit: u64) -> Result<Option<Vec<Edge>>> {
         let rows = self.raw(
             &format!(
-                "MATCH (r:OmRow {{parent:'relations'}}) RETURN {} LIMIT $limit",
+                "MATCH (s:OmAsset)-[r:{}]->(o:OmAsset) RETURN {} LIMIT $limit",
+                link::edges(&link::KINDS),
                 Edge::COLUMNS
             ),
             HashMap::from([("limit".into(), int(limit + 1)?)]),
@@ -195,13 +198,16 @@ impl Tx<'_> {
         &self,
         ends: Vec<Value>,
         from: bool,
-        relations: &BTreeSet<i32>,
+        relations: &BTreeSet<wire::RelationKind>,
     ) -> Result<Vec<Edge>> {
-        let end = if from { "asset" } else { "to_asset" };
+        // A pattern without a type would match every relation.
+        if relations.is_empty() {
+            return Ok(Vec::new());
+        }
         self.raw(
             &format!(
-                "UNWIND $ends AS end_asset MATCH (r:OmRow {{{end}:end_asset}}) WHERE r.parent='relations' AND r.kind IN {:?} RETURN {}",
-                Vec::from_iter(relations),
+                "UNWIND $ends AS end_asset {} RETURN {}",
+                relations_of_end(from, relations),
                 Edge::COLUMNS
             ),
             HashMap::from([("ends".into(), Value::Array(ends))]),
@@ -216,14 +222,16 @@ impl Tx<'_> {
         &self,
         ends: Vec<Value>,
         from: bool,
-        relations: &BTreeSet<i32>,
+        relations: &BTreeSet<wire::RelationKind>,
         enough: u64,
     ) -> Result<u64> {
-        let end = if from { "asset" } else { "to_asset" };
+        if relations.is_empty() {
+            return Ok(0);
+        }
         let rows = self.raw(
             &format!(
-                "UNWIND $ends AS end_asset MATCH (r:OmRow {{{end}:end_asset}}) WHERE r.parent='relations' AND r.kind IN {:?} WITH r.kind AS kind LIMIT $limit RETURN count(kind) AS total",
-                Vec::from_iter(relations),
+                "UNWIND $ends AS end_asset {} WITH type(r) AS edge LIMIT $limit RETURN count(edge) AS total",
+                relations_of_end(from, relations),
             ),
             HashMap::from([
                 ("ends".into(), Value::Array(ends)),

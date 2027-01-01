@@ -462,24 +462,20 @@ impl Tx<'_> {
             return Ok(Vec::new());
         }
         let runtime_bindings = self.query(
-            "UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key})-[:OmRelationFrom]->(r:OmRow)-[:OmRelationTo]->(p:OmAsset {asset_id:$runtime}) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT $limit",
+            "UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key})-[r:RUNS_ON]->(p:OmAsset) WHERE p.asset_id=$runtime RETURN {asset_id:a.asset_id, incarnation:a.incarnation} AS p LIMIT $limit",
             params([
                 ("keys", Value::Array(items.keys().map(text).collect())),
                 ("runtime", text(asset_key(runtime))),
-                ("kind", int(R::RunsOn as u64)?),
                 ("limit", int((items.len() + 1) as u64)?),
             ]),
         )?;
         if runtime_bindings.len() > items.len() {
             return Err(Error::Conflict);
         }
-        let mut bound = BTreeSet::new();
-        for row in runtime_bindings {
-            let relation = inventory::relation_projection(&row)?;
-            if parse_target(relation.to.as_ref())? == runtime {
-                bound.insert(parse_target(relation.from.as_ref())?);
-            }
-        }
+        let bound = runtime_bindings
+            .iter()
+            .map(stored::resource)
+            .collect::<Result<BTreeSet<_>>>()?;
         items.retain(|_, (instance, _)| bound.contains(instance));
         let fields = [
             "name",

@@ -190,29 +190,29 @@ impl Tx<'_> {
         &self,
         port: AssetRef,
     ) -> Result<Option<wire::Relation>> {
-        let mut bindings = Vec::with_capacity(2);
-        for pattern in [
-            "(p:OmAsset {asset_id:$port})-[:OmRelationFrom]->(r:OmRow)",
-            "(p:OmAsset {asset_id:$port})<-[:OmRelationTo]-(r:OmRow)",
-        ] {
-            let query = format!(
-                "MATCH {pattern} WHERE r.parent='relations' AND r.kind=$kind RETURN properties(r) AS p LIMIT 2"
-            );
-            let rows = self.query(
-                &query,
-                params([
-                    ("port", text(asset_key(port))),
-                    ("kind", int(wire::RelationKind::ConnectedTo as u64)?),
-                ]),
-            )?;
-            for row in rows {
-                if !bindings.is_empty() {
+        let mut binding = None;
+        for incoming in [false, true] {
+            for link in self.links_at(port, incoming, wire::RelationKind::ConnectedTo, 2)? {
+                if binding.replace(link.wire()).is_some() {
                     return Err(Error::Conflict);
                 }
-                bindings.push(inventory::relation_projection(&row)?);
             }
         }
-        Ok(bindings.pop())
+        Ok(binding)
+    }
+
+    /// The attachment a cable end records, unless it changed since.
+    fn recorded_attachment(&self, end: &Properties) -> Result<Option<wire::Relation>> {
+        let Some(id) = end.get("binding") else {
+            return Ok(None);
+        };
+        let id =
+            RelationId::parse(id.as_str().ok_or(Error::Corrupt)?).map_err(|_| Error::Corrupt)?;
+        let binding = self.link(id)?.ok_or(Error::Corrupt)?.wire();
+        if binding.revision != number(end, "expected")? {
+            return Err(Error::Conflict);
+        }
+        Ok(Some(binding))
     }
     pub(super) fn assess_wiring(
         &self,
@@ -401,18 +401,7 @@ impl Tx<'_> {
         {
             return Err(Error::Conflict);
         }
-        let previous = if let Some(id) = row.get("binding") {
-            let binding = self
-                .get(&format!("relation/{}", id.as_str().ok_or(Error::Corrupt)?))?
-                .ok_or(Error::Corrupt)?;
-            let binding = inventory::relation_projection(&binding)?;
-            if binding.revision != number(&row, "expected")? {
-                return Err(Error::Conflict);
-            }
-            Some(binding)
-        } else {
-            None
-        };
+        let previous = self.recorded_attachment(&row)?;
         step.previous = previous
             .as_ref()
             .map(|b| -> Result<api::PhysicalCableAttachment> {
@@ -556,15 +545,8 @@ impl Tx<'_> {
         if matches!(
             step.basis,
             Some(api::physical_wiring::Basis::ExpectedEndRevision(_))
-        ) && let Some(id) = row.get("binding")
+        ) && let Some(binding) = self.recorded_attachment(&row)?
         {
-            let binding = self
-                .get(&format!("relation/{}", id.as_str().ok_or(Error::Corrupt)?))?
-                .ok_or(Error::Corrupt)?;
-            let binding = inventory::relation_projection(&binding)?;
-            if binding.revision != number(&row, "expected")? {
-                return Err(Error::Conflict);
-            }
             step.previous = Some(api::PhysicalCableAttachment {
                 port: Some(target_wire(cables::attached_port(&binding, cable)?)),
                 binding_id: binding.relation_id,

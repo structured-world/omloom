@@ -264,8 +264,7 @@ impl Tx<'_> {
             };
             let binding = if let Some(id) = participant.relation_id.as_ref() {
                 let id: RelationId = id.parse().map_err(|_| Error::Invalid)?;
-                let row = tx.get(&format!("relation/{id}"))?.ok_or(Error::Missing)?;
-                let relation = inventory::relation_projection(&row)?;
+                let relation = tx.link(id)?.ok_or(Error::Missing)?.wire();
                 if existing.is_none()
                     || relation.kind != wire::RelationKind::On as i32
                     || relation.to.as_ref() != request.target.as_ref()
@@ -307,17 +306,21 @@ impl Tx<'_> {
                 .keys()
                 .map(|target| target.asset.to_string())
                 .collect();
-            let rows = tx.query("UNWIND $ids AS id MATCH (r:OmRow {asset:id}) WHERE r.parent='relations' AND r.to_asset=$to AND r.to_incarnation=$incarnation AND r.kind=$kind RETURN properties(r) AS p LIMIT 1025", params([("ids", Value::Array(ids.iter().map(text).collect())), ("to",text(segment.asset.to_string())),("incarnation",text(segment.incarnation.to_string())),("kind",int(wire::RelationKind::On as u64)?)]))?;
-            if rows.len() > 1024 {
+            let links = tx.links(
+                &format!(
+                    "UNWIND $ids AS id MATCH (s:OmAsset {{asset_id:id}})-[r:`ON`]->(o:OmAsset) WHERE o.asset_id=$to RETURN {FACTS} AS p LIMIT 1025"
+                ),
+                params([
+                    ("ids", Value::Array(ids.iter().map(text).collect())),
+                    ("to", text(segment.asset.to_string())),
+                ]),
+            )?;
+            if links.len() > 1024 {
                 return Err(Error::Limit);
             }
             let mut prior = BTreeMap::new();
-            for row in &rows {
-                let relation = inventory::relation_projection(row)?;
-                if prior
-                    .insert(parse_target(relation.from.as_ref())?, relation)
-                    .is_some()
-                {
+            for link in &links {
+                if prior.insert(link.from, link.wire()).is_some() {
                     return Err(Error::Conflict);
                 }
             }

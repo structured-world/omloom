@@ -443,27 +443,28 @@ impl Tx<'_> {
                 }
                 if assignment.mode == Mode::Inherit as i32 && assignment.source_relation.is_none() {
                     let mut source = None;
-                    for properties in tx.responsibility_relations(target, false)? {
-                        match tx.responsibility_source(target, &properties, false) {
+                    for link in tx.responsibility_relations(target, false)? {
+                        match tx.responsibility_source(target, &link.wire(), false) {
                             Ok(_) if source.is_some() => return Err(Error::Incomplete),
-                            Ok(_) => source = Some(inventory::relation_projection(&properties)?),
+                            Ok(_) => source = Some(link),
                             Err(Error::Invalid) => {}
                             Err(error) => return Err(error),
                         }
                     }
                     if let Some(source) = source {
-                        assignment.source_relation = Some(source.relation_id);
+                        assignment.source_relation = Some(source.id.to_string());
                         assignment.source_revision = Some(source.revision);
                     }
                 }
                 let data = assignment_props(&assignment)
                     .map_err(|error| error.within(format_args!("changes[{index}]")))?;
                 if let Some(id) = &assignment.source_relation {
-                    let relation = tx.get(&format!("relation/{id}"))?.ok_or(Error::Missing)?;
-                    if assignment.source_revision != Some(number(&relation, "revision")?) {
+                    let id = RelationId::parse(id).map_err(|_| Error::Missing)?;
+                    let relation = tx.link(id)?.ok_or(Error::Missing)?;
+                    if assignment.source_revision != Some(relation.revision) {
                         return Err(Error::Conflict);
                     }
-                    let parent = tx.responsibility_source(target, &relation, true)?;
+                    let parent = tx.responsibility_source(target, &relation.wire(), true)?;
                     let parent_row = tx.visible_asset(context, parent)?;
                     let parent_kind = number(&parent_row, "kind")? as i32;
                     if !context.field(target, kind, "relations", false)
@@ -593,24 +594,23 @@ impl Tx<'_> {
                 .push(graph.resolve(context, target, facet)?);
         }
         if include_sources && context.field(target, kind, "relations", false) {
-            let rows = tx.responsibility_relations(
+            let links = tx.responsibility_relations(
                 target,
                 matches!(
                     wire::AssetKind::try_from(kind),
                     Ok(wire::AssetKind::VirtualMachine | wire::AssetKind::Service)
                 ),
             )?;
-            let mut candidates = Vec::with_capacity(rows.len());
+            let mut candidates = Vec::with_capacity(links.len());
             let mut parents = BTreeSet::new();
-            for row in rows {
-                let relation = inventory::relation_projection(&row)?;
-                let parent = if relation.kind == wire::RelationKind::RunsOn as i32 {
-                    parse_target(relation.to.as_ref())?
+            for link in links {
+                let parent = if link.kind == wire::RelationKind::RunsOn {
+                    link.to
                 } else {
-                    parse_target(relation.from.as_ref())?
+                    link.from
                 };
                 parents.insert(parent);
-                candidates.push((relation, parent));
+                candidates.push((link.wire(), parent));
             }
             if candidates.is_empty() {
                 return Ok(result);
@@ -692,20 +692,26 @@ impl Tx<'_> {
         &self,
         target: AssetRef,
         include_hosting: bool,
-    ) -> Result<Vec<Properties>> {
-        let mut rows = self.query("MATCH (r:OmRow {to_asset:$asset}) WHERE r.parent='relations' AND r.to_incarnation=$incarnation AND r.kind IN $kinds RETURN properties(r) AS p LIMIT 129", params([
-            ("asset", text(target.asset.to_string())), ("incarnation", text(target.incarnation.to_string())),
-            ("kinds", Value::Array([wire::RelationKind::Contains, wire::RelationKind::HasPort, wire::RelationKind::Carries].into_iter().map(|kind| Value::Int(kind as i64)).collect()))
-        ]))?;
+    ) -> Result<Vec<Link>> {
+        let child = || params([("asset", text(target.asset.to_string()))]);
+        let mut links = self.links(
+            &format!(
+                "MATCH (o:OmAsset {{asset_id:$asset}})<-[r:`CONTAINS`|HAS_PORT|CARRIES]-(s:OmAsset) RETURN {FACTS} AS p LIMIT 129"
+            ),
+            child(),
+        )?;
         if include_hosting {
-            rows.extend(self.query("MATCH (r:OmRow {asset:$asset}) WHERE r.parent='relations' AND r.incarnation=$incarnation AND r.kind=$kind RETURN properties(r) AS p LIMIT 129", params([
-                ("asset", text(target.asset.to_string())), ("incarnation", text(target.incarnation.to_string())), ("kind", Value::Int(wire::RelationKind::RunsOn as i64))
-            ]))?);
+            links.extend(self.links(
+                &format!(
+                    "MATCH (s:OmAsset {{asset_id:$asset}})-[r:RUNS_ON]->(o:OmAsset) RETURN {FACTS} AS p LIMIT 129"
+                ),
+                child(),
+            )?);
         }
-        if rows.len() > 128 {
+        if links.len() > 128 {
             return Err(Error::Limit);
         }
-        Ok(rows)
+        Ok(links)
     }
 
     pub(in super::super) fn initialize_responsibility(
@@ -713,10 +719,7 @@ impl Tx<'_> {
         child: AssetRef,
         relation: &wire::Relation,
     ) -> Result<()> {
-        let row = self
-            .get(&format!("relation/{}", relation.relation_id))?
-            .ok_or(Error::Corrupt)?;
-        match self.responsibility_source(child, &row, false) {
+        match self.responsibility_source(child, relation, false) {
             Ok(_) => {}
             Err(Error::Invalid) => return Ok(()),
             Err(error) => return Err(error),
@@ -745,10 +748,9 @@ impl Tx<'_> {
     fn responsibility_source(
         &self,
         child: AssetRef,
-        relation: &Properties,
+        relation: &wire::Relation,
         administrative: bool,
     ) -> Result<AssetRef> {
-        let relation = inventory::relation_projection(relation)?;
         let from = parse_target(relation.from.as_ref())?;
         let to = parse_target(relation.to.as_ref())?;
         let parent =
@@ -767,7 +769,7 @@ impl Tx<'_> {
             child_kind,
             parent,
             parent_kind,
-            &relation,
+            relation,
             administrative,
         )? {
             return Err(Error::Invalid);

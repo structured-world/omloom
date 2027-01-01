@@ -1,6 +1,9 @@
 //! Application projection and mutations on the existing transactional namespace.
 //! Context is supplied by a trusted host, never decoded from a caller's request.
-use super::*;
+use super::{
+    link::{FACTS, Link},
+    *,
+};
 use omloom_contracts::{ids::*, workspace as api};
 use prost::Message;
 use std::collections::BTreeSet;

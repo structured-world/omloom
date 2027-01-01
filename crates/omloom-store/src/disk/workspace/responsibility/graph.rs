@@ -118,10 +118,7 @@ impl Graph {
                             && assignment.mode == Mode::Inherit as i32
                             && let Some(id) = &assignment.source_relation
                         {
-                            bindings
-                                .entry(format!("relation/{id}"))
-                                .or_default()
-                                .insert(*target);
+                            bindings.entry(id.clone()).or_default().insert(*target);
                         }
                         node.loaded_mask |= bit;
                     }
@@ -174,32 +171,55 @@ impl Graph {
         bindings: &BTreeMap<String, BTreeSet<AssetRef>>,
         edges: &mut usize,
     ) -> Result<()> {
-        let keys = bindings.keys().map(text).collect();
-        let rows = tx.query(
-            "UNWIND $keys AS key MATCH (r:OmRow {key:key}) RETURN properties(r) AS p LIMIT 257",
-            params([("keys", Value::Array(keys))]),
-        )?;
-        if rows.len() > 256 || rows.len() > MAX_EDGES - *edges {
+        // A child has few parents and a parent any number of children, so the
+        // selected relations are entered from the child.
+        let children: BTreeSet<_> = bindings.values().flatten().collect();
+        let selected = || {
+            params([
+                (
+                    "children",
+                    Value::Array(
+                        children
+                            .iter()
+                            .map(|child| text(asset_key(**child)))
+                            .collect(),
+                    ),
+                ),
+                ("ids", Value::Array(bindings.keys().map(text).collect())),
+            ])
+        };
+        let mut links = Vec::new();
+        for pattern in [
+            "(o:OmAsset {asset_id:child})<-[r:`CONTAINS`|HAS_PORT|CARRIES]-(s:OmAsset)",
+            "(s:OmAsset {asset_id:child})-[r:RUNS_ON]->(o:OmAsset)",
+        ] {
+            links.extend(tx.links(
+                &format!(
+                    "UNWIND $children AS child MATCH {pattern} WHERE r.relation_id IN $ids RETURN {FACTS} AS p LIMIT 257"
+                ),
+                selected(),
+            )?);
+        }
+        if links.len() > 256 || links.len() > MAX_EDGES - *edges {
             return Err(Error::Limit);
         }
-        *edges += rows.len();
+        *edges += links.len();
         let mut parents = BTreeSet::new();
-        let mut relations = Vec::with_capacity(rows.len());
-        for row in rows {
-            let relation = inventory::relation_projection(&row)?;
-            let from = parse_target(relation.from.as_ref())?;
-            let to = parse_target(relation.to.as_ref())?;
-            let children = bindings
-                .get(&format!("relation/{}", relation.relation_id))
-                .ok_or(Error::Corrupt)?;
-            for child in children {
-                if *child == from {
-                    parents.insert(to);
-                } else if *child == to {
-                    parents.insert(from);
-                }
+        let mut relations = Vec::with_capacity(links.len());
+        for link in links {
+            let (child, parent) = if link.kind == wire::RelationKind::RunsOn {
+                (link.from, link.to)
+            } else {
+                (link.to, link.from)
+            };
+            let relation = link.wire();
+            if bindings
+                .get(&relation.relation_id)
+                .is_some_and(|children| children.contains(&child))
+            {
+                parents.insert(parent);
+                relations.push((relation, child, parent));
             }
-            relations.push((relation, from, to, children));
         }
         let keys = parents
             .iter()
@@ -209,28 +229,19 @@ impl Graph {
         for row in tx.query("UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN {asset_id:n.asset_id,incarnation:n.incarnation,kind:n.kind} AS p", params([("keys", Value::Array(keys))]))? {
             kinds.insert(stored::resource(&row)?, wire::AssetKind::try_from(number(&row, "kind")? as i32).map_err(|_| Error::Corrupt)?);
         }
-        for (relation, from, to, children) in relations {
-            for child in children {
-                let parent = if *child == from {
-                    to
-                } else if *child == to {
-                    from
-                } else {
-                    continue;
-                };
-                let Some(parent_kind) = kinds.get(&parent) else {
-                    continue;
-                };
-                let node = self.nodes.get_mut(child).ok_or(Error::Corrupt)?;
-                let Some(row) = &node.row else {
-                    continue;
-                };
-                let child_kind = wire::AssetKind::try_from(number(row, "kind")? as i32)
-                    .map_err(|_| Error::Corrupt)?;
-                if qualified(*child, child_kind, parent, *parent_kind, &relation, true)? {
-                    node.sources
-                        .insert(relation.relation_id.clone(), (relation.revision, parent));
-                }
+        for (relation, child, parent) in relations {
+            let Some(parent_kind) = kinds.get(&parent) else {
+                continue;
+            };
+            let node = self.nodes.get_mut(&child).ok_or(Error::Corrupt)?;
+            let Some(row) = &node.row else {
+                continue;
+            };
+            let child_kind = wire::AssetKind::try_from(number(row, "kind")? as i32)
+                .map_err(|_| Error::Corrupt)?;
+            if qualified(child, child_kind, parent, *parent_kind, &relation, true)? {
+                node.sources
+                    .insert(relation.relation_id, (relation.revision, parent));
             }
         }
         Ok(())
@@ -427,26 +438,30 @@ impl Tx<'_> {
             for chunk in pending.chunks(64) {
                 let ids =
                     || Value::Array(chunk.iter().map(|t| text(t.asset.to_string())).collect());
-                let mut rows = self.query("UNWIND $ids AS id MATCH (r:OmRow {asset:id}) WHERE r.parent='relations' AND r.kind IN $kinds RETURN properties(r) AS p LIMIT 8193", params([("ids", ids()), ("kinds", Value::Array([wire::RelationKind::Contains, wire::RelationKind::HasPort, wire::RelationKind::Carries].into_iter().map(|k| Value::Int(k as i64)).collect()))]))?;
-                rows.extend(self.query("UNWIND $ids AS id MATCH (r:OmRow {to_asset:id}) WHERE r.parent='relations' AND r.kind=$kind RETURN properties(r) AS p LIMIT 8193", params([("ids", ids()), ("kind", Value::Int(wire::RelationKind::RunsOn as i64))]))?);
-                if rows.len() > 8192 || rows.len() > MAX_EDGES - edges {
+                let mut links = Vec::new();
+                for pattern in [
+                    "(s:OmAsset {asset_id:id})-[r:`CONTAINS`|HAS_PORT|CARRIES]->(o:OmAsset)",
+                    "(o:OmAsset {asset_id:id})<-[r:RUNS_ON]-(s:OmAsset)",
+                ] {
+                    links.extend(self.links(
+                        &format!(
+                            "UNWIND $ids AS id MATCH {pattern} RETURN {FACTS} AS p LIMIT 8193"
+                        ),
+                        params([("ids", ids())]),
+                    )?);
+                }
+                if links.len() > 8192 || links.len() > MAX_EDGES - edges {
                     return Err(Error::Limit);
                 }
-                edges += rows.len();
-                let mut relations = Vec::new();
-                for row in rows {
-                    let relation = inventory::relation_projection(&row)?;
-                    let from = parse_target(relation.from.as_ref())?;
-                    let to = parse_target(relation.to.as_ref())?;
-                    let (parent, child) = if relation.kind == wire::RelationKind::RunsOn as i32 {
-                        (to, from)
+                edges += links.len();
+                let mut relations = Vec::with_capacity(links.len());
+                for link in links {
+                    let (parent, child) = if link.kind == wire::RelationKind::RunsOn {
+                        (link.to, link.from)
                     } else {
-                        (from, to)
+                        (link.from, link.to)
                     };
-                    if !chunk.contains(&parent) {
-                        continue;
-                    }
-                    relations.push((parent, child, relation));
+                    relations.push((parent, child, link.wire()));
                 }
                 let children: BTreeMap<_, _> = relations
                     .iter()

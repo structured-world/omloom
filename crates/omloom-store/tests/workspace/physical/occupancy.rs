@@ -518,15 +518,48 @@ fn occupancy_is_read_in_pages_without_losing_a_part() -> TestResult {
             after: None,
         }),
     )?;
-    assert_eq!(
-        private_page
-            .next
-            .as_deref()
-            .and_then(|v| v.rsplit(':').next())
-            .and_then(|v| v.parse::<usize>().ok()),
-        Some(25),
+    let continuation = private_page.next.clone().ok_or("continuation")?;
+    assert!(
+        seen.iter().all(|binding| !continuation.contains(binding)),
         "Continuation must not disclose a withheld binding ID"
     );
+    let following = |after: String| {
+        physical(
+            &store,
+            &restricted,
+            api::physical::Action::Read(api::PhysicalRead {
+                enclosure: Some(rack.clone()),
+                occupants: true,
+                after: Some(after),
+            }),
+        )
+    };
+    let items = |view: &api::PhysicalView| {
+        view.occupancy
+            .iter()
+            .filter_map(|v| v.placement.as_ref()?.item.as_ref())
+            .map(|item| item.asset_id.clone())
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(items(&private_page).len(), 25);
+    let second = following(continuation.clone())?;
+    assert_eq!(second.occupancy.len(), 25);
+    assert!(items(&private_page).is_disjoint(&items(&second)));
+    // A cursor that names something other than an occupant answers nothing about it.
+    let (position, _) = continuation.rsplit_once(':').ok_or("position")?;
+    for other in [
+        rack.asset_id.clone(),
+        omloom_contracts::ids::AssetId::generate().to_string(),
+    ] {
+        assert!(matches!(
+            following(format!("{position}:{other}")),
+            Err(Error::Expired)
+        ));
+    }
+    assert!(matches!(
+        following(format!("{position}:25")),
+        Err(Error::Invalid)
+    ));
     assert!(
         private_page
             .occupancy

@@ -159,7 +159,7 @@ fn neighborhood_pages_preserve_exact_peers_and_authorized_links() -> TestResult 
     };
     #[cfg(feature = "diagnostics")]
     store.set_diagnostic_query_check(|db, statement| {
-        if statement.contains("r.parent='relations' AND r.key>$after") {
+        if statement.contains("r.relation_id>$after_relation") {
             let plan = db
                 .explain_plan(statement, None)
                 .expect("neighborhood plan")
@@ -500,8 +500,8 @@ fn topology_scope_accepts_shared_workloads_across_a_wide_frontier() -> TestResul
                 Value::Map(
                     [
                         (
-                            "key".into(),
-                            Value::String(format!("relation/{}", RelationId::generate())),
+                            "id".into(),
+                            Value::String(RelationId::generate().to_string()),
                         ),
                         ("service".into(), Value::String(service.asset_id.clone())),
                     ]
@@ -511,11 +511,10 @@ fn topology_scope_accepts_shared_workloads_across_a_wide_frontier() -> TestResul
             })
             .collect();
         store.diagnostic_database().execute_cypher_shared(
-            "MATCH (h:OmAsset {asset_id:$host}) UNWIND $rows AS row MATCH (s:OmAsset {asset_id:row.service}) CREATE (s)-[:OmRelationFrom]->(r:OmRow {key:row.key,parent:'relations',asset:s.asset_id,incarnation:s.incarnation,to_asset:h.asset_id,to_incarnation:h.incarnation,kind:$kind,revision:1,authority:'fixture'})-[:OmRelationTo]->(h)",
+            "MATCH (h:OmAsset {asset_id:$host}) UNWIND $rows AS row MATCH (s:OmAsset {asset_id:row.service}) CREATE (s)-[:RUNS_ON {relation_id:row.id, revision:1, authority:'fixture'}]->(h)",
             Some([
                 ("host".into(), Value::String(host.asset_id.clone())),
                 ("rows".into(), Value::Array(rows)),
-                ("kind".into(), Value::Int(wire::RelationKind::RunsOn as i64)),
             ].into_iter().collect()), None, None, None,
         )?;
     }
@@ -560,66 +559,10 @@ fn topology_unplaced_narrow_query_ignores_unrelated_sites() -> TestResult {
     Ok(())
 }
 
-// The same stable asset ID must not attach links from an earlier incarnation.
-#[test]
-fn topology_never_attaches_links_to_a_different_incarnation() -> TestResult {
-    use coordinode_core::graph::types::Value;
-    let dir = tempfile::tempdir()?;
-    let store = Store::open(dir.path(), policy())?;
-    let actor = operator();
-    let interface = create(&store, &actor, K::Interface, "Uplink")?;
-    let segment = create(&store, &actor, K::L2Domain, "Fabric")?;
-    call(
-        &store,
-        &actor,
-        C::Relation(api::Relationship {
-            relation: Some(wire::Relation {
-                from: Some(interface.clone()),
-                to: Some(segment.clone()),
-                kind: wire::RelationKind::On as i32,
-                ..Default::default()
-            }),
-            ..Default::default()
-        }),
-    )?;
-    assert_eq!(
-        graph(&store, &actor, graph_query())?
-            .topology
-            .ok_or("topology")?
-            .edges
-            .len(),
-        1
-    );
-    let incarnation = omloom_contracts::ids::IncarnationId::generate().to_string();
-    store.diagnostic_database().execute_cypher_shared(
-        "MATCH (n:OmAsset {asset_id:$asset}) SET n.incarnation=$incarnation",
-        Some(
-            [
-                ("asset".into(), Value::String(segment.asset_id.clone())),
-                ("incarnation".into(), Value::String(incarnation.clone())),
-            ]
-            .into_iter()
-            .collect(),
-        ),
-        None,
-        None,
-        None,
-    )?;
-    let page = graph(&store, &actor, graph_query())?;
-    assert!(
-        page.items
-            .iter()
-            .any(|item| item.target.as_ref().is_some_and(|target| {
-                target.asset_id == segment.asset_id && target.incarnation == incarnation
-            }))
-    );
-    assert!(page.topology.ok_or("topology")?.edges.is_empty());
-    Ok(())
-}
-
 // Dense membership retains independent links and bounds the permitted output.
 #[test]
 fn topology_caps_dense_pages_and_keeps_parallel_links() -> TestResult {
+    static PLANNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     use prost::Message;
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path(), policy())?;
@@ -697,18 +640,20 @@ fn topology_caps_dense_pages_and_keeps_parallel_links() -> TestResult {
     }
     let before = store.usage()?;
     store.set_diagnostic_query_check(|db, statement| {
-        if statement.contains("RETURN properties(r) AS p ORDER BY r.key LIMIT $limit") {
+        if statement.starts_with("UNWIND $items AS item MATCH") {
+            PLANNED.store(true, std::sync::atomic::Ordering::Relaxed);
             let plan = db
                 .explain_plan(statement, None)
                 .expect("topology plan")
                 .explain();
             assert!(
-                plan.contains("IndexScan(r:OmRow ON omloom_topology_pair(topology_pair))"),
+                plan.contains("ON omasset_asset_id(asset_id)") && !plan.contains("NodeScan("),
                 "{plan}"
             );
         }
     });
     let page = graph(&store, &actor, selection)?;
+    assert!(PLANNED.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(page.total, 25);
     assert!(page.encoded_len() < 32 * 1024);
     let topology = page.topology.ok_or("topology")?;

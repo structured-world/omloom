@@ -10,8 +10,7 @@ impl Tx<'_> {
         now: u64,
     ) -> Result<()> {
         let id = RelationId::parse(&edit.binding_id).map_err(|_| Error::Invalid)?;
-        let row = self.get(&format!("relation/{id}"))?.ok_or(Error::Missing)?;
-        let binding = inventory::relation_projection(&row)?;
+        let binding = self.link(id)?.ok_or(Error::Missing)?.wire();
         let owner = parse_target(binding.from.as_ref())?;
         let port = parse_target(binding.to.as_ref())?;
         for subject in [owner, port] {
@@ -129,21 +128,27 @@ impl Tx<'_> {
         if let Some(definition) = self.physical_definition(frame)? {
             view.definitions.push(definition);
         }
-        let assets = targets.iter().map(|v| text(v.asset.to_string())).collect();
-        let bindings=self.query("UNWIND $assets AS asset MATCH (r:OmRow {asset:asset}) WHERE r.parent='relations' AND r.to_asset IN $assets AND (r.kind=$kind OR r.kind=$port) RETURN properties(r) AS p LIMIT 257",params([("assets",Value::Array(assets)),("kind",int(wire::RelationKind::InstalledIn as u64)?),("port",int(wire::RelationKind::HasPort as u64)?)]))?;
-        if bindings.len() > 256 {
-            return Err(Error::Limit);
+        let assets: Vec<_> = targets.iter().map(|v| text(asset_key(*v))).collect();
+        let mut bindings = Vec::new();
+        for pattern in [
+            "(s:OmAsset {asset_id:asset})-[r:INSTALLED_IN]->(o:OmAsset) WHERE o.asset_id IN $assets",
+            "(o:OmAsset {asset_id:asset})<-[r:HAS_PORT]-(s:OmAsset) WHERE s.asset_id IN $assets",
+        ] {
+            bindings.extend(self.links(
+                &format!("UNWIND $assets AS asset MATCH {pattern} RETURN {FACTS} AS p LIMIT 257"),
+                params([("assets", Value::Array(assets.clone()))]),
+            )?);
+            if bindings.len() > 256 {
+                return Err(Error::Limit);
+            }
         }
         let mut accepted = Vec::new();
-        for row in bindings {
-            let binding = inventory::relation_projection(&row)?;
-            let from = parse_target(binding.from.as_ref())?;
-            let to = parse_target(binding.to.as_ref())?;
-            if let (Some(a), Some(b)) = (kinds.get(&from), kinds.get(&to))
-                && context.field(from, *a, "relations", false)
-                && context.field(to, *b, "relations", false)
+        for binding in bindings {
+            if let (Some(a), Some(b)) = (kinds.get(&binding.from), kinds.get(&binding.to))
+                && context.field(binding.from, *a, "relations", false)
+                && context.field(binding.to, *b, "relations", false)
             {
-                accepted.push(binding);
+                accepted.push(binding.wire());
             }
         }
         let pose_keys = accepted
@@ -199,26 +204,28 @@ impl Tx<'_> {
         }
         let mut bindings = BTreeMap::new();
         let mut cables = BTreeSet::new();
-        for edge in ["OmRelationFrom", "OmRelationTo"] {
-            let rows=self.query(&format!("UNWIND $ports AS key MATCH (p:OmAsset {{asset_id:key}})-[:{edge}]-(r:OmRow) WHERE r.parent='relations' AND r.kind=$kind RETURN properties(r) AS p LIMIT 257"),params([("ports",Value::Array(ports.clone())),("kind",int(wire::RelationKind::ConnectedTo as u64)?)]))?;
-            if rows.len() > 256 {
+        for pattern in [
+            "(s:OmAsset {asset_id:key})-[r:CONNECTED_TO]->(o:OmAsset)",
+            "(o:OmAsset {asset_id:key})<-[r:CONNECTED_TO]-(s:OmAsset)",
+        ] {
+            let links = self.links(
+                &format!("UNWIND $ports AS key MATCH {pattern} RETURN {FACTS} AS p LIMIT 257"),
+                params([("ports", Value::Array(ports.clone()))]),
+            )?;
+            if links.len() > 256 {
                 return Err(Error::Limit);
             }
-            for row in rows {
-                let relation = inventory::relation_projection(&row)?;
-                let from = parse_target(relation.from.as_ref())?;
-                let to = parse_target(relation.to.as_ref())?;
-                if kinds.get(&from) != Some(&(wire::AssetKind::Port as i32))
-                    && kinds.get(&to) != Some(&(wire::AssetKind::Port as i32))
-                {
-                    continue;
-                }
-                let cable = if kinds.get(&from) == Some(&(wire::AssetKind::Port as i32)) {
-                    to
+            for link in links {
+                let port = wire::AssetKind::Port as i32;
+                let cable = if kinds.get(&link.from) == Some(&port) {
+                    link.to
+                } else if kinds.get(&link.to) == Some(&port) {
+                    link.from
                 } else {
-                    from
+                    continue;
                 };
                 cables.insert(cable);
+                let relation = link.wire();
                 bindings.insert(relation.relation_id.clone(), relation);
             }
         }

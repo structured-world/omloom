@@ -328,7 +328,12 @@ impl Tx<'_> {
         self.validate_software_changes(target, kind, Changes::Full(&asset.intended))
     }
     pub(super) fn release_is_installed(&self, target: AssetRef) -> Result<bool> {
-        Ok(!self.query("MATCH (r:OmRow {to_asset:$asset}) WHERE r.parent='relations' AND r.to_incarnation=$inc AND r.kind=$kind RETURN {} AS p LIMIT 1", params([("asset", text(target.asset.to_string())), ("inc", text(target.incarnation.to_string())), ("kind", int(wire::RelationKind::InstalledRelease as u64)?)]))?.is_empty())
+        Ok(!self
+            .query(
+                "MATCH (release:OmAsset {asset_id:$asset})<-[r:INSTALLED_RELEASE]-(installation:OmAsset) RETURN {} AS p LIMIT 1",
+                params([("asset", text(target.asset.to_string()))]),
+            )?
+            .is_empty())
     }
     pub(in crate::disk) fn check_software_relation(
         &self,
@@ -344,8 +349,13 @@ impl Tx<'_> {
         {
             return Ok(());
         }
-        let key = format!("relation/{id}");
-        let rows = self.query("MATCH (r:OmRow {asset:$asset}) WHERE r.parent='relations' AND r.incarnation=$inc AND r.kind=$kind AND r.key<>$key RETURN {} AS p LIMIT 1", params([("asset", text(from.asset.to_string())), ("inc", text(from.incarnation.to_string())), ("kind", int(kind as u64)?), ("key", text(&key))]))?;
+        let rows = self.query(
+            &format!(
+                "MATCH (a:OmAsset {{asset_id:$asset}})-[r:{}]->(b:OmAsset) WHERE r.relation_id<>$id RETURN {{}} AS p LIMIT 1",
+                link::edge(kind).ok_or(Error::Invalid)?
+            ),
+            params([("asset", text(from.asset.to_string())), ("id", text(id))]),
+        )?;
         if !rows.is_empty() {
             return Err(Error::Conflict);
         }
@@ -354,7 +364,7 @@ impl Tx<'_> {
 
     pub(in crate::disk) fn check_software_relation_replacement(
         &self,
-        old: &Properties,
+        old: &Link,
         from: AssetRef,
         from_kind: K,
         to: AssetRef,
@@ -362,11 +372,11 @@ impl Tx<'_> {
         rebound: bool,
     ) -> Result<()> {
         use wire::RelationKind as R;
-        let old_kind = R::try_from(number(old, "kind")? as i32).map_err(|_| Error::Corrupt)?;
+        let old_kind = old.kind;
         if !matches!(old_kind, R::ReleaseOf | R::InstalledRelease | R::RunsOn) {
             return Ok(());
         }
-        let old_from = stored_reference(old, "asset", "incarnation")?;
+        let old_from = old.from;
         let old_from_kind = if old_from == from {
             from_kind
         } else {
@@ -386,9 +396,7 @@ impl Tx<'_> {
             if from != old_from || kind != old_kind {
                 return Err(Error::Conflict);
             }
-            if (old_kind == R::ReleaseOf || container)
-                && to != stored_reference(old, "to_asset", "to_incarnation")?
-            {
+            if (old_kind == R::ReleaseOf || container) && to != old.to {
                 return Err(Error::Conflict);
             }
         }

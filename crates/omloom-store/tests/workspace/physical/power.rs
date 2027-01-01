@@ -338,7 +338,7 @@ fn recorded_power_input_choices_are_bounded_and_authorized() -> TestResult {
         }),
     )?;
     store.set_diagnostic_query_check(|db, statement| {
-        if statement.contains("to_incarnation:r.to_incarnation")
+        if statement.contains("-[r:POWERED_BY]->(o:OmAsset) RETURN")
             || statement.contains(
                 "RETURN {asset_id:d.asset_id,incarnation:d.incarnation,kind:d.kind,adoption:d.adoption}",
             )

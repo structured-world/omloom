@@ -245,7 +245,7 @@ fn navigator_pages_read_a_bounded_number_of_keys() -> TestResult {
     store.set_diagnostic_query_inputs_check(|statement, parameters| {
         // Relations to a wide rack may be counted by the database, never returned.
         let ends = parameters
-            .filter(|_| statement.contains("{to_asset:end_asset}"))
+            .filter(|_| statement.contains("MATCH (o:OmAsset {asset_id:end_asset})"))
             .and_then(|p| p.get("ends"));
         if let Some(coordinode_core::graph::types::Value::Array(ends)) = ends
             && matches!(ends.as_slice(), [only] if only.as_str() == WIDE.get().map(String::as_str))
@@ -474,7 +474,7 @@ fn level_presence_stops_at_one_permitted_match() -> TestResult {
     let before = store.usage()?;
     store.set_diagnostic_query_check(|_, statement| {
         assert!(
-            !statement.contains(" AS ordering") && !statement.contains("r.to_asset AS to_asset"),
+            !statement.contains(" AS ordering") && !statement.contains("o.asset_id AS object"),
             "presence must not retrieve an ordered level or collect its edges: {statement}"
         );
         if statement.contains("RETURN a.asset_id AS key") {

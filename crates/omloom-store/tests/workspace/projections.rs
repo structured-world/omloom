@@ -809,22 +809,21 @@ fn level_browse_reads_resources_relations_and_owners_once() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path(), policy())?;
     store.set_diagnostic_query_check(|db, statement| {
-        for (marker, scan) in [
-            (
-                "RETURN r.asset AS asset",
-                "IndexScan(r:OmRow ON omloom_parent(parent))",
-            ),
+        for (marker, scan, relations) in [
+            // A small inventory has its relations read in one pass over their subjects.
+            ("o.asset_id AS object", "NodeScan(s:OmAsset", true),
             (
                 "AS owner_key",
                 "IndexScan(p:OmAsset ON omasset_asset_id(asset_id))",
+                false,
             ),
             // A whole small level is one pass over the resources and nothing else.
-            ("AS readable", "NodeScan(a:OmAsset"),
+            ("AS readable", "NodeScan(a:OmAsset", false),
         ] {
             if statement.contains(marker) {
                 let plan = db.explain_cypher(statement).expect("browse plan");
                 assert!(plan.contains(scan), "{marker} must read by {scan}: {plan}");
-                assert!(!plan.contains("Traverse("), "{plan}");
+                assert_eq!(plan.contains("Traverse("), relations, "{plan}");
             }
         }
     });
@@ -847,7 +846,7 @@ fn level_browse_reads_resources_relations_and_owners_once() -> TestResult {
     let mut statements = 0;
     for query in db.query_registry().top_by_impact(32) {
         let text = query.canonical_query.to_ascii_lowercase();
-        if ["owner_key", "as readable", "r.to_asset as to_asset"]
+        if ["owner_key", "as readable", "o.asset_id as object"]
             .iter()
             .any(|marker| text.contains(marker))
         {

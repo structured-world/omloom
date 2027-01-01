@@ -891,9 +891,10 @@ fn prefix_refinement_checks_members_beyond_one_page() -> TestResult {
         )?;
         #[cfg(feature = "diagnostics")]
         store.set_diagnostic_query_check(|db, statement| {
-            if statement.starts_with("MATCH (r:OmRow {to_asset:$prefix})") {
+            if statement.starts_with("MATCH (p:OmAsset {asset_id:$prefix})<-[r:MEMBER_OF]") {
                 let plan = db.explain_cypher(statement).expect("prefix member plan");
-                assert!(plan.contains("IndexScan"), "{plan}");
+                assert!(plan.contains("IndexScan(p:OmAsset"), "{plan}");
+                assert!(!plan.contains("NodeScan("), "{plan}");
             }
         });
         let R::Detail(detail) = call(
@@ -2907,6 +2908,7 @@ fn overlapping_prefix_roots_deduplicate_current_members_before_pagination() -> T
 // A prefix view follows declared membership, never equal CIDR text or hidden resources.
 #[test]
 fn known_prefix_scope_is_explicit_visible_and_survives_address_removal() -> TestResult {
+    static PLANNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path(), policy())?;
     let mut created = Vec::new();
@@ -2949,14 +2951,15 @@ fn known_prefix_scope_is_explicit_visible_and_survives_address_removal() -> Test
         ..query()
     };
     store.set_diagnostic_query_check(|db, statement| {
-        if !statement.contains("membership:OmRow") {
+        if !statement.contains("<-[:MEMBER_OF]-(a:OmAsset)") {
             return;
         }
+        PLANNED.store(true, std::sync::atomic::Ordering::Relaxed);
         let plan = db.explain_plan(statement, None).expect("membership plan");
         let outer = plan.explain();
         assert!(
-            outer.contains("IndexScan(membership:OmRow ON omloom_to_asset(to_asset))"),
-            "prefix browse must start from its incoming memberships: {outer}"
+            outer.contains("IndexScan(prefix:OmAsset ON omasset_asset_id(asset_id))"),
+            "prefix browse must start from the prefix: {outer}"
         );
         assert!(
             !outer.contains("NodeScan(a:OmAsset"),
@@ -2967,6 +2970,7 @@ fn known_prefix_scope_is_explicit_visible_and_survives_address_removal() -> Test
     let R::Page(page) = call(&store, &operator(), C::Query(scoped.clone()))? else {
         panic!("page");
     };
+    assert!(PLANNED.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(page.total, 4);
     assert_eq!(page.items.len(), 2);
     assert_eq!(page.items[0].target.as_ref(), Some(&created[0][0]));

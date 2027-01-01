@@ -111,11 +111,15 @@ in the database. Pagination expires when its application revision changes.
 Accepted edits commit their audit in the same transaction. Current reads do not
 reconstruct inventory from audit or operation history.
 
-Each typed relation has a first-class identity row, with native graph edges
-from its source asset to that row and from that row to its target asset.
-This supports independent parallel relations and indexed adjacency without
-depending on unsupported discriminated-edge queries. Identical relation
-updates do not add audit entries or rewrite adjacency.
+Each accepted relation is one native relationship of its own type, led directly
+from its subject to its object: a device `HAS_PORT` a port, which `CARRIES` an
+interface. `relation_id` distinguishes parallel relations between the same two
+resources. The database keeps it distinct only within one pair, so a small
+`OmRelationAddress` record, written in the same transaction, makes it unique in
+the installation and finds the relation by its identity. The address holds no
+other fact and is never followed to answer a question about the graph.
+A resource cannot be removed while a relation holds it. Identical relation
+updates do not add audit entries or rewrite the relationship.
 
 Operation admission commits exact bounded arguments, caller-bound retry digest,
 queued state, audit and local durable work atomically. Work records reference

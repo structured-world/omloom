@@ -1,4 +1,5 @@
 use super::*;
+use crate::disk::link::ADDRESS;
 #[cfg(test)]
 mod tests;
 
@@ -164,20 +165,29 @@ impl Store {
                 }
             }
         }
-        for item in inverse
-            .rows
-            .keys()
-            .filter_map(|key| key.strip_prefix("relation/"))
-        {
-            tx.unlink_correction_relation(item)?;
+        // Relations stand between resources: the changed ones come down before
+        // any resource is put back and go up once all of them are.
+        let mut relations = Vec::new();
+        for (id, before) in inverse.records.get(ADDRESS.label).into_iter().flatten() {
+            let id = RelationId::parse(id).map_err(|_| Error::Corrupt)?;
+            let current = tx.link(id)?;
+            if let Some(current) = &current {
+                tx.delete_link(current)?;
+            }
+            if let Some(before) = before {
+                relations.push((Link::read(before)?, current));
+            }
         }
         for (key, before) in &inverse.rows {
-            if key.starts_with("relation/") || key.starts_with("physical-pose/") {
+            if key.starts_with("physical-pose/") {
                 continue;
             }
             tx.restore_correction_row(key, before)?;
         }
         for (label, records) in &inverse.records {
+            if label == ADDRESS.label {
+                continue;
+            }
             let table = schema::table(label).ok_or(Error::Corrupt)?;
             for (key, before) in records {
                 match before {
@@ -191,25 +201,12 @@ impl Store {
                 }
             }
         }
-        for (key, before) in &inverse.rows {
-            if !key.starts_with("relation/") {
-                continue;
-            }
-            let Some(before) = before else {
-                tx.delete(key)?;
-                continue;
-            };
-            let original = inventory::relation_projection(before)?;
-            let current = tx.get(key)?;
-            let expected = if let Some(current) = current {
-                number(&current, "revision")?
-            } else {
-                tx.put(key, "relations", Class::Inventory, strip(before.clone()))?;
-                original.revision
-            };
+        for (original, current) in &relations {
+            let prior = current.as_ref().unwrap_or(original);
+            let original = original.wire();
             let mut restored = original.clone();
-            restored.revision = expected.checked_add(1).ok_or(Error::Limit)?;
-            tx.save_rebound_relation(&restored, expected, &context.actor, now)?;
+            restored.revision = prior.revision.checked_add(1).ok_or(Error::Limit)?;
+            tx.save_rebound_relation(&restored, prior, &context.actor, now)?;
             tx.rebind_correction_responsibility(context, &original, &restored)?;
         }
         // Rebinding invalidates geometry, so restore dependent poses after their exact bindings.
@@ -228,16 +225,8 @@ impl Store {
                 selection.contains(target, &tx)?;
             }
         }
-        for (key, before) in &inverse.rows {
-            if key.starts_with("relation/")
-                && let Some(before) = before
-            {
-                tx.check_relationship(
-                    context,
-                    &selection,
-                    &inventory::relation_projection(before)?,
-                )?;
-            }
+        for (original, _) in &relations {
+            tx.check_relationship(context, &selection, &original.wire())?;
         }
         // Reversal has its own audit event. Drop bulky inverse custody now;
         // the small receipt is sufficient for an exact retry until cleanup.

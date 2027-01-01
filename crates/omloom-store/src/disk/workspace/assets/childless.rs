@@ -39,14 +39,14 @@ impl Tx<'_> {
                 "a.adoption={} AND {visible} AND {owned}",
                 wire::Adoption::Adopted as i32
             );
-            let [relations, resources] = ownership_steps(true, reverse, &[]);
+            let path = ownership_match(true, reverse, &[]);
             // The database follows every relation before a final limit applies, so the
             // relations are limited first.
             let some = format!(
-                "UNWIND $keys AS key {relations} LIMIT {OWNED_READ} {resources} RETURN p.asset_id AS key, ({owned}) AS owned"
+                "UNWIND $keys AS key {path} WITH p, r, a LIMIT {OWNED_READ} RETURN p.asset_id AS key, ({owned}) AS owned"
             );
             let all = format!(
-                "UNWIND $keys AS key {relations} {resources} WHERE {owned} RETURN p.asset_id AS key, true AS owned LIMIT {OWNED_READ}"
+                "UNWIND $keys AS key {path} WHERE {owned} RETURN p.asset_id AS key, true AS owned LIMIT {OWNED_READ}"
             );
             let mut statement = &some;
             loop {

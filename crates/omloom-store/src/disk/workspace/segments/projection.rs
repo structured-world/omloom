@@ -306,36 +306,34 @@ impl Store {
         let sources = tx.segment_sources(context, &vms)?;
         let source_keys: BTreeSet<_> = sources.keys().map(|t| asset_key(*t)).collect();
         let mut values = HashMap::new();
-        let visible_from = assets::visible_clause_for(context, Some("relations"), &mut values, "a");
-        let visible_to = assets::visible_clause_for(context, Some("relations"), &mut values, "b");
+        let visible_from = assets::visible_clause_for(context, Some("relations"), &mut values, "s");
+        let visible_to = assets::visible_clause_for(context, Some("relations"), &mut values, "o");
         values.insert("after".into(), text(after));
-        values.insert("kind".into(), int(wire::RelationKind::On as u64)?);
         // Both input cohorts enter through indexed keys and native adjacency.
         // The union is explicit and bounded; no estate-wide asset scan is needed.
         let mut rows = BTreeMap::new();
         for (keys, path) in [
             (
                 &source_keys,
-                "(a:OmAsset {asset_id:key})-[:OmRelationFrom]->(r:OmRow)-[:OmRelationTo]->(b:OmAsset)",
+                "(s:OmAsset {asset_id:key})-[r:`ON`]->(o:OmAsset)",
             ),
-            (
-                &domains,
-                "(b:OmAsset {asset_id:key})<-[:OmRelationTo]-(r:OmRow)<-[:OmRelationFrom]-(a:OmAsset)",
-            ),
+            (&domains, "(o:OmAsset {asset_id:key})<-[r:`ON`]-(s:OmAsset)"),
         ] {
             if keys.is_empty() {
                 continue;
             }
             let mut parameters = values.clone();
             parameters.insert("keys".into(), Value::Array(keys.iter().map(text).collect()));
-            let found = tx.raw(&format!("UNWIND $keys AS key MATCH {path} WHERE r.kind=$kind AND r.key>$after AND a.incarnation=r.incarnation AND b.incarnation=r.to_incarnation AND a.adoption={} AND b.adoption={} AND (a.kind={} OR a.kind={}) AND b.kind={} AND {visible_from} AND {visible_to} RETURN DISTINCT properties(a) AS a, properties(b) AS b, properties(r) AS r ORDER BY r.key LIMIT 26", wire::Adoption::Adopted as i32, wire::Adoption::Adopted as i32, wire::AssetKind::VirtualMachine as i32, wire::AssetKind::Interface as i32, wire::AssetKind::L2Domain as i32), parameters)?;
+            let found = tx.raw(&format!("UNWIND $keys AS key MATCH {path} WHERE r.relation_id>$after AND s.adoption={} AND o.adoption={} AND (s.kind={} OR s.kind={}) AND o.kind={} AND {visible_from} AND {visible_to} RETURN properties(s) AS source, properties(o) AS segment, {FACTS} AS relation, r.relation_id AS ordering ORDER BY ordering LIMIT 26", wire::Adoption::Adopted as i32, wire::Adoption::Adopted as i32, wire::AssetKind::VirtualMachine as i32, wire::AssetKind::Interface as i32, wire::AssetKind::L2Domain as i32), parameters)?;
             for mut value in found {
-                let (Some(Value::Map(a)), Some(Value::Map(b)), Some(Value::Map(r))) =
-                    (value.remove("a"), value.remove("b"), value.remove("r"))
-                else {
+                let (Some(Value::Map(a)), Some(Value::Map(b)), Some(Value::Map(r))) = (
+                    value.remove("source"),
+                    value.remove("segment"),
+                    value.remove("relation"),
+                ) else {
                     return Err(Error::Corrupt);
                 };
-                rows.insert(string(&r, "key")?, (a, b, r));
+                rows.insert(string(&r, "relation_id")?, (a, b, r));
             }
         }
         let more = rows.len() > 25;
@@ -364,7 +362,7 @@ impl Store {
                 .and_then(|item| sources.get(&item.1))
                 .map(|item| item.0.clone())
                 .or_else(|| subjects.get(&source).cloned());
-            let relation = inventory::relation_projection(&r)?;
+            let relation = Link::read(&r)?.wire();
             let refinable = if let Some(subject) = &subject {
                 context.can_edit_relations(
                     parse_target(subject.target.as_ref())?,

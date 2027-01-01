@@ -139,10 +139,9 @@ impl Tx<'_> {
             let assigned = if children && reverse {
                 other = &[wire::RelationKind::AssignedTo];
                 format!(
-                    "(p.kind={} AND a.kind={} AND r.kind={} AND r.to_asset=p.asset_id AND r.to_incarnation=p.incarnation AND r.asset=a.asset_id AND r.incarnation=a.incarnation)",
+                    "(p.kind={} AND a.kind={} AND type(r)='ASSIGNED_TO')",
                     wire::AssetKind::Interface as i32,
-                    wire::AssetKind::IpAddress as i32,
-                    wire::RelationKind::AssignedTo as i32
+                    wire::AssetKind::IpAddress as i32
                 )
             } else {
                 "false".into()
@@ -157,14 +156,19 @@ impl Tx<'_> {
                 assets::visible_clause_for(context, Some("name"), &mut values, "p")
             };
             let carrier = if children {
-                "true".into()
+                "true"
             } else {
-                format!("r.kind<>{}", wire::RelationKind::Carries as i32)
+                "type(r)<>'CARRIES'"
+            };
+            let relation = if reverse {
+                link::facts_between("a", "p")
+            } else {
+                link::facts_between("p", "a")
             };
             values.insert("keys".into(), Value::Array(keys.iter().map(text).collect()));
             let path = assets::ownership_match(children, reverse, other);
             let (root, other) = if children { ("p", "a") } else { ("a", "p") };
-            rows.extend(self.raw(&format!("UNWIND $keys AS key {path} WHERE p.asset_id<>a.asset_id AND p.adoption={} AND a.adoption={} AND {parent_visible} AND {child_visible} AND {name} AND {carrier} AND ({owned} OR {assigned}) RETURN properties({root}) AS a, properties({other}) AS b, properties(r) AS r LIMIT 2049",wire::Adoption::Adopted as i32,wire::Adoption::Adopted as i32),values)?);
+            rows.extend(self.raw(&format!("UNWIND $keys AS key {path} WHERE p.asset_id<>a.asset_id AND p.adoption={} AND a.adoption={} AND {parent_visible} AND {child_visible} AND {name} AND {carrier} AND ({owned} OR {assigned}) RETURN properties({root}) AS a, properties({other}) AS b, {relation} AS r LIMIT 2049",wire::Adoption::Adopted as i32,wire::Adoption::Adopted as i32),values)?);
             if rows.len() > MAX_CONTEXT {
                 return Err(Error::Limit);
             }
@@ -176,10 +180,7 @@ impl Tx<'_> {
             else {
                 return Err(Error::Corrupt);
             };
-            let relation = super::super::inventory::relation_projection(&r)?;
-            if !children && relation.kind == wire::RelationKind::Carries as i32 {
-                continue;
-            }
+            let relation = Link::read(&r)?.wire();
             let (parent, child) = if children { (&a, &b) } else { (&b, &a) };
             let parent_ref = stored::resource(parent)?;
             let parent_kind = wire::AssetKind::try_from(number(parent, "kind")? as i32)

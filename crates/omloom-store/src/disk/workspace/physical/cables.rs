@@ -295,25 +295,25 @@ impl Tx<'_> {
         if !context.field(cable, wire::AssetKind::Cable as i32, "relations", false) {
             return Ok(());
         }
-        let mut keys = Vec::with_capacity(rows.len());
+        let mut ids = Vec::with_capacity(rows.len());
         for row in rows {
             if row.get("state") == Some(&Value::Int(1))
                 && let Some(id) = row.get("binding")
             {
-                keys.push(text(format!(
-                    "relation/{}",
-                    id.as_str().ok_or(Error::Corrupt)?
-                )));
+                ids.push(text(id.as_str().ok_or(Error::Corrupt)?));
             }
         }
         let mut bindings = BTreeMap::new();
         let mut ports = BTreeSet::new();
-        if !keys.is_empty() {
-            for row in self.query(
-                "UNWIND $keys AS key MATCH (r:OmRow {key:key}) RETURN properties(r) AS p LIMIT 25",
-                params([("keys", Value::Array(keys))]),
+        if !ids.is_empty() {
+            // Wiring records every attachment from its cable.
+            for link in self.links(
+                &format!(
+                    "MATCH (s:OmAsset {{asset_id:$cable}})-[r:CONNECTED_TO]->(o:OmAsset) WHERE r.relation_id IN $ids RETURN {FACTS} AS p LIMIT 25"
+                ),
+                params([("cable", text(asset_key(cable))), ("ids", Value::Array(ids))]),
             )? {
-                let binding = inventory::relation_projection(&row)?;
+                let binding = link.wire();
                 ports.insert(attached_port(&binding, cable)?);
                 if bindings
                     .insert(binding.relation_id.clone(), binding)

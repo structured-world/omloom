@@ -137,12 +137,12 @@ impl Tx<'_> {
     ) -> Result<()> {
         let position = parse_target(replacement.position.as_ref())?;
         if destination_kind == wire::AssetKind::PhysicalPosition {
-            let rows=self.query("MATCH (p:OmAsset {asset_id:$key})<-[:OmRelationTo]-(r:OmRow) WHERE r.kind=$kind RETURN properties(r) AS p LIMIT 2",params([("key",text(asset_key(position))),("kind",int(wire::RelationKind::InstalledIn as u64)?)]))?;
-            if rows.len() > 1 {
+            let occupants = self.links_at(position, true, wire::RelationKind::InstalledIn, 2)?;
+            if occupants.len() > 1 {
                 return Err(Error::Conflict);
             }
-            for row in rows {
-                let binding = inventory::relation_projection(&row)?;
+            for occupant in occupants {
+                let binding = occupant.wire();
                 if !removed.contains(binding.relation_id.as_str())
                     && binding.from != replacement.replacement
                 {
@@ -423,17 +423,23 @@ impl Tx<'_> {
         // At most two actual suppliers, each with indexed endpoint probes in one
         // statement. Check exact incarnations before accepting any supplied port.
         for (owner, expected) in owners {
-            let rows=self.query("UNWIND $ports AS port MATCH (r:OmRow {to_asset:port}) WHERE r.parent='relations' AND r.kind=$kind AND r.asset=$owner AND r.incarnation=$incarnation AND r.to_incarnation IN $incarnations RETURN {asset:r.to_asset,incarnation:r.to_incarnation} AS p LIMIT 129",params([
-                ("ports",Value::Array(expected.iter().map(|p|text(p.asset.to_string())).collect())),
-                ("incarnations",Value::Array(expected.iter().map(|p|text(p.incarnation.to_string())).collect())),
-                ("kind",int(wire::RelationKind::HasPort as u64)?),("owner",text(owner.asset.to_string())),("incarnation",text(owner.incarnation.to_string())),
-            ]))?;
+            let rows = self.query(
+                "UNWIND $ports AS port MATCH (p:OmAsset {asset_id:port})<-[r:HAS_PORT]-(d:OmAsset) WHERE d.asset_id=$owner AND d.incarnation=$incarnation RETURN {asset_id:p.asset_id,incarnation:p.incarnation} AS p LIMIT 129",
+                params([
+                    (
+                        "ports",
+                        Value::Array(expected.iter().map(|p| text(asset_key(*p))).collect()),
+                    ),
+                    ("owner", text(owner.asset.to_string())),
+                    ("incarnation", text(owner.incarnation.to_string())),
+                ]),
+            )?;
             if rows.len() > 128 {
                 return Err(Error::Limit);
             }
             let mut found = BTreeSet::new();
             for row in rows {
-                let target = target(&row)?;
+                let target = stored::resource(&row)?;
                 if expected.contains(&target) {
                     found.insert(target);
                 }
@@ -550,10 +556,7 @@ impl Tx<'_> {
                 .ok_or(Error::Incomplete)?,
         )
         .map_err(|_| Error::Invalid)?;
-        let row = self
-            .get(&format!("relation/{id}"))?
-            .ok_or(Error::Conflict)?;
-        let relation = inventory::relation_projection(&row)?;
+        let relation = self.link(id)?.ok_or(Error::Conflict)?.wire();
         let source = replacement
             .source_position
             .as_ref()

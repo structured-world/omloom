@@ -259,11 +259,13 @@ impl Tx<'_> {
             let (from, _) = pair(mapping)?;
             self.correction_fields(context, mapping, kinds[&from], working, now)?;
         }
+        let mut standing = BTreeMap::new();
         for before in relations.values() {
-            self.unlink_correction_relation(&before.relation_id)?;
+            let link = self.take_down_relation(&before.relation_id)?;
+            standing.insert(before.relation_id.clone(), link);
         }
-        // Detached rows still participate in uniqueness checks. Remove final
-        // duplicates before validating any survivor, independently of ID order.
+        // Which of several final duplicates survives is settled before any is
+        // stored again, independently of what the others will refuse.
         let mut destinations = BTreeSet::new();
         let mut redundant_ids = BTreeSet::new();
         for before in relations.values() {
@@ -276,7 +278,6 @@ impl Tx<'_> {
                 if before.kind == wire::RelationKind::InstalledIn as i32 {
                     self.remove_physical_pose(&before.relation_id)?;
                 }
-                self.delete(&format!("relation/{}", before.relation_id))?;
             }
         }
         let mut redundant_relations = Vec::with_capacity(redundant_ids.len());
@@ -298,7 +299,6 @@ impl Tx<'_> {
                 ) {
                     return Err(Error::Conflict);
                 }
-                self.delete(&format!("relation/{}", before.relation_id))?;
                 impacts.push(api::IdentityImpact {
                     before: Some(before),
                     after: None,
@@ -316,7 +316,6 @@ impl Tx<'_> {
                 if before.kind == wire::RelationKind::InstalledIn as i32 {
                     self.remove_physical_pose(&before.relation_id)?;
                 }
-                self.delete(&format!("relation/{}", before.relation_id))?;
                 impacts.push(api::IdentityImpact {
                     before: Some(before),
                     after: Some(retained),
@@ -324,7 +323,8 @@ impl Tx<'_> {
                 continue;
             }
             after.revision = before.revision.checked_add(1).ok_or(Error::Limit)?;
-            self.save_rebound_relation(&after, before.revision, &context.actor, now)?;
+            let prior = standing.get(&before.relation_id).ok_or(Error::Corrupt)?;
+            self.save_rebound_relation(&after, prior, &context.actor, now)?;
             self.rebind_correction_responsibility(context, &before, &after)?;
             impacts.push(api::IdentityImpact {
                 before: Some(before),
@@ -372,19 +372,13 @@ impl Tx<'_> {
         }
         Ok(impacts)
     }
-    pub(super) fn unlink_correction_relation(&mut self, id: &str) -> Result<()> {
-        let key = format!("relation/{id}");
-        for query in [
-            "MATCH (r:OmRow {key:$key})<-[e:OmRelationFrom]-() DELETE e",
-            "MATCH (r:OmRow {key:$key})-[e:OmRelationTo]->() DELETE e",
-        ] {
-            self.store.db.execute_in_transaction(
-                self.id.ok_or(Error::Corrupt)?,
-                query,
-                params([("key", text(&key))]),
-            )?;
-        }
-        Ok(())
+    /// Removes a relation and returns how it stood, for storing it again
+    /// between other resources.
+    fn take_down_relation(&mut self, id: &str) -> Result<Link> {
+        let id = RelationId::parse(id).map_err(|_| Error::Corrupt)?;
+        let link = self.link(id)?.ok_or(Error::Corrupt)?;
+        self.delete_link(&link)?;
+        Ok(link)
     }
     fn rebind_correction_responsibility(
         &mut self,

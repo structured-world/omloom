@@ -483,8 +483,9 @@ fn cross_model_mapping_preserves_unmapped_ports_and_requires_declared_breakout_l
                     .expect("endpoint batch plan")
                     .explain();
                 assert!(
-                    plan.contains("IndexScan") && !plan.contains("Traverse"),
-                    "Endpoint membership must use indexed probes, not a topology walk: {plan}"
+                    plan.contains("IndexScan(p:OmAsset ON omasset_asset_id(asset_id))")
+                        && !plan.contains("NodeScan("),
+                    "Endpoint membership must start from the supplied ports: {plan}"
                 );
             }
         });

@@ -752,7 +752,7 @@ fn typed_relations_validate_endpoints_and_reopen() -> TestResult {
     let graph = store
         .diagnostic_database()
         .execute_cypher_shared(
-            "MATCH (a:OmVirtualMachine {asset_id:$asset})-[:OmRelationFrom]->(r:OmRow)-[:OmRelationTo]->(b:OmDevice) RETURN r.key AS key",
+            "MATCH (a:OmVirtualMachine {asset_id:$asset})-[r:RUNS_ON]->(b:OmDevice) RETURN r.relation_id AS id",
             Some(std::collections::HashMap::from([(
                 "asset".into(),
                 coordinode_core::graph::types::Value::String(vm_target.asset.to_string()),

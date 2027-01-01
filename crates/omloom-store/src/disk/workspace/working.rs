@@ -275,25 +275,12 @@ impl Tx<'_> {
         let Some((kind, reverse)) = attachment(pk, ck) else {
             return Ok(false);
         };
-        let path = assets::ownership_match(false, reverse, &[]);
-        let rows=self.query(&format!("UNWIND [$child] AS key {path} WHERE p.asset_id=$parent AND r.kind=$kind RETURN properties(r) AS p LIMIT 129"),params([("parent",text(asset_key(parent))),("child",text(asset_key(child))),("kind",Value::Int(kind as i64))]))?;
-        if rows.len() > 128 {
-            return Err(Error::Limit);
-        }
-        for row in rows {
-            let relation = super::super::inventory::relation_projection(&row)?;
-            let (from, to) = if reverse {
-                (child, parent)
-            } else {
-                (parent, child)
-            };
-            if parse_target(relation.from.as_ref())? == from
-                && parse_target(relation.to.as_ref())? == to
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        let (from, to) = if reverse {
+            (child, parent)
+        } else {
+            (parent, child)
+        };
+        Ok(self.link_between(from, to, kind)?.is_some())
     }
     pub(super) fn check_relationship(
         &self,
@@ -364,16 +351,7 @@ impl Tx<'_> {
     }
 
     pub(super) fn working_relations(&self, target: AssetRef) -> Result<Vec<wire::Relation>> {
-        let rows = self.query(
-            "MATCH (a:OmAsset {asset_id:$key})-[:OmRelationFrom|OmRelationTo]-(r:OmRow) RETURN properties(r) AS p LIMIT 129",
-            params([("key", text(asset_key(target)))]),
-        )?;
-        if rows.len() > 128 {
-            return Err(Error::Limit);
-        }
-        rows.iter()
-            .map(super::super::inventory::relation_projection)
-            .collect()
+        Ok(self.links_of(target, 128)?.iter().map(Link::wire).collect())
     }
 
     pub(super) fn local_children(
