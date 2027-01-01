@@ -94,7 +94,7 @@ fn derived_address_names_match_filters_without_disclosing_hidden_addresses() -> 
         references.push(result.targets[0].clone());
     }
     let before = store.usage()?;
-    let syncs = store.diagnostic_database().engine().journal_syncs();
+    let syncs = store.diagnostic_journal_syncs()?;
     for (name, expected) in [
         (
             "192.0.2.10",
@@ -163,7 +163,7 @@ fn derived_address_names_match_filters_without_disclosing_hidden_addresses() -> 
         "a derived address name is not explicitly cleared"
     );
     assert_eq!(store.usage()?, before);
-    assert_eq!(store.diagnostic_database().engine().journal_syncs(), syncs);
+    assert_eq!(store.diagnostic_journal_syncs()?, syncs);
     Ok(())
 }
 

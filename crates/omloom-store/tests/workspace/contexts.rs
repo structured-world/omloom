@@ -2064,7 +2064,7 @@ fn address_resolution_is_atomic_and_preserves_conflicting_facts() -> TestResult 
     // Settle fixture journal work before measuring the rejected request itself.
     store.diagnostic_database().persist()?;
     let before = store.usage()?;
-    let syncs = store.diagnostic_database().engine().journal_syncs();
+    let syncs = store.diagnostic_journal_syncs()?;
     assert!(matches!(
         within(
             &store,
@@ -2078,7 +2078,7 @@ fn address_resolution_is_atomic_and_preserves_conflicting_facts() -> TestResult 
         Err(Error::Denied)
     ));
     assert_eq!(store.usage()?, before);
-    assert_eq!(store.diagnostic_database().engine().journal_syncs(), syncs);
+    assert_eq!(store.diagnostic_journal_syncs()?, syncs);
     within(
         &store,
         &actor,
@@ -2488,7 +2488,7 @@ fn child_attachment_is_atomic_and_does_not_inherit_grants() -> TestResult {
         },
     ];
     let before = store.usage()?;
-    let syncs = store.diagnostic_database().engine().journal_syncs();
+    let syncs = store.diagnostic_journal_syncs()?;
     let outcome = within(
         &store,
         &limited,
@@ -2502,7 +2502,7 @@ fn child_attachment_is_atomic_and_does_not_inherit_grants() -> TestResult {
     );
     assert!(matches!(outcome, Err(Error::Denied)));
     assert_eq!(store.usage()?, before);
-    assert_eq!(store.diagnostic_database().engine().journal_syncs(), syncs);
+    assert_eq!(store.diagnostic_journal_syncs()?, syncs);
     drop(store);
     let store = Store::open(dir.path(), policy())?;
     let Reply::Page(page) = call(&store, &actor, Command::Query(query()))? else {
@@ -2589,7 +2589,7 @@ fn address_facts_survive_reopen_without_topology_and_deduplicate_updates() -> Te
     }
     assert_ne!(references[0], references[1]);
     let before = store.usage()?;
-    let syncs = store.diagnostic_database().engine().journal_syncs();
+    let syncs = store.diagnostic_journal_syncs()?;
     within(
         &store,
         &actor,
@@ -2620,7 +2620,7 @@ fn address_facts_survive_reopen_without_topology_and_deduplicate_updates() -> Te
     };
     assert_eq!(page.total, 0);
     assert_eq!(store.usage()?, before);
-    assert_eq!(store.diagnostic_database().engine().journal_syncs(), syncs);
+    assert_eq!(store.diagnostic_journal_syncs()?, syncs);
     drop(store);
     let store = Store::open(dir.path(), policy())?;
     assert!(
@@ -2676,7 +2676,7 @@ fn peer_relationships_require_the_enclosing_context_for_every_edit() -> TestResu
         Command::Relation(request.clone()),
     )?;
     let unchanged = store.usage()?;
-    let syncs = store.diagnostic_database().engine().journal_syncs();
+    let syncs = store.diagnostic_journal_syncs()?;
     within(
         &store,
         &actor,
@@ -2684,7 +2684,7 @@ fn peer_relationships_require_the_enclosing_context_for_every_edit() -> TestResu
         Command::Relation(request),
     )?;
     assert_eq!(store.usage()?, unchanged);
-    assert_eq!(store.diagnostic_database().engine().journal_syncs(), syncs);
+    assert_eq!(store.diagnostic_journal_syncs()?, syncs);
     let Reply::Detail(read) = within(
         &store,
         &actor,

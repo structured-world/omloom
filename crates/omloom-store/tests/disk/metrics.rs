@@ -48,6 +48,7 @@ fn reads_and_exact_replay_do_not_write_partitions_or_journal() -> TestResult {
     let record = admit(record::Body::Asset(asset.clone()));
     store.save_asset(&record, None, "admin", 1)?;
     store.diagnostic_database().persist()?;
+    let syncs = store.diagnostic_journal_syncs()?;
     let mut taps = Vec::new();
     for partition in coordinode_storage::engine::partition::Partition::all() {
         let (tap, _) = store
@@ -57,7 +58,6 @@ fn reads_and_exact_replay_do_not_write_partitions_or_journal() -> TestResult {
         taps.push(tap);
     }
     let before = journal(directory.path())?;
-    let syncs = store.diagnostic_database().engine().journal_syncs();
     let usage = store.usage()?;
     for _ in 0..2 {
         store.asset(target)?;
@@ -71,7 +71,7 @@ fn reads_and_exact_replay_do_not_write_partitions_or_journal() -> TestResult {
             tap.partition()
         );
     }
-    assert_eq!(store.diagnostic_database().engine().journal_syncs(), syncs);
+    assert_eq!(store.diagnostic_journal_syncs()?, syncs);
     assert!(!before.is_empty(), "the fixture must use a real journal");
     assert_eq!(journal(directory.path())?, before);
     assert_eq!(store.usage()?, usage);

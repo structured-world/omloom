@@ -86,13 +86,13 @@ fn current_fact_write_cost_and_retirement_are_bounded() -> TestResult {
     tx.commit()?;
     store.db.persist()?;
     let usage = store.usage()?;
-    let syncs = store.db.engine().journal_syncs();
+    let syncs = store.diagnostic_journal_syncs()?;
     store.db.query_registry().reset();
     let mut tx = store.begin()?;
     tx.accept_network(&value)?;
     tx.commit()?;
     assert_eq!(store.usage()?, usage);
-    assert_eq!(store.db.engine().journal_syncs(), syncs);
+    assert_eq!(store.diagnostic_journal_syncs()?, syncs);
     assert!(
         store
             .db

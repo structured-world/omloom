@@ -506,6 +506,21 @@ impl Store {
     pub fn diagnostic_database(&self) -> &Database {
         &self.db
     }
+    /// How often the journal of a store created by this process was made durable. The first
+    /// node has the engine take a spare range of identifiers in the background, and that
+    /// range is waited for, so that two readings differ only by what ran between them.
+    #[cfg(any(test, feature = "diagnostics"))]
+    pub fn diagnostic_journal_syncs(&self) -> Result<Option<u64>> {
+        use coordinode_storage::engine::metadata::node_lease_ceiling;
+        // One range serves the nodes created so far and one is spare.
+        const GRANTED: u64 = 20_000;
+        let engine = self.db.engine();
+        while node_lease_ceiling(engine).map_err(|e| Error::Io(std::io::Error::other(e)))? < GRANTED
+        {
+            std::thread::yield_now();
+        }
+        Ok(engine.journal_syncs())
+    }
     /// Inspect actual executed statements without retaining inputs or results.
     #[cfg(feature = "diagnostics")]
     pub fn set_diagnostic_query_check(&mut self, check: fn(&Database, &str)) {

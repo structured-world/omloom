@@ -163,7 +163,7 @@ fn release_labels_are_opaque_current_facts() -> TestResult {
     )?;
     store.diagnostic_database().persist()?;
     let before = store.usage()?;
-    let syncs = store.diagnostic_database().engine().journal_syncs();
+    let syncs = store.diagnostic_journal_syncs()?;
     for _ in 0..10 {
         let asset = store.asset(AssetRef::try_from(&target)?)?;
         assert!(
@@ -180,7 +180,7 @@ fn release_labels_are_opaque_current_facts() -> TestResult {
             &[("version", "Vendor train 1.2 (LTS) / build 7")],
         )?;
     }
-    assert_eq!(store.diagnostic_database().engine().journal_syncs(), syncs);
+    assert_eq!(store.diagnostic_journal_syncs()?, syncs);
     assert_eq!(store.usage()?, before);
     Ok(())
 }

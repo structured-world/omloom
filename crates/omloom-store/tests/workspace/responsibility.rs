@@ -1215,6 +1215,7 @@ fn inherited_responsibility_is_read_and_never_copied() -> TestResult {
         }
         servers.push(server);
     }
+    let syncs = store.diagnostic_journal_syncs()?;
     let mut taps = Vec::new();
     for partition in coordinode_storage::engine::partition::Partition::all() {
         let (tap, _) = store
@@ -1224,7 +1225,6 @@ fn inherited_responsibility_is_read_and_never_copied() -> TestResult {
         taps.push(tap);
     }
     let before = store.usage()?;
-    let syncs = store.diagnostic_database().engine().journal_syncs();
     let owned_by = |subject: &str| -> Result<(u64, usize), Error> {
         let filtered = api::Query {
             limit: 2,
@@ -1271,7 +1271,7 @@ fn inherited_responsibility_is_read_and_never_copied() -> TestResult {
         );
     }
     assert_eq!(
-        store.diagnostic_database().engine().journal_syncs(),
+        store.diagnostic_journal_syncs()?,
         syncs,
         "a read synced the journal"
     );
