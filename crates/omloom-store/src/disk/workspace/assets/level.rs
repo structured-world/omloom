@@ -11,13 +11,11 @@ pub(super) struct LevelRead<'a> {
     /// The value resources are sorted by.
     pub(super) order: &'a str,
     pub(super) values: &'a HashMap<String, Value>,
-    pub(super) omit_host_local: bool,
 }
 
 /// A resource that may belong to the level.
 pub(super) struct Candidate {
     pub(super) asset: String,
-    pub(super) incarnation: String,
     pub(super) kind: i32,
     pub(super) ordering: Value,
     /// Unreadable relations must not reveal that an owner exists.
@@ -69,43 +67,57 @@ pub(super) fn kind(row: &Properties) -> Result<i32> {
     i32::try_from(number(row, "kind")?).map_err(|_| Error::Corrupt)
 }
 
-/// Whether the network row bound to `row` holds an address that means something only
-/// inside its own host.
-pub(super) fn host_local_clause(row: &str) -> String {
-    let address = format!(
-        "(CASE WHEN {row}.address IS NOT NULL THEN {row}.address WHEN {row}.cidr IS NOT NULL THEN {row}.cidr ELSE '' END)"
-    );
-    let ranges = [
-        "127.",
-        "169.254.",
-        "fe8",
-        "fe9",
-        "fea",
-        "feb",
-        "::ffff:127.",
-        "::ffff:169.254.",
+/// Leaves out a resource bound to `a` whose address means something only inside its
+/// own host. One without an address stays.
+pub(super) fn beyond_host_clause() -> String {
+    [
+        (wire::AssetKind::AddressReference, "a.address", ""),
+        (wire::AssetKind::IpAddress, "a.cidr", "/128"),
     ]
-    .iter()
-    .map(|prefix| format!("{address} STARTS WITH '{prefix}'"));
-    let single = ["::1", "::1/128", "0.0.0.0", "0.0.0.0/32", "::", "::/128"]
+    .map(|(kind, address, length)| {
+        let ranges = [
+            "127.",
+            "169.254.",
+            "fe8",
+            "fe9",
+            "fea",
+            "feb",
+            "::ffff:127.",
+            "::ffff:169.254.",
+        ]
         .iter()
-        .map(|value| format!("{address}='{value}'"));
-    ranges.chain(single).collect::<Vec<_>>().join(" OR ")
+        .map(|prefix| format!("{address} STARTS WITH '{prefix}'"));
+        let single = ["::1", "::"]
+            .iter()
+            .map(|ip| format!("{address}='{ip}{length}'"));
+        let unspecified = if length.is_empty() {
+            "0.0.0.0"
+        } else {
+            "0.0.0.0/32"
+        };
+        let local: Vec<_> = ranges
+            .chain(single)
+            .chain([format!("{address}='{unspecified}'")])
+            .collect();
+        format!(
+            "(a.kind<>{} OR {address} IS NULL OR NOT ({}))",
+            kind as i32,
+            local.join(" OR ")
+        )
+    })
+    .join(" AND ")
 }
 
 impl Candidate {
     /// The columns of a resource bound to `a`, given the value it is sorted by and whether
     /// its relations may be read.
     pub(super) fn columns(order: &str, readable: &str) -> String {
-        format!(
-            "a.asset_id AS asset, a.incarnation AS incarnation, a.kind AS kind, {readable} AS readable, {order} AS ordering"
-        )
+        format!("a.asset_id AS asset, a.kind AS kind, {readable} AS readable, {order} AS ordering")
     }
 
     pub(super) fn read(mut row: Properties) -> Result<Self> {
         Ok(Self {
             asset: string(&row, "asset")?,
-            incarnation: string(&row, "incarnation")?,
             kind: kind(&row)?,
             readable: row.get("readable") == Some(&Value::Bool(true)),
             parent: false,
@@ -154,27 +166,22 @@ impl Tx<'_> {
         wanted: impl Fn(&str) -> bool,
     ) -> Result<Vec<Candidate>> {
         let readable = visible_clause(read.context, Some("relations"), &mut values);
-        let mut candidates = self
-            .raw(
-                &format!(
-                    "{entry} WITH a WHERE {} RETURN {}",
-                    read.conditions,
-                    Candidate::columns(read.order, &readable)
-                ),
-                values,
-            )?
-            .into_iter()
-            .map(Candidate::read)
-            .filter(|candidate| {
-                candidate
-                    .as_ref()
-                    .map_or(true, |candidate| wanted(&candidate.asset))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        if read.omit_host_local {
-            self.drop_host_local(&mut candidates)?;
-        }
-        Ok(candidates)
+        self.raw(
+            &format!(
+                "{entry} WITH a WHERE {} RETURN {}",
+                read.conditions,
+                Candidate::columns(read.order, &readable)
+            ),
+            values,
+        )?
+        .into_iter()
+        .map(Candidate::read)
+        .filter(|candidate| {
+            candidate
+                .as_ref()
+                .map_or(true, |candidate| wanted(&candidate.asset))
+        })
+        .collect()
     }
 
     /// Every relation, or none when there are more than `limit`.
@@ -239,39 +246,5 @@ impl Tx<'_> {
             ]),
         )?;
         number(rows.first().ok_or(Error::Corrupt)?, "total")
-    }
-
-    /// Only addresses have a network row to read; other kinds are never host-local.
-    pub(super) fn drop_host_local(&self, candidates: &mut Vec<Candidate>) -> Result<()> {
-        let addresses = [
-            wire::AssetKind::IpAddress as i32,
-            wire::AssetKind::AddressReference as i32,
-        ];
-        let keys: Vec<_> = candidates
-            .iter()
-            .filter(|candidate| addresses.contains(&candidate.kind))
-            .map(|candidate| {
-                text(format!(
-                    "network/{}/{}",
-                    candidate.asset, candidate.incarnation
-                ))
-            })
-            .collect();
-        if keys.is_empty() {
-            return Ok(());
-        }
-        let local = self
-            .raw(
-                &format!(
-                    "UNWIND $keys AS network_key MATCH (n:OmRow {{key:network_key}}) WHERE {} RETURN n.asset AS asset",
-                    host_local_clause("n")
-                ),
-                HashMap::from([("keys".into(), Value::Array(keys))]),
-            )?
-            .iter()
-            .map(|row| string(row, "asset"))
-            .collect::<Result<BTreeSet<_>>>()?;
-        candidates.retain(|candidate| !local.contains(&candidate.asset));
-        Ok(())
     }
 }

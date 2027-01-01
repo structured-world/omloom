@@ -37,7 +37,7 @@ impl Tx<'_> {
         }
         // Use the actual membership rows, with one indexed batch for displayed interfaces.
         let members = self.query(
-            "UNWIND $ids AS id MATCH (m:OmRow {asset:id}) WHERE m.parent='members/'+m.group RETURN properties(m) AS p LIMIT 2049",
+            "UNWIND $ids AS id MATCH (m:OmAddressParticipant {asset_id:id}) RETURN properties(m) AS p LIMIT 2049",
             params([("ids", Value::Array(ids.iter().map(text).collect()))]),
         )?;
         if members.len() > MAX_CONTEXT {
@@ -45,9 +45,9 @@ impl Tx<'_> {
         }
         let mut memberships: BTreeMap<AssetRef, BTreeSet<AssetRef>> = BTreeMap::new();
         for member in members {
-            let interface = target(&member)?;
+            let interface = stored::resource(&member)?;
             if interfaces.contains(&interface) {
-                let owner = network::groups::reference(&string(&member, "group")?)?;
+                let owner = ipam::participant_owner(&member)?;
                 memberships.entry(owner).or_default().insert(interface);
             }
         }
@@ -61,7 +61,7 @@ impl Tx<'_> {
                 Value::Array(memberships.keys().map(|t| text(asset_key(*t))).collect()),
             )]),
         )?;
-        let mut direct = Vec::new();
+        let mut addresses = Vec::new();
         let mut groups = Vec::new();
         for root in roots {
             let owner = stored::resource(&root)?;
@@ -72,47 +72,48 @@ impl Tx<'_> {
             {
                 continue;
             }
-            if kind == wire::AssetKind::IpAddress as i32 {
-                direct.push(text(format!("network/{}", network::identity(owner))));
-            } else if kind == wire::AssetKind::AddressGroup as i32 {
-                groups.push(text(network::identity(owner)));
+            if kind == wire::AssetKind::AddressGroup as i32 {
+                groups.push(text(owner.asset.to_string()));
+            } else if kind == wire::AssetKind::IpAddress as i32
+                && context.field(owner, kind, "cidr", false)
+            {
+                addresses.push(root);
             }
         }
-        let mut attached = 0;
-        for (property, keys) in [("key", direct), ("group", groups)] {
-            if keys.is_empty() {
-                continue;
-            }
-            let mut values = HashMap::from([("keys".into(), Value::Array(keys))]);
+        if !groups.is_empty() {
+            let mut values = HashMap::from([("groups".into(), Value::Array(groups))]);
             let visible = ["cidr", "network", "relations"]
                 .map(|field| assets::visible_clause_for(context, Some(field), &mut values, "a"))
                 .join(" AND ");
-            let rows = self.query(
-                &format!("UNWIND $keys AS key MATCH (n:OmRow {{{property}:key}}) WHERE n.parent='networks' MATCH (a:OmAsset {{asset_id:n.asset}}) WHERE a.incarnation=n.incarnation AND a.kind={} AND a.adoption={} AND {visible} RETURN properties(n) AS p LIMIT 2049", wire::AssetKind::IpAddress as i32, wire::Adoption::Adopted as i32),
+            let shared = self.query(
+                &format!("UNWIND $groups AS shared MATCH (a:OmIpAddress {{group_id:shared}}) WHERE a.adoption={} AND {visible} RETURN properties(a) AS p LIMIT 2049", wire::Adoption::Adopted as i32),
                 Some(values),
             )?;
-            if rows.len() > MAX_CONTEXT {
+            if shared.len() > MAX_CONTEXT {
                 return Err(Error::Limit);
             }
-            for row in rows {
-                let address = target(&row)?;
-                let owner = network::groups::group_of(&row)?.unwrap_or(address);
-                let cidr: ipnet::IpNet =
-                    string(&row, "cidr")?.parse().map_err(|_| Error::Corrupt)?;
-                if local_address(cidr.addr()) {
-                    continue;
+            addresses.extend(shared);
+        }
+        let mut attached = 0;
+        for row in addresses {
+            let holder = match ipam::group_of(&row)? {
+                Some(group) => group,
+                None => stored::resource(&row)?,
+            };
+            let cidr: ipnet::IpNet = string(&row, "cidr")?.parse().map_err(|_| Error::Corrupt)?;
+            if local_address(cidr.addr()) {
+                continue;
+            }
+            for interface in memberships.get(&holder).into_iter().flatten() {
+                if attached == MAX_CONTEXT {
+                    return Err(Error::Limit);
                 }
-                for interface in memberships.get(&owner).into_iter().flatten() {
-                    if attached == MAX_CONTEXT {
-                        return Err(Error::Limit);
-                    }
-                    attached += 1;
-                    for owner in owners.get(interface).into_iter().flatten() {
-                        by_owner
-                            .entry(*owner)
-                            .or_default()
-                            .insert(cidr.addr().to_string());
-                    }
+                attached += 1;
+                for owner in owners.get(interface).into_iter().flatten() {
+                    by_owner
+                        .entry(*owner)
+                        .or_default()
+                        .insert(cidr.addr().to_string());
                 }
             }
         }
@@ -310,24 +311,13 @@ impl Tx<'_> {
                 break;
             }
         }
-        let keys: Vec<_> = address_nodes
-            .keys()
-            .map(|t| text(format!("network/{}", network::identity(*t))))
-            .collect();
-        let addresses = if keys.is_empty() {
-            Vec::new()
-        } else {
-            self.query("UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 2049",params([("keys",Value::Array(keys))]))?
-        };
-        if addresses.len() > MAX_CONTEXT {
-            return Err(Error::Limit);
-        }
         let mut by_owner: BTreeMap<AssetRef, BTreeSet<String>> = BTreeMap::new();
         self.assigned_addresses(context, &interfaces, &owners, &mut by_owner)?;
-        for row in addresses {
-            let a = target(&row)?;
-            let root = address_nodes.get(&a).ok_or(Error::Corrupt)?;
-            let k = number(root, "kind")? as i32;
+        for (a, row) in address_nodes {
+            if !resource::of_row(&row)?.holds_facts(&row) {
+                continue;
+            }
+            let k = number(&row, "kind")? as i32;
             let field = if k == wire::AssetKind::AddressReference as i32 {
                 "address"
             } else {

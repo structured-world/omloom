@@ -1,7 +1,7 @@
 use super::*;
 use ipnet::IpNet;
 use std::net::IpAddr;
-pub(super) mod groups;
+pub(in crate::disk) mod groups;
 mod knowledge;
 
 pub(super) fn identity(target: AssetRef) -> String {
@@ -33,6 +33,8 @@ pub(super) fn link_local(address: IpAddr) -> bool {
         IpAddr::V4(ip) => ip.is_link_local(),
     }
 }
+/// What the address or block is within its address space; a link-local one is
+/// told apart by its link.
 fn allocation(
     space: AssetRef,
     network: IpNet,
@@ -49,14 +51,10 @@ fn allocation(
     } else {
         "/".into()
     };
-    Ok(format!(
-        "allocation/{}/{}{scoped}{address}",
-        identity(space),
-        kind as i32
-    ))
+    Ok(format!("{}{scoped}{address}", identity(space)))
 }
 fn same_target(row: &Properties, target: AssetRef) -> bool {
-    super::super::target(row).ok() == Some(target)
+    stored::resource(row).ok() == Some(target)
 }
 fn next_address(address: IpAddr) -> Result<IpAddr> {
     match address {
@@ -81,9 +79,11 @@ fn usable(prefix: IpNet, address: IpAddr) -> bool {
     }
     !matches!(prefix, IpNet::V4(n) if n.prefix_len() < 31 && address == IpAddr::V4(n.broadcast()))
 }
+/// The network facts of a stored resource among these columns.
 pub(super) fn projection(row: &Properties, columns: &[String]) -> Result<Vec<wire::Field>> {
+    let kind = resource::of_row(row)?;
     let mut fields = Vec::new();
-    for name in columns {
+    for name in columns.iter().filter(|name| kind.has_fact(name)) {
         let value = match row.get(name) {
             Some(Value::String(s)) => Some(field::Value::Text(s.clone())),
             Some(Value::Int(n)) => Some(field::Value::Integer(*n)),
@@ -168,34 +168,19 @@ impl Store {
         if !context.field(target, request.kind, "network", true) {
             return Err(Error::Denied);
         }
-        let key = format!("network/{}", identity(target));
-        let old = tx.get(&key)?;
-        let owner_key = format!("vlan/{}/{vid}", identity(link));
-        if let Some(owner) = tx.get(&owner_key)?
-            && !same_target(&owner, target)
+        let allocation = format!("{}/{vid}", identity(link));
+        if tx
+            .allocated(wire::AssetKind::Vlan, &allocation)?
+            .is_some_and(|owner| owner != target)
         {
             return Err(Error::Conflict);
         }
-        if let Some(old) = &old
-            && old.get("namespace") != Some(&text(&owner_key))
-        {
-            tx.delete(&string(old, "namespace")?)?;
-        }
-        let mut data = target_props(target);
-        data.extend(props([
+        let facts = props([
             ("link_scope", text(identity(link))),
             ("vlan_id", int(u64::from(vid))?),
-            ("namespace", text(&owner_key)),
-        ]));
-        tx.put(
-            &owner_key,
-            "allocations",
-            Class::Inventory,
-            target_props(target),
-        )?;
-        if tx.put_against(&key, "networks", Class::Inventory, data, old.as_ref())? {
-            tx.workspace_advance(target, &context.actor, "vlan.accepted", now)?;
-        }
+            ("allocation", text(allocation)),
+        ]);
+        tx.save_network_facts(target, facts, &context.actor, "vlan.accepted", now)?;
         Ok(mutation(tx.commit()?, vec![target_wire(target)]))
     }
     pub(super) fn workspace_network(
@@ -313,7 +298,10 @@ impl Store {
             let mut probes = 0;
             while usable(prefix, address) {
                 network = IpNet::new(address, prefix.prefix_len()).map_err(|_| Error::Invalid)?;
-                if tx.get(&allocation(space, network, kind, link)?)?.is_none() {
+                if tx
+                    .allocated(kind, &allocation(space, network, kind, link)?)?
+                    .is_none()
+                {
                     break;
                 }
                 probes += 1;
@@ -376,38 +364,32 @@ impl Store {
         if !context.field(target, request.kind, "network", true) {
             return Err(Error::Denied);
         }
-        let key = format!("network/{}", identity(target));
-        let old = tx.get(&key)?;
+        let old = tx.network_facts(target)?;
         if old_target.is_some() != old.is_some() {
             return Err(Error::Missing);
         }
-        let owner_key = allocation(space, network, kind, link)?;
-        if let Some(owner) = tx.get(&owner_key)?
-            && !same_target(&owner, target)
+        let allocation = allocation(space, network, kind, link)?;
+        if tx
+            .allocated(kind, &allocation)?
+            .is_some_and(|owner| owner != target)
         {
             return Err(Error::Conflict);
         }
-        let members = tx.children(&format!("members/{}", identity(target)))?;
+        let members = tx.participants(target)?;
         if sharing == api::SharedUse::Exclusive && members.len() > 1 {
             return Err(Error::Conflict);
         }
         if old
             .as_ref()
-            .is_some_and(|p| p.get("namespace") != Some(&text(&owner_key)))
+            .is_some_and(|p| p.get("allocation") != Some(&text(&allocation)))
         {
             if !members.is_empty() {
                 return Err(Error::Conflict);
             }
             // Reconciled references depend on identity even without assigned interfaces.
-            let references = tx.query(
-                "MATCH (n:OmRow {parent:'networks'}) WHERE n.binding=$binding RETURN properties(n) AS p LIMIT 1",
-                params([("binding", text(identity(target)))]),
-            )?;
-            if !references.is_empty() {
-                return Err(Error::Conflict);
-            }
+            tx.require_no_ipam_references(request.kind, target)?;
         }
-        let previous_group = old.as_ref().map(groups::group_of).transpose()?.flatten();
+        let previous_group = old.as_ref().map(ipam::group_of).transpose()?.flatten();
         let mut changed_groups = BTreeSet::new();
         if let Some(previous) = previous_group
             && Some(previous) != group
@@ -422,10 +404,9 @@ impl Store {
             return Err(Error::Invalid);
         }
         if let Some(group) = group {
-            let parent = format!("members/{}", identity(group));
-            let current = tx.children(&parent)?;
+            let current = tx.participants(group)?;
             for member in &members {
-                let interface = super::super::target(member)?;
+                let interface = stored::resource(member)?;
                 tx.visible_asset(context, interface)?;
                 if !context.field(
                     interface,
@@ -446,32 +427,33 @@ impl Store {
                 {
                     return Err(Error::Conflict);
                 }
-                let mut data = target_props(interface);
-                data.insert("group".into(), text(identity(group)));
+                let mut data = ipam::participant(group, interface);
                 if sharing == api::SharedUse::Vrrp {
                     data.insert("priority".into(), Value::Int(255));
                 }
-                tx.put(
-                    &format!("{parent}/{}", identity(interface)),
-                    &parent,
-                    Class::Inventory,
+                tx.save(
+                    &ipam::PARTICIPANT,
+                    &ipam::participant_id(group, interface),
                     data,
                 )?;
-                tx.delete(&string(member, "key")?)?;
+                tx.remove_against(
+                    &ipam::PARTICIPANT,
+                    &ipam::participant_id(target, interface),
+                    member,
+                )?;
             }
             if request.group.is_some() && (previous_group != Some(group) || !members.is_empty()) {
                 changed_groups.insert(group);
             }
         }
-        let mut data = target_props(target);
-        data.extend(props([
+        let mut data = props([
             ("address_space", text(identity(space))),
             ("cidr", text(network.to_string())),
             ("ip_order", text(address_order(network.addr()))),
             ("prefix_len", int(u64::from(network.prefix_len()))?),
-            ("namespace", text(&owner_key)),
+            ("allocation", text(allocation)),
             ("sharing", text(sharing.as_str_name())),
-        ]));
+        ]);
         if let Some(link) = link {
             data.insert("link_scope".into(), text(identity(link)));
         }
@@ -479,7 +461,7 @@ impl Store {
             data.insert("routing_context".into(), text(identity(routing)));
         }
         if let Some(group) = group {
-            data.insert("group".into(), text(identity(group)));
+            ipam::set_group(&mut data, group);
         }
         if kind == K::Prefix
             && old.as_ref().is_some_and(|row| {
@@ -490,20 +472,7 @@ impl Store {
         {
             tx.check_prefix_members(context, target, &data)?;
         }
-        if let Some(previous) = old.as_ref().and_then(|p| p.get("namespace"))
-            && Some(previous) != data.get("namespace")
-        {
-            tx.delete(previous.as_str().ok_or(Error::Corrupt)?)?;
-        }
-        tx.put(
-            &owner_key,
-            "allocations",
-            Class::Inventory,
-            target_props(target),
-        )?;
-        if tx.put_against(&key, "networks", Class::Inventory, data, old.as_ref())? {
-            tx.workspace_advance(target, &context.actor, "network.accepted", now)?;
-        }
+        tx.save_network_facts(target, data, &context.actor, "network.accepted", now)?;
         let mut targets = vec![target_wire(target)];
         for changed in changed_groups {
             tx.workspace_advance(changed, &context.actor, "group.addresses", now)?;
@@ -563,32 +532,23 @@ impl Store {
             if member.expected_group.is_some() {
                 return Err(Error::Invalid);
             }
+            (row, address)
+        } else if !resource::of_row(&row)?.holds_facts(&row) {
+            return Err(Error::Missing);
+        } else if let Some(group) = ipam::group_of(&row)? {
             (
-                tx.get(&format!("group/{}", identity(address)))?
-                    .ok_or(Error::Corrupt)?,
-                address,
+                tx.workspace_group_member_owner(context, group, member.expected_group)?,
+                group,
             )
         } else {
-            let network = tx
-                .get(&format!("network/{}", identity(address)))?
-                .ok_or(Error::Missing)?;
-            if let Some(group) = groups::group_of(&network)? {
-                (
-                    tx.workspace_group_member_owner(context, group, member.expected_group)?,
-                    group,
-                )
-            } else {
-                if member.expected_group.is_some() {
-                    return Err(Error::Invalid);
-                }
-                (network, address)
+            if member.expected_group.is_some() {
+                return Err(Error::Invalid);
             }
+            (row, address)
         };
         selection.contains(owner, tx)?;
-        let parent = format!("members/{}", identity(owner));
-        let key = format!("{parent}/{}", identity(interface));
-        let old = tx.get(&key)?;
-        let members = tx.children(&parent)?;
+        let members = tx.participants(owner)?;
+        let old = members.iter().find(|member| same_target(member, interface));
         if members.len() >= 128 && old.is_none() {
             return Err(Error::Limit);
         }
@@ -602,7 +562,7 @@ impl Store {
         if sharing == api::SharedUse::Exclusive.as_str_name() && !member.remove {
             // Check the inverse write order too, including uncommitted atomic reconciliation.
             let references = tx.query(
-                "MATCH (n:OmRow {parent:'networks'}) WHERE n.binding=$binding AND n.meaning=$meaning RETURN properties(n) AS p LIMIT 129",
+                "MATCH (n:OmAddressReference {binding:$binding}) WHERE n.meaning=$meaning RETURN {asset_id:n.asset_id, incarnation:n.incarnation} AS p LIMIT 129",
                 params([
                     ("binding", text(identity(address))),
                     ("meaning", text(api::AddressMeaning::Configured.as_str_name())),
@@ -612,7 +572,7 @@ impl Store {
                 return Err(Error::Limit);
             }
             for reference in references {
-                let fact = super::super::target(&reference)?;
+                let fact = stored::resource(&reference)?;
                 for relation in tx.working_relations(fact)? {
                     if relation.kind != wire::RelationKind::Contains as i32
                         || parse_target(relation.to.as_ref())? != fact
@@ -648,20 +608,18 @@ impl Store {
         {
             return Err(Error::Conflict);
         }
+        let key = ipam::participant_id(owner, interface);
         let changed = if member.remove {
-            if old.is_some() {
-                tx.delete(&key)?;
-                true
-            } else {
-                false
+            if let Some(old) = old {
+                tx.remove_against(&ipam::PARTICIPANT, &key, old)?;
             }
+            old.is_some()
         } else {
-            let mut data = target_props(interface);
-            data.insert("group".into(), text(identity(owner)));
+            let mut data = ipam::participant(owner, interface);
             if let Some(priority) = member.priority {
                 data.insert("priority".into(), int(u64::from(priority))?);
             }
-            tx.put_against(&key, &parent, Class::Inventory, data, old.as_ref())?
+            tx.save_against(&ipam::PARTICIPANT, &key, data, old)?
         };
         if changed {
             tx.workspace_advance(owner, &context.actor, "network.participant", now)?;
@@ -674,51 +632,39 @@ impl Tx<'_> {
     pub(super) fn workspace_network_fields(
         &self,
         context: &Context,
-        target: AssetRef,
-        kind: i32,
+        row: &Properties,
         fields: &mut Vec<wire::Field>,
     ) -> Result<(Vec<api::Participant>, bool, Option<api::Item>)> {
-        let direct_group = kind == wire::AssetKind::AddressGroup as i32;
-        let row = self.get(&format!(
-            "{}/{}",
-            if direct_group { "group" } else { "network" },
-            identity(target)
-        ))?;
-        if let Some(row) = &row {
-            let columns = [
-                "cidr",
-                "address_space",
-                "link_scope",
-                "routing_context",
-                "sharing",
-                "vrid",
-                "vlan_id",
-                "address",
-                "prefix_length",
-                "broadcast",
-                "meaning",
-                "zone",
-                "binding",
-                "name",
-            ]
-            .into_iter()
-            .filter(|field| context.field(target, kind, field, false))
-            .map(str::to_owned);
-            let columns: Vec<_> = columns.collect();
-            fields.extend(
-                addresses::visible_projection(context, row, &columns)?
-                    .into_iter()
-                    .filter(|f| context.field(target, kind, &f.name, false)),
-            );
-        }
-        let group = if direct_group {
-            None
-        } else {
-            row.as_ref().map(groups::group_of).transpose()?.flatten()
-        };
+        let target = stored::resource(row)?;
+        let kind = number(row, "kind")? as i32;
         let mut summary = None;
         let mut participants = Vec::new();
         let mut complete = context.field(target, kind, "network", false);
+        if !resource::of_row(row)?.holds_facts(row) {
+            return Ok((participants, complete, summary));
+        }
+        let columns: Vec<_> = [
+            "cidr",
+            "address_space",
+            "link_scope",
+            "routing_context",
+            "sharing",
+            "vrid",
+            "vlan_id",
+            "address",
+            "prefix_length",
+            "broadcast",
+            "meaning",
+            "zone",
+            "binding",
+            "name",
+        ]
+        .into_iter()
+        .filter(|field| context.field(target, kind, field, false))
+        .map(str::to_owned)
+        .collect();
+        fields.extend(addresses::visible_projection(context, row, &columns)?);
+        let group = ipam::group_of(row)?;
         if let Some(group) = group {
             let root = self.asset(group)?;
             let group_kind = wire::AssetKind::AddressGroup as i32;
@@ -727,16 +673,13 @@ impl Tx<'_> {
             {
                 return Ok((participants, false, None));
             }
-            let settings = self
-                .get(&format!("group/{}", identity(group)))?
-                .ok_or(Error::Corrupt)?;
             if context.field(target, kind, "vrid", false)
                 && context.field(group, group_kind, "vrid", false)
             {
-                fields.extend(projection(&settings, &["vrid".into()])?);
+                fields.extend(projection(&root, &["vrid".into()])?);
             }
             let mut group_fields = projection(
-                &settings,
+                &root,
                 &[
                     "sharing".into(),
                     "link_scope".into(),
@@ -762,10 +705,10 @@ impl Tx<'_> {
             complete &= context.field(group, group_kind, "network", false);
         }
         let owner = group.unwrap_or(target);
-        let members = self.children(&format!("members/{}", identity(owner)))?;
+        let members = self.participants(owner)?;
         let membership_visible = complete;
         for row in members {
-            let interface = super::super::target(&row)?;
+            let interface = stored::resource(&row)?;
             if !context.readable(interface, wire::AssetKind::Interface as i32)
                 || !membership_visible
             {
@@ -788,27 +731,17 @@ impl Tx<'_> {
         Ok((participants, complete, summary))
     }
 
-    pub(in super::super) fn require_no_ipam_state(&self, target: AssetRef) -> Result<()> {
-        let identity = identity(target);
-        if self.get(&format!("network/{identity}"))?.is_some()
-            || self.get(&format!("group/{identity}"))?.is_some()
-        {
+    /// A stored resource that is to leave its kind or its life takes no part in the
+    /// address plan, neither by facts of its own nor by those of others.
+    pub(in super::super) fn require_no_ipam_state(&self, row: &Properties) -> Result<()> {
+        if resource::of_row(row)?.holds_facts(row) {
             return Err(Error::Conflict);
         }
-        self.require_no_ipam_references(target)
+        self.require_no_ipam_references(number(row, "kind")? as i32, stored::resource(row)?)
     }
 
-    pub(super) fn require_no_ipam_references(&self, target: AssetRef) -> Result<()> {
-        let references = self.query("MATCH (n:OmRow {parent:'networks'}) WHERE $scope IN [n.address_space,n.link_scope,n.routing_context,n.group,n.binding] RETURN properties(n) AS p LIMIT 1", params([("scope", text(identity(target)))]))?;
-        if !references.is_empty() {
-            return Err(Error::Conflict);
-        }
-        let groups = self.query("MATCH (n:OmRow {parent:'address-groups'}) WHERE n.link_scope=$scope RETURN properties(n) AS p LIMIT 1", params([("scope", text(identity(target)))]))?;
-        if !groups.is_empty() {
-            return Err(Error::Conflict);
-        }
-        let memberships = self.query("MATCH (n:OmRow) WHERE n.parent STARTS WITH 'members/' AND n.asset=$asset AND n.incarnation=$incarnation RETURN properties(n) AS p LIMIT 1", params([("asset", text(target.asset.to_string())), ("incarnation", text(target.incarnation.to_string()))]))?;
-        if !memberships.is_empty() {
+    pub(super) fn require_no_ipam_references(&self, kind: i32, target: AssetRef) -> Result<()> {
+        if self.is_in_address_plan(kind, target)? {
             return Err(Error::Conflict);
         }
         Ok(())
@@ -863,12 +796,10 @@ impl Tx<'_> {
                 {
                     return Err(Error::Denied);
                 }
-                let network = self
-                    .get(&format!("network/{}", identity(parent)))?
-                    .ok_or(Error::Missing)?;
-                let block: IpNet = string(&network, "cidr")?
-                    .parse()
-                    .map_err(|_| Error::Corrupt)?;
+                if !resource::of_row(&row)?.holds_facts(&row) {
+                    return Err(Error::Missing);
+                }
+                let block: IpNet = string(&row, "cidr")?.parse().map_err(|_| Error::Corrupt)?;
                 let proposed = parse_cidr(&request.cidr)?;
                 if !block.contains(&proposed.addr())
                     || ((request.kind == wire::AssetKind::Prefix as i32 || request.next_available)
@@ -877,12 +808,11 @@ impl Tx<'_> {
                     return Err(Error::field("cidr", FieldReason::OutsideParent));
                 }
                 (
-                    network
-                        .get("address_space")
+                    row.get("address_space")
                         .map(|v| groups::reference(v.as_str().ok_or(Error::Corrupt)?))
                         .transpose()?,
                     if link_local(block.addr()) {
-                        Some(groups::reference(&string(&network, "link_scope")?)?)
+                        Some(groups::reference(&string(&row, "link_scope")?)?)
                     } else {
                         None
                     },
@@ -915,45 +845,37 @@ impl Tx<'_> {
         working: &api::WorkingContext,
         request: &api::Network,
     ) -> Result<()> {
-        let existing = if let Some(target) = request.target.as_ref() {
-            let collection = if request.kind == wire::AssetKind::AddressGroup as i32 {
-                "group"
-            } else {
-                "network"
-            };
-            self.get(&format!(
-                "{collection}/{}",
-                identity(parse_target(Some(target))?)
-            ))?
-        } else {
-            None
-        };
+        let mut existing = None;
         if let Some(target) = request.target.as_ref() {
             let target = parse_target(Some(target))?;
-            let columns: &[&str] = match wire::AssetKind::try_from(request.kind) {
-                Ok(wire::AssetKind::Vlan) => &["name", "link_scope", "vlan_id"],
-                Ok(wire::AssetKind::AddressGroup) => &["name", "sharing", "link_scope", "vrid"],
+            existing = self.network_facts(target)?;
+            let settings: &[&str] = match wire::AssetKind::try_from(request.kind) {
+                Ok(wire::AssetKind::Vlan) => &["link_scope", "vlan_id"],
+                Ok(wire::AssetKind::AddressGroup) => &["sharing", "link_scope", "vrid"],
                 _ => &[
-                    "name",
                     "cidr",
                     "address_space",
                     "link_scope",
                     "routing_context",
                     "sharing",
-                    "vrid",
                 ],
             };
-            // A replacement needs every stored setting to be readable. Name
-            // lives on the asset root; absent optional settings cannot be lost.
-            if columns.iter().any(|field| {
-                ((*field == "name"
-                    && (request.kind != wire::AssetKind::Prefix as i32
-                        || !request.name.is_empty()))
-                    || existing
-                        .as_ref()
-                        .is_some_and(|row| row.contains_key(*field)))
-                    && !context.field(target, request.kind, field, false)
-            }) {
+            // A replacement needs every stored setting to be readable; absent optional
+            // settings cannot be lost. A prefix keeps a name the request leaves out.
+            let renamed =
+                request.kind != wire::AssetKind::Prefix as i32 || !request.name.is_empty();
+            let replaced = existing.iter().flat_map(|row| {
+                settings
+                    .iter()
+                    .copied()
+                    .filter(|setting| row.contains_key(*setting))
+            });
+            if renamed
+                .then_some("name")
+                .into_iter()
+                .chain(replaced)
+                .any(|field| !context.field(target, request.kind, field, false))
+            {
                 return Err(Error::Denied);
             }
         }
@@ -977,10 +899,7 @@ impl Tx<'_> {
             if request.target.is_none()
                 && request.link.as_ref() == Some(reference)
                 && let Some(parent) = request.parent.as_deref()
-                && let Some(row) = self.get(&format!(
-                    "network/{}",
-                    identity(parse_target(Some(parent))?)
-                ))?
+                && let Some(row) = self.network_facts(parse_target(Some(parent))?)?
                 && row.get("link_scope") == Some(&text(identity(parse_target(Some(reference))?)))
                 && link_local(
                     string(&row, "cidr")?
@@ -994,7 +913,10 @@ impl Tx<'_> {
             selection.contains(parse_target(Some(reference))?, self)?;
         }
         if let Some(old) = existing {
-            for field in ["address_space", "link_scope", "routing_context", "group"] {
+            if let Some(group) = ipam::group_of(&old)? {
+                selection.contains(group, self)?;
+            }
+            for field in ["address_space", "link_scope", "routing_context"] {
                 if let Some(value) = old.get(field) {
                     selection.contains(
                         groups::reference(value.as_str().ok_or(Error::Corrupt)?)?,

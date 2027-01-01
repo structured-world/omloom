@@ -45,6 +45,7 @@ mod deltas;
 mod evidence;
 mod field_violation;
 mod inventory;
+mod ipam;
 mod lifecycle;
 mod link;
 mod operations;
@@ -601,11 +602,7 @@ impl Store {
         for (name, property) in [
             ("omloom_parent", "parent"),
             ("omloom_class", "class"),
-            ("omloom_layer", "layer"),
-            // Reverse membership lookup and shared-address expansion for visible interface hints.
-            ("omloom_asset", "asset"),
             ("omloom_to_asset", "to_asset"),
-            ("omloom_group", "group"),
         ]
         .map(|(name, property)| {
             (
@@ -674,10 +671,7 @@ impl Store {
         for query in [
             "MATCH (n:OmRow {parent:'probe'}) RETURN n.key AS key LIMIT 1",
             &class_probe,
-            "MATCH (n:OmRow {layer:'probe'}) RETURN n.key AS key LIMIT 1",
-            "MATCH (n:OmRow {asset:'probe'}) RETURN n.key AS key LIMIT 1",
             "MATCH (n:OmRow {to_asset:'probe'}) RETURN n.key AS key LIMIT 1",
-            "MATCH (n:OmRow {group:'probe'}) RETURN n.key AS key LIMIT 1",
         ] {
             store
                 .db
@@ -879,16 +873,6 @@ impl Tx<'_> {
                 params([("key", text(key))]),
             )?
             .pop())
-    }
-    fn children(&self, parent: &str) -> Result<Vec<Properties>> {
-        let rows = self.query(
-            "MATCH (n:OmRow) WHERE n.parent=$parent RETURN properties(n) AS p LIMIT 2049",
-            params([("parent", text(parent))]),
-        )?;
-        if rows.len() > MAX_CHILDREN {
-            return Err(Error::Limit);
-        }
-        Ok(rows)
     }
     fn counters(&mut self, old: Option<&Properties>, new: Option<&Properties>) -> Result<()> {
         self.set_usage(self.projected_usage(old, new)?)

@@ -1,22 +1,37 @@
 use super::*;
 
-pub(in super::super) fn reference(value: &str) -> Result<AssetRef> {
+pub(in crate::disk) fn reference(value: &str) -> Result<AssetRef> {
     let (asset, incarnation) = value.split_once('/').ok_or(Error::Corrupt)?;
     Ok(AssetRef {
         asset: asset.parse().map_err(|_| Error::Corrupt)?,
         incarnation: incarnation.parse().map_err(|_| Error::Corrupt)?,
     })
 }
-pub(in super::super) fn group_of(row: &Properties) -> Result<Option<AssetRef>> {
-    row.get("group")
-        .map(|value| reference(value.as_str().ok_or(Error::Corrupt)?))
-        .transpose()
-}
 pub(super) fn mechanism(row: &Properties) -> Result<api::SharedUse> {
     api::SharedUse::from_str_name(&string(row, "sharing")?).ok_or(Error::Corrupt)
 }
-fn protocol_key(link: AssetRef, family: u64, vrid: u32) -> String {
-    format!("gateway/{}/{family}/{vrid}", identity(link))
+/// RFC 9568 section 5.2.3: a virtual router is identified within its link and
+/// address family.
+fn virtual_router(link: AssetRef, family: u64, vrid: u32) -> String {
+    format!("{}/{family}/{vrid}", identity(link))
+}
+fn settings(
+    sharing: api::SharedUse,
+    family: u64,
+    router: Option<(AssetRef, u32)>,
+) -> Result<Properties> {
+    let mut facts = props([
+        ("sharing", text(sharing.as_str_name())),
+        ("family", int(family)?),
+    ]);
+    if let Some((link, vrid)) = router {
+        facts.extend(props([
+            ("link_scope", text(identity(link))),
+            ("vrid", int(u64::from(vrid))?),
+            ("allocation", text(virtual_router(link, family, vrid))),
+        ]));
+    }
+    Ok(facts)
 }
 
 impl Store {
@@ -56,17 +71,14 @@ impl Store {
                     .map(|t| parse_target(Some(t)).map(|t| text(identity(t))))
                     .transpose()?
                     .as_ref();
-        if changed_context {
-            let addresses = tx.query("MATCH (n:OmRow {parent:'networks'}) WHERE n.group=$group RETURN properties(n) AS p LIMIT 1", params([("group", text(identity(target)))]))?;
-            if !addresses.is_empty()
-                || !tx
-                    .children(&format!("members/{}", identity(target)))?
-                    .is_empty()
-            {
-                return Err(Error::Conflict);
-            }
+        if changed_context
+            && (tx.is_in_address_plan(wire::AssetKind::AddressGroup as i32, target)?
+                || !tx.participants(target)?.is_empty())
+        {
+            return Err(Error::Conflict);
         }
-        let namespace = if sharing == api::SharedUse::Vrrp {
+        let family = number(&old, "family")?;
+        let router = if sharing == api::SharedUse::Vrrp {
             let link = parse_target(request.link.as_ref())?;
             if number(&tx.visible_asset(context, link)?, "kind")?
                 != wire::AssetKind::L2Domain as u64
@@ -76,13 +88,16 @@ impl Store {
             let Some(vrid @ 1..=255) = request.vrid else {
                 return Err(Error::field("vrid", VRID_RANGE));
             };
-            let namespace = protocol_key(link, number(&old, "family")?, vrid);
-            if let Some(owner) = tx.get(&namespace)?
-                && !same_target(&owner, target)
+            if tx
+                .allocated(
+                    wire::AssetKind::AddressGroup,
+                    &virtual_router(link, family, vrid),
+                )?
+                .is_some_and(|owner| owner != target)
             {
                 return Err(Error::Conflict);
             }
-            Some(namespace)
+            Some((link, vrid))
         } else {
             if request.link.is_some() || request.vrid.is_some() {
                 return Err(Error::Invalid);
@@ -103,42 +118,13 @@ impl Store {
             },
             now,
         )?;
-        let mut data = target_props(target);
-        data.extend(props([
-            ("sharing", text(sharing.as_str_name())),
-            ("family", int(number(&old, "family")?)?),
-        ]));
-        if let Some(namespace) = &namespace {
-            tx.put(
-                namespace,
-                "gateway-groups",
-                Class::Inventory,
-                target_props(target),
-            )?;
-            data.insert("namespace".into(), text(namespace));
-            data.insert(
-                "link_scope".into(),
-                text(identity(parse_target(request.link.as_ref())?)),
-            );
-            data.insert(
-                "vrid".into(),
-                int(u64::from(request.vrid.ok_or(Error::Invalid)?))?,
-            );
-        }
-        if let Some(previous) = old.get("namespace").and_then(Value::as_str)
-            && namespace.as_deref() != Some(previous)
-        {
-            tx.delete(previous)?;
-        }
-        if tx.put_against(
-            &format!("group/{}", identity(target)),
-            "address-groups",
-            Class::Inventory,
-            data,
-            Some(&old),
-        )? {
-            tx.workspace_advance(target, &context.actor, "group.settings", now)?;
-        }
+        tx.save_network_facts(
+            target,
+            settings(sharing, family, router)?,
+            &context.actor,
+            "group.settings",
+            now,
+        )?;
         Ok(mutation(tx.commit()?, vec![target_wire(target)]))
     }
 }
@@ -173,15 +159,12 @@ impl Tx<'_> {
             ) {
                 return Err(Error::Denied);
             }
-            let settings = self
-                .get(&format!("group/{}", identity(target)))?
-                .ok_or(Error::Corrupt)?;
-            let sharing = mechanism(&settings)?;
+            let sharing = mechanism(&root)?;
             if sharing == api::SharedUse::Vrrp {
-                if request.vrid.is_some() || number(&settings, "family")? != family {
+                if request.vrid.is_some() || number(&root, "family")? != family {
                     return Err(Error::Invalid);
                 }
-                let link = reference(&string(&settings, "link_scope")?)?;
+                let link = reference(&string(&root, "link_scope")?)?;
                 // A link-local allocation parent already supplies this same L2 boundary.
                 if let Some(provided) = request.link.as_ref()
                     && parse_target(Some(provided))? != link
@@ -217,7 +200,7 @@ impl Tx<'_> {
                 FieldReason::TooLong { bytes: 160 },
             ));
         }
-        let namespace = if sharing == api::SharedUse::Vrrp {
+        let router = if sharing == api::SharedUse::Vrrp {
             let link = parse_target(request.link.as_ref())?;
             let Some(vrid @ 1..=255) = request.vrid else {
                 return Err(Error::field("vrid", VRID_RANGE));
@@ -227,15 +210,20 @@ impl Tx<'_> {
             {
                 return Err(Error::Invalid);
             }
-            Some(protocol_key(link, family, vrid))
+            Some((link, vrid))
         } else {
             if request.vrid.is_some() {
                 return Err(Error::Invalid);
             }
             None
         };
-        if let Some(namespace) = &namespace
-            && self.get(namespace)?.is_some()
+        if let Some((link, vrid)) = router
+            && self
+                .allocated(
+                    wire::AssetKind::AddressGroup,
+                    &virtual_router(link, family, vrid),
+                )?
+                .is_some()
         {
             return Err(Error::Conflict);
         }
@@ -259,34 +247,7 @@ impl Tx<'_> {
         ) {
             return Err(Error::Denied);
         }
-        let mut data = target_props(target);
-        data.extend(props([
-            ("sharing", text(sharing.as_str_name())),
-            ("family", int(family)?),
-        ]));
-        if let Some(namespace) = namespace {
-            self.put(
-                &namespace,
-                "gateway-groups",
-                Class::Inventory,
-                target_props(target),
-            )?;
-            data.insert("namespace".into(), text(namespace));
-            data.insert(
-                "link_scope".into(),
-                text(identity(parse_target(request.link.as_ref())?)),
-            );
-            data.insert(
-                "vrid".into(),
-                int(u64::from(request.vrid.ok_or(Error::Invalid)?))?,
-            );
-        }
-        self.put(
-            &format!("group/{}", identity(target)),
-            "address-groups",
-            Class::Inventory,
-            data,
-        )?;
+        self.add_network_facts(target, settings(sharing, family, router)?)?;
         Ok(Some(target))
     }
 
@@ -306,7 +267,6 @@ impl Tx<'_> {
         if !context.field(group, wire::AssetKind::AddressGroup as i32, "network", true) {
             return Err(Error::Denied);
         }
-        self.get(&format!("group/{}", identity(group)))?
-            .ok_or(Error::Corrupt)
+        Ok(root)
     }
 }

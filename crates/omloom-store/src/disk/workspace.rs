@@ -20,7 +20,7 @@ mod field_paths;
 pub(super) mod host_identity;
 mod host_import;
 mod interface_facts;
-mod network;
+pub(super) mod network;
 pub(super) mod network_facts;
 mod physical;
 mod previews;

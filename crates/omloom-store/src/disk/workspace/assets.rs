@@ -836,18 +836,19 @@ impl Store {
                     ]
                     .contains(kind)
                 }));
-        // A page drops owned resources and host-local addresses after it is ordered, unless
-        // a filter first collects its own candidates from the statement.
+        if omit_host_local {
+            clauses.push(level::beyond_host_clause());
+        }
+        // A page drops owned resources after it is ordered, unless a filter first collects
+        // its own candidates from the statement.
         let by_portions = matches!(reading, Reading::Uncounted { .. })
             && query.responsibility.is_none()
             && !without_site;
         let mut portions = paging::Portions {
             context,
-            omit_host_local: omit_host_local && by_portions,
             level: None,
             parents: BTreeSet::new(),
         };
-        let mut network_scope = false;
         if view == api::View::Virtualization && query.kinds.is_empty() {
             clauses.push(format!("a.kind<>{}", wire::AssetKind::Cluster as i32));
         }
@@ -1017,7 +1018,6 @@ impl Store {
                     conditions: clauses.join(" AND "),
                     order: &sort,
                     values: &values,
-                    omit_host_local,
                 };
                 let resources = if browse_roots.is_empty() {
                     if let Some(sites) = &site_entry {
@@ -1116,18 +1116,17 @@ impl Store {
                     N::Space(space) | N::Prefix { space, .. } => *space,
                     N::KnownPrefix(_) => continue,
                     N::Link(link) => {
-                        network_scope = true;
                         let visible = visible_clause(context, Some("link_scope"), &mut values);
                         let link = parameter(&mut values, text(network::identity(*link)));
                         selected.push(format!(
-                            "(a.kind={} AND {visible} AND ns.link_scope={link})",
+                            "(a.kind={} AND {visible} AND a.link_scope={link})",
                             wire::AssetKind::Vlan as i32
                         ));
                         continue;
                     }
                 };
                 let namespace = format!(
-                    "ns.address_space={}",
+                    "a.address_space={}",
                     parameter(&mut values, text(network::identity(space)))
                 );
                 let mut terms = vec![namespace.clone()];
@@ -1135,21 +1134,21 @@ impl Store {
                 if let N::Prefix { block, link, .. } = scope {
                     terms.push(visible_clause(context, Some("cidr"), &mut values));
                     let range = format!(
-                        "ns.ip_order>={} AND ns.ip_order<={}",
+                        "a.ip_order>={} AND a.ip_order<={}",
                         parameter(&mut values, text(network::address_order(block.network()))),
                         parameter(&mut values, text(network::address_order(block.broadcast())))
                     );
                     terms.push(range.clone());
                     candidate_terms.push(range);
                     terms.push(format!(
-                        "(a.kind<>{} OR ns.prefix_len>={})",
+                        "(a.kind<>{} OR a.prefix_len>={})",
                         wire::AssetKind::Prefix as i32,
                         block.prefix_len()
                     ));
                     if let Some(link) = link {
                         terms.push(visible_clause(context, Some("link_scope"), &mut values));
                         let link = format!(
-                            "ns.link_scope={}",
+                            "a.link_scope={}",
                             parameter(&mut values, text(network::identity(*link)))
                         );
                         terms.push(link.clone());
@@ -1161,7 +1160,7 @@ impl Store {
             }
             if split_prefixes && !narrow_prefixes {
                 // Disjoint kinds permit exact summed counts and bounded sorted-page merging.
-                // Start from indexed membership or network records, not all inventory assets.
+                // Start from indexed membership or address blocks, not all inventory assets.
                 prefix_membership_entry = true;
                 let scopes = parameter(
                     &mut values,
@@ -1172,34 +1171,21 @@ impl Store {
                             .collect(),
                     ),
                 );
-                let keys = parameter(
-                    &mut values,
-                    Value::Array(
-                        roots
-                            .iter()
-                            .map(|target| {
-                                text(format!("network/{}/{}", target.asset, target.incarnation))
-                            })
-                            .collect(),
-                    ),
-                );
                 let members = format!(
-                    "UNWIND {scopes} AS prefix_scope MATCH (prefix:OmAsset {{asset_id:prefix_scope}})<-[:MEMBER_OF]-(a:OmAsset) WHERE a.kind={} OPTIONAL MATCH (ns:OmRow {{key:'network/'+a.asset_id+'/'+a.incarnation}}) WITH a, ns",
+                    "UNWIND {scopes} AS prefix_scope MATCH (prefix:OmAsset {{asset_id:prefix_scope}})<-[:MEMBER_OF]-(a:OmAsset) WHERE a.kind={} WITH a",
                     wire::AssetKind::AddressReference as i32
                 );
-                let network_entry = if candidate_networks.is_empty() {
-                    format!("UNWIND {keys} AS prefix_key MATCH (ns:OmRow {{key:prefix_key}})")
+                let allocations = if candidate_networks.is_empty() {
+                    format!(
+                        "UNWIND {scopes} AS prefix_key MATCH (a:OmAsset {{asset_id:prefix_key}}) WITH a"
+                    )
                 } else {
                     format!(
-                        "MATCH (ns:OmRow {{parent:'networks'}}) WHERE ns.key IN {keys} OR ({})",
+                        "MATCH (a:{}) WHERE a.asset_id IN {scopes} OR ({}) WITH a",
+                        ipam::BLOCK,
                         candidate_networks.join(" OR ")
                     )
                 };
-                let allocations = format!(
-                    "{network_entry} MATCH (a:OmAsset {{asset_id:ns.asset}}) WHERE a.incarnation=ns.incarnation AND a.kind IN [{},{}] WITH a, ns",
-                    wire::AssetKind::Prefix as i32,
-                    wire::AssetKind::IpAddress as i32
-                );
                 let allows = |kind| {
                     (view_kinds.is_empty() || view_kinds.contains(&kind))
                         && (query.kinds.is_empty() || query.kinds.contains(&(kind as i32)))
@@ -1216,10 +1202,8 @@ impl Store {
                 } else {
                     vec![members]
                 });
-                bindings.push("ns".into());
             }
             if !networks.is_empty() {
-                network_scope = true;
                 selected.push(format!(
                     "(a.kind IN [{},{}] AND {namespace_visible} AND ({}))",
                     wire::AssetKind::IpAddress as i32,
@@ -1249,57 +1233,24 @@ impl Store {
             && term.parse::<std::net::IpAddr>().is_err()
             && !level_only
             && !prefix_membership_entry
-            && !network_scope
             && query.predicates.is_empty()
             && query.responsibility.is_none()
             && !query.unplaced
             && !without_site;
-        if omit_host_local
-            && !portions.omit_host_local
-            && (!level_only || reading != Reading::Counted)
-            && !text_only
-        {
-            predicate_joins.push(" OPTIONAL MATCH (local_ip:OmRow) WHERE local_ip.key='network/'+a.asset_id+'/'+a.incarnation".into());
-            bindings.push("local_ip".into());
-            clauses.push(format!(
-                "(NOT (a.kind IN [{},{}]) OR NOT ({}))",
-                wire::AssetKind::AddressReference as i32,
-                wire::AssetKind::IpAddress as i32,
-                level::host_local_clause("local_ip")
-            ));
-        }
         if !term.is_empty() {
+            let narrowed = level_only || prefix_membership_entry;
             if term.parse::<AssetId>().is_ok() {
                 clauses.push(format!(
                     "a.asset_id={}",
                     parameter(&mut values, text(&term))
                 ));
             } else if let Ok(ip) = term.parse::<std::net::IpAddr>() {
-                let literal = parameter(&mut values, text(ip.to_string()));
-                let cidr = parameter(&mut values, text(format!("{ip}/")));
-                if level_only || prefix_membership_entry {
-                    predicate_joins.push(
-                        " MATCH (ip:OmRow {key:'network/'+a.asset_id+'/'+a.incarnation})".into(),
-                    );
-                    clauses.push(format!(
-                        "(ip.cidr STARTS WITH {cidr} OR ip.address={literal})"
-                    ));
-                } else {
-                    entry = format!(
-                        "MATCH (ip:OmRow {{parent:'networks'}}) WHERE ip.cidr STARTS WITH {cidr} OR ip.address={literal} MATCH (a:OmAsset {{asset_id:ip.asset}})"
-                    );
+                let search = tx.address_search(context, ip, narrowed, &mut values)?;
+                if let Some(found) = search.entry {
+                    entry = found;
                 }
-                clauses.push("ip.incarnation=a.incarnation".into());
-                bindings.push("ip".into());
-                let canonical = visible_clause(context, Some("cidr"), &mut values);
-                let reference = visible_clause(context, Some("address"), &mut values);
-                clauses.push(format!(
-                    "((a.kind={} AND {reference}) OR (a.kind<>{} AND {canonical}))",
-                    wire::AssetKind::AddressReference as i32,
-                    wire::AssetKind::AddressReference as i32
-                ));
+                clauses.push(search.clause);
             } else {
-                let narrowed = level_only || prefix_membership_entry;
                 let search = tx.text_search(context, &term, &definitions, narrowed, &mut values)?;
                 if let Some(found) = search.entry {
                     entry = found;
@@ -1312,15 +1263,10 @@ impl Store {
                         conditions: clauses.join(" AND "),
                         order: &sort,
                         values: &values,
-                        omit_host_local,
                     };
                     whole = Some(tx.candidates(&read, &entry, values.clone(), |_| true)?);
                 }
             }
-        }
-        if network_scope && separate_entries.is_none() {
-            predicate_joins.push(format!(" WITH {}, 'network/'+a.asset_id+'/'+a.incarnation AS scope_key OPTIONAL MATCH (ns:OmRow) WHERE ns.key=scope_key",bindings.join(", ")));
-            bindings.push("ns".into());
         }
         if query.unplaced {
             predicate_joins.push(format!(
@@ -1358,56 +1304,46 @@ impl Store {
                 );
                 continue;
             }
-            let alias = format!("f{index}");
-            let network = network_column(&predicate.field);
-            // Bind conditional keys before point MATCH so every branch uses
-            // the same correlated indexed access path.
-            if network {
-                let lookup = format!(
-                    "CASE WHEN a.kind={} THEN 'group/'+a.asset_id+'/'+a.incarnation ELSE 'network/'+a.asset_id+'/'+a.incarnation END",
-                    wire::AssetKind::AddressGroup as i32
-                );
-                predicate_joins.push(format!(" WITH {}, {lookup} AS nk{index} MATCH ({alias}:OmRow) WHERE {alias}.key=nk{index}", bindings.join(", ")));
-            } else {
-                let field = parameter(&mut values, text(&predicate.field));
-                predicate_joins.push(format!(
-                    " MATCH ({alias}:OmCustomValue) WHERE {alias}.value_id=a.asset_id+'/'+{field}"
-                ));
-            }
-            bindings.push(alias.clone());
-            let value_alias = if predicate.field == "vrid" {
-                let group_alias = format!("g{index}");
-                let root_alias = format!("ga{index}");
-                predicate_joins.push(format!(" WITH {}, CASE WHEN a.kind={} THEN {alias}.key ELSE 'group/'+{alias}.group END AS gk{index} MATCH ({group_alias}:OmRow) WHERE {group_alias}.key=gk{index} MATCH ({root_alias}:OmAsset {{asset_id:{group_alias}.asset}})", bindings.join(", "), wire::AssetKind::AddressGroup as i32));
-                bindings.extend([group_alias.clone(), root_alias.clone()]);
-                clauses.push(format!("{root_alias}.incarnation={group_alias}.incarnation AND {root_alias}.adoption={}", wire::Adoption::Adopted as i32));
-                clauses.push(visible_clause_for(
-                    context,
-                    Some("vrid"),
-                    &mut values,
-                    &root_alias,
-                ));
-                group_alias
-            } else {
-                alias.clone()
-            };
             clauses.push(visible_clause(context, Some(&predicate.field), &mut values));
-            if network {
+            if network_column(&predicate.field) {
                 let operand = match value.value.as_ref() {
                     Some(field::Value::Text(s)) => text(s),
                     Some(field::Value::Integer(n)) => Value::Int(*n),
                     _ => return Err(Error::Invalid),
                 };
-                clauses.push(format!(
-                    "{value_alias}.{}={}",
-                    predicate.field,
-                    parameter(&mut values, operand)
-                ));
-            } else {
-                clauses.push(value::condition(&alias, value, |operand| {
-                    parameter(&mut values, operand)
-                })?);
+                let operand = parameter(&mut values, operand);
+                if predicate.field == "vrid" {
+                    // An address answers for the group it is shared through.
+                    let group = format!("g{index}");
+                    predicate_joins.push(format!(
+                        " WITH {}, CASE WHEN a.group_id IS NOT NULL THEN a.group_id ELSE a.asset_id END AS gk{index} MATCH ({group}:OmAsset) WHERE {group}.asset_id=gk{index}",
+                        bindings.join(", ")
+                    ));
+                    clauses.push(format!(
+                        "{group}.vrid={operand} AND {group}.adoption={}",
+                        wire::Adoption::Adopted as i32
+                    ));
+                    clauses.push(visible_clause_for(
+                        context,
+                        Some("vrid"),
+                        &mut values,
+                        &group,
+                    ));
+                    bindings.push(group);
+                } else {
+                    clauses.push(format!("a.{}={operand}", predicate.field));
+                }
+                continue;
             }
+            let alias = format!("f{index}");
+            let field = parameter(&mut values, text(&predicate.field));
+            predicate_joins.push(format!(
+                " MATCH ({alias}:OmCustomValue) WHERE {alias}.value_id=a.asset_id+'/'+{field}"
+            ));
+            clauses.push(value::condition(&alias, value, |operand| {
+                parameter(&mut values, operand)
+            })?);
+            bindings.push(alias);
         }
         if let Some(filter) = &query.responsibility {
             let keys = if query.roots.is_empty()
@@ -1537,93 +1473,52 @@ impl Store {
             .iter()
             .map(|item| by_key.remove(&string(item, "key")?).ok_or(Error::Corrupt))
             .collect::<Result<Vec<_>>>()?;
-        let mut owners = BTreeMap::new();
-        let mut grouped: BTreeMap<String, Vec<wire::Field>> = BTreeMap::new();
         let accepted = tx.accepted_columns(&rows, &query.columns, |target, kind, name| {
             context.field(target, kind, name, false)
         })?;
-        for (row, fields) in rows.iter().zip(accepted) {
-            let target = stored::resource(row)?;
-            let kind = number(row, "kind")? as i32;
-            grouped.insert(asset_key(target), fields);
-            owners.insert(asset_key(target), (target, kind));
-        }
-        let network_keys = rows
-            .iter()
-            .map(|p| {
-                stored::resource(p).and_then(|t| {
-                    Ok(text(format!(
-                        "{}/{}",
-                        if number(p, "kind")? == wire::AssetKind::AddressGroup as u64 {
-                            "group"
-                        } else {
-                            "network"
-                        },
-                        network::identity(t)
-                    )))
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let networks = tx.query(
-            "UNWIND $keys AS key MATCH (n:OmRow) WHERE n.key=key RETURN properties(n) AS p LIMIT $ceiling",
-            params([("keys", Value::Array(network_keys)), ("ceiling", Value::Int((MAX_PAGE + 1) as i64))]),
-        )?;
-        let mut group_metadata = BTreeMap::new();
+        let mut groups = BTreeMap::new();
         if query.columns.iter().any(|field| field == "vrid") {
-            let group_refs = networks
+            let shared = rows
                 .iter()
-                .map(network::groups::group_of)
-                .collect::<Result<Vec<_>>>()?
-                .into_iter()
-                .flatten()
-                .filter(|t| {
-                    context.readable(*t, wire::AssetKind::AddressGroup as i32)
-                        && context.field(*t, wire::AssetKind::AddressGroup as i32, "vrid", false)
+                .filter_map(|row| ipam::group_of(row).transpose())
+                .filter(|group| {
+                    group.as_ref().map_or(true, |group| {
+                        let kind = wire::AssetKind::AddressGroup as i32;
+                        context.readable(*group, kind) && context.field(*group, kind, "vrid", false)
+                    })
                 })
-                .map(|t| text(network::identity(t)))
-                .collect::<Vec<_>>();
-            if !group_refs.is_empty() {
-                let settings = tx.query("UNWIND $groups AS selected MATCH (g:OmRow) WHERE g.key='group/'+selected MATCH (a:OmAsset {asset_id:g.asset}) WITH a,g WHERE a.incarnation=g.incarnation AND a.adoption=$adopted RETURN properties(g) AS p LIMIT $ceiling", params([("groups", Value::Array(group_refs)), ("adopted", Value::Int(wire::Adoption::Adopted as i32 as i64)), ("ceiling", Value::Int((MAX_PAGE + 1) as i64))]))?;
-                for row in settings {
-                    group_metadata.insert(target(&row)?, row);
-                }
-            }
+                .collect::<Result<Vec<_>>>()?;
+            groups = tx.resources_by_id(shared)?;
         }
         let mut prefix_cidrs = BTreeMap::new();
         let prefix_context = prefix_title_context(&query);
-        for row in &networks {
-            let owner = target(row)?;
-            let key = asset_key(owner);
-            let mut values = addresses::visible_projection(context, row, &query.columns)?;
-            if query.columns.iter().any(|field| field == "vrid")
-                && let Some(group) = network::groups::group_of(row)?
-                && let Some(settings) = group_metadata.get(&group)
-            {
-                values.extend(network::projection(settings, &["vrid".into()])?);
-            }
-            if let Some((_, kind)) = owners.get(key.as_str()) {
-                // The typed row is already loaded; title context consumes no metadata-column slot.
-                if prefix_context
-                    && *kind == wire::AssetKind::Prefix as i32
-                    && context.field(owner, *kind, "cidr", false)
-                {
-                    prefix_cidrs.insert(owner, string(row, "cidr")?);
-                }
-                for value in values {
-                    if context.field(owner, *kind, &value.name, false) {
-                        let fields = grouped.entry(key.clone()).or_default();
-                        if !fields.iter().any(|field| field.name == value.name) {
-                            fields.push(value);
-                        }
-                    }
-                }
-            }
-        }
         let mut items = Vec::with_capacity(rows.len());
-        for row in &rows {
+        for (row, mut fields) in rows.iter().zip(accepted) {
             let target = stored::resource(row)?;
             let kind = number(row, "kind")? as i32;
-            let fields = grouped.remove(&asset_key(target)).unwrap_or_default();
+            if resource::of_row(row)?.holds_facts(row) {
+                let mut facts = addresses::visible_projection(context, row, &query.columns)?;
+                if let Some(group) = ipam::group_of(row)?
+                    && let Some(settings) = groups.get(&group.asset)
+                    && number(settings, "adoption")? == wire::Adoption::Adopted as u64
+                {
+                    facts.extend(network::projection(settings, &["vrid".into()])?);
+                }
+                for fact in facts {
+                    if context.field(target, kind, &fact.name, false)
+                        && !fields.iter().any(|field| field.name == fact.name)
+                    {
+                        fields.push(fact);
+                    }
+                }
+                // Title context consumes no metadata-column slot.
+                if prefix_context
+                    && kind == wire::AssetKind::Prefix as i32
+                    && context.field(target, kind, "cidr", false)
+                {
+                    prefix_cidrs.insert(target, string(row, "cidr")?);
+                }
+            }
             items.push(api::Item {
                 target: Some(target_wire(target)),
                 kind,
@@ -1896,7 +1791,7 @@ impl Store {
             });
         }
         let (participants, participants_complete, group) =
-            tx.workspace_network_fields(context, target, asset.kind, &mut fields)?;
+            tx.workspace_network_fields(context, &row, &mut fields)?;
         let current_addresses = if read.relations_cursor.is_none() {
             tx.current_addresses(context, target, asset.kind)?
         } else {
@@ -2346,13 +2241,9 @@ impl Store {
             && number(&tx.asset(from)?, "kind")? == wire::AssetKind::AddressReference as u64
             && number(&tx.asset(to)?, "kind")? == wire::AssetKind::Prefix as u64
         {
-            let fact = tx
-                .get(&format!("network/{}", network::identity(from)))?
-                .ok_or(Error::Missing)?;
-            let prefix = tx
-                .get(&format!("network/{}", network::identity(to)))?
-                .ok_or(Error::Missing)?;
-            tx.check_prefix_fact(context, from, &fact, &prefix)?;
+            let fact = tx.network_facts(from)?.ok_or(Error::Missing)?;
+            let block = tx.network_facts(to)?.ok_or(Error::Missing)?;
+            tx.check_prefix_fact(context, from, &fact, to, &block)?;
         }
         if relation.kind == wire::RelationKind::RunsOn as i32
             && number(&tx.asset(from)?, "kind")? == wire::AssetKind::VirtualMachine as u64
@@ -2582,17 +2473,12 @@ impl Tx<'_> {
             return Err(Error::Conflict);
         }
         let scope = format!("{}/{}", target.asset, target.incarnation);
-        self.require_no_ipam_references(target)?;
-        let network_key = format!("network/{scope}");
-        if let Some(network) = self.get(&network_key)? {
-            let members = self.children(&format!("members/{scope}"))?;
-            if !members.is_empty() {
+        self.require_no_ipam_references(number(row, "kind")? as i32, target)?;
+        if resource::of_row(row)?.holds_facts(row) {
+            if !self.participants(target)?.is_empty() {
                 return Err(Error::Conflict);
             }
-            if let Some(namespace) = network.get("namespace") {
-                self.delete(namespace.as_str().ok_or(Error::Corrupt)?)?;
-            }
-            if let Some(group) = network::groups::group_of(&network)? {
+            if let Some(group) = ipam::group_of(row)? {
                 let root = self.asset(group)?;
                 self.workspace_group_member_owner(
                     context,
@@ -2601,17 +2487,6 @@ impl Tx<'_> {
                 )?;
                 self.workspace_advance(group, &context.actor, "group.addresses", now)?;
             }
-            self.delete(&network_key)?;
-        }
-        let group_key = format!("group/{scope}");
-        if let Some(group) = self.get(&group_key)? {
-            if !self.children(&format!("members/{scope}"))?.is_empty() {
-                return Err(Error::Conflict);
-            }
-            if let Some(namespace) = group.get("namespace").and_then(Value::as_str) {
-                self.delete(namespace)?;
-            }
-            self.delete(&group_key)?;
         }
         self.retire_current_facts(target)?;
         self.remove_physical_offers(target)?;

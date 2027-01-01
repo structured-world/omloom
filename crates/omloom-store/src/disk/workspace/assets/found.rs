@@ -125,6 +125,48 @@ impl Tx<'_> {
         })
     }
 
+    /// Looks for this very address and for the blocks that start at it. `narrowed` is as
+    /// for a text.
+    pub(super) fn address_search(
+        &self,
+        context: &Context,
+        ip: std::net::IpAddr,
+        narrowed: bool,
+        values: &mut HashMap<String, Value>,
+    ) -> Result<Search> {
+        let order = parameter(values, text(network::address_order(ip)));
+        let literal = parameter(values, text(ip.to_string()));
+        let canonical = visible_clause(context, Some("cidr"), values);
+        let reference = visible_clause(context, Some("address"), values);
+        let entry = if narrowed {
+            None
+        } else {
+            let mut found = self.matching(
+                &format!(
+                    "MATCH (b:{} {{ip_order:{order}}}) RETURN b.asset_id AS asset",
+                    ipam::BLOCK
+                ),
+                values,
+            )?;
+            found.append(&mut self.matching(
+                &format!(
+                    "MATCH (r:OmAddressReference {{address:{literal}}}) RETURN r.asset_id AS asset"
+                ),
+                values,
+            )?);
+            let found = parameter(values, Value::Array(found.into_iter().map(text).collect()));
+            Some(format!(
+                "UNWIND {found} AS found_key MATCH (a:OmAsset {{asset_id:found_key}})"
+            ))
+        };
+        Ok(Search {
+            clause: format!(
+                "((a.ip_order={order} AND {canonical}) OR (a.address={literal} AND {reference}))"
+            ),
+            entry,
+        })
+    }
+
     fn matching(
         &self,
         statement: &str,

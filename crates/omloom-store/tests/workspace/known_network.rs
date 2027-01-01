@@ -1178,12 +1178,14 @@ fn scoped_prefix_search_never_returns_unrelated_addresses() -> TestResult {
         pages.push((query, page));
     }
     #[cfg(feature = "diagnostics")]
+    static ENTERED_BY_MEMBERSHIP: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    #[cfg(feature = "diagnostics")]
     store.set_diagnostic_query_check(|db, statement| {
-        if statement.contains("prefix_scope") {
+        if statement.contains("prefix_scope") && statement.contains("a.ip_order=") {
             let plan = db.explain_cypher(statement).expect("scoped search plan");
-            if statement.contains("(ip:OmRow") {
-                assert!(plan.contains("IndexScan(ip:"), "{plan}");
-            }
+            assert!(plan.contains("IndexScan(prefix:"), "{plan}");
+            ENTERED_BY_MEMBERSHIP.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     });
     for (mut query, page) in pages {
@@ -1216,6 +1218,8 @@ fn scoped_prefix_search_never_returns_unrelated_addresses() -> TestResult {
             assert!(page.next.is_none());
         }
     }
+    #[cfg(feature = "diagnostics")]
+    assert!(ENTERED_BY_MEMBERSHIP.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(store.usage()?, before);
     Ok(())
 }
@@ -3323,6 +3327,191 @@ fn prefix_merge_preserves_membership_and_can_be_reversed() -> TestResult {
             .iter()
             .any(|r| r.to.as_ref() == Some(&created[0][1]))
     );
+    Ok(())
+}
+
+// The retained prefix takes over the place in the address space, and undoing the
+// correction gives it back: at every moment exactly one prefix holds it.
+#[test]
+fn an_allocation_follows_a_prefix_correction_and_its_undo() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let space = create(&store, &operator(), K::AddressSpace, "namespace")?;
+    let allocate = |address_space: Option<wire::AssetRef>| {
+        command_at(
+            &store,
+            C::Network(api::Network {
+                kind: K::Prefix as i32,
+                cidr: "192.0.2.0/24".into(),
+                address_space,
+                sharing: api::SharedUse::Exclusive as i32,
+                ..Default::default()
+            }),
+            revision(&store)?,
+        )
+    };
+    let mut targets = Vec::new();
+    for address_space in [Some(space.clone()), None] {
+        let R::Mutation(saved) = allocate(address_space)? else {
+            panic!("prefix")
+        };
+        targets.push(saved.targets[0].clone());
+    }
+    let holds = |target: &wire::AssetRef| -> Result<bool, Error> {
+        let R::Detail(detail) = call(
+            &store,
+            &operator(),
+            C::Read(api::Read {
+                target: Some(target.clone()),
+                ..Default::default()
+            }),
+        )?
+        else {
+            panic!("prefix")
+        };
+        let item = detail.item.ok_or(Error::Missing)?;
+        Ok(item
+            .fields
+            .iter()
+            .any(|field| field.name == "address_space"))
+    };
+    let usage = store.usage()?;
+    let R::IdentityCorrection(preview) = command_at(
+        &store,
+        C::CorrectIdentity(api::IdentityCorrection {
+            decision: api::IdentityDecision::DuplicateResource as i32,
+            mappings: vec![api::IdentityMapping {
+                duplicate: Some(targets[0].clone()),
+                retained: Some(targets[1].clone()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        revision(&store)?,
+    )?
+    else {
+        panic!("preview")
+    };
+    let R::IdentityCorrected(receipt) = call(
+        &store,
+        &operator(),
+        C::CorrectIdentity(api::IdentityCorrection {
+            preview: Some(preview.id),
+            ..Default::default()
+        }),
+    )?
+    else {
+        panic!("corrected")
+    };
+    assert!(holds(&targets[1])?);
+    assert!(matches!(
+        allocate(Some(space.clone())),
+        Err(Error::Conflict)
+    ));
+
+    call(
+        &store,
+        &operator(),
+        C::CorrectIdentity(api::IdentityCorrection {
+            undo: Some(receipt.id),
+            ..Default::default()
+        }),
+    )?;
+    assert!(holds(&targets[0])?);
+    assert!(!holds(&targets[1])?);
+    assert!(matches!(allocate(Some(space)), Err(Error::Conflict)));
+    assert_eq!(
+        store.usage()?.rows[omloom_store::Class::Inventory as usize],
+        usage.rows[omloom_store::Class::Inventory as usize]
+    );
+    Ok(())
+}
+
+// An address typed into the search finds what is exactly there: the address itself, a
+// block that starts at it and a reported address, but no neighbour and no block that
+// merely contains it. A hidden field must not make its resource a match.
+#[test]
+fn searching_an_address_finds_what_is_exactly_there() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let space = create(&store, &operator(), K::AddressSpace, "namespace")?;
+    let mut allocated = Vec::new();
+    for (kind, cidr) in [
+        (K::Prefix, "192.0.2.0/24"),
+        (K::Prefix, "192.0.2.64/26"),
+        (K::IpAddress, "192.0.2.64/32"),
+        (K::IpAddress, "192.0.2.6/32"),
+    ] {
+        let R::Mutation(saved) = command_at(
+            &store,
+            C::Network(api::Network {
+                kind: kind as i32,
+                name: cidr.into(),
+                cidr: cidr.into(),
+                address_space: Some(space.clone()),
+                sharing: api::SharedUse::Exclusive as i32,
+                ..Default::default()
+            }),
+            revision(&store)?,
+        )?
+        else {
+            panic!("allocation")
+        };
+        allocated.push(saved.targets[0].clone());
+    }
+    let mut reported = Vec::new();
+    for address in ["192.0.2.64", "192.0.2.65"] {
+        let R::Mutation(saved) = command_at(
+            &store,
+            C::Address(api::Address {
+                address: Some(address.into()),
+                ..Default::default()
+            }),
+            revision(&store)?,
+        )?
+        else {
+            panic!("address")
+        };
+        reported.push(saved.targets[0].clone());
+    }
+    let search = |actor: &_, term: &str| -> Result<Vec<String>, Error> {
+        let R::Page(page) = call(
+            &store,
+            actor,
+            C::Query(api::Query {
+                view: api::View::Overview as i32,
+                search: term.into(),
+                limit: 10,
+                ..Default::default()
+            }),
+        )?
+        else {
+            panic!("page")
+        };
+        assert_eq!(page.total, page.items.len() as u64);
+        let mut found: Vec<_> = page
+            .items
+            .into_iter()
+            .filter_map(|item| item.target)
+            .map(|target| target.asset_id)
+            .collect();
+        found.sort();
+        Ok(found)
+    };
+    let ids = |targets: &[&wire::AssetRef]| {
+        let mut ids: Vec<_> = targets.iter().map(|t| t.asset_id.clone()).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(
+        search(&operator(), "192.0.2.64")?,
+        ids(&[&allocated[1], &allocated[2], &reported[0]])
+    );
+    assert!(search(&operator(), "192.0.2.66")?.is_empty());
+
+    let mut restricted = operator();
+    restricted.grants[0].read = Fields::Selected(["name", "address"].map(String::from).into());
+    assert_eq!(search(&restricted, "192.0.2.64")?, ids(&[&reported[0]]));
     Ok(())
 }
 

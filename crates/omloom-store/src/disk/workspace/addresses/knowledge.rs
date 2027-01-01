@@ -173,9 +173,7 @@ impl Tx<'_> {
                 }
             }
             if !prefixes.is_empty() {
-                let mut fact = self
-                    .get(&format!("network/{}", network::identity(address)))?
-                    .ok_or(Error::Missing)?;
+                let mut fact = self.network_facts(address)?.ok_or(Error::Missing)?;
                 if let Some(value) = request.address.as_ref() {
                     fact.insert("address".into(), text(value));
                 }
@@ -259,10 +257,10 @@ impl Tx<'_> {
                     return Err(Error::Denied);
                 }
             }
-            Some(
-                self.get(&format!("network/{}", network::identity(target)))?
-                    .ok_or(Error::Missing)?,
-            )
+            if !resource::of_row(&row)?.holds_facts(&row) {
+                return Err(Error::Missing);
+            }
+            Some(row)
         } else {
             None
         };
@@ -291,17 +289,16 @@ impl Tx<'_> {
                     continue;
                 }
                 let prefix = parse_target(relation.to.as_ref())?;
-                if number(&self.visible_asset(context, prefix)?, "kind")?
-                    != wire::AssetKind::Prefix as u64
-                {
+                let row = self.visible_asset(context, prefix)?;
+                if number(&row, "kind")? != wire::AssetKind::Prefix as u64 {
                     continue;
                 }
                 if !context.field(prefix, wire::AssetKind::Prefix as i32, "cidr", false) {
                     return Err(Error::Denied);
                 }
-                let row = self
-                    .get(&format!("network/{}", network::identity(prefix)))?
-                    .ok_or(Error::Missing)?;
+                if !resource::of_row(&row)?.holds_facts(&row) {
+                    return Err(Error::Missing);
+                }
                 if row.get("cidr") == Some(&text(block.to_string())) {
                     return Ok(Some(prefix));
                 }
@@ -574,9 +571,7 @@ impl Tx<'_> {
         {
             return Err(Error::Denied);
         }
-        let fact = self
-            .get(&format!("network/{}", network::identity(address)))?
-            .ok_or(Error::Missing)?;
+        let fact = self.network_facts(address)?.ok_or(Error::Missing)?;
         self.validate_prefix_membership(context, address, &fact, prefix)?;
         let relation = wire::Relation {
             relation_id: RelationId::generate().to_string(),
@@ -601,9 +596,9 @@ impl Tx<'_> {
         if number(&row, "kind")? != wire::AssetKind::Prefix as u64 {
             return Err(Error::Invalid);
         }
-        let block = self
-            .get(&format!("network/{}", network::identity(prefix)))?
-            .ok_or(Error::Missing)?;
-        self.check_prefix_fact(context, address, fact, &block)
+        if !resource::of_row(&row)?.holds_facts(&row) {
+            return Err(Error::Missing);
+        }
+        self.check_prefix_fact(context, address, fact, prefix, &row)
     }
 }

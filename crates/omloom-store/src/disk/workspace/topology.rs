@@ -211,15 +211,15 @@ impl Store {
                     )
                     && context.field(**subject, item.kind, "cidr", false)
             })
-            .map(|(subject, _)| text(format!("network/{}", network::identity(*subject))))
+            .map(|(subject, _)| text(asset_key(*subject)))
             .collect::<Vec<_>>();
         if !keys.is_empty() {
             let labels = tx.query(
-                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN {asset:n.asset,incarnation:n.incarnation,cidr:n.cidr} AS p",
+                "UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) WHERE n.cidr IS NOT NULL RETURN {asset_id:n.asset_id,incarnation:n.incarnation,cidr:n.cidr} AS p",
                 params([("keys", Value::Array(keys))]),
             )?;
             for label in labels {
-                let subject = target(&label)?;
+                let subject = stored::resource(&label)?;
                 let item = if subject == root {
                     &mut root_item
                 } else {
@@ -381,12 +381,10 @@ impl Tx<'_> {
                     && context.field(root, kind, "network", false) =>
             {
                 let owner = if kind == K::IpAddress as i32 {
-                    let Some(allocation) =
-                        self.get(&format!("network/{}", network::identity(root)))?
-                    else {
+                    let Some(allocation) = self.network_facts(root)? else {
                         return Ok(Vec::new());
                     };
-                    network::groups::group_of(&allocation)?.unwrap_or(root)
+                    ipam::group_of(&allocation)?.unwrap_or(root)
                 } else {
                     root
                 };
@@ -402,12 +400,9 @@ impl Tx<'_> {
                         Err(error) => return Err(error),
                     }
                 }
-                values.insert(
-                    "parent".into(),
-                    text(format!("members/{}", network::identity(owner))),
-                );
+                values.insert("owner".into(), text(owner.asset.to_string()));
                 filters.push_str(&format!(" AND a.kind={}", K::Interface as i32));
-                "MATCH (m:OmRow {parent:$parent}) MATCH (a:OmAsset {asset_id:m.asset}) WHERE a.incarnation=m.incarnation".to_owned()
+                "MATCH (m:OmAddressParticipant {owner_id:$owner}) MATCH (a:OmAsset {asset_id:m.asset_id}) WHERE a.incarnation=m.incarnation".to_owned()
             }
             K::Interface if direction != D::Outgoing => {
                 values.insert("asset".into(), text(root.asset.to_string()));
@@ -417,18 +412,18 @@ impl Tx<'_> {
                     K::IpAddress as i32,
                     K::AddressGroup as i32
                 ));
-                let members = "MATCH (m:OmRow {asset:$asset}) WHERE m.incarnation=$incarnation AND m.parent STARTS WITH 'members/'";
+                let members = "MATCH (m:OmAddressParticipant {asset_id:$asset}) WHERE m.incarnation=$incarnation";
                 if aliases {
                     let group_visible =
                         assets::visible_clause_for(context, Some("network"), &mut values, "gasset");
                     format!(
-                        "{members} MATCH (g:OmRow) WHERE g.key='group/'+m.group MATCH (gasset:OmAsset {{asset_id:g.asset}}) WHERE gasset.incarnation=g.incarnation AND gasset.kind={} AND gasset.adoption={} AND {group_visible} MATCH (n:OmRow {{group:m.group}}) WHERE n.parent='networks' MATCH (a:OmAsset {{asset_id:n.asset}}) WHERE a.incarnation=n.incarnation",
+                        "{members} MATCH (gasset:OmAsset {{asset_id:m.owner_id}}) WHERE gasset.incarnation=m.owner_incarnation AND gasset.kind={} AND gasset.adoption={} AND {group_visible} MATCH (a:OmIpAddress {{group_id:m.owner_id}})",
                         K::AddressGroup as i32,
                         wire::Adoption::Adopted as i32
                     )
                 } else {
                     format!(
-                        "{members} UNWIND ['network/','group/'] AS prefix WITH m,prefix MATCH (n:OmRow) WHERE n.key=prefix+m.group MATCH (a:OmAsset {{asset_id:n.asset}}) WHERE a.incarnation=n.incarnation"
+                        "{members} MATCH (a:OmAsset {{asset_id:m.owner_id}}) WHERE a.incarnation=m.owner_incarnation"
                     )
                 }
             }
@@ -499,7 +494,7 @@ impl Tx<'_> {
         use wire::AssetKind as K;
         let mut owners = Vec::new();
         let mut interfaces = Vec::new();
-        let mut allocation_keys = Vec::new();
+        let mut addresses = Vec::new();
         for item in items {
             let target = parse_target(item.target.as_ref())?;
             if !context.field(target, item.kind, "relations", false) {
@@ -511,8 +506,7 @@ impl Tx<'_> {
                     if context.field(target, item.kind, "network", false) =>
                 {
                     if item.kind == K::IpAddress as i32 {
-                        allocation_keys
-                            .push(text(format!("network/{}", network::identity(target))));
+                        addresses.push(target);
                     } else {
                         owners.push((target, target));
                     }
@@ -520,19 +514,16 @@ impl Tx<'_> {
                 _ => {}
             }
         }
-        if interfaces.is_empty() || (owners.is_empty() && allocation_keys.is_empty()) {
+        if interfaces.is_empty() || (owners.is_empty() && addresses.is_empty()) {
             return Ok(Vec::new());
         }
-        if !allocation_keys.is_empty() {
-            let rows = self.query(
-                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p",
-                params([("keys", Value::Array(allocation_keys))]),
-            )?;
+        if !addresses.is_empty() {
+            let rows = self.resources_by_id(addresses)?;
             let mut groups = BTreeSet::new();
             let mut assignments = Vec::with_capacity(rows.len());
-            for row in rows {
-                let address = target(&row)?;
-                let owner = network::groups::group_of(&row)?.unwrap_or(address);
+            for row in rows.values() {
+                let address = stored::resource(row)?;
+                let owner = ipam::group_of(row)?.unwrap_or(address);
                 if owner != address {
                     if !context.field(owner, K::AddressGroup as i32, "network", false) {
                         continue;
@@ -574,13 +565,8 @@ impl Tx<'_> {
         let pairs: Vec<_> = owners
             .iter()
             .flat_map(|&(address, owner)| {
-                let parent = format!("members/{}", network::identity(owner));
                 interfaces.iter().map(move |&interface| {
-                    (
-                        address,
-                        interface,
-                        format!("{parent}/{}", network::identity(interface)),
-                    )
+                    (address, interface, ipam::participant_id(owner, interface))
                 })
             })
             .collect();
@@ -589,7 +575,7 @@ impl Tx<'_> {
             return Ok(Vec::new());
         }
         let rows = self.raw(
-            "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN n.key AS key",
+            "UNWIND $keys AS key MATCH (n:OmAddressParticipant {participant_id:key}) RETURN n.participant_id AS key",
             [(
                 "keys".into(),
                 Value::Array(keys.into_iter().map(text).collect()),

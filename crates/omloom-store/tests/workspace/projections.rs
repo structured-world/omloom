@@ -390,7 +390,10 @@ fn membership_address_hints_cover_interfaces_services_and_field_permissions() ->
         .diagnostic_database()
         .query_registry()
         .top_by_impact(usize::MAX);
-    for index in ["omloom_asset(asset)", "omloom_group(group)"] {
+    for index in [
+        "omaddressparticipant_asset_id(asset_id)",
+        "omipaddress_group_id(group_id)",
+    ] {
         assert!(
             plans
                 .iter()

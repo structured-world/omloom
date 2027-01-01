@@ -205,15 +205,15 @@ impl Tx<'_> {
         Ok(api::HostIdentitySubject {
             domain_labels: Vec::new(),
             domain_fields: if kind == wire::AssetKind::Prefix as i32 {
-                let network = self
-                    .get(&format!("network/{}", network::identity(target)))?
-                    .ok_or(Error::Missing)?;
+                if !resource::of_row(&row)?.holds_facts(&row) {
+                    return Err(Error::Missing);
+                }
                 let columns = ["cidr", "address_space", "link_scope", "routing_context"]
                     .into_iter()
                     .filter(|f| context.field(target, kind, f, false))
                     .map(str::to_owned)
                     .collect::<Vec<_>>();
-                network::projection(&network, &columns)?
+                network::projection(&row, &columns)?
             } else {
                 Vec::new()
             },

@@ -47,7 +47,6 @@ fn an_uncounted_page_reports_rows_it_could_not_send() {
 fn a_level_is_paged_in_the_order_of_the_database() -> Result<()> {
     let candidate = |asset: &str, ordering| level::Candidate {
         asset: asset.into(),
-        incarnation: "life".into(),
         kind: wire::AssetKind::Device as i32,
         ordering,
         readable: true,

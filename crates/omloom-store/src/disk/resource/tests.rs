@@ -256,6 +256,7 @@ fn exact_reads_of_resources_use_their_indexes() -> TestResult {
     let store = store(dir.path())?;
     let mut lookups: Vec<_> = CANDIDATE_VALUES
         .iter()
+        .chain(&ipam::LOOKUPS)
         .map(|(label, property)| format!("MATCH (n:{label} {{{property}:'x'}}) RETURN n"))
         .collect();
     lookups.push("MATCH (n:OmAsset {asset_id:'x'}) RETURN n".into());

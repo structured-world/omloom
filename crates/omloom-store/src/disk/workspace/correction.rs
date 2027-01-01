@@ -64,7 +64,7 @@ impl Tx<'_> {
         if kind == wire::AssetKind::Prefix as i32 {
             self.prefix_correction_guard(context, target)?;
         } else {
-            self.require_no_ipam_state(target)?;
+            self.require_no_ipam_state(&row)?;
         }
         self.require_no_pending_operations(target)?;
         Ok(row)

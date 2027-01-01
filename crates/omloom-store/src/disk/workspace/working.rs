@@ -138,12 +138,12 @@ impl Selection<'_> {
                 if !self.context.field(target, kind as i32, "link_scope", false) {
                     return Err(Error::Denied);
                 }
-                let row = tx
-                    .get(&format!("network/{}", network::identity(target)))?
-                    .ok_or(Error::Missing)?;
+                if !resource::of_row(&root)?.holds_facts(&root) {
+                    return Err(Error::Missing);
+                }
                 for scope in &self.networks {
                     if let NetworkScope::Link(link) = scope
-                        && row.get("link_scope").and_then(Value::as_str)
+                        && root.get("link_scope").and_then(Value::as_str)
                             == Some(network::identity(*link).as_str())
                     {
                         return Ok(());
@@ -158,11 +158,11 @@ impl Selection<'_> {
             {
                 return Err(Error::Denied);
             }
-            let row = tx
-                .get(&format!("network/{}", network::identity(target)))?
-                .ok_or(Error::Missing)?;
-            let space = network::groups::reference(&string(&row, "address_space")?)?;
-            let cidr: ipnet::IpNet = string(&row, "cidr")?.parse().map_err(|_| Error::Corrupt)?;
+            if !resource::of_row(&root)?.holds_facts(&root) {
+                return Err(Error::Missing);
+            }
+            let space = network::groups::reference(&string(&root, "address_space")?)?;
+            let cidr: ipnet::IpNet = string(&root, "cidr")?.parse().map_err(|_| Error::Corrupt)?;
             for scope in &self.networks {
                 match scope {
                     NetworkScope::Space(expected) if space == *expected => return Ok(()),
@@ -178,7 +178,7 @@ impl Selection<'_> {
                             || cidr.prefix_len() >= block.prefix_len())
                         && (link.is_none()
                             || (self.context.field(target, kind as i32, "link_scope", false)
-                                && row.get("link_scope")
+                                && root.get("link_scope")
                                     == link.map(|l| text(network::identity(l))).as_ref())) =>
                     {
                         return Ok(());
@@ -477,25 +477,25 @@ impl Tx<'_> {
         {
             return Ok(Some(NetworkScope::KnownPrefix(target)));
         }
-        let row = self
-            .get(&format!("network/{}", network::identity(target)))?
-            .ok_or(Error::Missing)?;
+        if !resource::of_row(root)?.holds_facts(root) {
+            return Err(Error::Missing);
+        }
         // An unresolved prefix has no allocation domain in which to infer children.
-        if !row.contains_key("address_space") {
+        if !root.contains_key("address_space") {
             return Ok(Some(NetworkScope::KnownPrefix(target)));
         }
-        let block: ipnet::IpNet = string(&row, "cidr")?.parse().map_err(|_| Error::Corrupt)?;
+        let block: ipnet::IpNet = string(root, "cidr")?.parse().map_err(|_| Error::Corrupt)?;
         let link = if network::link_local(block.addr()) {
             if !context.field(target, kind, "link_scope", false) {
                 return Err(Error::Denied);
             }
-            Some(network::groups::reference(&string(&row, "link_scope")?)?)
+            Some(network::groups::reference(&string(root, "link_scope")?)?)
         } else {
             None
         };
         Ok(Some(NetworkScope::Prefix {
             owner: target,
-            space: network::groups::reference(&string(&row, "address_space")?)?,
+            space: network::groups::reference(&string(root, "address_space")?)?,
             block,
             link,
         }))
@@ -529,19 +529,13 @@ impl Tx<'_> {
             for root in &working.roots {
                 roots.insert(parse_target(Some(root))?);
             }
-            let keys = roots.iter().map(|root| text(asset_key(*root))).collect();
-            let rows = self.query("UNWIND $keys AS key MATCH (n:OmAsset {asset_id:key}) RETURN {asset_id:n.asset_id,incarnation:n.incarnation,kind:n.kind,adoption:n.adoption} AS p LIMIT $limit",
-                params([("keys", Value::Array(keys)), ("limit", int(MAX_BULK as u64)?)]))?;
-            let rows = rows
-                .into_iter()
-                .map(|row| Ok((string(&row, "asset_id")?, row)))
-                .collect::<Result<BTreeMap<_, _>>>()?;
+            let rows = self.resources_by_id(roots.iter().copied())?;
             for target in &roots {
-                let row = rows.get(&asset_key(*target)).ok_or(Error::Missing)?;
+                let row = rows.get(&target.asset).ok_or(Error::Missing)?;
                 self.require_visible_asset(context, *target, row)?;
             }
             for target in &roots {
-                let row = rows.get(&asset_key(*target)).ok_or(Error::Missing)?;
+                let row = rows.get(&target.asset).ok_or(Error::Missing)?;
                 if let Some(scope) = self.network_scope_from_row(context, *target, row)? {
                     networks.push(scope);
                 }
@@ -689,16 +683,16 @@ impl Store {
                     Vec::new()
                 };
                 if kind == K::Prefix as i32 {
-                    let network = tx
-                        .get(&format!("network/{}", network::identity(parent)))?
-                        .ok_or(Error::Missing)?;
+                    if !resource::of_row(&row)?.holds_facts(&row) {
+                        return Err(Error::Missing);
+                    }
                     let columns: Vec<_> = ["cidr", "address_space"]
                         .into_iter()
                         .filter(|field| context.field(parent, kind, field, false))
                         .map(str::to_owned)
                         .collect();
                     fields.extend(
-                        super::addresses::visible_projection(context, &network, &columns)?
+                        super::addresses::visible_projection(context, &row, &columns)?
                             .into_iter()
                             .filter(|field| context.field(parent, kind, &field.name, false)),
                     );

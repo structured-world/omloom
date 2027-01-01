@@ -6,7 +6,7 @@
 //! explicit clear. A qualified equipment reference replaces the plain value and
 //! stays whole in `<field>_claim`, because its basis qualifies every part of it.
 use super::{
-    Error, Properties, Result, Tx, number, params,
+    Error, Properties, Result, Tx, ipam, number, params,
     stored::{self, ASSET_ID, INCARNATION},
     table::{ASSET, Column, Index, Table, Type},
     text,
@@ -143,17 +143,23 @@ pub(in crate::disk) struct Resource {
     kind: K,
     pub(in crate::disk) table: Table,
     values: &'static [&'static [Accepted]],
+    /// What the address plan records on this kind; the first one is there whenever
+    /// any is.
+    facts: &'static [Column],
 }
 
 macro_rules! resource {
     ($kind:ident, $label:literal $(, $values:ident $columns:ident)*) => {
+        resource!($kind, $label $(, $values $columns)*; &[])
+    };
+    ($kind:ident, $label:literal $(, $values:ident $columns:ident)*; $facts:expr) => {
         Resource {
             kind: K::$kind,
             table: Table {
                 label: $label,
                 key: "asset_id",
                 class: |_| Ok(Class::Inventory),
-                columns: &[COMMON, NAMED_COLUMNS $(, $columns)*],
+                columns: &[COMMON, NAMED_COLUMNS $(, $columns)*, $facts],
                 // The identity is unique across every kind, so the common type
                 // carries the index these statements are answered from.
                 statements: crate::disk::table::Statements {
@@ -163,6 +169,7 @@ macro_rules! resource {
                 },
             },
             values: &[NAMED $(, $values)*],
+            facts: $facts,
         }
     };
 }
@@ -181,10 +188,10 @@ pub(in crate::disk) static RESOURCES: [Resource; 30] = [
         VirtualMachine, "OmVirtualMachine",
         CUSTODY CUSTODY_COLUMNS, MODEL MODEL_COLUMNS
     ),
-    resource!(IpAddress, "OmIpAddress"),
+    resource!(IpAddress, "OmIpAddress"; ipam::IP_ADDRESS),
     resource!(Vrf, "OmVrf"),
-    resource!(Vlan, "OmVlan"),
-    resource!(Prefix, "OmPrefix"),
+    resource!(Vlan, "OmVlan"; ipam::VLAN),
+    resource!(Prefix, "OmPrefix"; ipam::PREFIX),
     resource!(Cable, "OmCable", SERIAL SERIAL_COLUMNS),
     resource!(PowerFeed, "OmPowerFeed"),
     resource!(Service, "OmService"),
@@ -194,10 +201,10 @@ pub(in crate::disk) static RESOURCES: [Resource; 30] = [
     resource!(Location, "OmLocation"),
     resource!(AddressSpace, "OmAddressSpace"),
     resource!(L2Domain, "OmL2Domain"),
-    resource!(AddressGroup, "OmAddressGroup"),
+    resource!(AddressGroup, "OmAddressGroup"; ipam::ADDRESS_GROUP),
     resource!(
         AddressReference, "OmAddressReference",
-        ADDRESS_REFERENCE ADDRESS_REFERENCE_COLUMNS
+        ADDRESS_REFERENCE ADDRESS_REFERENCE_COLUMNS; ipam::ADDRESS_REFERENCE
     ),
     resource!(
         SoftwareInstallation, "OmSoftwareInstallation",
@@ -246,6 +253,26 @@ impl Resource {
     /// The named built-in value, unless this kind has no such value.
     pub(in crate::disk) fn value(&self, name: &str) -> Option<&'static Accepted> {
         self.values().find(|value| value.name == name)
+    }
+
+    /// Whether the address plan records this on the kind.
+    pub(in crate::disk) fn has_fact(&self, name: &str) -> bool {
+        self.facts.iter().any(|fact| fact.name == name)
+    }
+
+    /// Whether the address plan has recorded anything on this stored resource.
+    pub(in crate::disk) fn holds_facts(&self, row: &Properties) -> bool {
+        self.facts
+            .first()
+            .is_some_and(|fact| row.contains_key(fact.name))
+    }
+
+    /// Puts other network facts in place of all the recorded ones.
+    pub(in crate::disk) fn replace_facts(&self, row: &mut Properties, facts: Properties) {
+        for fact in self.facts {
+            row.remove(fact.name);
+        }
+        row.extend(facts);
     }
 }
 
@@ -418,11 +445,17 @@ pub(in crate::disk) fn common_declaration() -> LabelDeclaration {
 }
 
 pub(in crate::disk) fn declarations() -> impl Iterator<Item = LabelDeclaration> {
-    core::iter::once(common_declaration()).chain(RESOURCES.iter().map(|resource| {
-        let mut declaration = resource.table.declaration();
-        declaration.schema.set_implies(vec![ASSET.into()]);
-        declaration
-    }))
+    [common_declaration(), ipam::block_declaration()]
+        .into_iter()
+        .chain(RESOURCES.iter().map(|resource| {
+            let mut declaration = resource.table.declaration();
+            let mut implied = vec![ASSET.into()];
+            if ipam::BLOCK_KINDS.contains(&resource.kind) {
+                implied.push(ipam::BLOCK.into());
+            }
+            declaration.schema.set_implies(implied);
+            declaration
+        }))
 }
 
 /// Accepted values an identity candidate is looked up by, each on the kinds that
@@ -460,6 +493,7 @@ pub(in crate::disk) fn candidate_labels(
 pub(in crate::disk) fn indexes() -> impl Iterator<Item = Index> {
     CANDIDATE_VALUES
         .iter()
+        .chain(&ipam::LOOKUPS)
         .map(|(label, property)| Index::new(label, property))
 }
 

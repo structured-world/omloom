@@ -97,7 +97,7 @@ fn shared_fact_bulk_is_atomic_and_writes_only_changed_fields() -> TestResult {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static ROOT_READS: AtomicUsize = AtomicUsize::new(0);
     store.set_diagnostic_query_check(|_, statement| {
-        if statement.contains("n.adoption} AS p LIMIT") {
+        if statement.starts_with("UNWIND $assets AS asset MATCH (n:OmAsset") {
             ROOT_READS.fetch_add(1, Ordering::Relaxed);
         }
     });

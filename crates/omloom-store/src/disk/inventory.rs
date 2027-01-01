@@ -216,7 +216,9 @@ impl Store {
         {
             // Retained allocations and relations require explicit release before
             // archival or retyping; hidden endpoints would strand those records.
-            tx.require_no_ipam_state(target)?;
+            if let Some(old) = &old {
+                tx.require_no_ipam_state(old)?;
+            }
             tx.require_no_account_references(target)?;
             if !tx.account_links(target)?.is_empty() {
                 return Err(Error::Conflict);
@@ -654,25 +656,24 @@ impl Tx<'_> {
             // Workspace commands authorize and validate these facts before writing.
             // Raw records check them here; correction rebinds validate the normalized result.
             if matches!(edit, RelationEdit::Record) {
-                let fact = self
-                    .get(&format!("network/{}/{}", from.asset, from.incarnation))?
-                    .ok_or(Error::Missing)?;
-                let prefix = self
-                    .get(&format!("network/{}/{}", to.asset, to.incarnation))?
-                    .ok_or(Error::Missing)?;
-                if prefix.contains_key("address_space")
-                    && let Some(binding) = fact.get("binding")
+                for row in [&from_row, &to_row] {
+                    if !resource::of_row(row)?.holds_facts(row) {
+                        return Err(Error::Missing);
+                    }
+                }
+                if to_row.contains_key("address_space")
+                    && let Some(binding) = from_row.get("binding")
                 {
-                    let binding = binding.as_str().ok_or(Error::Corrupt)?;
-                    let allocation = self
-                        .get(&format!("network/{binding}"))?
-                        .ok_or(Error::Missing)?;
-                    let address = string(&fact, "address")?
+                    let binding = workspace::network::groups::reference(
+                        binding.as_str().ok_or(Error::Corrupt)?,
+                    )?;
+                    let allocation = self.network_facts(binding)?.ok_or(Error::Missing)?;
+                    let address = string(&from_row, "address")?
                         .parse()
                         .map_err(|_| Error::Corrupt)?;
-                    prefix_allocation_matches(&allocation, &prefix, address)?;
+                    prefix_allocation_matches(&allocation, &to_row, address)?;
                 }
-                prefix_fact_matches(&fact, &prefix)?;
+                prefix_fact_matches(&from_row, &to_row)?;
             }
             // The shared transaction serializes the address owner's single selected prefix.
             let occupied = self.query(

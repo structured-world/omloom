@@ -25,25 +25,15 @@ impl Tx<'_> {
                 .map(stored::resource)
                 .collect::<Result<Vec<_>>>()?;
             let resources = self.resources_by_id(addresses.iter().copied())?;
-            let keys = addresses
-                .iter()
-                .map(|address| text(format!("network/{}", identity(*address))))
-                .collect();
-            let facts = self
-                .query(
-                    "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p",
-                    params([("keys", Value::Array(keys))]),
-                )?
-                .into_iter()
-                .map(|row| Ok((crate::disk::target(&row)?, row)))
-                .collect::<Result<BTreeMap<_, _>>>()?;
             for address in addresses {
                 let row = resources.get(&address.asset).ok_or(Error::Missing)?;
                 self.require_visible_asset(context, address, row)?;
                 if number(row, "kind")? != wire::AssetKind::AddressReference as u64 {
                     continue;
                 }
-                let fact = facts.get(&address).ok_or(Error::Missing)?;
+                if !resource::of_row(row)?.holds_facts(row) {
+                    return Err(Error::Missing);
+                }
                 if !context.field(prefix, wire::AssetKind::Prefix as i32, "relations", false)
                     || !context.field(
                         address,
@@ -54,7 +44,7 @@ impl Tx<'_> {
                 {
                     return Err(Error::Denied);
                 }
-                self.check_prefix_fact(context, address, fact, proposed)?;
+                self.check_prefix_fact(context, address, row, prefix, proposed)?;
             }
             if members.len() == count {
                 return Ok(());
@@ -63,28 +53,28 @@ impl Tx<'_> {
         }
     }
 
+    /// Whether an address with these facts may belong to a prefix with the facts of
+    /// `block`, either of them stored or proposed.
     pub(in crate::disk::workspace) fn check_prefix_fact(
         &self,
         context: &Context,
         address: AssetRef,
         fact: &Properties,
-        prefix: &Properties,
+        prefix: AssetRef,
+        block: &Properties,
     ) -> Result<()> {
-        if !context.field(
-            crate::disk::target(prefix)?,
-            wire::AssetKind::Prefix as i32,
-            "cidr",
-            false,
-        ) || !context.field(
-            address,
-            wire::AssetKind::AddressReference as i32,
-            "address",
-            false,
-        ) {
+        if !context.field(prefix, wire::AssetKind::Prefix as i32, "cidr", false)
+            || !context.field(
+                address,
+                wire::AssetKind::AddressReference as i32,
+                "address",
+                false,
+            )
+        {
             return Err(Error::Denied);
         }
-        self.check_prefix_binding(context, address, fact, prefix)?;
-        crate::disk::inventory::prefix_fact_matches(fact, prefix)
+        self.check_prefix_binding(context, address, fact, prefix, block)?;
+        crate::disk::inventory::prefix_fact_matches(fact, block)
     }
 
     pub(in crate::disk::workspace) fn check_prefix_binding(
@@ -92,16 +82,17 @@ impl Tx<'_> {
         context: &Context,
         address: AssetRef,
         fact: &Properties,
-        prefix: &Properties,
+        prefix: AssetRef,
+        block: &Properties,
     ) -> Result<()> {
-        if !prefix.contains_key("address_space") {
+        if !block.contains_key("address_space") {
             return Ok(());
         }
         let Some(binding) = fact.get("binding") else {
             return Ok(());
         };
         if !context.field(
-            crate::disk::target(prefix)?,
+            prefix,
             wire::AssetKind::Prefix as i32,
             "address_space",
             false,
@@ -117,7 +108,7 @@ impl Tx<'_> {
             return Err(Error::Denied);
         }
         let binding = groups::reference(binding.as_str().ok_or(Error::Corrupt)?)?;
-        self.visible_asset(context, binding)?;
+        let allocation = self.visible_asset(context, binding)?;
         if !context.field(
             binding,
             wire::AssetKind::IpAddress as i32,
@@ -126,28 +117,21 @@ impl Tx<'_> {
         ) {
             return Err(Error::Denied);
         }
-        let allocation = self
-            .get(&format!("network/{}", identity(binding)))?
-            .ok_or(Error::Missing)?;
         let ip: std::net::IpAddr = string(fact, "address")?
             .parse()
             .map_err(|_| Error::Corrupt)?;
         if link_local(ip)
-            && (!context.field(
-                crate::disk::target(prefix)?,
-                wire::AssetKind::Prefix as i32,
-                "link_scope",
-                false,
-            ) || !context.field(
-                binding,
-                wire::AssetKind::IpAddress as i32,
-                "link_scope",
-                false,
-            ))
+            && (!context.field(prefix, wire::AssetKind::Prefix as i32, "link_scope", false)
+                || !context.field(
+                    binding,
+                    wire::AssetKind::IpAddress as i32,
+                    "link_scope",
+                    false,
+                ))
         {
             return Err(Error::Denied);
         }
-        crate::disk::inventory::prefix_allocation_matches(&allocation, prefix, ip)
+        crate::disk::inventory::prefix_allocation_matches(&allocation, block, ip)
     }
 
     pub(in crate::disk::workspace) fn prefix_write(
@@ -177,13 +161,10 @@ impl Tx<'_> {
         };
         if let Some(target) = &result.target {
             let target_ref = parse_target(Some(target))?;
-            self.visible_asset(context, target_ref)?;
-            let row = self
-                .get(&format!(
-                    "network/{}",
-                    identity(parse_target(Some(target))?)
-                ))?
-                .ok_or(Error::Missing)?;
+            let row = self.visible_asset(context, target_ref)?;
+            if !resource::of_row(&row)?.holds_facts(&row) {
+                return Err(Error::Missing);
+            }
             for field in ["cidr", "address_space", "link_scope", "routing_context"] {
                 if row.contains_key(field)
                     && !context.field(target_ref, wire::AssetKind::Prefix as i32, field, false)
@@ -270,30 +251,26 @@ impl Tx<'_> {
         if !context.field(target, request.kind, "network", true) {
             return Err(Error::Denied);
         }
-        let key = format!("network/{}", identity(target));
-        let old = self.get(&key)?;
-        // Omitting a namespace cannot demote an existing canonical allocation.
+        let old = self.network_facts(target)?;
+        // Omitting an address space cannot demote an existing canonical allocation.
         if old
             .as_ref()
             .is_some_and(|p| p.contains_key("address_space"))
         {
             return Err(Error::Conflict);
         }
-        let mut data = target_props(target);
-        data.extend(props([
+        let data = props([
             ("cidr", text(block.trunc().to_string())),
             ("ip_order", text(address_order(block.network()))),
             ("prefix_len", int(u64::from(block.prefix_len()))?),
-        ]));
+        ]);
         if old
             .as_ref()
             .is_some_and(|old| old.get("cidr") != data.get("cidr"))
         {
             self.check_prefix_members(context, target, &data)?;
         }
-        if self.put_against(&key, "networks", Class::Inventory, data, old.as_ref())? {
-            self.workspace_advance(target, &context.actor, "prefix.accepted", now)?;
-        }
+        self.save_network_facts(target, data, &context.actor, "prefix.accepted", now)?;
         Ok(vec![target_wire(target)])
     }
 }
