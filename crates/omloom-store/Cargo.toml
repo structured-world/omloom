@@ -12,8 +12,8 @@ std = ["dep:coordinode-embed", "dep:coordinode-core", "dep:omloom-contracts", "d
 diagnostics = ["std"]
 
 [dependencies]
-coordinode-embed = { version = "0.20", optional = true }
-coordinode-core = { version = "0.20", optional = true }
+coordinode-embed = { version = "0.21", optional = true }
+coordinode-core = { version = "0.21", optional = true }
 omloom-contracts = { path = "../omloom-contracts", optional = true }
 sha2 = { version = "0.11", optional = true }
 base16ct = { version = "1", features = ["alloc"], optional = true }
@@ -29,7 +29,7 @@ idna = { version = "1.1", optional = true }
 url = { version = "2.5", optional = true }
 
 [dev-dependencies]
-coordinode-storage = "0.20"
+coordinode-storage = "0.21"
 tempfile = "3"
 prost.workspace = true
 criterion = "0.8"
