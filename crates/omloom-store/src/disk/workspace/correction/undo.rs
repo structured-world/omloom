@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(test)]
+mod tests;
 
 impl Tx<'_> {
     fn restore_correction_row(&mut self, key: &str, before: &Option<Properties>) -> Result<()> {
@@ -39,16 +41,14 @@ impl Store {
     ) -> Result<api::Reply> {
         id.parse::<AuthorityId>().map_err(|_| Error::Invalid)?;
         let mut tx = self.begin()?;
-        let key = format!("correction/{id}");
-        let row = tx.get(&key)?.ok_or(Error::Expired)?;
+        let row = tx.find(&CORRECTION, id)?.ok_or(Error::Expired)?;
+        if row.contains_key("undone") {
+            return tx.identity_correction_receipt(context, id, &row, working);
+        }
         if string(&row, "owner")? != context.actor
-            || number(&row, "source_binding_revision")? != context.authority_revision
+            || number(&row, "authority_revision")? != context.authority_revision
         {
             return Err(Error::Denied);
-        }
-        if row.get("retired") == Some(&Value::Bool(true)) {
-            drop(tx);
-            return self.identity_correction_receipt(context, id, working);
         }
         if number(&row, "expires")? <= now {
             return Err(Error::Expired);
@@ -56,9 +56,9 @@ impl Store {
         if number(&row, "revision")? != number(&tx.root, "revision")? {
             return Err(Error::Conflict);
         }
-        let input =
-            api::IdentityCorrection::decode(binary(&row, "query")?).map_err(|_| Error::Corrupt)?;
-        let inverse = deltas::Capture::decode(binary(&row, "payload")?)?;
+        let input = api::IdentityCorrection::decode(binary(&row, "request")?)
+            .map_err(|_| Error::Corrupt)?;
+        let inverse = deltas::Capture::decode(binary(&row, "inverse")?)?;
         for mapping in &input.mappings {
             let (from, to) = pair(mapping)?;
             let original = inverse
@@ -174,6 +174,17 @@ impl Store {
             }
             tx.restore_correction_row(key, before)?;
         }
+        for (label, records) in &inverse.records {
+            let table = schema::table(label).ok_or(Error::Corrupt)?;
+            for (key, before) in records {
+                match before {
+                    Some(before) => {
+                        tx.save(table, key, before.clone())?;
+                    }
+                    None => tx.remove(table, key)?,
+                }
+            }
+        }
         for (key, before) in &inverse.rows {
             if !key.starts_with("relation/") {
                 continue;
@@ -236,18 +247,17 @@ impl Store {
                 .filter_map(|v| v.duplicate)
                 .collect(),
         };
-        tx.put(
-            &key,
-            "detail/identity-corrections",
-            Class::Detail,
+        tx.save_against(
+            &CORRECTION,
+            id,
             props([
                 ("owner", text(&context.actor)),
+                ("authority_revision", int(context.authority_revision)?),
                 ("at", int(now)?),
-                ("expires", int(now)?),
-                ("source_binding_revision", int(context.authority_revision)?),
-                ("retired", Value::Bool(true)),
-                ("payload", Value::Binary(receipt.encode_to_vec())),
+                ("pinned", Value::Bool(false)),
+                ("undone", Value::Binary(receipt.encode_to_vec())),
             ]),
+            Some(&row),
         )?;
         let revision = tx.commit()?;
         debug_assert_eq!(revision, receipt.revision);

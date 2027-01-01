@@ -117,9 +117,9 @@ impl Store {
         if number(&tx.root, "revision")? != expected_revision {
             return Err(Error::Conflict);
         }
-        if let Some((table, key)) = DETAIL.iter().find_map(|(family, table)| {
+        if let Some((table, key)) = detail().find_map(|(family, table)| {
             let key = key.strip_prefix(family)?.strip_prefix('/')?;
-            Some((*table, key))
+            Some((table, key))
         }) {
             let old = tx.find(table, key)?.ok_or(Error::Missing)?;
             if (table.class)(&old)? != Class::Detail {
@@ -149,9 +149,10 @@ impl Store {
     pub fn cleanup(&self, now: u64, after: Option<&str>) -> Result<Cleanup> {
         int(now)?;
         if after.is_some_and(|cursor| cursor.starts_with("d:")) {
-            return self.cleanup_class(now, after, Class::Detail);
+            return self.cleanup_details(now, after);
         }
-        let swept = self.sweep(&DETAIL, after, |tx, record| {
+        let families: Vec<_> = detail().collect();
+        let swept = self.sweep(&families, after, |tx, record| {
             let at = number(record, "at")?;
             if now < at || now - at < self.policy.detail_age_ms {
                 return Ok(Verdict::Keep);
@@ -161,14 +162,20 @@ impl Store {
             }
             Ok(Verdict::Remove)
         })?;
-        self.cleanup_rest(now, swept, Class::Detail)
+        if swept.cursor.is_some() {
+            return Ok(swept);
+        }
+        let rest = self.cleanup_details(now, None)?;
+        Ok(Cleanup {
+            removed: swept.removed + rest.removed,
+            pinned: swept.pinned + rest.pinned,
+            cursor: rest.cursor,
+        })
     }
     pub fn cleanup_reviews(&self, now: u64, after: Option<&str>) -> Result<Cleanup> {
         int(now)?;
-        if after.is_some_and(|cursor| cursor.starts_with("r:")) {
-            return self.cleanup_class(now, after, Class::Review);
-        }
-        let swept = self.sweep(&REVIEW, after, |tx, record| {
+        let families: Vec<_> = REVIEW.into_iter().chain(workspace::REVIEWS).collect();
+        self.sweep(&families, after, |tx, record| {
             // A value carries no window of its own: it leaves with its candidate.
             let expires = match record.get("expires") {
                 Some(_) => Some(number(record, "expires")?),
@@ -182,18 +189,6 @@ impl Store {
             } else {
                 Verdict::Remove
             })
-        })?;
-        self.cleanup_rest(now, swept, Class::Review)
-    }
-    fn cleanup_rest(&self, now: u64, swept: Cleanup, class: Class) -> Result<Cleanup> {
-        if swept.cursor.is_some() {
-            return Ok(swept);
-        }
-        let rest = self.cleanup_class(now, None, class)?;
-        Ok(Cleanup {
-            removed: swept.removed + rest.removed,
-            pinned: swept.pinned + rest.pinned,
-            cursor: rest.cursor,
         })
     }
     /// One bounded pass over the record types of `families`, in their order.
@@ -247,7 +242,8 @@ impl Store {
                     }
                     Verdict::Remove => {}
                 }
-                if class == Class::Review {
+                // Only what a connection brought in counts against its own budget.
+                if class == Class::Review && record.contains_key("connection_id") {
                     let scope = scopes.entry(string(&record, "connection_id")?).or_default();
                     scope.0 += 1;
                     scope.1 = scope.1.checked_add(bytes).ok_or(Error::Limit)?;
@@ -273,11 +269,11 @@ impl Store {
                 .map(|(name, _)| format!("{name}:{}", hex(&resume.unwrap_or_default()))),
         })
     }
-    fn cleanup_class(&self, now: u64, after: Option<&str>, class: Class) -> Result<Cleanup> {
+    fn cleanup_details(&self, now: u64, after: Option<&str>) -> Result<Cleanup> {
         int(now)?;
-        let prefix = if class == Class::Review { "r:" } else { "d:" };
+        let class = Class::Detail;
         let resume = after
-            .map(|cursor| decode_cursor(cursor, prefix))
+            .map(|cursor| decode_cursor(cursor, "d:"))
             .transpose()?;
         const QUERY: &str = "MATCH (n:OmRow) WHERE n.class IN $classes RETURN n.key AS key";
         if !self.db.keyset_pageable(QUERY) {
@@ -308,14 +304,6 @@ impl Store {
             if number(&p, "class")? != class as u64 {
                 continue;
             }
-            if class == Class::Review {
-                if number(&p, "expires")? > now {
-                    continue;
-                }
-                tx.delete(key)?;
-                removed += 1;
-                continue;
-            }
             let at = number(&p, "at")?;
             if now < at || now - at < self.policy.detail_age_ms {
                 continue;
@@ -330,7 +318,7 @@ impl Store {
         let cursor = if page.exhausted {
             None
         } else {
-            page.last_key.map(|key| format!("{prefix}{}", hex(&key)))
+            page.last_key.map(|key| format!("d:{}", hex(&key)))
         };
         tx.commit()?;
         Ok(Cleanup {
@@ -347,6 +335,10 @@ static DETAIL: [(&str, &Table); 2] = [
     ("audit", &audit::AUDIT),
     ("operation", &operations::OPERATION),
 ];
+
+fn detail() -> impl Iterator<Item = (&'static str, &'static Table)> {
+    DETAIL.into_iter().chain(workspace::DETAILS)
+}
 
 /// Values go before the candidates they belong to: a value left behind by an
 /// expiry in between is an orphan and goes with the next pass.

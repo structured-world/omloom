@@ -1149,52 +1149,19 @@ impl Tx<'_> {
         old: Option<&Properties>,
     ) -> Result<bool> {
         let data = charged_row(key, parent, class, data)?;
-        self.put_charged_projection_if_capacity(key, class, data, old, false)?
-            .ok_or(Error::Limit)
+        self.put_charged_projection(key, class, data, old)
     }
-    // Explicit workspace review custody has priority over disposable discovery.
-    // Source-scoped scan ingestion follows ordinary quota admission.
-    fn put_review_preview(&mut self, key: &str, parent: &str, data: Properties) -> Result<bool> {
-        if self.root.get("restored") == Some(&Value::Bool(true)) {
-            return Err(Error::RecoveryRequired);
-        }
-        let old = self.get(key)?;
-        let data = charged_row(key, parent, Class::Review, data)?;
-        self.put_charged_projection_if_capacity(key, Class::Review, data, old.as_ref(), true)?
-            .ok_or(Error::Limit)
-    }
-    // Optional evidence can abstain on a logical quota refusal before staging a write.
-    fn put_projection_if_capacity(
-        &mut self,
-        key: &str,
-        parent: &str,
-        class: Class,
-        data: Properties,
-        old: Option<&Properties>,
-    ) -> Result<Option<bool>> {
-        let data = charged_row(key, parent, class, data)?;
-        self.put_charged_projection_if_capacity(key, class, data, old, false)
-    }
-    fn put_charged_projection_if_capacity(
+    fn put_charged_projection(
         &mut self,
         key: &str,
         class: Class,
         data: Properties,
         old: Option<&Properties>,
-        reclaim_disposable: bool,
-    ) -> Result<Option<bool>> {
+    ) -> Result<bool> {
         if old == Some(&data) {
-            return Ok(Some(false));
+            return Ok(false);
         }
-        match self.counters(old, Some(&data)) {
-            Ok(()) => (),
-            Err(Error::Limit) if reclaim_disposable && class == Class::Review => {
-                self.reclaim_optional_recreation_capacity(old, &data)?;
-                self.counters(old, Some(&data))?;
-            }
-            Err(Error::Limit) => return Ok(None),
-            Err(error) => return Err(error),
-        }
+        self.counters(old, Some(&data))?;
         if let Some(capture) = &mut self.inverse {
             capture.record(key, old, class)?;
         }
@@ -1209,7 +1176,7 @@ impl Tx<'_> {
             params([("key", text(key)), ("p", Value::Map(data))]),
         )?;
         self.changed = true;
-        Ok(Some(true))
+        Ok(true)
     }
     fn delete(&mut self, key: &str) -> Result<()> {
         if self.root.get("restored") == Some(&Value::Bool(true)) {

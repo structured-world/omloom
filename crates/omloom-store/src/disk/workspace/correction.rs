@@ -1,9 +1,35 @@
 //! Reviewed corrections reuse inventory validation, transaction CAS, audit and
 //! finite review/detail custody. No operation or account authority is retargeted.
-use super::*;
+use super::{
+    previews::{Draft, Purpose},
+    *,
+};
+use crate::disk::table::{Column, Table, Type, table};
 mod prefixes;
 mod sources;
 mod undo;
+
+/// An applied correction while it can be undone, then the receipt of its undo.
+pub(in crate::disk) static CORRECTION: Table = table!(
+    "OmIdentityCorrection",
+    "correction_id",
+    |_| Ok(Class::Detail),
+    &[
+        Column::new("owner", Type::Text).required(),
+        // The access snapshot it was accepted under.
+        Column::new("authority_revision", Type::Int).required(),
+        Column::new("at", Type::Int).required(),
+        Column::new("pinned", Type::Flag).required(),
+        // Present until it is undone: what was decided, what to put back, and
+        // the one revision and time up to which that is still possible.
+        Column::new("revision", Type::Int),
+        Column::new("expires", Type::Int),
+        Column::new("request", Type::Bytes),
+        Column::new("inverse", Type::Bytes),
+        // Present once it is undone: the answer an exact retry gets.
+        Column::new("undone", Type::Bytes),
+    ],
+);
 
 fn pair(value: &api::IdentityMapping) -> Result<(AssetRef, AssetRef)> {
     Ok((
@@ -421,33 +447,11 @@ impl Store {
                 return Err(Error::Invalid);
             }
             let mut tx = self.begin()?;
-            let key = format!("preview/{id}");
-            let row = match tx.get(&key)? {
-                Some(row) => row,
-                None => {
-                    drop(tx);
-                    return self.identity_correction_receipt(context, id, working);
-                }
-            };
-            if string(&row, "owner")? != context.actor
-                || number(&row, "source_binding_revision")? != context.authority_revision
-            {
-                return Err(Error::Denied);
+            if let Some(applied) = tx.find(&CORRECTION, id)? {
+                return tx.identity_correction_receipt(context, id, &applied, working);
             }
-            if number(&row, "expires")? <= now {
-                return Err(Error::Expired);
-            }
-            if number(&row, "revision")? != number(&tx.root, "revision")? {
-                return Err(Error::Conflict);
-            }
-            let mut selector = working.clone();
-            selector.expected = None;
-            if row.get("object_kind") != Some(&text("identity-correction"))
-                || binary(&row, "working")? != selector.encode_to_vec()
-            {
-                return Err(Error::Conflict);
-            }
-            let input = api::IdentityCorrection::decode(binary(&row, "payload")?)
+            let row = tx.reviewed(context, id, Purpose::Correction, working, now)?;
+            let input = api::IdentityCorrection::decode(binary(&row, "proposal")?)
                 .map_err(|_| Error::Corrupt)?;
             tx.inverse = Some(deltas::Capture::default());
             tx.apply_correction(context, &input, working, now)?;
@@ -458,21 +462,22 @@ impl Store {
             let revision = number(&tx.root, "revision")?
                 .checked_add(1)
                 .ok_or(Error::Limit)?;
-            tx.put(
-                &format!("correction/{id}"),
-                "detail/identity-corrections",
-                Class::Detail,
+            tx.save_against(
+                &CORRECTION,
+                id,
                 props([
                     ("owner", text(&context.actor)),
+                    ("authority_revision", int(context.authority_revision)?),
                     ("at", int(now)?),
-                    ("expires", int(until)?),
+                    ("pinned", Value::Bool(false)),
                     ("revision", int(revision)?),
-                    ("source_binding_revision", int(context.authority_revision)?),
-                    ("payload", Value::Binary(inverse.encode()?)),
-                    ("query", Value::Binary(input.encode_to_vec())),
+                    ("expires", int(until)?),
+                    ("request", Value::Binary(binary(&row, "proposal")?.to_vec())),
+                    ("inverse", Value::Binary(inverse.encode()?)),
                 ]),
+                None,
             )?;
-            tx.delete(&key)?;
+            tx.remove_against(&previews::PREVIEW, id, &row)?;
             let retained = input
                 .mappings
                 .iter()
@@ -511,90 +516,53 @@ impl Store {
         if number(&tx.root, "revision")? != base {
             return Err(Error::Conflict);
         }
-        let payload = request.encode_to_vec();
-        let mut selector = working.clone();
-        selector.expected = None;
-        // One replaceable preview per actor, shared with ordinary import.
-        let previous=tx.query("MATCH (n:OmRow {parent:'workspace-previews'}) WHERE n.owner=$owner RETURN properties(n) AS p LIMIT 5",params([("owner",text(&context.actor))]))?;
-        if previous.len() > 4 {
-            return Err(Error::Limit);
-        }
-        for old in previous {
-            let key = string(&old, "key")?;
-            if old.get("object_kind") == Some(&text("identity-correction"))
-                && binary(&old, "payload")? == payload
-                && number(&old, "revision")? == base
-                && number(&old, "expires")? > now
-                && number(&old, "source_binding_revision")? == context.authority_revision
-                && binary(&old, "working")? == selector.encode_to_vec()
-            {
-                return Ok(reply(api::reply::Result::IdentityCorrection(
-                    api::IdentityCorrectionView {
-                        id: key.strip_prefix("preview/").ok_or(Error::Corrupt)?.into(),
-                        revision: base,
-                        mappings: request.mappings,
-                        relations,
-                        expires_at: number(&old, "expires")?,
-                    },
-                )));
-            }
-            for child in tx.children(&key)? {
-                tx.delete(&string(&child, "key")?)?;
-            }
-            tx.delete(&key)?;
-        }
-        let id = AuthorityId::generate().to_string();
-        let revision = base.checked_add(1).ok_or(Error::Limit)?;
-        let expires_at = now
-            .checked_add(self.policy.review_age_ms)
-            .ok_or(Error::Limit)?;
-        tx.put_review_preview(
-            &format!("preview/{id}"),
-            "workspace-previews",
-            props([
-                ("owner", text(&context.actor)),
-                ("revision", int(revision)?),
-                ("expires", int(expires_at)?),
-                ("source_binding_revision", int(context.authority_revision)?),
-                ("object_kind", text("identity-correction")),
-                ("working", Value::Binary(selector.encode_to_vec())),
-                ("payload", Value::Binary(payload)),
-            ]),
+        let kept = tx.keep_preview(
+            context,
+            Draft {
+                purpose: Purpose::Correction,
+                proposal: request.encode_to_vec(),
+                extra: props([("authority_revision", int(context.authority_revision)?)]),
+            },
+            working,
+            now,
         )?;
         tx.commit()?;
         Ok(reply(api::reply::Result::IdentityCorrection(
             api::IdentityCorrectionView {
-                id,
-                revision,
+                id: kept.id,
+                revision: kept.revision,
                 mappings: request.mappings,
                 relations,
-                expires_at,
+                expires_at: kept.expires,
             },
         )))
     }
+}
+
+impl Tx<'_> {
+    /// Answers an exact retry from the record of what was already done.
     fn identity_correction_receipt(
-        &self,
+        self,
         context: &Context,
         id: &str,
+        row: &Properties,
         working: &api::WorkingContext,
     ) -> Result<api::Reply> {
-        let tx = self.begin()?;
-        let row = tx.get(&format!("correction/{id}"))?.ok_or(Error::Expired)?;
-        if string(&row, "owner")? != context.actor
-            || number(&row, "source_binding_revision")? != context.authority_revision
+        if string(row, "owner")? != context.actor
+            || number(row, "authority_revision")? != context.authority_revision
         {
             return Err(Error::Denied);
         }
-        let receipt = if row.get("retired") == Some(&Value::Bool(true)) {
-            api::IdentityCorrectionApplied::decode(binary(&row, "payload")?)
+        let receipt = if row.contains_key("undone") {
+            api::IdentityCorrectionApplied::decode(binary(row, "undone")?)
                 .map_err(|_| Error::Corrupt)?
         } else {
-            let input = api::IdentityCorrection::decode(binary(&row, "query")?)
+            let input = api::IdentityCorrection::decode(binary(row, "request")?)
                 .map_err(|_| Error::Corrupt)?;
             api::IdentityCorrectionApplied {
-                revision: number(&row, "revision")?,
+                revision: number(row, "revision")?,
                 id: id.into(),
-                undo_until: number(&row, "expires")?,
+                undo_until: number(row, "expires")?,
                 retained: input
                     .mappings
                     .into_iter()
@@ -602,13 +570,13 @@ impl Store {
                     .collect(),
             }
         };
-        let selection = tx.selection(context, working, false)?;
+        let selection = self.selection(context, working, false)?;
         for reference in &receipt.retained {
             let target = parse_target(Some(reference))?;
-            tx.visible_asset(context, target)?;
-            selection.contains(target, &tx)?;
+            self.visible_asset(context, target)?;
+            selection.contains(target, &self)?;
         }
-        tx.commit()?;
+        self.commit()?;
         Ok(reply(api::reply::Result::IdentityCorrected(receipt)))
     }
 }

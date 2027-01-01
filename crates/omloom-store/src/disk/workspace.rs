@@ -19,6 +19,7 @@ mod interface_facts;
 mod network;
 pub(super) mod network_facts;
 mod physical;
+mod previews;
 mod projection;
 mod requirements;
 mod responsibility;
@@ -32,7 +33,23 @@ mod vm_placement;
 mod working;
 
 /// The record types of the modules above.
-pub(super) static TABLES: [&table::Table; 2] = [&definitions::DEFINITION, &views::VIEW];
+pub(super) static TABLES: [&table::Table; 6] = [
+    &definitions::DEFINITION,
+    &views::VIEW,
+    &previews::PREVIEW,
+    &host_import::recreation::RECREATION,
+    &exchange::CSV_MAPPING,
+    &correction::CORRECTION,
+];
+
+/// Previews and proposals that leave when their review window closes.
+pub(super) static REVIEWS: [(&str, &table::Table); 2] = [
+    ("preview", &previews::PREVIEW),
+    ("recreation", &host_import::recreation::RECREATION),
+];
+
+/// Settled work kept for its retention window.
+pub(super) static DETAILS: [(&str, &table::Table); 1] = [("correction", &correction::CORRECTION)];
 
 pub const MAX_PAGE: usize = 100;
 /// Maximum protobuf reply bytes, shared with the host transport ceiling.

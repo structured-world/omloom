@@ -952,8 +952,8 @@ fn replacing_import_preview_reclaims_invalidated_rows_within_owner() -> TestResu
         let usage = store.usage()?;
         assert_eq!(
             usage.rows[Class::Review as usize],
-            4,
-            "only one parent/child pair per importer may remain"
+            2,
+            "only one preview per importer may remain"
         );
         if let Some(bytes) = retained_bytes {
             assert_eq!(
@@ -1013,7 +1013,11 @@ fn replacing_import_preview_reclaims_invalidated_rows_within_owner() -> TestResu
             ..Default::default()
         }),
     )?;
-    assert_eq!(store.usage()?.rows[Class::Review as usize], 2);
+    assert_eq!(
+        store.usage()?.rows[Class::Review as usize],
+        1,
+        "accepting a preview consumes it and leaves the peer's"
+    );
     let assets = store.assets(None, None, 10)?.assets;
     assert_eq!(assets.len(), 1);
     assert!(
@@ -1031,7 +1035,7 @@ fn replacing_import_preview_reclaims_invalidated_rows_within_owner() -> TestResu
 fn import_preview_replacement_rolls_back_when_new_draft_exceeds_budget() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut budget = policy();
-    budget.classes[omloom_store::Class::Review as usize].rows = 2;
+    budget.classes[omloom_store::Class::Review as usize].bytes = 4_096;
     let store = Store::open(dir.path(), budget)?;
     let actor = operator();
     let mut import = api::Import {
@@ -1053,7 +1057,10 @@ fn import_preview_replacement_rolls_back_when_new_draft_exceeds_budget() -> Test
         panic!("preview")
     };
     let before = store.usage()?;
-    import.csv = "external_id,name\none,Replacement\ntwo,Too many rows".into();
+    import.csv = "external_id,name".into();
+    for index in 0..64 {
+        import.csv += &format!("\nedge-{index},Replacement {index} {}", "x".repeat(100));
+    }
     assert!(matches!(
         call(&store, &actor, api::request::Command::Import(import)),
         Err(Error::Limit)

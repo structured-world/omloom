@@ -1,6 +1,9 @@
 //! Reviewed native input reuses current inventory and observation rows. Only
 //! selected proposals survive in bounded, expiring review custody until acceptance.
-use super::*;
+use super::{
+    previews::{Draft, Purpose},
+    *,
+};
 pub(super) mod recreation;
 mod refresh;
 #[cfg(test)]
@@ -757,27 +760,12 @@ impl Store {
                 return Ok(reply(api::reply::Result::Mutation(result)));
             }
             let targets = (|| -> Result<Vec<wire::AssetRef>> {
-                let key = format!("preview/{id}");
-                let row = tx.get(&key)?.ok_or(Error::Expired)?;
-                if string(&row, "owner")? != context.actor {
-                    return Err(Error::Denied);
-                }
-                if number(&row, "expires")? <= now {
-                    return Err(Error::Expired);
-                }
-                if number(&row, "revision")? != number(&tx.root, "revision")? {
-                    return Err(Error::Conflict);
-                }
-                let mut selector = working.clone();
-                selector.expected = None;
-                if binary(&row, "working")? != selector.encode_to_vec() {
-                    return Err(Error::Conflict);
-                }
-                let request = api::HostImport::decode(binary(&row, "payload")?)
+                let row = tx.reviewed(context, &id, Purpose::Host, working, now)?;
+                let request = api::HostImport::decode(binary(&row, "proposal")?)
                     .map_err(|_| Error::Corrupt)?;
                 // Release consumed preview custody before admitting disposable review evidence.
                 // The transaction restores the preview if the selected import fails.
-                tx.delete(&key)?;
+                tx.remove_against(&previews::PREVIEW, &id, &row)?;
                 let (_, targets) = tx.apply_host(context, &request, working, now)?;
                 tx.save_creation_outcome(
                     context,
@@ -877,62 +865,25 @@ impl Store {
         if number(&tx.root, "revision")? != base {
             return Err(Error::Conflict);
         }
-        let old=tx.query("MATCH (n:OmRow {parent:'workspace-previews'}) WHERE n.owner=$owner RETURN properties(n) AS p LIMIT 5",params([("owner",text(&context.actor))]))?;
-        if old.len() > 4 {
-            return Err(Error::Limit);
-        }
-        let mut selector = working.clone();
-        selector.expected = None;
-        let fingerprint = current_facts::digest(&bytes);
-        for row in old {
-            if row.get("digest") == Some(&Value::Binary(fingerprint.as_bytes().to_vec()))
-                && binary(&row, "working")? == selector.encode_to_vec()
-                && number(&row, "revision")? == base
-                && number(&row, "expires")? > now
-            {
-                // Reuse custody, not an old disclosure decision. The dry run
-                // above derived these rows under the caller's current rights.
-                let key = string(&row, "key")?;
-                let preview = api::Preview {
-                    id: Some(key.strip_prefix("preview/").ok_or(Error::Corrupt)?.into()),
-                    revision: base,
-                    rows,
-                };
-                return preview_reply(preview);
-            }
-            let key = string(&row, "key")?;
-            for child in tx.children(&key)? {
-                tx.delete(&string(&child, "key")?)?;
-            }
-            tx.delete(&key)?;
-        }
-        let id = AuthorityId::generate().to_string();
-        let revision = base.checked_add(1).ok_or(Error::Limit)?;
-        let preview = api::Preview {
-            id: Some(id.clone()),
-            revision,
-            rows,
-        };
-        // Previous source claims can exceed the incoming package's size. Admit
-        // the complete response before storing custody the operator cannot read.
-        let response = preview_reply(preview)?;
-        tx.put_review_preview(
-            &format!("preview/{id}"),
-            "workspace-previews",
-            props([
-                ("owner", text(&context.actor)),
-                (
-                    "expires",
-                    int(now
-                        .checked_add(self.policy.review_age_ms)
-                        .ok_or(Error::Limit)?)?,
-                ),
-                ("revision", int(revision)?),
-                ("working", Value::Binary(selector.encode_to_vec())),
-                ("digest", Value::Binary(fingerprint.into_bytes())),
-                ("payload", Value::Binary(bytes)),
-            ]),
+        let kept = tx.keep_preview(
+            context,
+            Draft {
+                purpose: Purpose::Host,
+                proposal: bytes,
+                extra: Properties::new(),
+            },
+            working,
+            now,
         )?;
+        // Reused custody is not an old disclosure decision: the dry run above
+        // derived these rows under the caller's current rights. Previous source
+        // claims can exceed the incoming package's size, so the complete
+        // response is admitted before custody the operator cannot read commits.
+        let response = preview_reply(api::Preview {
+            id: Some(kept.id),
+            revision: kept.revision,
+            rows,
+        })?;
         tx.commit()?;
         Ok(response)
     }

@@ -21,6 +21,11 @@ fn tables() -> impl Iterator<Item = &'static Table> {
     TABLES.into_iter().chain(workspace::TABLES)
 }
 
+/// The type a retained inverse names.
+pub(super) fn table(label: &str) -> Option<&'static Table> {
+    tables().find(|table| table.label == label)
+}
+
 pub(super) fn labels() -> impl Iterator<Item = LabelDeclaration> {
     tables().map(Table::declaration)
 }

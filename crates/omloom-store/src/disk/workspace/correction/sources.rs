@@ -218,15 +218,19 @@ impl Tx<'_> {
             }
             self.put(&key, &host_parent, Class::Inventory, data)?;
         }
-        let csv=self.query("MATCH (n:OmRow {asset:$asset}) WHERE n.incarnation=$inc AND n.parent='csv-mappings' RETURN properties(n) AS p LIMIT 129",params([("asset",text(from.asset.to_string())),("inc",text(from.incarnation.to_string()))]))?;
+        let csv = self.csv_mappings(from)?;
         if csv.len() > 128 {
             return Err(Error::Limit);
         }
-        for row in csv {
-            let key = string(&row, "key")?;
-            // Preserve the personal source's original target as a replay fence.
-            // It neither authorizes the retained identity nor creates a duplicate.
-            self.put(&key, "csv-mappings", Class::Checkpoint, target_props(from))?;
+        for old in csv {
+            let mut row = old.clone();
+            row.insert("retired".into(), Value::Bool(true));
+            self.save_against(
+                &exchange::CSV_MAPPING,
+                &string(&old, "mapping_id")?,
+                row,
+                Some(&old),
+            )?;
         }
         for (family, field) in [
             (Family::Addresses, "current_addresses"),

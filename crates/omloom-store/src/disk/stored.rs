@@ -2,7 +2,7 @@
 //! change passes here, so admission, the restore fence and the inverse of a
 //! correction cannot be bypassed by a family of its own.
 use super::{
-    Error, MAX_CHILDREN, Properties, Result, Tx, params, props, string,
+    Error, MAX_CHILDREN, Properties, Result, Tx, Usage, params, props, string,
     table::{Column, Table, Type},
     text, usage,
 };
@@ -157,6 +157,43 @@ impl Tx<'_> {
         Ok(Some(true))
     }
 
+    /// Changes some properties of a record already read in this transaction and
+    /// leaves the rest unwritten. A change that moves the record to another
+    /// budget goes through [`Tx::save`].
+    pub(in crate::disk) fn amend(
+        &mut self,
+        table: &'static Table,
+        key: &str,
+        old: &Properties,
+        changes: Properties,
+    ) -> Result<()> {
+        self.require_unfenced()?;
+        let replaced: Properties = old
+            .iter()
+            .filter(|(name, _)| changes.contains_key(*name))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        if replaced == changes {
+            return Ok(());
+        }
+        let prior = charged(table, old)?;
+        // Both partial charges include the same fixed part, so it cancels out.
+        let bytes = (prior.1 - table.charge(&replaced)?)
+            .checked_add(table.charge(&changes)?)
+            .ok_or(Error::Limit)?;
+        self.account(Some(prior), Some((prior.0, bytes)))?;
+        if let Some(capture) = &mut self.inverse {
+            capture.remember(table, key, Some(old), prior)?;
+        }
+        self.write(
+            &format!(
+                "MATCH (n:{} {{{}:$key}}) SET n += $changes",
+                table.label, table.key
+            ),
+            params([("key", text(key)), ("changes", Value::Map(changes))]),
+        )
+    }
+
     pub(in crate::disk) fn remove(&mut self, table: &'static Table, key: &str) -> Result<()> {
         match self.find(table, key)? {
             Some(old) => self.remove_against(table, key, &old),
@@ -210,6 +247,23 @@ impl Tx<'_> {
         old: Option<Charge>,
         new: Option<Charge>,
     ) -> Result<()> {
+        let usage = self.usage_after(old, new)?;
+        self.set_usage(usage)
+    }
+
+    /// Whether a new record of this charge fits beside everything stored.
+    pub(in crate::disk) fn admits(&self, new: Charge) -> Result<bool> {
+        match self
+            .usage_after(None, Some(new))
+            .and_then(|usage| self.validate_usage(&usage))
+        {
+            Ok(()) => Ok(true),
+            Err(Error::Limit) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn usage_after(&self, old: Option<Charge>, new: Option<Charge>) -> Result<Usage> {
         let mut usage = usage(&self.root)?;
         if let Some((class, bytes)) = old {
             let class = class as usize;
@@ -223,6 +277,6 @@ impl Tx<'_> {
             usage.rows[class] = usage.rows[class].checked_add(1).ok_or(Error::Limit)?;
             usage.bytes[class] = usage.bytes[class].checked_add(bytes).ok_or(Error::Limit)?;
         }
-        self.set_usage(usage)
+        Ok(usage)
     }
 }
