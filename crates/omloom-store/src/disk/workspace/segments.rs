@@ -51,12 +51,8 @@ impl Store {
         let mut tx = self.begin()?;
         let input = request.encode_to_vec();
         if !preview
-            && let Some(saved) = tx.creation_outcome(
-                context,
-                working,
-                &input,
-                addresses::knowledge::Outcome::Revision("segment"),
-            )?
+            && let Some(saved) =
+                tx.creation_outcome(context, working, &input, Outcome::Revision("segment"))?
         {
             return Ok(reply(api::reply::Result::Mutation(saved)));
         }
@@ -80,7 +76,7 @@ impl Store {
                 &input,
                 &targets,
                 now,
-                addresses::knowledge::Outcome::Revision("segment"),
+                Outcome::Revision("segment"),
             )
             .map_err(rejected)?;
         }

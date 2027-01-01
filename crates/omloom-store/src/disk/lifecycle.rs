@@ -117,28 +117,19 @@ impl Store {
         if number(&tx.root, "revision")? != expected_revision {
             return Err(Error::Conflict);
         }
-        if let Some((table, key)) = detail().find_map(|(family, table)| {
-            let key = key.strip_prefix(family)?.strip_prefix('/')?;
-            Some((table, key))
-        }) {
-            let old = tx.find(table, key)?.ok_or(Error::Missing)?;
-            if (table.class)(&old)? != Class::Detail {
-                return Err(Error::Invalid);
-            }
-            let mut data = old.clone();
-            data.insert("pinned".into(), Value::Bool(pin));
-            tx.save_against(table, key, data, Some(&old))?;
-            tx.commit()?;
-            return Ok(());
-        }
-        let mut p = tx.get(key)?.ok_or(Error::Missing)?;
-        if number(&p, "class")? != Class::Detail as u64 {
+        let (table, key) = detail()
+            .find_map(|(family, table)| {
+                let key = key.strip_prefix(family)?.strip_prefix('/')?;
+                Some((table, key))
+            })
+            .ok_or(Error::Missing)?;
+        let old = tx.find(table, key)?.ok_or(Error::Missing)?;
+        if (table.class)(&old)? != Class::Detail {
             return Err(Error::Invalid);
         }
-        let parent = string(&p, "parent")?;
-        operations::strip_envelope(&mut p);
-        p.insert("pinned".into(), Value::Bool(pin));
-        tx.put(key, &parent, Class::Detail, p)?;
+        let mut data = old.clone();
+        data.insert("pinned".into(), Value::Bool(pin));
+        tx.save_against(table, key, data, Some(&old))?;
         tx.commit()?;
         Ok(())
     }
@@ -148,11 +139,8 @@ impl Store {
     /// logical deletion only; engine physical reclamation is qualified separately.
     pub fn cleanup(&self, now: u64, after: Option<&str>) -> Result<Cleanup> {
         int(now)?;
-        if after.is_some_and(|cursor| cursor.starts_with("d:")) {
-            return self.cleanup_details(now, after);
-        }
         let families: Vec<_> = detail().collect();
-        let swept = self.sweep(&families, after, |tx, record| {
+        self.sweep(&families, after, |tx, record| {
             let at = number(record, "at")?;
             if now < at || now - at < self.policy.detail_age_ms {
                 return Ok(Verdict::Keep);
@@ -161,15 +149,6 @@ impl Store {
                 return Ok(Verdict::Pinned);
             }
             Ok(Verdict::Remove)
-        })?;
-        if swept.cursor.is_some() {
-            return Ok(swept);
-        }
-        let rest = self.cleanup_details(now, None)?;
-        Ok(Cleanup {
-            removed: swept.removed + rest.removed,
-            pinned: swept.pinned + rest.pinned,
-            cursor: rest.cursor,
         })
     }
     pub fn cleanup_reviews(&self, now: u64, after: Option<&str>) -> Result<Cleanup> {
@@ -269,64 +248,6 @@ impl Store {
                 .map(|(name, _)| format!("{name}:{}", hex(&resume.unwrap_or_default()))),
         })
     }
-    fn cleanup_details(&self, now: u64, after: Option<&str>) -> Result<Cleanup> {
-        int(now)?;
-        let class = Class::Detail;
-        let resume = after
-            .map(|cursor| decode_cursor(cursor, "d:"))
-            .transpose()?;
-        const QUERY: &str = "MATCH (n:OmRow) WHERE n.class IN $classes RETURN n.key AS key";
-        if !self.db.keyset_pageable(QUERY) {
-            return Err(Error::SchemaVersion);
-        }
-        let mut tx = self.begin()?;
-        // The native scan bounds inspected rows, including ineligible rows.
-        if tx.root.get("restored") == Some(&Value::Bool(true)) {
-            return Err(Error::RecoveryRequired);
-        }
-        // Re-read each selected key under the transaction and recheck pins;
-        // any intervening application mutation invalidates the root CAS.
-        let page = self.db.execute_cypher_paged(
-            QUERY,
-            params([("classes", Value::Array(vec![int(class as u64)?]))]),
-            None,
-            resume,
-            usize::from(self.policy.batch_rows),
-        )?;
-        let mut removed = 0;
-        let mut pinned = 0;
-        for row in &page.rows {
-            let key = row
-                .get("key")
-                .and_then(Value::as_str)
-                .ok_or(Error::Corrupt)?;
-            let Some(p) = tx.get(key)? else { continue };
-            if number(&p, "class")? != class as u64 {
-                continue;
-            }
-            let at = number(&p, "at")?;
-            if now < at || now - at < self.policy.detail_age_ms {
-                continue;
-            }
-            if p.get("pinned") == Some(&Value::Bool(true)) {
-                pinned += 1;
-                continue;
-            }
-            tx.delete(key)?;
-            removed += 1;
-        }
-        let cursor = if page.exhausted {
-            None
-        } else {
-            page.last_key.map(|key| format!("d:{}", hex(&key)))
-        };
-        tx.commit()?;
-        Ok(Cleanup {
-            removed,
-            pinned,
-            cursor,
-        })
-    }
 }
 
 /// Records that leave with age, by the name a host addresses them with and in the
@@ -384,11 +305,6 @@ fn position(families: &[(&str, &'static Table)], cursor: &str) -> Result<(usize,
         Some(decode_hex(position)?)
     };
     Ok((family, position))
-}
-
-fn decode_cursor(cursor: &str, prefix: &str) -> Result<Vec<u8>> {
-    bounded(cursor)?;
-    decode_hex(cursor.strip_prefix(prefix).ok_or(Error::Invalid)?)
 }
 
 fn decode_hex(encoded: &str) -> Result<Vec<u8>> {

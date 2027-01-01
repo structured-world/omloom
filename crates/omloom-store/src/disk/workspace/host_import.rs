@@ -665,12 +665,9 @@ impl Store {
                 ..Default::default()
             }
             .encode_to_vec();
-            if let Some(result) = tx.creation_outcome(
-                context,
-                working,
-                &retry,
-                addresses::knowledge::Outcome::Csv(&id),
-            )? {
+            if let Some(result) =
+                tx.creation_outcome(context, working, &retry, Outcome::Preview(&id))?
+            {
                 return Ok(reply(api::reply::Result::Mutation(result)));
             }
             let targets = (|| -> Result<Vec<wire::AssetRef>> {
@@ -687,7 +684,7 @@ impl Store {
                     &retry,
                     &targets,
                     now,
-                    addresses::knowledge::Outcome::Csv(&id),
+                    Outcome::Preview(&id),
                 )?;
                 Ok(targets)
             })()

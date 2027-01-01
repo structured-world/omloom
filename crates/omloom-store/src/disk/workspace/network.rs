@@ -205,12 +205,8 @@ impl Store {
             None
         };
         if let Some(input) = &input
-            && let Some(saved) = tx.creation_outcome(
-                context,
-                working,
-                input,
-                addresses::knowledge::Outcome::Revision("prefix"),
-            )?
+            && let Some(saved) =
+                tx.creation_outcome(context, working, input, Outcome::Revision("prefix"))?
         {
             return Ok(reply(api::reply::Result::Mutation(saved)));
         }
@@ -223,7 +219,7 @@ impl Store {
                 &input,
                 &targets,
                 now,
-                addresses::knowledge::Outcome::Revision("prefix"),
+                Outcome::Revision("prefix"),
             )?;
         }
         Ok(mutation(tx.commit()?, targets))

@@ -1,6 +1,5 @@
 //! One accepted inventory creation and sparse allocation share the existing commit/outcome.
 use super::*;
-use addresses::knowledge::Outcome;
 #[cfg(test)]
 mod tests;
 
@@ -100,9 +99,7 @@ impl Tx<'_> {
             Err(Error::Denied) => {
                 // A different actor's outcome cannot belong to this plan owner.
                 // Resource-rights loss on our own result must remain restricted.
-                let row = self
-                    .get(&format!("mutation-outcome/{}", lookup.revision))?
-                    .ok_or(Error::Expired)?;
+                let row = self.outcome_at(lookup.revision)?.ok_or(Error::Expired)?;
                 if string(&row, "actor")? == context.actor {
                     return Err(Error::Denied);
                 }
@@ -183,36 +180,31 @@ impl Tx<'_> {
         expected_plan: &str,
     ) -> Result<api::PhysicalReceiptOutcome> {
         PlanId::parse(expected_plan).map_err(|_| Error::Invalid)?;
-        let row = self
-            .get(&format!("mutation-outcome/{base}"))?
-            .ok_or(Error::Expired)?;
+        let row = self.outcome_at(base)?.ok_or(Error::Expired)?;
         if string(&row, "actor")? != context.actor {
             return Err(Error::Denied);
         }
-        if row.get("action").and_then(Value::as_str) != Some("physical-receipt") {
+        // Another kind of creation was accepted on this revision.
+        let Some(id) = row.get("plan_id").and_then(Value::as_str) else {
             return Err(Error::Conflict);
-        }
-        let Some(Value::Array(targets)) = row.get("targets") else {
-            return Err(Error::Corrupt);
         };
-        if targets.len() != 1 {
-            return Err(Error::Corrupt);
-        }
-        let target = network::groups::reference(targets[0].as_str().ok_or(Error::Corrupt)?)?;
+        let target = outcomes::received(&row)?;
         self.physical_access(context, target, &api::WorkingContext::default(), false)?;
-        let id = string(&row, "owner")?;
         if id != expected_plan {
             return Err(Error::Conflict);
         }
         // The retained outcome owns this immutable actor/plan binding even
         // after terminal-plan cleanup. Device disclosure still uses current rights.
-        let revision = base.checked_add(1).ok_or(Error::Corrupt)?;
+        let revision = number(&row, "revision")?;
         Ok(api::PhysicalReceiptOutcome {
             revision,
             item: Some(target_wire(target)),
-            plan: Some(api::PhysicalPlanKey { id, revision }),
-            material: u32::try_from(number(&row, "count")?).map_err(|_| Error::Corrupt)?,
-            unit: u32::try_from(number(&row, "generation")?).map_err(|_| Error::Corrupt)?,
+            plan: Some(api::PhysicalPlanKey {
+                id: id.into(),
+                revision,
+            }),
+            material: u32::try_from(number(&row, "material")?).map_err(|_| Error::Corrupt)?,
+            unit: u32::try_from(number(&row, "unit")?).map_err(|_| Error::Corrupt)?,
         })
     }
 

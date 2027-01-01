@@ -1,5 +1,4 @@
 use super::*;
-use crate::disk::workspace::addresses::knowledge::Outcome;
 use wire::RelationKind as R;
 
 impl Store {

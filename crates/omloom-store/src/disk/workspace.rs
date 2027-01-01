@@ -6,6 +6,7 @@ use super::{
 };
 use host_import::mappings;
 use omloom_contracts::{ids::*, workspace as api};
+use outcomes::Outcome;
 use prost::Message;
 use std::collections::BTreeSet;
 
@@ -22,6 +23,7 @@ mod host_import;
 mod interface_facts;
 pub(super) mod network;
 pub(super) mod network_facts;
+mod outcomes;
 mod physical;
 mod previews;
 mod projection;
@@ -40,7 +42,7 @@ pub(super) use physical::{Hold, TABLES as PHYSICAL};
 pub(super) use software::runtime::CONTAINER_RUNTIME;
 
 /// The record types of the modules above.
-pub(super) static TABLES: [&table::Table; 21] = [
+pub(super) static TABLES: [&table::Table; 22] = [
     &accounts::ACCOUNT,
     &accounts::ACCOUNT_LINK,
     &CONTAINER_RUNTIME,
@@ -62,6 +64,7 @@ pub(super) static TABLES: [&table::Table; 21] = [
     &host_import::recreation::RECREATION,
     &exchange::CSV_MAPPING,
     &correction::CORRECTION,
+    &outcomes::OUTCOME,
 ];
 
 /// Previews and proposals that leave when their review window closes.
@@ -72,9 +75,12 @@ pub(super) static REVIEWS: [(&str, &table::Table); 2] = [
 
 /// Settled work kept for its retention window.
 pub(super) fn details() -> impl Iterator<Item = (&'static str, &'static table::Table)> {
-    [("correction", &correction::CORRECTION)]
-        .into_iter()
-        .chain(physical::DETAILS)
+    [
+        ("correction", &correction::CORRECTION),
+        ("mutation-outcome", &outcomes::OUTCOME),
+    ]
+    .into_iter()
+    .chain(physical::DETAILS)
 }
 
 pub const MAX_PAGE: usize = 100;

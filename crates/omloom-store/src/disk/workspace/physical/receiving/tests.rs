@@ -215,10 +215,8 @@ fn expired_concurrent_winner_remains_unresolved()
     store.cleanup(2000, None)?;
     assert!(
         store
-            .read(&format!(
-                "mutation-outcome/{}",
-                working.expected.ok_or(Error::Missing)?
-            ))?
+            .begin()?
+            .outcome_at(working.expected.ok_or(Error::Missing)?)?
             .is_none()
     );
     let before = store.usage()?;

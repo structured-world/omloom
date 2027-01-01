@@ -147,12 +147,9 @@ impl Store {
             }
             let mut tx = self.begin()?;
             let input = request.encode_to_vec();
-            if let Some(saved) = tx.creation_outcome(
-                context,
-                working,
-                &input,
-                addresses::knowledge::Outcome::Csv(id),
-            )? {
+            if let Some(saved) =
+                tx.creation_outcome(context, working, &input, Outcome::Preview(id))?
+            {
                 return Ok(reply(api::reply::Result::Mutation(saved)));
             }
             tx.selection(context, working, true)?;
@@ -184,7 +181,7 @@ impl Store {
                 &input,
                 &targets,
                 now,
-                addresses::knowledge::Outcome::Csv(id),
+                Outcome::Preview(id),
             )?;
             return Ok(mutation(tx.commit()?, targets));
         }

@@ -1860,7 +1860,7 @@ impl Store {
                 context,
                 working,
                 input,
-                addresses::knowledge::Outcome::Revision("knowledge-write"),
+                Outcome::Revision("knowledge-write"),
             )?
         {
             return Ok(reply(api::reply::Result::Mutation(saved)));
@@ -1884,7 +1884,7 @@ impl Store {
                 &input,
                 &targets,
                 now,
-                addresses::knowledge::Outcome::Revision("knowledge-write"),
+                Outcome::Revision("knowledge-write"),
             )?;
         }
         Ok(mutation(tx.commit()?, targets))
