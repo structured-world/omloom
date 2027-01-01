@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { choose, openOptions, optionTexts, search } from './choose.ts';
+import { choose, openOptions, optionTexts, search, settled } from './choose.ts';
 import { openSavedView, savedViewRead, savedViews, toggleSection } from './navigation.ts';
 import * as m from './messages.ts';
 import type {
@@ -3378,23 +3378,23 @@ test('binding postcondition picker reaches permitted relations beyond the first 
       .getByRole('button', { name: 'Paged binding review · draft', exact: true })
       .click();
     await planner.getByText('Check an exact physical or logical binding', { exact: true }).click();
-    await planner
-      .getByRole('button', { name: 'Load permitted current bindings', exact: true })
-      .click();
+    const load = planner.getByRole('button', {
+      name: 'Load permitted current bindings',
+      exact: true,
+    });
+    await settled(load);
+    await load.click();
     const choice = planner.getByRole('combobox', { name: 'Required current binding', exact: true });
-    await expect((await openOptions(choice)).getByRole('option')).toHaveCount(25);
-    await page.keyboard.press('Escape');
-    await expect(
-      planner.getByRole('button', { name: 'Next binding page', exact: true }),
-    ).toBeVisible();
-    await planner.getByRole('button', { name: 'Next binding page', exact: true }).click();
-    // The second page holds the one relation that the server put past the first 25.
+    expect(await optionTexts(choice)).toHaveLength(25);
+    const next = planner.getByRole('button', { name: 'Next binding page', exact: true });
+    await settled(next);
+    await next.click();
+    // The second page is the last one, so the button leaves when that page is here.
+    await expect(next).toHaveCount(0);
+    // It holds the one relation that the server put past the first 25.
     const rest = (await openOptions(choice)).getByRole('option');
     await expect(rest).toHaveCount(1);
     await rest.click();
-    await expect(
-      planner.getByRole('button', { name: 'Next binding page', exact: true }),
-    ).toHaveCount(0);
     await planner
       .getByRole('button', { name: 'Use binding as postcondition', exact: true })
       .click();
