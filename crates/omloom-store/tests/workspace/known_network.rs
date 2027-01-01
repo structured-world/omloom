@@ -890,8 +890,12 @@ fn prefix_refinement_checks_members_beyond_one_page() -> TestResult {
             &members,
         )?;
         #[cfg(feature = "diagnostics")]
+        static MEMBERS_READ: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        #[cfg(feature = "diagnostics")]
         store.set_diagnostic_query_check(|db, statement| {
             if statement.starts_with("MATCH (p:OmAsset {asset_id:$prefix})<-[r:MEMBER_OF]") {
+                MEMBERS_READ.store(true, std::sync::atomic::Ordering::Relaxed);
                 let plan = db.explain_cypher(statement).expect("prefix member plan");
                 assert!(plan.contains("IndexScan(p:OmAsset"), "{plan}");
                 assert!(!plan.contains("NodeScan("), "{plan}");
@@ -920,6 +924,8 @@ fn prefix_refinement_checks_members_beyond_one_page() -> TestResult {
         let base = revision(&store)?;
         let result = command_at(&store, C::Network(request), base);
         assert!(result.is_ok(), "refinement of {count} members: {result:?}");
+        #[cfg(feature = "diagnostics")]
+        assert!(MEMBERS_READ.swap(false, std::sync::atomic::Ordering::Relaxed));
         let R::Detail(detail) = call(
             &store,
             &operator(),
@@ -2666,8 +2672,10 @@ fn canonical_prefix_scope_qualifies_mixed_current_members() -> TestResult {
         view: api::View::Network as i32,
         ..Default::default()
     };
+    static COUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     store.set_diagnostic_query_check(|_, statement| {
         if statement.contains("count(DISTINCT a.asset_id)") {
+            COUNTED.store(true, std::sync::atomic::Ordering::Relaxed);
             assert!(!statement.starts_with("MATCH (a:OmAsset) "), "{statement}");
         }
     });
@@ -2675,6 +2683,7 @@ fn canonical_prefix_scope_qualifies_mixed_current_members() -> TestResult {
         panic!("prefix page")
     };
     store.set_diagnostic_query_check(|_, _| {});
+    assert!(COUNTED.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(page.total, expected.len() as u64);
     fn identities(items: &[wire::AssetRef]) -> std::collections::BTreeSet<(&str, &str)> {
         items

@@ -158,8 +158,11 @@ fn neighborhood_pages_preserve_exact_peers_and_authorized_links() -> TestResult 
         ..Default::default()
     };
     #[cfg(feature = "diagnostics")]
+    static EXPANDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    #[cfg(feature = "diagnostics")]
     store.set_diagnostic_query_check(|db, statement| {
         if statement.contains("r.relation_id>$after_relation") {
+            EXPANDED.store(true, std::sync::atomic::Ordering::Relaxed);
             let plan = db
                 .explain_plan(statement, None)
                 .expect("neighborhood plan")
@@ -172,7 +175,10 @@ fn neighborhood_pages_preserve_exact_peers_and_authorized_links() -> TestResult 
     });
     let first = neighborhood(&store, &actor, next.clone(), api::WorkingContext::default())?;
     #[cfg(feature = "diagnostics")]
-    store.set_diagnostic_query_check(|_, _| {});
+    {
+        store.set_diagnostic_query_check(|_, _| {});
+        assert!(EXPANDED.load(std::sync::atomic::Ordering::Relaxed));
+    }
     assert_eq!(first.edges.len(), 25);
     assert!(first.neighbors.iter().all(|peer| peer.outside_scope));
     let repeated = neighborhood(&store, &actor, next.clone(), api::WorkingContext::default())?;

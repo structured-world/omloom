@@ -62,6 +62,12 @@ label. Changed authority partitions invalidate disclosure, and restored counters
 require reconciliation before being presented as current. No raw sample corpus,
 per-query persistence or second history store is introduced.
 
+Each resource is one node of its own type, such as `OmDevice` or `OmPort`, with
+declared, typed properties; the database refuses a property its type does not
+declare. Every resource type is also an `OmAsset`, which keeps an identity unique
+across all types and finds a resource without knowing its type. One
+`OmOrganization` is the root of the installation and outlives every resource.
+
 The schema stores directly indexed current rows. Asset identity and accepted
 revision are separate from intended fields, provider mappings, current source
 claims and freshness. Source fields use scoped keys; omitted partial fields

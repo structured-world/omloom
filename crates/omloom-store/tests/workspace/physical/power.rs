@@ -337,13 +337,16 @@ fn recorded_power_input_choices_are_bounded_and_authorized() -> TestResult {
             remove: false,
         }),
     )?;
+    const READS: [&str; 3] = [
+        "-[r:POWERED_BY]->(o:OmAsset) RETURN",
+        "RETURN {asset_id:d.asset_id,incarnation:d.incarnation,kind:d.kind,adoption:d.adoption}",
+        "adoption:n.adoption,name:n.name",
+    ];
+    static SEEN: [std::sync::atomic::AtomicBool; READS.len()] =
+        [const { std::sync::atomic::AtomicBool::new(false) }; READS.len()];
     store.set_diagnostic_query_check(|db, statement| {
-        if statement.contains("-[r:POWERED_BY]->(o:OmAsset) RETURN")
-            || statement.contains(
-                "RETURN {asset_id:d.asset_id,incarnation:d.incarnation,kind:d.kind,adoption:d.adoption}",
-            )
-            || statement.contains("adoption:n.adoption,name:n.name")
-        {
+        if let Some(read) = READS.iter().position(|read| statement.contains(read)) {
+            SEEN[read].store(true, std::sync::atomic::Ordering::Relaxed);
             let plan = db
                 .explain_plan(statement, None)
                 .expect("bounded power input plan")
@@ -390,6 +393,9 @@ fn recorded_power_input_choices_are_bounded_and_authorized() -> TestResult {
     let rack_inputs = inputs(&actor, &rack)?;
     assert!(!rack_inputs.complete);
     assert_eq!(rack_inputs.inputs.len(), 2);
+    for (read, seen) in READS.iter().zip(&SEEN) {
+        assert!(seen.load(std::sync::atomic::Ordering::Relaxed), "{read}");
+    }
     let mut restricted = actor.clone();
     restricted.grants[0].scope =
         Scope::Targets(vec![AssetRef::try_from(&device)?, AssetRef::try_from(&a)?]);
