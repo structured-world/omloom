@@ -1,16 +1,19 @@
 //! Every type this store declares in the database it was given.
 use super::{
-    audit, operations,
+    audit, operations, scans,
     table::{Index, Table},
 };
 use coordinode_embed::{LabelDeclaration, PackageConstraint};
 
-static TABLES: [&Table; 5] = [
+static TABLES: [&Table; 8] = [
     &audit::AUDIT,
     &operations::OPERATION,
     &operations::WORK,
     &operations::LEASE,
     &operations::RETRY,
+    &scans::SCAN,
+    &scans::CANDIDATE,
+    &scans::CANDIDATE_VALUE,
 ];
 
 pub(super) fn labels() -> impl Iterator<Item = LabelDeclaration> {

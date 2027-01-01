@@ -145,11 +145,9 @@ impl Table {
     pub(in crate::disk) fn creation(&self, row: &Properties) -> String {
         let mut statement = format!("CREATE (:{} {{", self.label);
         let mut separator = "";
-        for (name, value) in row {
-            if *value != Value::Null {
-                statement.extend([separator, name, ":$", name]);
-                separator = ",";
-            }
+        for name in row.keys() {
+            statement.extend([separator, name, ":$", name]);
+            separator = ",";
         }
         statement.push_str("})");
         statement

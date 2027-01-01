@@ -349,12 +349,17 @@ fn cleanup_resumes_across_record_types_in_bounded_passes() -> TestResult {
 fn cleanup_refuses_a_cursor_it_did_not_issue() -> TestResult {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path(), policy())?;
-    for cursor in ["", "0", "x:00", "9:", "0:0", "0:zz", "d:", "r:00"] {
+    for cursor in ["", "audit", "x:00", "audit:0", "audit:zz", "candidate:00"] {
         assert!(
             matches!(store.cleanup(10_000, Some(cursor)), Err(Error::Invalid)),
             "{cursor:?}"
         );
     }
+    // Each cleanup continues only its own pass.
+    assert!(matches!(
+        store.cleanup_reviews(10_000, Some("audit:00")),
+        Err(Error::Invalid)
+    ));
     Ok(())
 }
 
@@ -1089,6 +1094,27 @@ fn candidate_refresh_preserves_unchanged_value_storage() -> TestResult {
     use omloom_contracts::wire::{
         AssetKind, Evidence, ScanBatch, ScanCandidate, ScanCompleteness, SourceObject,
     };
+    // The storage version of the only reported value.
+    fn value_version(store: &Store) -> Result<Option<u64>, Box<dyn std::error::Error>> {
+        let rows = store
+            .diagnostic_database()
+            .execute_cypher_shared(
+                "MATCH (n:OmReviewValue {field:'name'}) RETURN id(n) AS id",
+                None,
+                None,
+                None,
+                None,
+            )?
+            .rows;
+        assert_eq!(rows.len(), 1);
+        let id = rows[0]
+            .get("id")
+            .and_then(coordinode_core::graph::types::Value::as_int)
+            .expect("value node");
+        Ok(store.diagnostic_database().node_version(
+            coordinode_core::graph::node::NodeId::from_raw(u64::try_from(id)?),
+        )?)
+    }
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path(), policy())?;
     let connection = ConnectionId::generate();
@@ -1118,21 +1144,7 @@ fn candidate_refresh_preserves_unchanged_value_storage() -> TestResult {
         }],
     };
     store.ingest_scan(&admit(record::Body::Scan(batch.clone())), 100)?;
-    let rows = store
-        .diagnostic_database()
-        .execute_cypher_shared(
-            "MATCH (n:OmRow) WHERE n.field='name' RETURN n.key AS key",
-            None,
-            None,
-            None,
-            None,
-        )?
-        .rows;
-    let key = rows[0]
-        .get("key")
-        .and_then(coordinode_core::graph::types::Value::as_str)
-        .expect("review field");
-    let version = row_version(&store, key)?;
+    let version = value_version(&store)?;
     batch.prior_cursor = Some("page-1".into());
     batch.cursor = "page-2".into();
     batch.candidates[0]
@@ -1141,7 +1153,7 @@ fn candidate_refresh_preserves_unchanged_value_storage() -> TestResult {
         .expect("evidence")
         .observed_at_ms = 200;
     store.ingest_scan(&admit(record::Body::Scan(batch)), 200)?;
-    assert_eq!(row_version(&store, key)?, version);
+    assert_eq!(value_version(&store)?, version);
     assert_eq!(
         store
             .candidate(connection, "qemu", "vm", 201)?

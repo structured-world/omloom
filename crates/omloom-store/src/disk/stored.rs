@@ -112,6 +112,9 @@ impl Tx<'_> {
         old: Option<&Properties>,
     ) -> Result<Option<bool>> {
         self.require_unfenced()?;
+        // A property without a value is absent: a caller that spells it as null
+        // must still be recognised as saying the same thing.
+        data.retain(|_, value| *value != Value::Null);
         data.insert(table.key.into(), text(key));
         if old == Some(&data) {
             return Ok(Some(false));

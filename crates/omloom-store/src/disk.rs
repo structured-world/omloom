@@ -52,6 +52,7 @@ mod stored;
 mod table;
 #[cfg(test)]
 mod tests;
+mod value;
 pub mod workspace;
 pub use field_violation::{FieldReason, FieldViolation};
 pub use lifecycle::{ActivityEntry, Cleanup};
