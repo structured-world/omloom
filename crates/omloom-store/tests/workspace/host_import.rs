@@ -1145,10 +1145,10 @@ fn compose_pending_recreation_keeps_material_payload() -> TestResult {
     let rows = store
         .diagnostic_database()
         .execute_cypher_shared(
-            "MATCH (n:OmRow {parent:$parent}) RETURN n.vtext AS boot",
+            "MATCH (n:OmHostMapping {asset_id:$asset}) RETURN n.boot_basis AS boot",
             Some(std::collections::HashMap::from([(
-                "parent".into(),
-                Value::String(format!("{}/host-mappings", accepted.targets[0].asset_id)),
+                "asset".into(),
+                Value::String(accepted.targets[0].asset_id.clone()),
             )])),
             None,
             None,
@@ -1807,10 +1807,10 @@ fn compose_instance_removal_reclaims_workload_alias() -> TestResult {
             store
                 .diagnostic_database()
                 .execute_cypher_shared(
-                    "MATCH (n:OmRow {parent:$parent}) RETURN n.key AS key",
+                    "MATCH (n:OmHostMapping {asset_id:$asset}) RETURN n.mapping_id AS id",
                     Some(std::collections::HashMap::from([(
-                        "parent".into(),
-                        Value::String(format!("{}/host-mappings", workload.asset_id)),
+                        "asset".into(),
+                        Value::String(workload.asset_id.clone()),
                     )])),
                     None,
                     None,
@@ -1908,10 +1908,10 @@ fn compose_instance_cleanup_preserves_rebound_workload_mapping() -> TestResult {
         store
             .diagnostic_database()
             .execute_cypher_shared(
-                "MATCH (n:OmRow {parent:$parent}) RETURN n.key AS key",
+                "MATCH (n:OmHostMapping {asset_id:$asset}) RETURN n.mapping_id AS id",
                 Some(std::collections::HashMap::from([(
-                    "parent".into(),
-                    Value::String(format!("{}/host-mappings", workload.asset_id)),
+                    "asset".into(),
+                    Value::String(workload.asset_id.clone()),
                 )])),
                 None,
                 None,

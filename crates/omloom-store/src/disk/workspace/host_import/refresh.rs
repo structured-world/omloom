@@ -8,9 +8,7 @@ impl Tx<'_> {
         working: &api::WorkingContext,
     ) -> Result<(String, String)> {
         let refresh = request.refresh.as_ref().ok_or(Error::Invalid)?;
-        if refresh.source_ref.len() != 77 || !refresh.source_ref.starts_with("host-mapping/") {
-            return Err(Error::Invalid);
-        }
+        mappings::source_ref(&refresh.source_ref)?;
         let host = parse_target(refresh.host.as_ref())?;
         let row = self.visible_asset(context, host)?;
         if !matches!(
@@ -26,17 +24,15 @@ impl Tx<'_> {
             return Err(Error::Denied);
         }
         let report = request.report.as_deref().ok_or(Error::Invalid)?;
-        let source = self.get(&refresh.source_ref)?.ok_or(Error::Missing)?;
+        let source = self
+            .find(&HOST_MAPPING, &refresh.source_ref)?
+            .ok_or(Error::Missing)?;
         let name = string(&source, "source")?;
-        // Older bindings can be qualified only by their original importer.
-        // Once qualified, this attribution stays fixed across permitted refreshers.
-        let importer = source
-            .get("caller")
-            .and_then(Value::as_str)
-            .unwrap_or(&context.actor)
+        // The source stays its importer's, whoever is permitted to refresh it.
+        let importer = mappings::importer(&source)
+            .ok_or(Error::Conflict)?
             .to_owned();
-        if super::super::super::target(&source)? != host
-            || string(&source, "parent")? != format!("{}/host-mappings", asset_key(host))
+        if stored::resource(&source)? != host
             || refresh.source_ref
                 != if report.source_basis.is_empty() {
                     manual_mapping(&importer, &name, host)
@@ -71,14 +67,12 @@ impl Tx<'_> {
             return Err(Error::Invalid);
         }
         let row = self
-            .get(&mapping(
-                importer,
-                &request.source,
-                &report.source_basis,
-                name,
-            ))?
+            .find(
+                &HOST_MAPPING,
+                &mapping(importer, &request.source, &report.source_basis, name),
+            )?
             .ok_or(Error::Conflict)?;
-        let target = super::super::super::target(&row)?;
+        let target = stored::resource(&row)?;
         self.visible_asset(context, target)?;
         Ok(target)
     }
@@ -87,14 +81,14 @@ impl Tx<'_> {
         &mut self,
         context: &Context,
         target: AssetRef,
-        old: &Properties,
+        old: Option<&Properties>,
         node: &api::HostFinding,
         report: &api::HostReport,
     ) -> Result<(Option<String>, Vec<wire::Field>)> {
         let row = self.visible_asset(context, target)?;
         let kind = number(&row, "kind")? as i32;
         let mut source = old
-            .get("authority")
+            .and_then(|old| old.get(mappings::EVIDENCE_SOURCE.name))
             .and_then(Value::as_str)
             .map(str::to_owned);
         self.require_changes(context, target, kind, &node.fields)?;
@@ -105,7 +99,10 @@ impl Tx<'_> {
         }
         // Replaying the original adoption package does not manufacture a second
         // observation of the same collection. New windows retain current claims.
-        if number(old, "observed")? == report.observed_at && source.is_none() {
+        if let Some(old) = old
+            && source.is_none()
+            && number(old, "observed_at")? == report.observed_at
+        {
             return Ok((None, Vec::new()));
         }
         let source = source.get_or_insert_with(|| SourceId::generate().to_string());
@@ -167,28 +164,16 @@ impl Store {
         }
         tx.selection(context, working, false)?.contains(host, &tx)?;
         if let Some(probe) = request.probe {
-            let source_digest = probe
-                .source_ref
-                .strip_prefix("host-mapping/")
-                .ok_or(Error::Invalid)?;
-            if source_digest.len() != 64 || !source_digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            mappings::source_ref(&probe.source_ref)?;
+            if request.report.is_some() || probe.targets.is_empty() || probe.targets.len() > 25 {
                 return Err(Error::Invalid);
             }
-            if request.report.is_some()
-                || probe.targets.is_empty()
-                || probe.targets.len() > 25
-                || probe.source_ref.len() > 256
-            {
-                return Err(Error::Invalid);
-            }
-            let root = tx.get(&probe.source_ref)?.ok_or(Error::Missing)?;
+            let root = tx
+                .find(&HOST_MAPPING, &probe.source_ref)?
+                .ok_or(Error::Missing)?;
             let name = string(&root, "source")?;
-            let importer = root
-                .get("caller")
-                .and_then(Value::as_str)
-                .unwrap_or(&context.actor);
-            if target(&root)? != host
-                || string(&root, "parent")? != format!("{}/host-mappings", asset_key(host))
+            let importer = mappings::importer(&root).ok_or(Error::Denied)?;
+            if stored::resource(&root)? != host
                 || probe.source_ref != manual_mapping(importer, &name, host)
             {
                 return Err(Error::Denied);
@@ -199,18 +184,11 @@ impl Store {
                 .map(|v| parse_target(Some(v)))
                 .collect::<Result<BTreeSet<_>>>()?;
             let assets = tx.resources_by_id(targets.iter().copied())?;
-            let keys = targets
-                .iter()
-                .map(|target| text(manual_mapping(importer, &name, *target)))
-                .collect();
-            let rows = tx
-                .query(
-                    "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 25",
-                    params([("keys", Value::Array(keys))]),
-                )?
-                .into_iter()
-                .map(|row| Ok((string(&row, "key")?, row)))
-                .collect::<Result<BTreeMap<_, _>>>()?;
+            let rows = tx.host_mappings_by_id(
+                targets
+                    .iter()
+                    .map(|target| manual_mapping(importer, &name, *target)),
+            )?;
             let within = tx.owned_focuses(
                 context,
                 &[target_wire(host)],
@@ -238,7 +216,7 @@ impl Store {
                     continue;
                 }
                 if let Some(row) = rows.get(&manual_mapping(importer, &name, candidate))
-                    && target(row)? == candidate
+                    && stored::resource(row)? == candidate
                 {
                     matchable.push(target_wire(candidate));
                 }
@@ -264,13 +242,12 @@ impl Store {
         // HostSourceOptions is Reply field 27, with a two-byte tag. Reserve the
         // largest length prefix before admitting independently bounded sources.
         let mut reply_bytes = 2 + prost::length_delimiter_len(MAX_REPLY_BYTES);
-        for row in tx.fact_rows(&format!("{}/host-mappings", asset_key(host)), MAX_IMPORT)? {
-            let reference = string(&row, "key")?;
+        for row in tx.host_mappings(host, MAX_IMPORT)? {
+            let Some(importer) = mappings::importer(&row) else {
+                continue;
+            };
+            let reference = string(&row, "mapping_id")?;
             let name = string(&row, "source")?;
-            let importer = row
-                .get("caller")
-                .and_then(Value::as_str)
-                .unwrap_or(&context.actor);
             let expected = if report.source_basis.is_empty() {
                 manual_mapping(importer, &name, host)
             } else {
@@ -302,32 +279,25 @@ impl Store {
                 continue;
             }
             let mut matches = Vec::new();
-            let keys = report
-                .findings
-                .iter()
-                .map(|node| text(mapping(importer, &name, &report.source_basis, &node.key)))
-                .collect();
-            let mapped = tx.query(
-                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 129",
-                params([("keys", Value::Array(keys))]),
+            let mapped = tx.host_mappings_by_id(
+                report
+                    .findings
+                    .iter()
+                    .map(|node| mapping(importer, &name, &report.source_basis, &node.key)),
             )?;
-            let by_key = mapped
-                .iter()
-                .map(|row| Ok((string(row, "key")?, row)))
-                .collect::<Result<BTreeMap<_, _>>>()?;
             let targets = mapped
-                .iter()
-                .map(super::super::super::target)
+                .values()
+                .map(stored::resource)
                 .collect::<Result<Vec<_>>>()?;
             let assets = tx.resources_by_id(targets.iter().copied())?;
             let within_host = tx.owned_focuses(context, &scope.roots, &targets)?;
             for node in &report.findings {
                 let Some(mapped) =
-                    by_key.get(&mapping(importer, &name, &report.source_basis, &node.key))
+                    mapped.get(&mapping(importer, &name, &report.source_basis, &node.key))
                 else {
                     continue;
                 };
-                let target = super::super::super::target(mapped)?;
+                let target = stored::resource(mapped)?;
                 let Some(asset) = assets.get(&target.asset) else {
                     continue;
                 };
@@ -372,11 +342,7 @@ impl Store {
             }
             let source = api::HostSource {
                 reference,
-                label: row
-                    .get("namespace")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&name)
-                    .into(),
+                label: mappings::label(&row)?.into(),
                 matches,
                 ..Default::default()
             };

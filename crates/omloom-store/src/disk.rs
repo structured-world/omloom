@@ -630,7 +630,6 @@ impl Store {
             ("omloom_to_asset", "to_asset"),
             ("omloom_group", "group"),
             ("omloom_party_lookup", "party_lookup"),
-            ("omloom_claim", "claim"),
         ]
         .map(|(name, property)| {
             (
@@ -704,7 +703,6 @@ impl Store {
             "MATCH (n:OmRow {to_asset:'probe'}) RETURN n.key AS key LIMIT 1",
             "MATCH (n:OmRow {group:'probe'}) RETURN n.key AS key LIMIT 1",
             "MATCH (n:OmRow {party_lookup:'probe'}) RETURN n.key AS key LIMIT 1",
-            "MATCH (n:OmRow {claim:'probe'}) RETURN n.key AS key LIMIT 1",
         ] {
             store
                 .db

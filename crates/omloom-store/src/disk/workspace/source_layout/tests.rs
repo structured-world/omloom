@@ -1,4 +1,4 @@
-use super::*;
+use super::{mappings::HOST_MAPPING, *};
 type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
 // A native import must attribute a source without a binding, seen in the window of
@@ -70,11 +70,11 @@ fn newer_host_import_qualifies_an_unbound_network_source_before_its_checkpoint()
     };
     import(request.clone())?;
     let mut tx = store.begin()?;
-    let mappings = tx.query("MATCH (n:OmRow {source:'Collector'}) WHERE n.key STARTS WITH 'host-mapping/' RETURN properties(n) AS p", None)?;
-    assert_eq!(mappings.len(), 1);
-    let target = super::super::super::target(&mappings[0])?;
+    let mapped = tx.all(&HOST_MAPPING, 2)?;
+    assert_eq!(mapped.len(), 1);
+    let target = stored::resource(&mapped[0])?;
     let name = "Collector / routes";
-    let binding = format!("{}/routes", string(&mappings[0], "key")?);
+    let binding = format!("{}/routes", string(&mapped[0], "mapping_id")?);
     let native = Family::Network.key(target, name, Some(&binding));
     let unbound = Family::Network.key(target, name, None);
     tx.relocate_source(
@@ -118,6 +118,18 @@ fn seen(tx: &Tx<'_>, table: &Table, source: &str) -> Result<Vec<u64>> {
         .collect::<Result<Vec<_>>>()?;
     seen.sort();
     Ok(seen)
+}
+/// The mapping a source left when its last report was accepted.
+fn map(
+    tx: &mut Tx<'_>,
+    binding: &str,
+    target: AssetRef,
+    source: &str,
+    observed: u64,
+) -> Result<()> {
+    let row = mappings::checkpoint(target, source, vec![0; 32], observed, "")?;
+    assert!(tx.save(&HOST_MAPPING, binding, row)?);
+    Ok(())
 }
 fn context() -> Context {
     Context {
@@ -171,15 +183,10 @@ fn a_source_sharing_only_its_label_stays_unresolved() -> TestResult {
         }],
         complete: true,
     };
-    let binding = "host-mapping/proof";
+    let binding = "proof";
     let mut tx = store.begin()?;
     tx.accept_addresses(&value)?;
-    tx.put(
-        binding,
-        &format!("{}/host-mappings", asset_key(target)),
-        Class::Inventory,
-        props([("source", text(&value.source)), ("observed", int(99)?)]),
-    )?;
+    map(&mut tx, binding, target, &value.source, 99)?;
     tx.commit()?;
     let mut tx = store.begin()?;
     let by_hand = Family::Addresses.key(target, &value.source, None);
@@ -224,19 +231,14 @@ fn source_qualification_preserves_partial_windows_and_replay() -> TestResult {
         }],
         complete: true,
     };
-    let binding = "host-mapping/proof";
+    let binding = "proof";
     let mut tx = store.begin()?;
     tx.accept_addresses(&value)?;
     value.observed_at = 150;
     value.complete = false;
     value.addresses[0].address = "192.0.2.2".into();
     tx.accept_addresses(&value)?;
-    tx.put(
-        binding,
-        &format!("{}/host-mappings", asset_key(target)),
-        Class::Inventory,
-        props([("source", text(&value.source)), ("observed", int(150)?)]),
-    )?;
+    map(&mut tx, binding, target, &value.source, 150)?;
     tx.commit()?;
     let mut tx = store.begin()?;
     let old = Family::Addresses.key(target, &value.source, None);

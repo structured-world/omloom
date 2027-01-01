@@ -187,6 +187,9 @@ These claims support explicit comparison, never automatic identity or access
 decisions. Pair comparison reads only two selected subjects and writes nothing.
 
 Typed identity claims are indexed for scoped, explicit candidate lookup.
+An accepted import keeps one mapping from each key of its reports to the resource
+the key means. A later report under the same configuration follows the mapping.
+Only the configuration that created the host's own mapping can be refreshed.
 Native current observations use their accepted importer/configuration/subject
 binding rather than a display label. This binding survives an approved identity
 correction. A source entered by hand has no such binding. The next collection

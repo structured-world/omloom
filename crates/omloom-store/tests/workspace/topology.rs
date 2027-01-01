@@ -1017,7 +1017,7 @@ fn topology_batches_shared_address_group_validation() -> TestResult {
         );
     }
     let group_reads: u64 = registry
-        .top_by_impact(64)
+        .top_by_impact(usize::MAX)
         .iter()
         .filter(|query| query.canonical_query.contains("n.adoption AS adoption"))
         .map(|query| query.count)

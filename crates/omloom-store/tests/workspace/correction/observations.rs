@@ -367,9 +367,39 @@ fn refreshed_duplicate_correction_preserves_evidence_and_undo() -> TestResult {
         Err(Error::Denied)
     ));
     assert_eq!(store.usage()?, before);
+    // Moving the sources' mappings back takes the right to identity evidence, and
+    // that right is all this actor lacks.
+    let Fields::Selected(mut rights) = restricted.grants[0].write.clone() else {
+        unreachable!("selected above")
+    };
+    rights.push("description".into());
+    let mut sufficient = operator();
+    sufficient.grants[0].write = Fields::Selected(rights.clone());
+    rights.retain(|right| right != "identity_evidence");
+    for withhold_read in [false, true] {
+        let mut actor = operator();
+        let grant = &mut actor.grants[0];
+        *(if withhold_read {
+            &mut grant.read
+        } else {
+            &mut grant.write
+        }) = Fields::Selected(rights.clone());
+        assert!(matches!(
+            call(
+                &store,
+                &actor,
+                Command::CorrectIdentity(api::IdentityCorrection {
+                    undo: Some(applied.id.clone()),
+                    ..Default::default()
+                })
+            ),
+            Err(Error::Denied)
+        ));
+        assert_eq!(store.usage()?, before);
+    }
     call(
         &store,
-        &operator(),
+        &sufficient,
         Command::CorrectIdentity(api::IdentityCorrection {
             undo: Some(applied.id),
             ..Default::default()

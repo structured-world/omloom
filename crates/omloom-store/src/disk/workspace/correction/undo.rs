@@ -1,3 +1,4 @@
+use super::super::source_layout::Family;
 use super::*;
 use crate::disk::link::ADDRESS;
 #[cfg(test)]
@@ -102,39 +103,19 @@ impl Store {
                     }
                 }
             }
-            for (field, parent) in [
-                ("identity_evidence", host_identity::parent(from)),
-                (
-                    "identity_evidence",
-                    format!("{}/host-mappings", asset_key(from)),
-                ),
+            for (table, field) in [
+                (&host_identity::IDENTITY_CLAIM, host_identity::FIELD),
+                (&mappings::HOST_MAPPING, host_identity::FIELD),
+                (Family::Addresses.sources(), Family::Addresses.field()),
+                (Family::Network.sources(), Family::Network.field()),
             ] {
                 if inverse
-                    .rows
-                    .values()
-                    .flatten()
-                    .any(|p| p.get("parent") == Some(&text(&parent)))
-                {
-                    for target in [from, to] {
-                        if !context.field(target, kind, field, false)
-                            || !context.field(target, kind, field, true)
-                        {
-                            return Err(Error::Denied);
-                        }
-                    }
-                }
-            }
-            for family in [
-                source_layout::Family::Addresses,
-                source_layout::Family::Network,
-            ] {
-                if inverse
-                    .before(family.sources())
-                    .any(|source| source.get(stored::ASSET_ID.name) == Some(&owner))
+                    .before(table)
+                    .any(|row| row.get(stored::ASSET_ID.name) == Some(&owner))
                 {
                     for target in [from, to] {
                         for write in [false, true] {
-                            if !context.field(target, kind, family.field(), write) {
+                            if !context.field(target, kind, field, write) {
                                 return Err(Error::Denied);
                             }
                         }

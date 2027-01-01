@@ -4,6 +4,7 @@ use super::{
     link::{FACTS, Link},
     *,
 };
+use host_import::mappings;
 use omloom_contracts::{ids::*, workspace as api};
 use prost::Message;
 use std::collections::BTreeSet;
@@ -36,7 +37,9 @@ mod vm_placement;
 mod working;
 
 /// The record types of the modules above.
-pub(super) static TABLES: [&table::Table; 15] = [
+pub(super) static TABLES: [&table::Table; 17] = [
+    &host_identity::IDENTITY_CLAIM,
+    &mappings::HOST_MAPPING,
     &current_facts::ADDRESS_SOURCE,
     &current_facts::ADDRESS,
     &current_facts::NETWORK_SOURCE,

@@ -389,7 +389,7 @@ fn membership_address_hints_cover_interfaces_services_and_field_permissions() ->
     let plans = store
         .diagnostic_database()
         .query_registry()
-        .top_by_impact(64);
+        .top_by_impact(usize::MAX);
     for index in ["omloom_asset(asset)", "omloom_group(group)"] {
         assert!(
             plans
@@ -844,7 +844,7 @@ fn level_browse_reads_resources_relations_and_owners_once() -> TestResult {
         panic!("page")
     };
     let mut statements = 0;
-    for query in db.query_registry().top_by_impact(32) {
+    for query in db.query_registry().top_by_impact(usize::MAX) {
         let text = query.canonical_query.to_ascii_lowercase();
         if ["owner_key", "as readable", "o.asset_id as object"]
             .iter()

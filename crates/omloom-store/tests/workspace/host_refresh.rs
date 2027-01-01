@@ -114,11 +114,19 @@ fn refresh_rejects_new_findings_and_wrong_source_without_writes() -> TestResult 
         Err(Error::Conflict)
     ));
     let mut request = refresh(&store, &accepted.targets[0])?;
-    request.refresh.as_mut().unwrap().source_ref = format!("host-mapping/{}", "f".repeat(64));
+    request.refresh.as_mut().unwrap().source_ref = "f".repeat(64);
     assert!(matches!(
-        host_import::preview(&store, request),
+        host_import::preview(&store, request.clone()),
         Err(Error::Missing)
     ));
+    // What cannot be a reference is refused as such, before any lookup.
+    for malformed in [String::new(), "f".repeat(63), "g".repeat(64)] {
+        request.refresh.as_mut().unwrap().source_ref = malformed;
+        assert!(matches!(
+            host_import::preview(&store, request.clone()),
+            Err(Error::Invalid)
+        ));
+    }
     assert_eq!(before, store.usage()?);
     Ok(())
 }
@@ -417,10 +425,11 @@ fn source_options_and_refresh_do_not_cross_hidden_ownership_edges() -> TestResul
     let accepted = adopt(&store)?;
     let mut request = refresh(&store, &accepted.targets[0])?;
     let mut actor = operator();
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LOOKED_UP: AtomicBool = AtomicBool::new(false);
     store.set_diagnostic_query_check(|db, statement| {
-        if statement.contains("AS parent, a.asset_id AS child")
-            || statement.starts_with("UNWIND $keys AS key MATCH (n:OmRow {key:key})")
-        {
+        if statement.starts_with("UNWIND $keys AS key MATCH (n:OmHostMapping {mapping_id:key})") {
+            LOOKED_UP.store(true, Ordering::Relaxed);
             let plan = db.explain_cypher(statement).expect("source lookup plan");
             // Source lookups must start from indexed selected keys.
             assert!(plan.contains("IndexScan"), "{plan}");
@@ -444,6 +453,7 @@ fn source_options_and_refresh_do_not_cross_hidden_ownership_edges() -> TestResul
     else {
         return Err(Error::Corrupt.into());
     };
+    assert!(LOOKED_UP.load(Ordering::Relaxed));
     assert_eq!(
         options.sources[0]
             .matches

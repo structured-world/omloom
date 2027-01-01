@@ -106,22 +106,19 @@ impl Tx<'_> {
         } else {
             None
         };
-        let mappings = self
-            .fact_rows(&format!("{}/host-mappings", asset_key(target)), 128)?
-            .into_iter()
-            .filter(|p| {
-                p.get("namespace")
-                    .or_else(|| p.get("source"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|label| match suffix {
-                        Some(suffix) => name == format!("{label} / {suffix}"),
-                        None => name == label,
-                    })
-            })
-            .collect::<Vec<_>>();
-        if mappings.len() == 1
-            && string(&mappings[0], "key")? == base_binding
-            && number(&mappings[0], "observed")? == number(&old, "observed_at")?
+        let mut sharing = Vec::new();
+        for row in self.host_mappings(target, 128)? {
+            let label = mappings::label(&row)?;
+            if match suffix {
+                Some(suffix) => name == format!("{label} / {suffix}"),
+                None => name == label,
+            } {
+                sharing.push(row);
+            }
+        }
+        if let [mapping] = &sharing[..]
+            && string(mapping, "mapping_id")? == base_binding
+            && mapping.get("observed_at") == old.get("observed_at")
         {
             self.relocate_source(
                 None,
@@ -135,7 +132,7 @@ impl Tx<'_> {
                     family,
                 },
             )?;
-        } else if !mappings.is_empty() {
+        } else if !sharing.is_empty() {
             self.amend(
                 family.sources(),
                 &unqualified,

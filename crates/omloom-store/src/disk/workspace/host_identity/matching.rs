@@ -81,10 +81,10 @@ fn candidate_probes(
         values.insert("identifiers".into(), Value::Array(identifiers));
         let visible = assets::visible_clause_for(context, Some(FIELD), values, "a");
         entries.push(
-            "UNWIND $identifiers AS claim MATCH (n:OmRow {claim:claim}) MATCH (a:OmAsset {asset_id:n.asset})"
+            "UNWIND $identifiers AS claim MATCH (n:OmHostIdentityClaim {identifier:claim}) MATCH (a:OmAsset {asset_id:n.asset_id})"
                 .to_owned(),
         );
-        ranks[0].push(format!("({visible} AND EXISTS {{ MATCH (i:OmRow {{parent:a.asset_id+'/'+a.incarnation+'/identity-evidence'}}) WHERE i.claim IN $identifiers }})"));
+        ranks[0].push(format!("({visible} AND EXISTS {{ MATCH (i:OmHostIdentityClaim {{asset_id:a.asset_id}}) WHERE i.incarnation=a.incarnation AND i.identifier IN $identifiers }})"));
     }
     if !descriptors.is_empty() {
         entries.push(
@@ -333,16 +333,11 @@ impl Store {
             values.insert("after".into(), text(string(last, "asset_id")?));
         }
         let more = rows.len() > 25;
-        let mut subjects = Vec::with_capacity(25);
-        let mut shown = Vec::with_capacity(25);
-        for row in rows.iter().take(25) {
-            let target = stored::resource(row)?;
-            shown.push(text(asset_key(target)));
-            subjects.push(Value::Map(props([
-                ("parent", text(parent(target))),
-                ("asset", text(asset_key(target))),
-            ])));
-        }
+        let shown = rows
+            .iter()
+            .take(25)
+            .map(|row| Ok(text(asset_key(stored::resource(row)?))))
+            .collect::<Result<Vec<_>>>()?;
         let resources = tx
             .query(
                 "UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key}) RETURN properties(a) AS p",
@@ -351,10 +346,10 @@ impl Store {
             .into_iter()
             .map(|row| Ok((stored::resource(&row)?, row)))
             .collect::<Result<BTreeMap<_, _>>>()?;
-        let mut values = HashMap::from([("subjects".into(), Value::Array(subjects))]);
+        let mut values = HashMap::from([("keys".into(), Value::Array(shown.clone()))]);
         let allowed = assets::visible_clause_for(context, Some(FIELD), &mut values, "a");
         let identities = tx.query(
-            &format!("UNWIND $subjects AS subject MATCH (n:OmRow {{parent:subject.parent}}) MATCH (a:OmAsset {{asset_id:subject.asset}}) WHERE {allowed} RETURN properties(n) AS p LIMIT {}", MAX_CHILDREN + 1),
+            &format!("UNWIND $keys AS key MATCH (n:OmHostIdentityClaim {{asset_id:key}}) MATCH (a:OmAsset {{asset_id:key}}) WHERE {allowed} RETURN properties(n) AS p LIMIT {}", MAX_CHILDREN + 1),
             Some(values),
         )?;
         let mut values = HashMap::from([("keys".into(), Value::Array(shown))]);
@@ -380,7 +375,6 @@ impl Store {
             let target = stored::resource(row)?;
             let kind = number(row, "kind")? as i32;
             let asset = asset_key(target);
-            let identity_parent = parent(target);
             let accepted =
                 resource::accepted_values(resources.get(&target).ok_or(Error::Corrupt)?, |name| {
                     DESCRIPTORS.contains(&name) && context.field(target, kind, name, false)
@@ -394,11 +388,11 @@ impl Store {
                     .filter_map(|accepted| accepted.field)
                     .collect(),
             };
-            let mut identity = Vec::with_capacity(MAX_CLAIMS * current_facts::MAX_SOURCES);
+            let mut identity = Vec::with_capacity(MAX_EVIDENCE);
             let mut observations = Vec::new();
             if context.field(target, kind, FIELD, false) {
                 for fact in &identities {
-                    if fact.get("parent").and_then(Value::as_str) == Some(&identity_parent) {
+                    if fact.get(stored::ASSET_ID.name).and_then(Value::as_str) == Some(&asset) {
                         identity.push(
                             api::HostIdentityClaim::decode(binary(fact, "payload")?)
                                 .map_err(|_| Error::Corrupt)?,

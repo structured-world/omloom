@@ -97,7 +97,7 @@ fn current_fact_write_cost_and_retirement_are_bounded() -> TestResult {
         store
             .db
             .query_registry()
-            .top_by_impact(64)
+            .top_by_impact(usize::MAX)
             .iter()
             .all(|q| !q.canonical_query.contains("SET"))
     );
@@ -109,7 +109,7 @@ fn current_fact_write_cost_and_retirement_are_bounded() -> TestResult {
     let writes: u64 = store
         .db
         .query_registry()
-        .top_by_impact(64)
+        .top_by_impact(usize::MAX)
         .iter()
         .filter(|q| q.canonical_query.contains("SET"))
         .map(|q| q.count)

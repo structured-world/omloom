@@ -2,6 +2,7 @@
 //! window it was last seen in are separate records under one identity: seeing the
 //! same value again rewrites only the small window, never the value.
 use super::{
+    host_identity::IDENTITY_CLAIM,
     source_layout::Family,
     stored::{ASSET_ID, INCARNATION},
     table::{Column, Table, Type, table},
@@ -144,22 +145,10 @@ pub(super) struct Held {
 
 impl Tx<'_> {
     pub(in crate::disk) fn retire_current_facts(&mut self, target: AssetRef) -> Result<()> {
-        for row in self.fact_rows(&super::host_identity::parent(target), 32)? {
-            self.delete(&string(&row, "key")?)?;
+        for row in self.identity_claims(target)? {
+            self.remove_against(&IDENTITY_CLAIM, &string(&row, IDENTITY_CLAIM.key)?, &row)?;
         }
-        for row in self.fact_rows(
-            &format!("{}/host-mappings", asset_key(target)),
-            MAX_CHILDREN,
-        )? {
-            let key = string(&row, "key")?;
-            if row.contains_key("caller") {
-                self.retire_source_recreations(&key)?;
-            }
-            if let Some(alias) = row.get("owner").and_then(Value::as_str) {
-                self.retire_instance_workload_mapping(alias)?;
-            }
-            self.delete(&key)?;
-        }
+        self.retire_host_mappings(target)?;
         if self.resource(target.asset)?.is_some_and(|row| {
             row.get("kind").and_then(Value::as_int)
                 == Some(wire::AssetKind::SoftwareInstallation as i64)

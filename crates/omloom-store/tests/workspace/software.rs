@@ -1714,10 +1714,11 @@ fn workload_page_ownership_is_bounded_redacted_and_read_only() -> TestResult {
             .is_empty(),
         "read-only queries appended journal entries"
     );
+    // Every statement, since the ranking follows how long each happened to take.
     let plans = store
         .diagnostic_database()
         .query_registry()
-        .top_by_impact(64);
+        .top_by_impact(usize::MAX);
     assert!(
         plans
             .iter()

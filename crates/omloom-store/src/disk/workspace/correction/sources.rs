@@ -1,4 +1,8 @@
-use super::super::source_layout::{Family, Relocation};
+use super::super::{
+    host_identity::IDENTITY_CLAIM,
+    mappings::HOST_MAPPING,
+    source_layout::{Family, Relocation},
+};
 use super::*;
 
 #[cfg(test)]
@@ -87,44 +91,40 @@ impl Tx<'_> {
                 return Err(Error::Invalid);
             }
         }
-        let identities = self.fact_rows(&host_identity::parent(from), 32)?;
-        if identities.len() + self.fact_rows(&host_identity::parent(to), 32)?.len() > 32 {
+        let identities = self.identity_claims(from)?;
+        if identities.len() + self.identity_claims(to)?.len() > host_identity::MAX_EVIDENCE {
             return Err(Error::Limit);
         }
-        for row in identities {
-            require(context, from, to, kind, "identity_evidence")?;
-            let key = string(&row, "key")?;
-            let mut data = strip(row);
-            data.extend(target_props(to));
-            data.insert(
+        for old in identities {
+            require(context, from, to, kind, host_identity::FIELD)?;
+            let mut row = old.clone();
+            row.extend(stored::resource_props(to));
+            row.insert(
                 "source".into(),
-                text(renamed(mapping, &string(&data, "source")?)),
+                text(renamed(mapping, &string(&old, "source")?)),
             );
-            self.put(&key, &host_identity::parent(to), Class::Inventory, data)?;
+            self.save_against(
+                &IDENTITY_CLAIM,
+                &string(&old, IDENTITY_CLAIM.key)?,
+                row,
+                Some(&old),
+            )?;
         }
-        let host_parent = format!("{}/host-mappings", asset_key(to));
-        let mappings =
-            self.fact_rows(&format!("{}/host-mappings", asset_key(from)), MAX_CHILDREN)?;
-        if mappings.len() + self.fact_rows(&host_parent, MAX_CHILDREN)?.len() > MAX_CHILDREN {
+        let mapped = self.host_mappings(from, MAX_CHILDREN)?;
+        if mapped.len() + self.host_mappings(to, MAX_CHILDREN)?.len() > MAX_CHILDREN {
             return Err(Error::Limit);
         }
-        for row in mappings {
-            require(context, from, to, kind, "identity_evidence")?;
-            let key = string(&row, "key")?;
-            let source = row
-                .get("namespace")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or(string(&row, "source")?);
-            let mut data = strip(row);
-            data.extend(target_props(to));
-            let label = renamed(mapping, &source);
-            if label != string(&data, "source")? {
-                data.insert("namespace".into(), text(label));
-            } else {
-                data.remove("namespace");
-            }
-            self.put(&key, &host_parent, Class::Inventory, data)?;
+        for old in mapped {
+            require(context, from, to, kind, host_identity::FIELD)?;
+            let mut row = old.clone();
+            row.extend(stored::resource_props(to));
+            mappings::set_label(&mut row, &renamed(mapping, mappings::label(&old)?))?;
+            self.save_against(
+                &HOST_MAPPING,
+                &string(&old, HOST_MAPPING.key)?,
+                row,
+                Some(&old),
+            )?;
         }
         let csv = self.csv_mappings(from)?;
         if csv.len() > 128 {

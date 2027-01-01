@@ -45,10 +45,6 @@ fn candidate_id(source: &str, instance: &str) -> String {
     base16ct::lower::encode_string(&hash.finalize())
 }
 
-pub(super) fn instance_mapping_owner(alias: &str, workload: AssetRef) -> String {
-    format!("{alias}|{}", network::identity(workload))
-}
-
 fn candidate_ref(reference: &str) -> Result<()> {
     if reference.len() != 64 || !reference.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(Error::Invalid);
@@ -324,10 +320,12 @@ impl Tx<'_> {
         report: api::HostReport,
     ) -> Result<CandidateEvidence> {
         let source_ref = string(row, "source_ref")?;
-        let root = self.get(&source_ref)?.ok_or(Error::Missing)?;
-        let host = target(&root)?;
+        let root = self
+            .find(&HOST_MAPPING, &source_ref)?
+            .ok_or(Error::Missing)?;
+        let host = stored::resource(&root)?;
         let source = string(&root, "source")?;
-        let importer = string(&root, "caller")?;
+        let importer = mappings::importer(&root).ok_or(Error::Corrupt)?.to_owned();
         let host_row = self.visible_asset(context, host)?;
         let host_kind = number(&host_row, "kind")? as i32;
         if !context.field(host, host_kind, "identity_evidence", false)
@@ -341,14 +339,12 @@ impl Tx<'_> {
             .as_deref()
             .ok_or(Error::Corrupt)?;
         let mapped = self
-            .get(&mapping(
-                &importer,
-                &source,
-                &report.source_basis,
-                runtime_key,
-            ))?
+            .find(
+                &HOST_MAPPING,
+                &mapping(&importer, &source, &report.source_basis, runtime_key),
+            )?
             .ok_or(Error::Missing)?;
-        if target(&mapped)? != runtime {
+        if stored::resource(&mapped)? != runtime {
             return Err(Error::Conflict);
         }
         self.visible_asset(context, runtime)?;
@@ -739,29 +735,23 @@ impl Tx<'_> {
                 &report.source_basis,
                 &node.key,
             );
-            if let Some(prior) = self.get(&mapping_key)? {
-                if super::super::super::target(&prior)? != target {
+            if let Some(prior) = self.find(&HOST_MAPPING, &mapping_key)? {
+                if stored::resource(&prior)? != target {
                     return Err(Error::Conflict);
                 }
                 continue;
             }
-            let mut data = target_props(target);
-            data.extend(props([
-                ("source", text(&evidence.source)),
-                ("observed", int(observed)?),
-                (
-                    "digest",
-                    Value::Binary(field_checkpoint_digest(&node.fields)),
-                ),
-                ("vtext", text(&report.boot_basis)),
-            ]));
+            let mut data = mappings::checkpoint(
+                target,
+                &evidence.source,
+                field_checkpoint_digest(&node.fields),
+                observed,
+                &report.boot_basis,
+            )?;
             if node.kind == K::Container as i32 {
                 // This source-local workload key belongs to this exact instance.
                 // Removing it releases the alias without touching the workload.
-                data.insert(
-                    "owner".into(),
-                    text(instance_mapping_owner(&workload_mapping, workload)),
-                );
+                mappings::set_workload(&mut data, &workload_mapping, workload);
             }
             self.put_host_mapping(
                 context,
@@ -818,19 +808,12 @@ impl Tx<'_> {
                     && (node.kind == K::Container as i32
                         || node.kind == K::SoftwareInstallation as i32)
             })
-            .map(|node| text(mapping_keys(&node.key)))
+            .map(|node| mapping_keys(&node.key))
             .collect::<Vec<_>>();
         if keys.is_empty() {
             return Ok(Vec::new());
         }
-        let mapped = self
-            .query(
-                "UNWIND $keys AS key MATCH (n:OmRow {key:key}) RETURN properties(n) AS p LIMIT 129",
-                params([("keys", Value::Array(keys))]),
-            )?
-            .into_iter()
-            .map(|row| Ok((string(&row, "key")?, target(&row)?)))
-            .collect::<Result<BTreeMap<_, _>>>()?;
+        let mapped = self.host_mappings_by_id(keys)?;
         let mut runtime_workloads = BTreeMap::new();
         let mut pairs = Vec::new();
         for instance in &report.findings {
@@ -880,9 +863,10 @@ impl Tx<'_> {
             if mapped.contains_key(&mapping_keys(&instance.key)) {
                 continue;
             }
-            let Some(&runtime) = mapped.get(&mapping_keys(runtime_key)) else {
+            let Some(runtime) = mapped.get(&mapping_keys(runtime_key)) else {
                 continue;
             };
+            let runtime = stored::resource(runtime)?;
             // A known proposal can be reattested by its source even when the
             // refresher cannot inspect the associated workload. New evidence
             // may remain unresolved when the association budget is exhausted.
@@ -969,13 +953,16 @@ impl Tx<'_> {
                     finding.key == selected.key
                         && finding.kind == K::SoftwareInstallation as i32
                         && finding.key.starts_with("docker/")
-                }) && let Some(mapped) = self.get(&mapping(
-                    importer,
-                    &request.source,
-                    &report.source_basis,
-                    &selected.key,
-                ))? {
-                    complete_runtimes.insert(target(&mapped)?);
+                }) && let Some(mapped) = self.find(
+                    &HOST_MAPPING,
+                    &mapping(
+                        importer,
+                        &request.source,
+                        &report.source_basis,
+                        &selected.key,
+                    ),
+                )? {
+                    complete_runtimes.insert(stored::resource(&mapped)?);
                 }
             }
         }
@@ -1119,34 +1106,6 @@ impl Tx<'_> {
                 }
             }
         }
-    }
-
-    pub(in crate::disk::workspace) fn retire_instance_workload_mapping(
-        &mut self,
-        owner: &str,
-    ) -> Result<()> {
-        let (alias, original) = owner.split_once('|').ok_or(Error::Corrupt)?;
-        let original = network::groups::reference(original)?;
-        let Some(row) = self.get(alias)? else {
-            return Ok(());
-        };
-        let workload = target(&row)?;
-        if workload != original {
-            return Ok(());
-        }
-        if !alias.starts_with("host-mapping/")
-            || string(&row, "parent")? != format!("{}/host-mappings", asset_key(workload))
-        {
-            return Err(Error::Corrupt);
-        }
-        if let Some(source) = row.get("authority").and_then(Value::as_str) {
-            for (id, claim) in self.evidence(workload.asset)?.iter() {
-                if claim.layer == evidence::Layer::Observed && claim.source == source {
-                    self.remove_claim(id, claim)?;
-                }
-            }
-        }
-        self.delete(alias)
     }
 
     pub(in crate::disk::workspace) fn retire_runtime_recreations(
@@ -1338,7 +1297,7 @@ impl Store {
         let host_visible =
             assets::visible_clause_for(context, Some("identity_evidence"), &mut values, "h");
         let adopted = wire::Adoption::Adopted as i32;
-        let rows=tx.query(&format!("{start} MATCH (r:OmAsset {{asset_id:n.asset_id}}), (s:OmRow {{key:n.source_ref}}), (h:OmAsset {{asset_id:s.asset}}) WHERE r.incarnation=n.incarnation AND r.adoption={adopted} AND h.incarnation=s.incarnation AND h.adoption={adopted} AND {runtime_visible} AND {host_visible} RETURN properties(n) AS p ORDER BY n.candidate_id LIMIT 129"),Some(values))?;
+        let rows=tx.query(&format!("{start} MATCH (r:OmAsset {{asset_id:n.asset_id}}), (s:OmHostMapping {{mapping_id:n.source_ref}}), (h:OmAsset {{asset_id:s.asset_id}}) WHERE r.incarnation=n.incarnation AND r.adoption={adopted} AND h.incarnation=s.incarnation AND h.adoption={adopted} AND {runtime_visible} AND {host_visible} RETURN properties(n) AS p ORDER BY n.candidate_id LIMIT 129"),Some(values))?;
         if request.indicators_only {
             let indicated =
                 tx.recreation_indicators(context, &scope, &rows[..rows.len().min(128)], now)?;
