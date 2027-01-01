@@ -77,6 +77,23 @@ impl Tx<'_> {
         Ok(rows)
     }
 
+    /// Every record of a family that is small by contract. More than `limit` is
+    /// refused instead of being cut short.
+    pub(in crate::disk) fn all(&self, table: &Table, limit: usize) -> Result<Vec<Properties>> {
+        let rows = self.query(
+            &format!(
+                "MATCH (n:{}) RETURN properties(n) AS p LIMIT {}",
+                table.label,
+                limit + 1
+            ),
+            None,
+        )?;
+        if rows.len() > limit {
+            return Err(Error::Limit);
+        }
+        Ok(rows)
+    }
+
     /// Stores a record, replacing the one under the same key. `false` means the
     /// stored record already said the same and nothing was written.
     pub(in crate::disk) fn save(

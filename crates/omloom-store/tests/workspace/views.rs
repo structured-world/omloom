@@ -175,7 +175,7 @@ fn definition_cleanup_progresses_past_retained_fields() -> TestResult {
         );
     }
     let first = store.diagnostic_database().execute_cypher_shared(
-        "MATCH (n:OmRow {parent:'definitions'}) RETURN n.key AS key ORDER BY n.key LIMIT 16",
+        "MATCH (n:OmFieldDefinition) RETURN n.definition_id AS id ORDER BY n.definition_id LIMIT 16",
         None,
         None,
         None,
@@ -185,10 +185,8 @@ fn definition_cleanup_progresses_past_retained_fields() -> TestResult {
         .rows
         .iter()
         .map(|r| {
-            r.get("key")
+            r.get("id")
                 .and_then(|v| v.as_str())
-                .expect("key")
-                .strip_prefix("definition/")
                 .expect("definition")
                 .to_owned()
         })

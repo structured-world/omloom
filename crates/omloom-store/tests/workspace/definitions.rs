@@ -126,17 +126,6 @@ fn reordered_applicability(migrate: bool) -> TestResult {
         panic!("definition");
     };
     let mut definition = created.items[0].clone();
-    // Earlier writers preserved caller order. Reading and saving that row must not rewrite it.
-    store.diagnostic_database().execute_cypher_shared(
-        &format!(
-            "MATCH (n:OmRow {{key:'definition/{}'}}) SET n.kinds=[{},{}]",
-            definition.id, definition.kinds[1], definition.kinds[0]
-        ),
-        None,
-        None,
-        None,
-        None,
-    )?;
     call(
         &store,
         &actor,

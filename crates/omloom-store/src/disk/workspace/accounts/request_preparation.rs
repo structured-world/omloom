@@ -332,18 +332,13 @@ impl Tx<'_> {
                 });
             }
         }
-        let mut definitions = self.workspace_rows("definitions", MAX_DEFINITIONS)?;
-        definitions.sort_by(|left, right| {
-            left.get("key")
-                .and_then(Value::as_str)
-                .cmp(&right.get("key").and_then(Value::as_str))
-        });
+        fn id(row: &Properties) -> Option<&str> {
+            row.get("definition_id").and_then(Value::as_str)
+        }
+        let mut definitions = self.all(&definitions::DEFINITION, MAX_DEFINITIONS)?;
+        definitions.sort_by(|left, right| id(left).cmp(&id(right)));
         for row in definitions {
-            let key = row
-                .get("key")
-                .and_then(Value::as_str)
-                .and_then(|key| key.strip_prefix("definition/"))
-                .ok_or(Error::Corrupt)?;
+            let key = id(&row).ok_or(Error::Corrupt)?;
             if !allowed(key) {
                 continue;
             }

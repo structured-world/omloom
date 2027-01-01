@@ -2,6 +2,7 @@
 use super::{
     audit, operations, scans,
     table::{Index, Table},
+    workspace,
 };
 use coordinode_embed::{LabelDeclaration, PackageConstraint};
 
@@ -16,14 +17,18 @@ static TABLES: [&Table; 8] = [
     &scans::CANDIDATE_VALUE,
 ];
 
+fn tables() -> impl Iterator<Item = &'static Table> {
+    TABLES.into_iter().chain(workspace::TABLES)
+}
+
 pub(super) fn labels() -> impl Iterator<Item = LabelDeclaration> {
-    TABLES.into_iter().map(Table::declaration)
+    tables().map(Table::declaration)
 }
 
 pub(super) fn constraints() -> impl Iterator<Item = PackageConstraint> {
-    TABLES.into_iter().map(Table::unique)
+    tables().map(Table::unique)
 }
 
 pub(super) fn indexes() -> impl Iterator<Item = Index> {
-    TABLES.into_iter().flat_map(Table::indexes)
+    tables().flat_map(Table::indexes)
 }

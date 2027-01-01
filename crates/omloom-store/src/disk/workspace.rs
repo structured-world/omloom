@@ -31,6 +31,9 @@ mod views;
 mod vm_placement;
 mod working;
 
+/// The record types of the modules above.
+pub(super) static TABLES: [&table::Table; 2] = [&definitions::DEFINITION, &views::VIEW];
+
 pub const MAX_PAGE: usize = 100;
 /// Maximum protobuf reply bytes, shared with the host transport ceiling.
 pub const MAX_REPLY_BYTES: usize = 512 * 1024;
@@ -429,19 +432,6 @@ impl Store {
 }
 
 impl Tx<'_> {
-    fn workspace_rows(&self, parent: &str, limit: usize) -> Result<Vec<Properties>> {
-        let rows = self.query(
-            "MATCH (n:OmRow) WHERE n.parent=$parent RETURN properties(n) AS p LIMIT $limit",
-            params([
-                ("parent", text(parent)),
-                ("limit", int((limit + 1) as u64)?),
-            ]),
-        )?;
-        if rows.len() > limit {
-            return Err(Error::Limit);
-        }
-        Ok(rows)
-    }
     fn raw(
         &self,
         query: &str,
