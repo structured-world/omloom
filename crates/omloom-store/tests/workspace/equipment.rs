@@ -64,6 +64,101 @@ fn read(store: &Store, actor: &Context, target: &wire::AssetRef) -> Result<api::
     }
 }
 
+fn of_private_model() -> wire::Field {
+    wire::Field {
+        name: "model".into(),
+        value: Some(V::Equipment(wire::EquipmentClaim {
+            basis: "Chassis label".into(),
+            assertion: Some(A::Model(wire::EquipmentReference {
+                issuer: "private/owner".into(),
+                key: "twin-chassis".into(),
+                basis: "measured/v1".into(),
+            })),
+        })),
+    }
+}
+
+// Devices of one model share its reference and nothing else: naming the model stores no
+// resource for it, equally named bays stay apart with their own parts, and a device that
+// matches no model stays usable. Two installations of a release share that release.
+#[test]
+fn devices_of_one_model_keep_their_own_bays_and_parts() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let release = create(&store, &actor, K::SoftwareRelease, "Router OS 7")?;
+    let product = create(&store, &actor, K::SoftwareProduct, "Router OS")?;
+    software::link(&store, &release, &product, wire::RelationKind::ReleaseOf)?;
+    let mut twins = Vec::new();
+    for name in ["left", "right"] {
+        let device = create(&store, &actor, K::Device, name)?;
+        let inventory = |store: &Store| -> Result<u64, Error> {
+            Ok(store.usage()?.rows[omloom_store::Class::Inventory as usize])
+        };
+        let rows = inventory(&store)?;
+        write(&store, &actor, &device, vec![of_private_model()])?;
+        assert_eq!(inventory(&store)?, rows, "a model is only referred to");
+        let bay = physical::position_fixture(
+            &store,
+            &actor,
+            device.clone(),
+            "disk/1",
+            api::PhysicalComponentKind::Disk,
+        )?;
+        let disk = create(
+            &store,
+            &actor,
+            K::PhysicalComponent,
+            &format!("{name} disk"),
+        )?;
+        software::link(&store, &disk, &bay, wire::RelationKind::InstalledIn)?;
+        let system = create(
+            &store,
+            &actor,
+            K::SoftwareInstallation,
+            &format!("{name} system"),
+        )?;
+        software::link(&store, &device, &system, wire::RelationKind::Contains)?;
+        software::link(
+            &store,
+            &system,
+            &release,
+            wire::RelationKind::InstalledRelease,
+        )?;
+        twins.push((device, bay, disk, system));
+    }
+    let unmatched = create(&store, &actor, K::Device, "unlabelled")?;
+    drop(store);
+
+    let store = Store::open(dir.path(), policy())?;
+    let model = |device: &wire::AssetRef| -> Result<Option<wire::Field>, Error> {
+        let item = read(&store, &actor, device)?.item.ok_or(Error::Corrupt)?;
+        Ok(item.fields.into_iter().find(|field| field.name == "model"))
+    };
+    let far_ends = |from: &wire::AssetRef, kind: wire::RelationKind| -> Result<Vec<_>, Error> {
+        Ok(read(&store, &actor, from)?
+            .relations
+            .into_iter()
+            .filter(|relation| relation.kind == kind as i32 && relation.from.as_ref() == Some(from))
+            .filter_map(|relation| relation.to)
+            .collect())
+    };
+    assert_ne!(twins[0].1, twins[1].1, "equal bay names are two bays");
+    for (device, bay, disk, system) in &twins {
+        assert_eq!(model(device)?, Some(of_private_model()));
+        assert_eq!(
+            far_ends(disk, wire::RelationKind::InstalledIn)?,
+            std::slice::from_ref(bay)
+        );
+        assert_eq!(
+            far_ends(system, wire::RelationKind::InstalledRelease)?,
+            std::slice::from_ref(&release)
+        );
+    }
+    assert_eq!(model(&unmatched)?, None);
+    Ok(())
+}
+
 #[test]
 fn partial_equipment_refinement_keeps_identity_current_only_and_reopenable() -> TestResult {
     // Different classification axes and twelve visible bays never instantiate disks.

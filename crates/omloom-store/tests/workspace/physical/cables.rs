@@ -17,7 +17,16 @@ fn edit(cable: &wire::AssetRef, key: &str) -> api::PhysicalCableEndEdit {
 // Changed connector evidence blocks ordinary completion while preserving truthful actual-state reports.
 #[test]
 fn wiring_completion_rechecks_changed_port_mating() -> TestResult {
-    for changed_role in [Some(api::PhysicalMatingRole::SideA), None] {
+    // Equal sides of one profile are a known mismatch. Complementary sides say nothing once
+    // the two profiles have different bases, as does a connector without a profile.
+    let mismatch = mating(api::PhysicalMatingRole::SideA);
+    let mut rebased = mating(api::PhysicalMatingRole::SideB);
+    rebased.profile.as_mut().ok_or("profile")?.basis = "Measured connector pair revision 2".into();
+    for (changed, mismatched) in [
+        (Some(mismatch), true),
+        (Some(rebased), false),
+        (None, false),
+    ] {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path(), policy())?;
         let actor = operator();
@@ -52,7 +61,7 @@ fn wiring_completion_rechecks_changed_port_mating() -> TestResult {
             api::PhysicalWiringIntent::Preserve,
         )?;
         let reserved = reserve(&store, &actor, plan)?.plan.ok_or(Error::Missing)?;
-        definition.mating = changed_role.map(mating);
+        definition.mating = changed;
         physical(
             &store,
             &actor,
@@ -62,7 +71,7 @@ fn wiring_completion_rechecks_changed_port_mating() -> TestResult {
         )?;
         let before = store.usage()?;
         let result = report(&store, &actor, &reserved, false);
-        if changed_role.is_some() {
+        if mismatched {
             assert!(matches!(result, Err(Error::Conflict)));
         } else {
             assert!(matches!(result, Err(Error::Incomplete)));
