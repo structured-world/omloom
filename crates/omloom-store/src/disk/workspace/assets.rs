@@ -2,6 +2,7 @@ use super::{projection::MAX_CONTEXT, *};
 
 mod childless;
 mod found;
+mod granted;
 mod level;
 mod owned;
 mod paging;
@@ -430,7 +431,13 @@ impl Tx<'_> {
             .collect())
     }
 }
-fn scope_clause(scope: &Scope, values: &mut HashMap<String, Value>, alias: &str) -> String {
+/// `position` tells the grant of `scope` from the others of its context.
+fn scope_clause(
+    scope: &Scope,
+    position: usize,
+    values: &mut HashMap<String, Value>,
+    alias: &str,
+) -> String {
     match scope {
         Scope::All => "true".into(),
         Scope::Kinds(kinds) => format!(
@@ -440,23 +447,7 @@ fn scope_clause(scope: &Scope, values: &mut HashMap<String, Value>, alias: &str)
                 Value::Array(kinds.iter().map(|k| Value::Int(*k as i32 as i64)).collect())
             )
         ),
-        Scope::Targets(targets) => {
-            let clauses: Vec<_> = targets
-                .iter()
-                .map(|t| {
-                    format!(
-                        "({alias}.asset_id={} AND {alias}.incarnation={})",
-                        parameter(values, text(asset_key(*t))),
-                        parameter(values, text(t.incarnation.to_string()))
-                    )
-                })
-                .collect();
-            if clauses.is_empty() {
-                "false".into()
-            } else {
-                format!("({})", clauses.join(" OR "))
-            }
-        }
+        Scope::Targets(targets) => granted::targets_clause(targets, position, values, alias),
     }
 }
 fn visible_clause(
@@ -494,8 +485,9 @@ pub(super) fn writable_clause_for(
     let clauses: Vec<_> = context
         .grants
         .iter()
-        .filter(|grant| grant.writable && grant.write.contains(field))
-        .map(|grant| scope_clause(&grant.scope, values, alias))
+        .enumerate()
+        .filter(|(_, grant)| grant.writable && grant.write.contains(field))
+        .map(|(position, grant)| scope_clause(&grant.scope, position, values, alias))
         .collect();
     if clauses.is_empty() {
         "false".into()
@@ -519,8 +511,9 @@ fn visible_clause_raw(
     let clauses: Vec<_> = context
         .grants
         .iter()
-        .filter(|g| field.is_none_or(|f| g.read.contains(f)))
-        .map(|g| scope_clause(&g.scope, values, alias))
+        .enumerate()
+        .filter(|(_, g)| field.is_none_or(|f| g.read.contains(f)))
+        .map(|(position, g)| scope_clause(&g.scope, position, values, alias))
         .collect();
     if clauses.is_empty() {
         "false".into()

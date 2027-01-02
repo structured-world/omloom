@@ -108,6 +108,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         before.bytes.iter().sum::<u64>(),
         before.rows.iter().sum::<u64>()
     );
+    target_grant_case(&policy, &context, count, memory_mib * 1_048_576)?;
     level_case(&policy, &context, count, memory_mib * 1_048_576)?;
     wide_neighbour_case(&policy, &context, count, memory_mib * 1_048_576)?;
     defined_search_case(&policy, &context, count, memory_mib * 1_048_576)?;
@@ -703,6 +704,85 @@ fn level_case(
     }
     scoped_search(&execute, &rack)?;
     assert_eq!(store.usage()?, before, "Browsing must not write");
+    Ok(())
+}
+
+/// Reads `count` devices under one grant of a few and of `count` resources by name, half of
+/// which are present.
+fn target_grant_case(
+    policy: &Policy,
+    context: &Context,
+    count: usize,
+    memory: u64,
+) -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let store = Store::open_with_query_memory(directory.path(), policy.clone(), memory)?;
+    let run = |context: &Context, command| {
+        store.workspace(
+            context,
+            api::Request {
+                command: Some(command),
+                working: Some(api::WorkingContext::default()),
+            },
+            100,
+        )
+    };
+    import_devices(&|command| run(context, command), None, "edge", count)?;
+    let listing = api::Query {
+        limit: 100,
+        columns: vec!["name".into()],
+        ..Default::default()
+    };
+    let mut targets = Vec::with_capacity(count);
+    let mut query = listing.clone();
+    while targets.len() < count / 2 {
+        let reply = run(context, api::request::Command::Query(query.clone()))?;
+        let Some(api::reply::Result::Page(page)) = reply.result else {
+            return Err("Expected page".into());
+        };
+        for target in page.items.iter().filter_map(|item| item.target.as_ref()) {
+            targets.push(omloom_contracts::ids::AssetRef::try_from(target)?);
+        }
+        query.cursor = page.next;
+    }
+    targets.truncate(count / 2);
+    targets.resize_with(count, || omloom_contracts::ids::AssetRef {
+        asset: omloom_contracts::ids::AssetId::generate(),
+        incarnation: omloom_contracts::ids::IncarnationId::generate(),
+    });
+    let before = store.usage()?;
+    for length in [1, 32, count] {
+        let shown = length.min(count / 2);
+        let narrow = Context {
+            grants: vec![Grant {
+                scope: Scope::Targets(targets[..length].to_vec()),
+                read: Fields::All,
+                write: Fields::Selected(Vec::new()),
+                writable: false,
+            }],
+            ..context.clone()
+        };
+        for search in ["", "edge"] {
+            limited_page(&format!("granted={length} query={search:?}"), 30, || {
+                let command = api::request::Command::Query(api::Query {
+                    search: search.into(),
+                    limit: 25,
+                    ..listing.clone()
+                });
+                let reply = run(&narrow, command)?;
+                let bytes = reply.encoded_len();
+                let Some(api::reply::Result::Page(page)) = reply.result else {
+                    return Err("Expected page".into());
+                };
+                assert_eq!(page.total, shown as u64);
+                Ok(bytes)
+            })?;
+        }
+        println!("granted={length}, the first level:");
+        let execute = |command| run(&narrow, command);
+        top_level(&execute, api::View::Hardware, shown.min(25))?;
+    }
+    assert_eq!(store.usage()?, before, "Retrieval must not write");
     Ok(())
 }
 
