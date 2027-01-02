@@ -50,7 +50,11 @@ fn write(
         }),
     )
 }
-fn read(store: &Store, actor: &Context, target: &wire::AssetRef) -> Result<api::Detail, Error> {
+pub(super) fn read(
+    store: &Store,
+    actor: &Context,
+    target: &wire::AssetRef,
+) -> Result<api::Detail, Error> {
     match call(
         store,
         actor,
@@ -78,6 +82,63 @@ fn of_private_model() -> wire::Field {
     }
 }
 
+/// A device of the private model with a part in its only bay and an installed system.
+pub(super) struct Twin {
+    pub(super) device: wire::AssetRef,
+    pub(super) bay: wire::AssetRef,
+    pub(super) disk: wire::AssetRef,
+    pub(super) system: wire::AssetRef,
+}
+
+/// Two devices of one private model whose systems run one release, and that release.
+pub(super) fn twins(
+    store: &Store,
+    actor: &Context,
+) -> Result<(wire::AssetRef, [Twin; 2]), Box<dyn std::error::Error>> {
+    let release = create(store, actor, K::SoftwareRelease, "Router OS 7")?;
+    let product = create(store, actor, K::SoftwareProduct, "Router OS")?;
+    software::link(store, &release, &product, wire::RelationKind::ReleaseOf)?;
+    let twin = |name: &str| -> Result<Twin, Box<dyn std::error::Error>> {
+        let device = create(store, actor, K::Device, name)?;
+        let inventory = || -> Result<u64, Error> {
+            Ok(store.usage()?.rows[omloom_store::Class::Inventory as usize])
+        };
+        let rows = inventory()?;
+        write(store, actor, &device, vec![of_private_model()])?;
+        assert_eq!(inventory()?, rows, "a model is only referred to");
+        let bay = physical::position_fixture(
+            store,
+            actor,
+            device.clone(),
+            "disk/1",
+            api::PhysicalComponentKind::Disk,
+        )?;
+        let disk = create(store, actor, K::PhysicalComponent, &format!("{name} disk"))?;
+        software::link(store, &disk, &bay, wire::RelationKind::InstalledIn)?;
+        let system = create(
+            store,
+            actor,
+            K::SoftwareInstallation,
+            &format!("{name} system"),
+        )?;
+        software::link(store, &device, &system, wire::RelationKind::Contains)?;
+        software::link(
+            store,
+            &system,
+            &release,
+            wire::RelationKind::InstalledRelease,
+        )?;
+        Ok(Twin {
+            device,
+            bay,
+            disk,
+            system,
+        })
+    };
+    let pair = [twin("left")?, twin("right")?];
+    Ok((release, pair))
+}
+
 // Devices of one model share its reference and nothing else: naming the model stores no
 // resource for it, equally named bays stay apart with their own parts, and a device that
 // matches no model stays usable. Two installations of a release share that release.
@@ -86,47 +147,7 @@ fn devices_of_one_model_keep_their_own_bays_and_parts() -> TestResult {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path(), policy())?;
     let actor = operator();
-    let release = create(&store, &actor, K::SoftwareRelease, "Router OS 7")?;
-    let product = create(&store, &actor, K::SoftwareProduct, "Router OS")?;
-    software::link(&store, &release, &product, wire::RelationKind::ReleaseOf)?;
-    let mut twins = Vec::new();
-    for name in ["left", "right"] {
-        let device = create(&store, &actor, K::Device, name)?;
-        let inventory = |store: &Store| -> Result<u64, Error> {
-            Ok(store.usage()?.rows[omloom_store::Class::Inventory as usize])
-        };
-        let rows = inventory(&store)?;
-        write(&store, &actor, &device, vec![of_private_model()])?;
-        assert_eq!(inventory(&store)?, rows, "a model is only referred to");
-        let bay = physical::position_fixture(
-            &store,
-            &actor,
-            device.clone(),
-            "disk/1",
-            api::PhysicalComponentKind::Disk,
-        )?;
-        let disk = create(
-            &store,
-            &actor,
-            K::PhysicalComponent,
-            &format!("{name} disk"),
-        )?;
-        software::link(&store, &disk, &bay, wire::RelationKind::InstalledIn)?;
-        let system = create(
-            &store,
-            &actor,
-            K::SoftwareInstallation,
-            &format!("{name} system"),
-        )?;
-        software::link(&store, &device, &system, wire::RelationKind::Contains)?;
-        software::link(
-            &store,
-            &system,
-            &release,
-            wire::RelationKind::InstalledRelease,
-        )?;
-        twins.push((device, bay, disk, system));
-    }
+    let (release, twins) = twins(&store, &actor)?;
     let unmatched = create(&store, &actor, K::Device, "unlabelled")?;
     drop(store);
 
@@ -143,8 +164,14 @@ fn devices_of_one_model_keep_their_own_bays_and_parts() -> TestResult {
             .filter_map(|relation| relation.to)
             .collect())
     };
-    assert_ne!(twins[0].1, twins[1].1, "equal bay names are two bays");
-    for (device, bay, disk, system) in &twins {
+    assert_ne!(twins[0].bay, twins[1].bay, "equal bay names are two bays");
+    for Twin {
+        device,
+        bay,
+        disk,
+        system,
+    } in &twins
+    {
         assert_eq!(model(device)?, Some(of_private_model()));
         assert_eq!(
             far_ends(disk, wire::RelationKind::InstalledIn)?,

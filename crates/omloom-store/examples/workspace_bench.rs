@@ -1,9 +1,14 @@
 //! Reproducible current-workspace qualification through the actual bounded import API.
-use omloom_contracts::{wire::AssetKind, workspace as api};
+use coordinode_storage::engine::tap::{Tapped, WriteTap};
+use omloom_contracts::{
+    wire::{AssetKind, AssetRef, Field, field},
+    workspace as api,
+};
 use omloom_store::{Budget, CLASSES, Policy, Store, workspace::*};
 use prost::Message;
 use std::{
     error::Error,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 fn main() -> Result<(), Box<dyn Error>> {
@@ -67,56 +72,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         )
     };
     let start = Instant::now();
-    for base in (0..count).step_by(128) {
-        let mut csv = String::from("external_id,name\n");
-        for index in base..(base + 128).min(count) {
-            csv.push_str(&format!("host-{index},edge-{index:05}\n"));
-        }
-        let response = execute(api::request::Command::Import(api::Import {
-            csv,
-            source: "qualification".into(),
-            kind: AssetKind::Device as i32,
-            mappings: vec![api::Mapping {
-                source: "name".into(),
-                field: "name".into(),
-            }],
-            ..Default::default()
-        }))
-        .map_err(|error| format!("Preview at row {base}: {error}"))?;
-        let Some(api::reply::Result::Preview(preview)) = response.result else {
-            return Err("Expected preview".into());
-        };
-        execute(api::request::Command::Import(api::Import {
-            preview: Some(preview.id.ok_or("Invalid fixture CSV")?),
-            ..Default::default()
-        }))
-        .map_err(|error| format!("Accept at row {base}: {error}"))?;
-        if base % 1024 == 0 {
-            println!("Accepted {} resources", (base + 128).min(count));
-        }
-    }
+    import_devices(&execute, None, "edge", count)?;
     println!("Seeded {count} resources in {:?}", start.elapsed());
     store.diagnostic_database().persist()?;
-    let mut taps = Vec::new();
-    for partition in coordinode_storage::engine::partition::Partition::all() {
-        let (tap, _) = store
-            .diagnostic_database()
-            .engine()
-            .tap_writes(*partition)?;
-        taps.push(tap);
-    }
+    let writes = Writes::watch(&store)?;
     let before = store.usage()?;
-    let syncs = store.diagnostic_database().engine().journal_syncs();
     for search in ["", "edge-00042", "edge"] {
-        let mut samples = Vec::with_capacity(30);
-        for _ in 0..30 {
-            let start = Instant::now();
+        limited_page(&format!("query={search:?}"), 30, || {
             let response = execute(api::request::Command::Query(api::Query {
                 limit: 25,
                 search: search.into(),
                 columns: vec!["name".into()],
                 ..Default::default()
             }))?;
+            let bytes = response.encoded_len();
             let Some(api::reply::Result::Page(page)) = response.result else {
                 return Err("Expected page".into());
             };
@@ -125,40 +94,23 @@ fn main() -> Result<(), Box<dyn Error>> {
             } else {
                 assert_eq!(page.total, count as u64);
             }
-            samples.push(start.elapsed());
-        }
-        samples.sort_unstable();
-        println!(
-            "query={search:?} P50={:?} P95={:?} P99={:?}",
-            samples[15], samples[28], samples[29]
-        );
+            Ok(bytes)
+        })?;
     }
     // Nothing here has an owner, so every resource starts the hierarchy.
     for view in [api::View::Hardware, api::View::Overview] {
         top_level(&execute, view, 25)?;
     }
     assert_eq!(store.usage()?, before, "Retrieval must not write");
-    for tap in taps {
-        let writes = tap.take();
-        assert_eq!(
-            writes,
-            coordinode_storage::engine::tap::Tapped::Keys(Vec::new()),
-            "Unexpected {:?} write during retrieval: {writes:?}",
-            tap.partition()
-        );
-    }
-    assert_eq!(
-        store.diagnostic_database().engine().journal_syncs(),
-        syncs,
-        "Retrieval must not sync the journal"
-    );
+    writes.assert_none()?;
     println!(
         "logical bytes={} rows={}",
         before.bytes.iter().sum::<u64>(),
         before.rows.iter().sum::<u64>()
     );
     level_case(&policy, &context, count, memory_mib * 1_048_576)?;
-    defined_search_case(&policy, &context, count)?;
+    wide_neighbour_case(&policy, &context, count, memory_mib * 1_048_576)?;
+    defined_search_case(&policy, &context, count, memory_mib * 1_048_576)?;
     projection_cases(&policy, &context)?;
     network_case(&policy, &context)?;
     responsibility_case(&policy, &context)?;
@@ -167,17 +119,266 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Reads one page `samples` times and fails when its P99 exceeds the browse limit.
+/// What reaches the storage of one store: the keys of every partition and the journal syncs.
+struct Writes<'a> {
+    store: &'a Store,
+    taps: Vec<WriteTap>,
+    syncs: u64,
+}
+
+impl<'a> Writes<'a> {
+    fn watch(store: &'a Store) -> Result<Self, Box<dyn Error>> {
+        let engine = store.diagnostic_database().engine();
+        let mut taps = Vec::new();
+        for partition in coordinode_storage::engine::partition::Partition::all() {
+            taps.push(engine.tap_writes(*partition)?.0);
+        }
+        let syncs = engine.journal_syncs().ok_or("Expected a journal")?;
+        Ok(Self { store, taps, syncs })
+    }
+
+    /// Distinct keys and journal syncs since the start.
+    fn finish(self) -> Result<(usize, u64), Box<dyn Error>> {
+        let mut keys = 0;
+        for tap in self.taps {
+            match tap.take() {
+                Tapped::Keys(written) => keys += written.len(),
+                Tapped::Replaced => {
+                    return Err(format!("{:?} was replaced", tap.partition()).into());
+                }
+            }
+        }
+        let engine = self.store.diagnostic_database().engine();
+        let syncs = engine.journal_syncs().ok_or("Expected a journal")?;
+        Ok((keys, syncs - self.syncs))
+    }
+
+    fn assert_none(self) -> Result<(), Box<dyn Error>> {
+        let (keys, syncs) = self.finish()?;
+        assert_eq!((keys, syncs), (0, 0), "Retrieval must not write");
+        Ok(())
+    }
+}
+
+/// Imports `count` devices named after `prefix`, in `parent` when there is one.
+fn import_devices(
+    execute: &impl Fn(api::request::Command) -> Result<api::Reply, omloom_store::Error>,
+    parent: Option<&AssetRef>,
+    prefix: &str,
+    count: usize,
+) -> Result<(), Box<dyn Error>> {
+    use api::{reply::Result as Reply, request::Command};
+    for base in (0..count).step_by(128) {
+        let mut csv = String::from("external_id,name\n");
+        for index in base..(base + 128).min(count) {
+            csv.push_str(&format!("{prefix}-host-{index},{prefix}-{index:05}\n"));
+        }
+        let response = execute(Command::Import(api::Import {
+            csv,
+            source: "qualification".into(),
+            kind: AssetKind::Device as i32,
+            mappings: vec![api::Mapping {
+                source: "name".into(),
+                field: "name".into(),
+            }],
+            parent: parent.cloned(),
+            ..Default::default()
+        }))
+        .map_err(|error| format!("Preview at row {base}: {error}"))?;
+        let Some(Reply::Preview(preview)) = response.result else {
+            return Err("Expected preview".into());
+        };
+        execute(Command::Import(api::Import {
+            preview: Some(preview.id.ok_or("Invalid fixture CSV")?),
+            ..Default::default()
+        }))
+        .map_err(|error| format!("Accept at row {base}: {error}"))?;
+    }
+    Ok(())
+}
+
+fn named(kind: AssetKind, name: &str, parent: Option<&AssetRef>) -> api::request::Command {
+    api::request::Command::Write(api::Write {
+        kind: kind as i32,
+        parent: parent.cloned(),
+        changes: vec![Field {
+            name: "name".into(),
+            value: Some(field::Value::Text(name.into())),
+        }],
+        ..Default::default()
+    })
+}
+
+fn created(reply: api::Reply) -> Result<AssetRef, Box<dyn Error>> {
+    let Some(api::reply::Result::Mutation(saved)) = reply.result else {
+        return Err("Expected resource".into());
+    };
+    saved
+        .targets
+        .into_iter()
+        .next()
+        .ok_or_else(|| "Expected target".into())
+}
+
+/// Reads and edits a rack of 25 devices beside one of `count`: the small rack must cost the
+/// same whatever its neighbour holds, and the large one what its page shows.
+fn wide_neighbour_case(
+    policy: &Policy,
+    context: &Context,
+    count: usize,
+    memory: u64,
+) -> Result<(), Box<dyn Error>> {
+    use api::request::Command;
+    const SHOWN: usize = 25;
+    const EDITS: usize = 30;
+    /// A scope of this many resources, its root included, has to be listed.
+    const LISTED_SCOPE: usize = 1024;
+    let directory = tempfile::tempdir()?;
+    let mut store = Store::open_with_query_memory(directory.path(), policy.clone(), memory)?;
+    store.set_diagnostic_query_check(print_access);
+    let execute = |command| {
+        store.workspace(
+            context,
+            api::Request {
+                command: Some(command),
+                working: Some(api::WorkingContext::default()),
+            },
+            100,
+        )
+    };
+    let fixed = created(execute(named(AssetKind::Rack, "R07", None))?)?;
+    let wide = created(execute(named(AssetKind::Rack, "R08", None))?)?;
+    import_devices(&execute, Some(&fixed), "fixed", SHOWN)?;
+    import_devices(&execute, Some(&wide), "wide", count)?;
+    store.diagnostic_database().persist()?;
+
+    let level = |rack: &AssetRef| -> Result<usize, Box<dyn Error>> {
+        let page = level_page(&execute, api::View::Hardware, Some(rack.clone()), None)?;
+        assert_eq!(page.items.len(), SHOWN);
+        Ok(page.encoded_len())
+    };
+    let scope = |rack: &AssetRef| -> Result<usize, Box<dyn Error>> {
+        let reply = execute(Command::Query(api::Query {
+            limit: SHOWN as u32,
+            roots: vec![rack.clone()],
+            kinds: vec![AssetKind::Device as i32],
+            columns: vec!["name".into()],
+            ..Default::default()
+        }))?;
+        let bytes = reply.encoded_len();
+        let Some(api::reply::Result::Page(page)) = reply.result else {
+            return Err("Expected page".into());
+        };
+        assert_eq!(page.items.len(), SHOWN);
+        Ok(bytes)
+    };
+    let card = |rack: &AssetRef| -> Result<usize, Box<dyn Error>> {
+        let reply = execute(Command::Read(api::Read {
+            target: Some(rack.clone()),
+            ..Default::default()
+        }))?;
+        Ok(reply.encoded_len())
+    };
+    type Read<'a> = &'a dyn Fn(&AssetRef) -> Result<usize, Box<dyn Error>>;
+    let reads: [(&str, Read); 3] = [("level", &level), ("scope", &scope), ("card", &card)];
+    let before = store.usage()?;
+    for (rack, target) in [("fixed", &fixed), ("wide", &wide)] {
+        for (name, read) in reads {
+            println!("plans of {rack} rack {name} beside {count}:");
+            SHOW_ACCESS.store(true, Ordering::Relaxed);
+            let shown = read(target);
+            SHOW_ACCESS.store(false, Ordering::Relaxed);
+            if let Err(error) = shown {
+                // A wider list may be refused, which is no page and has no time of its own.
+                let limited = matches!(error.downcast_ref(), Some(omloom_store::Error::Limit));
+                if limited && (rack, name) == ("wide", "scope") && count + 1 > LISTED_SCOPE {
+                    println!("{rack} rack {name} beside {count} REFUSED: Limit, not measured");
+                    continue;
+                }
+                return Err(error);
+            }
+            let writes = Writes::watch(&store)?;
+            limited_page(&format!("{rack} rack {name} beside {count}"), 100, || {
+                read(target)
+            })?;
+            writes.assert_none()?;
+        }
+    }
+    assert_eq!(store.usage()?, before, "Retrieval must not write");
+
+    let device = created(execute(named(AssetKind::Device, "edited", Some(&fixed)))?)?;
+    let identity = (&device).try_into().map_err(|_| "Invalid reference")?;
+    let revision = std::cell::Cell::new(store.asset(identity)?.revision);
+    let rename = || -> Result<usize, Box<dyn Error>> {
+        let Command::Write(change) = named(
+            AssetKind::Device,
+            &format!("edited-{}", revision.get()),
+            None,
+        ) else {
+            return Err("Expected write".into());
+        };
+        let reply = execute(Command::Write(api::Write {
+            target: Some(device.clone()),
+            expected: Some(revision.get()),
+            ..change
+        }))?;
+        revision.set(revision.get() + 1);
+        Ok(reply.encoded_len())
+    };
+    let add = || -> Result<usize, Box<dyn Error>> {
+        Ok(execute(named(AssetKind::Device, "added", Some(&wide)))?.encoded_len())
+    };
+    type Edit<'a> = &'a dyn Fn() -> Result<usize, Box<dyn Error>>;
+    let edits: [(&str, Edit); 2] = [
+        ("rename in fixed rack", &rename),
+        ("add to wide rack", &add),
+    ];
+    for (name, edit) in edits {
+        let logical = store.usage()?.bytes.iter().sum::<u64>();
+        let writes = Writes::watch(&store)?;
+        limited_page(&format!("{name} beside {count}"), EDITS, edit)?;
+        let (keys, syncs) = writes.finish()?;
+        let grown = store.usage()?.bytes.iter().sum::<u64>() - logical;
+        println!(
+            "{name} beside {count}: {EDITS} edits wrote {keys} keys in {syncs} syncs, logical bytes +{grown}"
+        );
+    }
+    Ok(())
+}
+
+/// Set for the one untimed read of each kind whose plans are printed.
+static SHOW_ACCESS: AtomicBool = AtomicBool::new(false);
+
+/// Prints how the executed statement reaches its data.
+fn print_access(db: &coordinode_embed::Database, statement: &str) {
+    if !SHOW_ACCESS.load(Ordering::Relaxed) {
+        return;
+    }
+    match db.explain_plan(statement, None) {
+        Ok(plan) => {
+            for line in plan.explain().lines() {
+                if line.contains("Scan(") || line.contains("Traverse(") {
+                    println!("  {}", line.trim());
+                }
+            }
+        }
+        Err(error) => println!("  no plan: {error}"),
+    }
+}
+
+/// Repeats one operation, which answers with the size of its reply, `samples` times and fails
+/// when its P99 exceeds the browse limit.
 fn limited_page(
     name: &str,
     samples: usize,
-    read: impl Fn() -> Result<(), Box<dyn Error>>,
+    read: impl Fn() -> Result<usize, Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     const LIMIT: Duration = Duration::from_secs(2);
     let mut elapsed = Vec::with_capacity(samples);
+    let mut bytes = 0;
     for _ in 0..samples {
         let start = Instant::now();
-        read()?;
+        bytes = read()?;
         elapsed.push(start.elapsed());
     }
     elapsed.sort_unstable();
@@ -185,7 +386,7 @@ fn limited_page(
     let quantile = |percent: usize| elapsed[(samples * percent).div_ceil(100) - 1];
     let p99 = quantile(99);
     println!(
-        "{name} P50={:?} P95={:?} P99={p99:?}",
+        "{name} P50={:?} P95={:?} P99={p99:?} reply_bytes={bytes}",
         quantile(50),
         quantile(95)
     );
@@ -201,10 +402,11 @@ fn defined_search_case(
     policy: &Policy,
     context: &Context,
     count: usize,
+    memory: u64,
 ) -> Result<(), Box<dyn Error>> {
     use api::{reply::Result as Reply, request::Command};
     let directory = tempfile::tempdir()?;
-    let store = Store::open(directory.path(), policy.clone())?;
+    let store = Store::open_with_query_memory(directory.path(), policy.clone(), memory)?;
     let execute = |command| -> Result<Reply, Box<dyn Error>> {
         let request = api::Request {
             command: Some(command),
@@ -268,7 +470,7 @@ fn defined_search_case(
                 return Err("Expected presence".into());
             };
             assert!(found.present);
-            Ok(())
+            Ok(found.encoded_len())
         })?;
         limited_page(&format!("defined {search} page"), 30, || {
             let Reply::BrowsePage(page) = execute(Command::Browse(api::Browse {
@@ -279,7 +481,7 @@ fn defined_search_case(
                 return Err("Expected page".into());
             };
             assert_eq!(page.items.len(), matching.min(25));
-            Ok(())
+            Ok(page.encoded_len())
         })?;
     }
     Ok(())
@@ -364,7 +566,7 @@ fn responsibility_case(policy: &Policy, context: &Context) -> Result<(), Box<dyn
             return Err("Expected page".into());
         };
         assert_eq!((page.total, page.items.len()), (250, 25));
-        Ok(())
+        Ok(page.encoded_len())
     })
 }
 
@@ -420,7 +622,7 @@ fn deep_roots_case(policy: &Policy, context: &Context) -> Result<(), Box<dyn Err
         };
         assert_eq!(page.root_paths.len(), MAX_BULK);
         assert!(page.focus_path.is_some());
-        Ok(())
+        Ok(page.encoded_len())
     })
 }
 
@@ -470,7 +672,7 @@ fn prefix_case(policy: &Policy, context: &Context) -> Result<(), Box<dyn Error>>
             return Err("Expected page".into());
         };
         assert_eq!((page.total, page.items.len()), (100, 25));
-        Ok(())
+        Ok(page.encoded_len())
     })
 }
 
@@ -481,7 +683,6 @@ fn level_case(
     count: usize,
     memory: u64,
 ) -> Result<(), Box<dyn Error>> {
-    use api::{reply::Result as Reply, request::Command};
     let directory = tempfile::tempdir()?;
     let store = Store::open_with_query_memory(directory.path(), policy.clone(), memory)?;
     let execute = |command| {
@@ -494,43 +695,8 @@ fn level_case(
             100,
         )
     };
-    let Some(Reply::Mutation(created)) = execute(Command::Write(api::Write {
-        kind: AssetKind::Rack as i32,
-        changes: vec![omloom_contracts::wire::Field {
-            name: "name".into(),
-            value: Some(omloom_contracts::wire::field::Value::Text("R07".into())),
-        }],
-        ..Default::default()
-    }))?
-    .result
-    else {
-        return Err("Expected rack".into());
-    };
-    let rack = created.targets[0].clone();
-    for base in (0..count).step_by(128) {
-        let mut csv = String::from("external_id,name\n");
-        for index in base..(base + 128).min(count) {
-            csv.push_str(&format!("host-{index},edge-{index:05}\n"));
-        }
-        let response = execute(Command::Import(api::Import {
-            csv,
-            source: "qualification".into(),
-            kind: AssetKind::Device as i32,
-            mappings: vec![api::Mapping {
-                source: "name".into(),
-                field: "name".into(),
-            }],
-            parent: Some(rack.clone()),
-            ..Default::default()
-        }))?;
-        let Some(Reply::Preview(preview)) = response.result else {
-            return Err("Expected preview".into());
-        };
-        execute(Command::Import(api::Import {
-            preview: Some(preview.id.ok_or("Invalid fixture CSV")?),
-            ..Default::default()
-        }))?;
-    }
+    let rack = created(execute(named(AssetKind::Rack, "R07", None))?)?;
+    import_devices(&execute, Some(&rack), "edge", count)?;
     let before = store.usage()?;
     for view in [api::View::Hardware, api::View::Overview] {
         browse_level(&execute, view, &rack, count)?;
@@ -586,18 +752,11 @@ fn top_level(
     view: api::View,
     shown: usize,
 ) -> Result<(), Box<dyn Error>> {
-    let mut samples = Vec::with_capacity(9);
-    for _ in 0..9 {
-        let start = Instant::now();
-        assert_eq!(level_page(execute, view, None, None)?.items.len(), shown);
-        samples.push(start.elapsed());
-    }
-    samples.sort_unstable();
-    println!(
-        "level {view:?} top shown={shown} P50={:?} max={:?}",
-        samples[4], samples[8]
-    );
-    Ok(())
+    limited_page(&format!("level {view:?} top shown={shown}"), 30, || {
+        let page = level_page(execute, view, None, None)?;
+        assert_eq!(page.items.len(), shown);
+        Ok(page.encoded_len())
+    })
 }
 
 /// The request of the navigator in the browser, with everything its rows show.
@@ -720,10 +879,8 @@ fn projection_cases(policy: &Policy, context: &Context) -> Result<(), Box<dyn Er
             }
         }
         let before = store.usage()?;
-        let mut samples = Vec::with_capacity(9);
-        let mut bytes = 0;
-        for _ in 0..9 {
-            let start = Instant::now();
+        let name = if wide { "wide" } else { "unplaced" };
+        limited_page(&format!("projection={name}"), 30, || {
             let response = execute(Command::Query(api::Query {
                 limit: 25,
                 columns: columns.clone(),
@@ -731,20 +888,13 @@ fn projection_cases(policy: &Policy, context: &Context) -> Result<(), Box<dyn Er
                 include_context: wide,
                 ..Default::default()
             }))?;
-            samples.push(start.elapsed());
-            bytes = response.encoded_len();
+            let bytes = response.encoded_len();
             let Some(Reply::Page(page)) = response.result else {
                 return Err("Expected page".into());
             };
             assert_eq!(page.total, parents);
-        }
-        samples.sort_unstable();
-        println!(
-            "projection={} P50={:?} reply_bytes={bytes} logical_bytes={}",
-            if wide { "wide" } else { "unplaced" },
-            samples[4],
-            before.bytes.iter().sum::<u64>()
-        );
+            Ok(bytes)
+        })?;
         assert_eq!(store.usage()?, before);
     }
     Ok(())
@@ -797,23 +947,13 @@ fn network_case(policy: &Policy, context: &Context) -> Result<(), Box<dyn Error>
         }))?;
     }
     let before = store.usage()?;
-    let mut samples = Vec::with_capacity(9);
-    let mut bytes = 0;
-    for _ in 0..9 {
-        let start = Instant::now();
+    limited_page("projection=network", 30, || {
         let reply = execute(Command::Read(api::Read {
             target: Some(target.clone()),
             ..Default::default()
         }))?;
-        samples.push(start.elapsed());
-        bytes = reply.encoded_len();
-    }
-    samples.sort_unstable();
-    println!(
-        "projection=network P50={:?} reply_bytes={bytes} logical_bytes={}",
-        samples[4],
-        before.bytes.iter().sum::<u64>()
-    );
+        Ok(reply.encoded_len())
+    })?;
     assert_eq!(store.usage()?, before);
     Ok(())
 }

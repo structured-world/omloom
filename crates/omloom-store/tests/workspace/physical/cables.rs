@@ -90,6 +90,138 @@ fn wiring_completion_rechecks_changed_port_mating() -> TestResult {
     Ok(())
 }
 
+/// Two sources that disagree about the model of a device.
+fn disputed_model(store: &Store, device: &wire::AssetRef) -> TestResult {
+    let mut record = store.asset(AssetRef::try_from(device).map_err(|_| Error::Invalid)?)?;
+    record.observed = [(100, "DL120"), (200, "DL160")]
+        .map(|(at, model)| {
+            let source = omloom_contracts::ids::SourceId::generate().to_string();
+            observation(&source, at, vec![text_field("model", model)])
+        })
+        .to_vec();
+    let expected = record.revision;
+    store.refresh_asset(
+        &admit(wire::record::Body::Asset(record)),
+        expected,
+        store.usage()?.revision,
+        "fixture",
+        200,
+    )?;
+    Ok(())
+}
+
+// A connector declaration changed after the store was opened again stops only the wiring that
+// relied on it: the twin of the same model keeps its parts, its system, what its sources
+// reported and a reservation it can still complete.
+#[test]
+fn a_changed_connector_after_reopen_stops_only_its_own_wiring() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let (_, twins) = equipment::twins(&store, &actor)?;
+    let socket = |port: &wire::AssetRef, mating| {
+        api::physical::Action::Define(api::PhysicalDefinitionEdit {
+            definition: Some(api::PhysicalDefinition {
+                target: Some(port.clone()),
+                basis: "Measured connector interface".into(),
+                mating: Some(mating),
+                ..Default::default()
+            }),
+        })
+    };
+    let mut wired = Vec::new();
+    for twin in &twins {
+        disputed_model(&store, &twin.device)?;
+        let port = create(&store, &actor, K::Port, "Uplink")?;
+        software::link(&store, &twin.device, &port, wire::RelationKind::HasPort)?;
+        physical(
+            &store,
+            &actor,
+            socket(&port, mating(api::PhysicalMatingRole::SideB)),
+        )?;
+        let cable = create(&store, &actor, K::Cable, "Uplink cable")?;
+        let mut end = edit(&cable, "A");
+        end.end.as_mut().ok_or(Error::Corrupt)?.mating =
+            Some(mating(api::PhysicalMatingRole::SideA));
+        let saved = physical(&store, &actor, api::physical::Action::CableEnd(end))?
+            .cable_ends
+            .pop()
+            .ok_or(Error::Missing)?;
+        let plan = wiring_plan(
+            &store,
+            &actor,
+            &cable,
+            saved.revision,
+            api::physical_wiring::After::Port(port.clone()),
+            api::PhysicalWiringIntent::Preserve,
+        )?;
+        let reserved = reserve(&store, &actor, plan)?.plan.ok_or(Error::Missing)?;
+        wired.push((port, cable, reserved));
+    }
+    drop(store);
+
+    let store = Store::open(dir.path(), policy())?;
+    let [left, right] = &twins;
+    let kept = || -> Result<Vec<api::Detail>, Error> {
+        [
+            &left.device,
+            &left.disk,
+            &left.system,
+            &right.device,
+            &right.disk,
+            &right.system,
+            &wired[1].0,
+            &wired[1].1,
+        ]
+        .into_iter()
+        .map(|resource| {
+            // The revision of the snapshot moves with every write anywhere.
+            let detail = equipment::read(&store, &actor, resource)?;
+            Ok(api::Detail {
+                revision: 0,
+                ..detail
+            })
+        })
+        .collect()
+    };
+    let before = kept()?;
+    assert_eq!(before[0].observed.len(), 2, "both sources are kept");
+    assert_eq!(before[3].observed.len(), 2, "both sources are kept");
+
+    let (port, _, reserved) = &wired[0];
+    // The same profile key under another basis is not comparable, so nothing is known.
+    let mut rebased = mating(api::PhysicalMatingRole::SideB);
+    rebased.profile.as_mut().ok_or("profile")?.basis = "Measured connector pair revision 2".into();
+    physical(&store, &actor, socket(port, rebased))?;
+    assert!(matches!(
+        report(&store, &actor, reserved, false),
+        Err(Error::Incomplete)
+    ));
+    // Equal sides under an equal basis are known not to fit.
+    physical(
+        &store,
+        &actor,
+        socket(port, mating(api::PhysicalMatingRole::SideA)),
+    )?;
+    assert!(matches!(
+        report(&store, &actor, reserved, false),
+        Err(Error::Conflict)
+    ));
+    assert_eq!(kept()?, before);
+
+    let (port, cable, reserved) = &wired[1];
+    let completed = report(&store, &actor, reserved, false)?;
+    assert_eq!(completed.state, api::PhysicalPlanState::Completed as i32);
+    let end = ends(&store, &actor, cable, None)?
+        .cable_ends
+        .pop()
+        .ok_or(Error::Missing)?;
+    assert!(
+        matches!(end.attachment, Some(api::physical_cable_end::Attachment::Connected(ref value)) if value.port.as_ref() == Some(port))
+    );
+    Ok(())
+}
+
 // A breakout remains one adopted assembly with explicit internal paths, not cloned cables.
 #[test]
 fn breakout_channels_have_two_ends_and_one_assembly_identity() -> TestResult {
