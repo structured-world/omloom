@@ -231,6 +231,8 @@ fn wide_neighbour_case(
     use api::request::Command;
     const SHOWN: usize = 25;
     const EDITS: usize = 30;
+    /// The widest scope whose resources the store counts.
+    const COUNTED_SCOPE: usize = 1024;
     let directory = tempfile::tempdir()?;
     let mut store = Store::open_with_query_memory(directory.path(), policy.clone(), memory)?;
     store.set_diagnostic_query_check(print_access);
@@ -284,8 +286,18 @@ fn wide_neighbour_case(
         for (name, read) in reads {
             println!("plans of {rack} rack {name} beside {count}:");
             SHOW_ACCESS.store(true, Ordering::Relaxed);
-            read(target)?;
+            let shown = read(target);
             SHOW_ACCESS.store(false, Ordering::Relaxed);
+            if (rack, name) == ("wide", "scope") && count > COUNTED_SCOPE {
+                let refused = shown.expect_err("A wider scope must not be counted");
+                assert!(matches!(
+                    refused.downcast_ref(),
+                    Some(omloom_store::Error::Limit)
+                ));
+                println!("{rack} rack {name} beside {count} is refused as too wide");
+                continue;
+            }
+            shown?;
             let writes = Writes::watch(&store)?;
             limited_page(&format!("{rack} rack {name} beside {count}"), 100, || {
                 read(target)
