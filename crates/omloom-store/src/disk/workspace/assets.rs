@@ -1,4 +1,4 @@
-use super::*;
+use super::{projection::MAX_CONTEXT, *};
 
 mod childless;
 mod found;
@@ -44,12 +44,16 @@ struct RelationPage {
 }
 
 /// What the caller needs to learn about one authorized selection.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Reading {
+#[derive(Clone, Copy, PartialEq)]
+enum Reading<'a> {
     /// A page and the exact size of the selection.
     Counted,
     /// The page after a shown resource, and whether anything follows it.
-    Uncounted { after: Option<paging::Shown> },
+    Uncounted {
+        after: Option<paging::Shown>,
+        /// What each resource of the page is checked against, without filtering it.
+        scope: Option<&'a api::WorkingScope>,
+    },
     /// Whether the selection holds anything at all.
     Presence,
 }
@@ -338,45 +342,16 @@ impl Tx<'_> {
         roots: &[wire::AssetRef],
         focus: AssetRef,
     ) -> Result<()> {
-        let roots = roots
-            .iter()
-            .map(|r| parse_target(Some(r)).map(asset_key))
-            .collect::<Result<BTreeSet<_>>>()?;
-        let mut seen = BTreeSet::new();
-        let mut frontier = BTreeSet::from([asset_key(focus)]);
-        while !frontier.is_empty() {
-            if frontier.iter().any(|key| roots.contains(key)) {
-                return Ok(());
-            }
-            let mut next = BTreeSet::new();
-            for reverse in [false, true] {
-                let mut values = HashMap::new();
-                let owner = browse_clause(context, &mut values, Some(reverse), &[], &[]);
-                values.insert(
-                    "keys".into(),
-                    Value::Array(frontier.iter().map(text).collect()),
-                );
-                let path = ownership_match(false, reverse, &[]);
-                let rows = self.raw(&format!("UNWIND $keys AS key {path} WHERE {owner} RETURN DISTINCT p.asset_id AS key LIMIT 1025"), values)?;
-                for row in rows {
-                    next.insert(string(&row, "key")?);
-                }
-                if next.len() > 1024 {
-                    return Err(Error::Limit);
-                }
-            }
-            seen.extend(frontier);
-            frontier = next;
-            frontier.retain(|key| !seen.contains(key));
-            if seen.len() + frontier.len() > 1024 {
-                return Err(Error::Limit);
-            }
+        if self.owned_focuses(context, roots, &[focus])?.is_empty() {
+            return Err(Error::Denied);
         }
-        Err(Error::Denied)
+        Ok(())
     }
 
     // Expand the union of the selected subjects' ancestors once. Reverse links
     // propagate proven membership without rereading shared paths per subject.
+    // The bounds are those of the contexts of a page: a resource whose ways up
+    // can be shown can also be compared with a scope.
     pub(super) fn owned_focuses(
         &self,
         context: &Context,
@@ -392,7 +367,6 @@ impl Tx<'_> {
             .collect::<Result<BTreeSet<_>>>()?;
         let mut owned = roots;
         let mut children = BTreeMap::<String, BTreeSet<String>>::new();
-        let mut edge_count = 0usize;
         let mut seen = BTreeSet::new();
         let mut frontier = focuses
             .iter()
@@ -401,6 +375,7 @@ impl Tx<'_> {
             .collect::<BTreeSet<_>>();
         while !frontier.is_empty() {
             let mut next = BTreeSet::new();
+            let mut edges = 0;
             for reverse in [false, true] {
                 let mut values = HashMap::new();
                 let owner = browse_clause(context, &mut values, Some(reverse), &[], &[]);
@@ -409,22 +384,16 @@ impl Tx<'_> {
                     Value::Array(frontier.iter().map(text).collect()),
                 );
                 let path = ownership_match(false, reverse, &[]);
-                let rows=self.raw(&format!("UNWIND $keys AS key {path} WHERE {owner} RETURN DISTINCT p.asset_id AS parent, a.asset_id AS child LIMIT 1025"),values)?;
+                let rows = self.raw(&format!("UNWIND $keys AS key {path} WHERE {owner} RETURN DISTINCT p.asset_id AS parent, a.asset_id AS child LIMIT {}", MAX_CONTEXT + 1), values)?;
+                edges += rows.len();
+                if edges > MAX_CONTEXT {
+                    return Err(Error::Limit);
+                }
                 for row in rows {
                     let parent = string(&row, "parent")?;
                     let child = string(&row, "child")?;
-                    let edges = children.entry(parent.clone()).or_default();
-                    if !edges.contains(&child) {
-                        if edge_count == 1024 {
-                            return Err(Error::Limit);
-                        }
-                        edges.insert(child);
-                        edge_count += 1;
-                    }
+                    children.entry(parent.clone()).or_default().insert(child);
                     next.insert(parent);
-                }
-                if next.len() > 1024 {
-                    return Err(Error::Limit);
                 }
             }
             let mut proven = next
@@ -450,7 +419,7 @@ impl Tx<'_> {
             seen.extend(frontier);
             frontier = next;
             frontier.retain(|key| !seen.contains(key) && !owned.contains(key));
-            if seen.len() + frontier.len() > 1024 {
+            if seen.len() + frontier.len() > MAX_CONTEXT {
                 return Err(Error::Limit);
             }
         }
@@ -628,8 +597,21 @@ impl Store {
         if topology || query.cursor.is_some() {
             return Err(Error::Invalid);
         }
+        let scope = browse.scope.as_deref();
+        if let Some(scope) = scope {
+            let network = scope.network.as_ref();
+            if !query.include_context
+                || scope.roots.len() > 128
+                || network.is_some_and(|network| {
+                    network.include_topology || (network.unplaced && !network.sites.is_empty())
+                })
+            {
+                return Err(Error::Invalid);
+            }
+        }
         let after = browse.after.map(paging::Shown::try_from).transpose()?;
-        let selected = self.query_inventory(context, query, None, Reading::Uncounted { after })?;
+        let reading = Reading::Uncounted { after, scope };
+        let selected = self.query_inventory(context, query, None, reading)?;
         Ok(api::BrowsePage {
             items: selected.items,
             more: selected.more,
@@ -705,7 +687,7 @@ impl Store {
         context: &Context,
         mut query: api::Query,
         exact: Option<&BTreeSet<AssetRef>>,
-        reading: Reading,
+        reading: Reading<'_>,
     ) -> Result<Selected> {
         if query.search.len() > MAX_QUERY
             || query.roots.len() > 128
@@ -758,7 +740,10 @@ impl Store {
             _ => return Err(Error::Invalid),
         };
         let mut clauses = vec![visible_clause(context, None, &mut values)];
-        if let Reading::Uncounted { after: Some(shown) } = reading {
+        if let Reading::Uncounted {
+            after: Some(shown), ..
+        } = reading
+        {
             // Placed with the resource's own conditions, so that rows already shown
             // are dropped before any parent probe or join is paid for them.
             let boundary = paging::Boundary::read(&tx, context, shown, &sort, &values)?;
@@ -1562,10 +1547,20 @@ impl Store {
         } else if query.include_context {
             let mut hints = tx.item_contexts(context, &rows, &query)?;
             tx.workload_ownership(context, &rows, &mut hints)?;
-            if matches!(reading, Reading::Uncounted { .. }) {
+            if let Reading::Uncounted { scope, .. } = reading {
                 let childless = tx.childless(context, &rows, &portions.parents)?;
                 for hint in &mut hints {
                     hint.childless = childless.contains(&parse_target(hint.target.as_ref())?);
+                }
+                if let Some(scope) = scope {
+                    let held = match tx.held_by_scope(context, scope, &rows) {
+                        // A scope that is hidden, gone or replaced by now holds nothing.
+                        Err(Error::Denied | Error::Missing | Error::Conflict) => BTreeSet::new(),
+                        held => held?,
+                    };
+                    for hint in &mut hints {
+                        hint.outside_scope = !held.contains(&parse_target(hint.target.as_ref())?);
+                    }
                 }
             }
             hints

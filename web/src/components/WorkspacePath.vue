@@ -35,6 +35,8 @@ const props = defineProps<{
   matching: boolean;
   /** The tree is a screen of its own and opens from here. */
   navigable: boolean;
+  /** The card was opened from a scope that does not hold it. */
+  outside: boolean;
 }>();
 const emit = defineEmits<{
   navigate: [];
@@ -44,6 +46,8 @@ const emit = defineEmits<{
   open: [target: AssetRef, words?: Distinction | undefined];
   contents: [];
   clear: [];
+  /** Back to the scope that the card was opened from. */
+  return: [];
 }>();
 const { t } = useI18n();
 const { compact } = useWorkspaceWidth();
@@ -253,6 +257,17 @@ defineExpose({
       @click="emit('navigate')"
     />
     <nav class="col" :aria-label="$t('workspace.path.label')">
+      <div v-if="outside" class="row items-center q-gutter-x-sm">
+        <q-badge outline color="primary">{{ $t('workspace.search.outside') }}</q-badge>
+        <q-btn
+          flat
+          dense
+          no-caps
+          color="primary"
+          :label="$t('workspace.search.return')"
+          @click="emit('return')"
+        />
+      </div>
       <q-btn
         v-if="scopeApart"
         flat

@@ -15,11 +15,13 @@ import NetworkSelectors from '@/components/NetworkSelectors.vue';
 import SelectedResources from '@/components/SelectedResources.vue';
 import WorkspaceActions from '@/components/WorkspaceActions.vue';
 import { workspaceViews } from '@/components/workspace-views';
+import { useBackCloses } from '@/composables/use-back-closes';
 import {
   isBranch,
   useResourceNavigator,
   type LevelView,
   type ResourceEntry,
+  type Scope,
 } from '@/composables/use-resource-navigator';
 import {
   ownerDistinctions,
@@ -67,7 +69,7 @@ const loadTopology = () => import('@/components/NetworkTopology.vue');
 const NetworkTopology = defineAsyncComponent(loadTopology);
 const spatial = ref(false);
 const selectMode = ref(false);
-import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import type { LocationQuery, LocationQueryRaw, LocationQueryValue } from 'vue-router';
 import AssetEditor from '@/components/AssetEditor.vue';
 import SchemaEditor from '@/components/SchemaEditor.vue';
@@ -200,7 +202,7 @@ interface LeftList {
   revision: bigint | undefined;
   scroll: number;
   /** Undefined when the list takes care of the focus itself. */
-  opener: WeakRef<HTMLElement> | undefined;
+  opener: { deref(): HTMLElement | undefined } | undefined;
   /** The row of the tree that opened the card; later cards may have moved the mark from it. */
   row: TreeWay | undefined;
   /** Finds the row again when another read has drawn it anew. */
@@ -223,8 +225,12 @@ interface LeftMarks {
   query: string;
   members: SelectedMember[];
   revision: bigint | undefined;
+  /** Finds what led from the card of this step to another one, when that is not in the card. */
+  opener: (() => HTMLElement | undefined) | undefined;
 }
 const MAX_LEFT_MARKS = 64;
+/** The opener of the step to another card that is being taken. */
+let cardOpener: LeftMarks['opener'];
 /** By the step of the history: the same branch chosen twice is two visits with their own marks. */
 const leftMarks = new Map<number, LeftMarks>();
 const historyStep = () => Number(router.options.history.state.position);
@@ -242,6 +248,8 @@ onUnmounted(
       // A list that is left before its rows arrive has not lost its marks.
       members: awaitedMarks?.members ?? [...members.value],
       revision: awaitedMarks ? awaitedMarks.revision : selectionRevision.value,
+      // Forward takes the former way again.
+      opener: to.fullPath === historyTarget ? returnedMarks?.opener : cardOpener,
     });
     for (const oldest of leftMarks.keys()) {
       if (leftMarks.size <= MAX_LEFT_MARKS) break;
@@ -552,13 +560,12 @@ async function exploreNeighborhood(target?: AssetRef) {
 async function closeNeighborhood() {
   await change({ networkRoot: undefined, networkRootInc: undefined });
 }
-async function openNetworkBoundary(target: AssetRef) {
-  const selection: LocationQuery = {
-    ...route.query,
-    scope: [target.assetId],
-    scopeInc: [target.incarnation],
-  };
+/** The selection without what limits it to a part of the inventory. */
+function unlimited(): LocationQuery {
+  const selection = { ...route.query };
   for (const field of [
+    'scope',
+    'scopeInc',
     'site',
     'siteInc',
     'unknownSite',
@@ -573,9 +580,42 @@ async function openNetworkBoundary(target: AssetRef) {
     'networkRootInc',
   ])
     delete selection[field];
-  await open(target, selection, route.query);
+  return selection;
+}
+async function openNetworkBoundary(target: AssetRef) {
+  const scope = { scope: [target.assetId], scopeInc: [target.incarnation] };
+  await open(target, { ...unlimited(), ...scope }, route.query);
 }
 const unknownSite = computed(() => route.query.unknownSite === '1');
+/** What the person has limited their work to; undefined while that is everything they may see. */
+const scope = computed((): Scope | undefined => {
+  const selected = roots();
+  const sited = sites.value.length > 0 || unknownSite.value;
+  if (!selected.length && !sited) return undefined;
+  return {
+    roots: selected,
+    network: sited
+      ? model.NetworkSelection.create({ sites: sites.value, unplaced: unknownSite.value })
+      : undefined,
+  };
+});
+/**
+ * Opens what the search of everything has found. A record outside the scope opens without it,
+ * and its address says so; the way back still holds the scope. `opener` finds the control to
+ * return the focus to, since the header can have been drawn anew by then.
+ */
+async function openFound(
+  { item, outside, key: id }: ResourceEntry,
+  words: Distinctions,
+  opener: () => HTMLElement | undefined,
+) {
+  const selection = outside ? unlimited() : route.query;
+  const opening = open(item.target, selection, route.query, opener, undefined, outside);
+  rememberWords(words, id);
+  await opening;
+}
+/** The open card is the one that was opened from outside the scope, and not one reached from it. */
+const outside = computed(() => !!route.query.asset && route.query.outside === route.query.asset);
 /** The tree follows the scope and the view, never the filters of the list beside it. */
 const navigator = useResourceNavigator(() => {
   const view = routeView.value;
@@ -592,10 +632,7 @@ const navigator = useResourceNavigator(() => {
       limit: 25,
       includeContext: true,
       omitHostLocal: true,
-      network:
-        sites.value.length || unknownSite.value
-          ? model.NetworkSelection.create({ sites: sites.value, unplaced: unknownSite.value })
-          : undefined,
+      network: scope.value?.network,
     }),
   );
 });
@@ -679,6 +716,7 @@ async function chooseBranch(target?: AssetRef, { name = '', stay = false, select
     incarnation: undefined,
     trail: undefined,
     origin: undefined,
+    outside: undefined,
     localSearch: undefined,
     localKind: undefined,
     localFilter: undefined,
@@ -912,12 +950,7 @@ watch([navigator, () => navigator.value?.matches.value], ([tree, matches], [form
 watch(phone, () => {
   treeScreen.value = false;
 });
-// Back on a phone leaves the tree, not the selection behind it.
-onBeforeRouteUpdate((to) => {
-  if (!treeScreen.value || to.fullPath !== historyTarget) return true;
-  treeScreen.value = false;
-  return false;
-});
+useBackCloses(treeScreen);
 const MAX_LAYOUT_PINS = 64;
 const savedPins = shallowRef<model.NetworkPin[]>([]);
 const movedPins = ref(new Map<string, model.NetworkPin>());
@@ -1747,8 +1780,9 @@ async function open(
   target: AssetRef | undefined,
   selection: LocationQuery = route.query,
   parent: LocationQuery = selection,
-  opener: HTMLElement | null = focusedControl() ?? null,
+  opener: HTMLElement | (() => HTMLElement | undefined) | null = focusedControl() ?? null,
   row?: TreeWay,
+  outside = false,
 ) {
   if (!target) return;
   // The inspected selection can outlive its route while the list reloads.
@@ -1765,13 +1799,14 @@ async function open(
   loading.value = true;
   rememberWords(ownerDistinctions(page.value.contexts));
   if (!fromDetail) {
+    const held = opener instanceof HTMLElement ? new WeakRef(opener) : undefined;
     const left: LeftList = {
       query: loadedQuery,
       cursor: parent.cursor,
       members: [...members.value],
       revision: selectionRevision.value,
       scroll: window.scrollY,
-      opener: opener ? new WeakRef(opener) : undefined,
+      opener: typeof opener === 'function' ? { deref: opener } : held,
       row,
       target: key(target),
     };
@@ -1788,6 +1823,7 @@ async function open(
         : [String(selection.trail)];
   if (fromDetail && (parent.asset !== target.assetId || parent.incarnation !== target.incarnation))
     trail.push(JSON.stringify({ ...parent, trail: undefined }));
+  cardOpener = fromDetail && typeof opener === 'function' ? opener : undefined;
   await router.push({
     path: '/',
     query: {
@@ -1798,10 +1834,13 @@ async function open(
       localFilter: undefined,
       localCursor: undefined,
       trail: trail.length ? trail : undefined,
+      // This tells about one way to a card, so it never stays for the next one.
+      outside: outside ? target.assetId : undefined,
       asset: target.assetId,
       incarnation: target.incarnation,
     },
   });
+  cardOpener = undefined;
 }
 async function openTargetInOwnScope(target: AssetRef) {
   const selection: LocationQuery = {
@@ -1903,7 +1942,11 @@ function focusAfterCard(target: string) {
 watch(detail, async (value, previous) => {
   await nextTick();
   if (value && key(value.item?.target) !== key(previous?.item?.target) && !departed()) {
-    goToCard();
+    const opener = returnedMarks?.opener?.();
+    if (opener) {
+      giveFocus(opener, { preventScroll: true });
+      showCardHead();
+    } else goToCard();
   }
   if (!value && previous && !error.value) {
     const left = leftList();
@@ -2414,6 +2457,8 @@ defineExpose({
   },
   openView: useView,
   refresh: refreshInventory,
+  scope,
+  openFound,
 });
 </script>
 <template>
@@ -2460,6 +2505,8 @@ defineExpose({
       :childless="!!place?.childless"
       :matching="conditions.length > 0"
       :navigable="phone && !!navigator"
+      :outside="outside"
+      @return="closeDetail"
       @navigate="openTreeScreen"
       @start="chooseBranch()"
       @browse="(target, name) => chooseBranch(target, { name })"
@@ -2474,6 +2521,7 @@ defineExpose({
         :selected="key(place?.target)"
         :way="currentWay?.keys"
         :phone="false"
+        actions="#workspace-tree-actions"
         @browse="browseFromTree"
         @open="openFromTree"
       />
@@ -2487,20 +2535,25 @@ defineExpose({
       @hide="treeScreenClosed"
     >
       <q-card class="column no-wrap">
-        <q-btn
-          flat
-          no-caps
-          align="left"
-          icon="o_arrow_back"
-          :label="$t('workspace.tree.close')"
-          @click="treeScreen = false"
-        />
+        <div class="row items-center no-wrap q-pr-sm">
+          <q-btn
+            class="col"
+            flat
+            no-caps
+            align="left"
+            icon="o_arrow_back"
+            :label="$t('workspace.tree.close')"
+            @click="treeScreen = false"
+          />
+          <div id="tree-screen-actions" />
+        </div>
         <ResourceNavigator
           v-if="navigator"
           :navigator="navigator"
           :selected="key(place?.target)"
           :way="currentWay?.keys"
           phone
+          actions="#tree-screen-actions"
           @browse="browseFromTree"
           @open="openFromTree"
         />

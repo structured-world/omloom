@@ -255,6 +255,13 @@ export default {
     stillEmpty: 'Still empty',
     changed: 'Inventory changed; refresh selection.',
   },
+  search: {
+    label: 'Search all records',
+    results: 'Found in all records',
+    close: 'Back',
+    outside: 'Outside the scope',
+    return: 'Return to the scope',
+  },
   tree: {
     label: 'Resource tree',
     browse: 'Browse the resource tree',
@@ -264,6 +271,7 @@ export default {
     matches: 'Resources found in the tree',
     noMatch: 'No resources found.',
     placeUnknown: 'Place not known',
+    spaceUnknown: 'Address space not known',
     loading: 'Loading resources…',
     empty: 'No resources at this level.',
     unavailable: 'The resource level is unavailable.',

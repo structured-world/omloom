@@ -178,24 +178,13 @@ impl Store {
             let members = tx.neighborhood_selection(context, branch, &roots, &subjects)?;
             admitted.retain(|subject| members.contains(subject));
         }
-        if !query.sites.is_empty() {
-            let members = tx.owned_focuses(context, &query.sites, &subjects)?;
-            admitted.retain(|subject| members.contains(subject));
-        } else if query.unplaced {
-            let keys = Value::Array(
-                subjects
-                    .iter()
-                    .map(|subject| text(asset_key(*subject)))
-                    .collect(),
-            );
-            let values = HashMap::from([("keys".into(), keys)]);
-            let unplaced = tx.unplaced_candidates(
-                context,
-                &["UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key})".into()],
-                &values,
-            )?;
-            admitted.retain(|subject| unplaced.contains(&asset_key(*subject)));
-        }
+        tx.retain_located(
+            context,
+            &query.sites,
+            query.unplaced,
+            &subjects,
+            &mut admitted,
+        )?;
         if !admitted.contains(&root) {
             return Err(Error::Denied);
         }
@@ -470,20 +459,104 @@ impl Tx<'_> {
         let mut members = self.owned_focuses(context, roots, subjects)?;
         if !selection.networks.is_empty() {
             // Namespace and prefix containment have their own typed selection rules.
-            for subject in subjects {
-                if members.contains(subject) {
-                    continue;
-                }
-                match selection.contains(*subject, self) {
-                    Ok(()) => {
-                        members.insert(*subject);
-                    }
-                    Err(Error::Denied) => (),
-                    Err(error) => return Err(error),
-                }
-            }
+            let others = subjects.iter().filter(|subject| !members.contains(subject));
+            let rows = self.resources_by_id(others.copied())?;
+            members.extend(selection.held_by_networks(rows.values(), self)?);
         }
         Ok(members)
+    }
+
+    /// Keeps the admitted subjects that are at the selected sites, or at no known site.
+    fn retain_located(
+        &self,
+        context: &Context,
+        sites: &[wire::AssetRef],
+        unplaced: bool,
+        subjects: &[AssetRef],
+        admitted: &mut BTreeSet<AssetRef>,
+    ) -> Result<()> {
+        if !sites.is_empty() {
+            let members = self.owned_focuses(context, sites, subjects)?;
+            admitted.retain(|subject| members.contains(subject));
+        } else if unplaced {
+            let keys = subjects
+                .iter()
+                .map(|subject| text(asset_key(*subject)))
+                .collect();
+            let values = HashMap::from([("keys".into(), Value::Array(keys))]);
+            let unplaced = self.unplaced_candidates(
+                context,
+                &["UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key})".into()],
+                &values,
+            )?;
+            admitted.retain(|subject| unplaced.contains(&asset_key(*subject)));
+        }
+        Ok(())
+    }
+
+    /// Which of these visible resources the scope holds. The way leads up from the resources,
+    /// so that the width of the scope costs nothing and sets no limit.
+    pub(super) fn held_by_scope(
+        &self,
+        context: &Context,
+        scope: &api::WorkingScope,
+        rows: &[Properties],
+    ) -> Result<BTreeSet<AssetRef>> {
+        let working = api::WorkingContext {
+            roots: scope.roots.clone(),
+            ..Default::default()
+        };
+        let selection = self.selection(context, &working, false)?;
+        if let Some(network) = &scope.network {
+            self.validate_sites(context, &network.sites)?;
+        }
+        let mut held = BTreeSet::new();
+        let mut batches = vec![rows];
+        while let Some(batch) = batches.pop() {
+            match self.held_together(context, &selection, scope, batch) {
+                // The ways up from many resources can exceed the budget of one reading
+                // without any single resource exceeding it.
+                Err(Error::Limit) if batch.len() > 1 => {
+                    let (first, second) = batch.split_at(batch.len() / 2);
+                    batches.extend([first, second]);
+                }
+                result => held.extend(result?),
+            }
+        }
+        Ok(held)
+    }
+    fn held_together(
+        &self,
+        context: &Context,
+        selection: &working::Selection<'_>,
+        scope: &api::WorkingScope,
+        rows: &[Properties],
+    ) -> Result<BTreeSet<AssetRef>> {
+        let subjects = rows
+            .iter()
+            .map(stored::resource)
+            .collect::<Result<Vec<_>>>()?;
+        let mut held = if scope.roots.is_empty() {
+            subjects.iter().copied().collect()
+        } else {
+            self.owned_focuses(context, &scope.roots, &subjects)?
+        };
+        if !selection.networks.is_empty() {
+            let others = subjects.iter().zip(rows);
+            let others = others.filter(|(subject, _)| !held.contains(subject));
+            let networked = selection.held_by_networks(others.map(|(_, row)| row), self)?;
+            held.extend(networked);
+        }
+        if let Some(network) = &scope.network {
+            self.retain_located(
+                context,
+                &network.sites,
+                network.unplaced,
+                &subjects,
+                &mut held,
+            )?;
+        }
+        Ok(held)
     }
     /// Project configured participants by exact membership keys, without expanding other interfaces.
     fn topology_assignments(
