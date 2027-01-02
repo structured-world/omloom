@@ -248,3 +248,5 @@ Browser contract checks do not demonstrate an installed application UI.
 Tests prove results and never measure time. Read latency limits are checked by
 `cargo run --release -p omloom-store --all-features --example workspace_bench -- 1000 128`
 (inventory size, statement memory in MiB), which fails when a page exceeds its limit.
+It also reads and edits a rack of fixed size beside one that holds the whole inventory,
+and prints how each of those reads reaches its data and what each edit writes.
