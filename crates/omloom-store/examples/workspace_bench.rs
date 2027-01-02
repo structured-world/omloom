@@ -247,6 +247,14 @@ fn wide_neighbour_case(
             100,
         )
     };
+    // A search also looks into the values of a defined field.
+    execute(Command::Definition(api::Definition {
+        name: "Note".into(),
+        kinds: vec![AssetKind::Device as i32],
+        r#type: api::FieldType::Text as i32,
+        searchable: true,
+        ..Default::default()
+    }))?;
     let fixed = created(execute(named(AssetKind::Rack, "R07", None))?)?;
     let wide = created(execute(named(AssetKind::Rack, "R08", None))?)?;
     import_devices(&execute, Some(&fixed), "fixed", SHOWN)?;
@@ -258,12 +266,13 @@ fn wide_neighbour_case(
         assert_eq!(page.items.len(), SHOWN);
         Ok(page.encoded_len())
     };
-    let scope = |rack: &AssetRef| -> Result<usize, Box<dyn Error>> {
+    let scoped = |rack: &AssetRef, search: &str| -> Result<usize, Box<dyn Error>> {
         let reply = execute(Command::Query(api::Query {
             limit: SHOWN as u32,
             roots: vec![rack.clone()],
             kinds: vec![AssetKind::Device as i32],
             columns: vec!["name".into()],
+            search: search.into(),
             ..Default::default()
         }))?;
         let bytes = reply.encoded_len();
@@ -281,7 +290,13 @@ fn wide_neighbour_case(
         Ok(reply.encoded_len())
     };
     type Read<'a> = &'a dyn Fn(&AssetRef) -> Result<usize, Box<dyn Error>>;
-    let reads: [(&str, Read); 3] = [("level", &level), ("scope", &scope), ("card", &card)];
+    // Both prefixes of the imported names hold this letter.
+    let reads: [(&str, Read); 4] = [
+        ("level", &level),
+        ("scope", &|rack| scoped(rack, "")),
+        ("scope search", &|rack| scoped(rack, "d")),
+        ("card", &card),
+    ];
     let before = store.usage()?;
     for (rack, target) in [("fixed", &fixed), ("wide", &wide)] {
         for (name, read) in reads {
@@ -292,7 +307,11 @@ fn wide_neighbour_case(
             if let Err(error) = shown {
                 // A wider list may be refused, which is no page and has no time of its own.
                 let limited = matches!(error.downcast_ref(), Some(omloom_store::Error::Limit));
-                if limited && (rack, name) == ("wide", "scope") && count + 1 > LISTED_SCOPE {
+                if limited
+                    && rack == "wide"
+                    && name.starts_with("scope")
+                    && count + 1 > LISTED_SCOPE
+                {
                     println!("{rack} rack {name} beside {count} REFUSED: Limit, not measured");
                     continue;
                 }

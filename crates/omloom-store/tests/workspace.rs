@@ -46,6 +46,8 @@ mod projections;
 mod requirements;
 #[path = "workspace/responsibility.rs"]
 mod responsibility;
+#[path = "workspace/scope_reads.rs"]
+mod scope_reads;
 #[path = "workspace/segments.rs"]
 mod segments;
 #[path = "workspace/software.rs"]
