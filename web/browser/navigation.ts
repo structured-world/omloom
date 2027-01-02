@@ -54,6 +54,19 @@ export async function toggleSection(page: Page, title: string) {
 export const resourceTree = (page: Page) =>
   page.getByRole('tree', { name: 'Resource tree', exact: true });
 
+/** The search of the tree, which is there only once it has been asked for. */
+export const findField = (page: Page) =>
+  page.getByRole('textbox', { name: 'Find in tree', exact: true });
+
+/** The field of that search, opened by the action of the tree unless it is open already. */
+export async function openFind(page: Page) {
+  const action = page.getByRole('button', { name: 'Find in tree', exact: true });
+  if ((await action.getAttribute('aria-expanded')) === 'false') await action.click();
+  const field = findField(page);
+  await expect(field).toBeVisible();
+  return field;
+}
+
 /** Where the page says it is. */
 export const currentPlace = (page: Page) =>
   page.getByRole('navigation', { name: 'Current place', exact: true });

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { QInput } from 'quasar';
-import { nextTick, useTemplateRef, watch } from 'vue';
+import type { QBtn, QInput } from 'quasar';
+import { nextTick, ref, useTemplateRef, watch } from 'vue';
 import type { Navigator, ResourceEntry } from '@/composables/use-resource-navigator';
 import type { Distinctions } from '@/composables/use-resource-context';
 import ResourceLevels from './ResourceLevels.vue';
@@ -11,6 +11,8 @@ const props = defineProps<{
   /** The way in the tree to the row that stands for the open resource. */
   way: readonly string[] | undefined;
   phone: boolean;
+  /** Selects the element beside the heading of the tree that takes its action. */
+  actions: string;
 }>();
 const emit = defineEmits<{
   browse: [entry: ResourceEntry, words: Distinctions, found: boolean];
@@ -18,13 +20,38 @@ const emit = defineEmits<{
 }>();
 const levels = useTemplateRef<InstanceType<typeof ResourceLevels>>('levels');
 const field = useTemplateRef<QInput>('field');
+const opener = useTemplateRef<QBtn>('opener');
+/** The field is there on request; a search that goes on brings it back with the tree. */
+const finding = ref(false);
+watch(
+  () => props.navigator,
+  (navigator) => {
+    finding.value = !!navigator.term.value.trim();
+  },
+  { immediate: true },
+);
+async function startFind() {
+  finding.value = true;
+  await nextTick();
+  field.value?.focus();
+}
+/** Ends the search, which brings back the tree as it was before. */
+function endFind() {
+  finding.value = false;
+  props.navigator.find('');
+  (opener.value?.$el as HTMLElement | undefined)?.focus();
+}
+/** The field passes on what was typed last when it goes away, which is after the search has ended. */
+function search(term: string | number | null) {
+  if (finding.value) props.navigator.find(String(term ?? ''));
+}
 /**
  * Searches at once for what has been typed. The field would do so as soon as it loses the
  * focus, and replace the rows that have just received it.
  */
 function applySearch() {
   const typed = field.value?.nativeEl?.value;
-  if (typed !== undefined) props.navigator.find(typed);
+  if (typed !== undefined) search(typed);
 }
 async function goToRows() {
   applySearch();
@@ -54,8 +81,24 @@ defineExpose({
 
 <template>
   <nav class="col column no-wrap" :aria-label="$t('workspace.tree.label')">
+    <Teleport defer :to="actions">
+      <q-btn
+        ref="opener"
+        class="tree-action"
+        :class="{ phone }"
+        flat
+        round
+        color="primary"
+        icon="o_search"
+        :aria-label="$t('workspace.tree.find')"
+        :aria-expanded="finding"
+        @click="finding ? endFind() : startFind()"
+        ><q-tooltip>{{ $t('workspace.tree.find') }}</q-tooltip></q-btn
+      >
+    </Teleport>
     <!-- It searches the whole selection and never changes the list beside it. -->
     <q-input
+      v-if="finding"
       ref="field"
       class="q-mx-sm q-mb-sm"
       outlined
@@ -65,9 +108,10 @@ defineExpose({
       debounce="300"
       :label="$t('workspace.tree.find')"
       :model-value="navigator.term.value"
-      @update:model-value="(term) => navigator.find(String(term ?? ''))"
+      @update:model-value="search"
       @keydown.down.prevent="goToRows"
       @keydown.tab="applySearch"
+      @keydown.esc.stop="endFind"
     />
     <ResourceLevels
       v-if="navigator.matches.value"
