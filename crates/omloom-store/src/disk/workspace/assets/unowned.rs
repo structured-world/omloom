@@ -103,38 +103,39 @@ impl Tx<'_> {
         view: api::View,
         child_kinds: &[wire::AssetKind],
     ) -> Result<()> {
-        let mut claimed = BTreeSet::new();
-        {
-            let placeable: HashMap<_, _> = candidates
-                .iter()
-                .filter(|candidate| candidate.readable)
-                .map(|candidate| (candidate.asset.as_str(), candidate.kind))
-                .collect();
-            for reverse in [false, true] {
-                let groups = ownership_groups(Some(reverse), &[], child_kinds);
-                for relation in placing_relations(&groups) {
-                    let ends: Vec<_> = owners
-                        .iter()
-                        .filter_map(|(asset, owner)| Some((asset, owner.as_ref()?)))
-                        .filter(|(_, owner)| {
-                            owner.parent
-                                && !owner.followed
-                                && groups.contains_key(&(relation, reverse, owner.kind))
-                        })
-                        .map(|(asset, _)| text(asset))
-                        .collect();
-                    if ends.is_empty() {
-                        continue;
-                    }
-                    for edge in self.follow_relations(ends, !reverse, relation)? {
-                        let (child, end) = edge.child_and_owner(reverse);
-                        if child != end
-                            && let Some(kind) = placeable.get(child)
-                            && let Some(Some(owner)) = owners.get(end)
-                            && owner.claims(&groups, (relation, reverse), *kind, view)
-                        {
-                            claimed.insert(child.to_owned());
-                        }
+        let unfollowed = |owner: &Owner| owner.parent && !owner.followed;
+        if !owners.values().flatten().any(unfollowed) {
+            return Ok(());
+        }
+        let mut claimed = vec![false; candidates.len()];
+        let placeable: HashMap<_, _> = candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, candidate)| candidate.readable)
+            .map(|(index, candidate)| (candidate.asset.as_str(), index))
+            .collect();
+        for reverse in [false, true] {
+            let groups = ownership_groups(Some(reverse), &[], child_kinds);
+            for relation in placing_relations(&groups) {
+                let ends: Vec<_> = owners
+                    .iter()
+                    .filter_map(|(asset, owner)| Some((asset, owner.as_ref()?)))
+                    .filter(|(_, owner)| {
+                        unfollowed(owner) && groups.contains_key(&(relation, reverse, owner.kind))
+                    })
+                    .map(|(asset, _)| text(asset))
+                    .collect();
+                if ends.is_empty() {
+                    continue;
+                }
+                for edge in self.follow_relations(ends, !reverse, relation)? {
+                    let (child, end) = edge.child_and_owner(reverse);
+                    if child != end
+                        && let Some(&index) = placeable.get(child)
+                        && let Some(Some(owner)) = owners.get(end)
+                        && owner.claims(&groups, (relation, reverse), candidates[index].kind, view)
+                    {
+                        claimed[index] = true;
                     }
                 }
             }
@@ -142,7 +143,8 @@ impl Tx<'_> {
         for owner in owners.values_mut().flatten() {
             owner.followed |= owner.parent;
         }
-        candidates.retain(|candidate| !claimed.contains(&candidate.asset));
+        let mut claimed = claimed.into_iter();
+        candidates.retain(|_| !claimed.next().expect("one mark a candidate"));
         Ok(())
     }
 
