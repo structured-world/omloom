@@ -26,6 +26,7 @@ import { withPlace } from '@/services/told-siblings';
 import { useLiveInventoryStore } from '@/stores/live-inventory';
 import { identityName, input, isAccessFailure, label, requestMessage } from './api';
 import { resourceIcon } from './resource-icons';
+import { isNumbered } from './resource-place';
 
 /** Rows of a tree, or of its search. Another view needs another instance. */
 const props = defineProps<{
@@ -37,6 +38,8 @@ const props = defineProps<{
   way?: readonly string[] | undefined;
   /** Matches stand apart from the tree, so each says where it is. */
   matches: boolean;
+  /** Matches of every kind from everywhere: each says what it is, and opens its own card. */
+  everything?: boolean;
   phone: boolean;
 }>();
 /** A choice brings along the words by which the person told the resource from its namesakes. */
@@ -225,7 +228,8 @@ function choose(node: TreeNode<ResourceEntry>) {
   for (let on = tree().parentOf(node); on; on = tree().parentOf(on))
     words.set(on.entry.key, toldApart(on).own);
   words.set(node.entry.key, own);
-  if (isBranch(item.kind, context) && !node.repeated) emit('browse', node.entry, words);
+  if (!props.everything && isBranch(item.kind, context) && !node.repeated)
+    emit('browse', node.entry, words);
   else emit('open', node.entry, words);
 }
 function toggle(node: TreeNode<ResourceEntry>) {
@@ -364,6 +368,12 @@ function isCurrent(node: TreeNode<ResourceEntry>) {
 const nameOf = ({ item, context }: ResourceEntry) => identityName(item, context?.prefixCidr);
 const occupantsOf = ({ context }: ResourceEntry) =>
   (context?.occupants ?? []).map((occupant) => occupant.name || label(occupant.kind)).join(', ');
+/** What a record is, with its address or prefix where the name does not say it. */
+function kindOf(entry: ResourceEntry, name: string) {
+  const kind = label(entry.item.kind);
+  const cidr = input(entry.item.fields.find((field) => field.name === 'cidr'));
+  return cidr && cidr !== name ? `${kind} ${cidr}` : kind;
+}
 const isNamed = ({ item }: ResourceEntry) =>
   !!input(item.fields.find((field) => field.name === 'name'));
 type Namesakes = () => ReturnType<typeof namesakes>;
@@ -409,8 +419,9 @@ function toldApart(
   const { before, places, ...rest } = told.get(node.entry.key)!;
   const own = ownWords(rest);
   // The holder and what is around it, or more when that is the same for an equal name.
+  const unknown = isNumbered(node.entry.item.kind) ? 'spaceUnknown' : 'placeUnknown';
   const place = props.matches
-    ? nearestPlaces(places, everywhere, 2).join(' / ') || t('workspace.tree.placeUnknown')
+    ? nearestPlaces(places, everywhere, 2).join(' / ') || t(`workspace.tree.${unknown}`)
     : '';
   const distinction = { full: withPlace(before, own.full), brief: withPlace(before, own.brief) };
   return { place, own, distinction, owners };
@@ -424,10 +435,11 @@ function rows(from: number, count: number) {
       if (row.kind !== 'resource') return { ...row, at: from + offset, resource: undefined };
       const { node } = row;
       const { entry } = node;
-      const kind = label(entry.item.kind);
       const name = nameOf(entry);
+      const kind = kindOf(entry, name);
       const occupants = occupantsOf(entry);
       const { place, distinction } = toldApart(node, found);
+      const outside = entry.outside ? t('workspace.search.outside') : '';
       const resource = {
         node,
         name,
@@ -436,11 +448,19 @@ function rows(from: number, count: number) {
         title: [name, distinction.full].filter(Boolean).join(' · '),
         toggled: [name, distinction.full].filter(Boolean).join(', '),
         shortened: distinction.brief !== distinction.full,
-        place,
+        place: props.everything ? `${kind} · ${place}` : place,
+        outside,
         icon: resourceIcon(entry.item.kind),
         openable: entry.expandable && !node.repeated,
-        // The kind is only drawn, so it is said here.
-        spoken: [name, kind, occupants, distinction.full === kind ? '' : distinction.full, place]
+        // The tree only draws the kind, so it is said here.
+        spoken: [
+          name,
+          kind,
+          occupants,
+          distinction.full === kind ? '' : distinction.full,
+          place,
+          outside,
+        ]
           .filter(Boolean)
           .join(', '),
       };
@@ -528,8 +548,17 @@ type Row = ReturnType<typeof rows>[number];
               <span>{{ row.resource.name }}</span>
               <span v-if="row.resource.occupants"> · {{ row.resource.occupants }}</span>
               <small v-if="row.resource.distinction"> · {{ row.resource.distinction }}</small>
-              <div v-if="matches" class="resource-row-place ellipsis">{{ row.resource.place }}</div>
+              <div
+                v-if="matches"
+                class="resource-row-place ellipsis"
+                :class="{ 'starts-with-kind': everything }"
+              >
+                {{ row.resource.place }}
+              </div>
             </div>
+            <q-badge v-if="row.resource.outside" outline color="primary" class="q-ml-sm">{{
+              row.resource.outside
+            }}</q-badge>
             <q-tooltip
               v-if="
                 byKeyboard &&

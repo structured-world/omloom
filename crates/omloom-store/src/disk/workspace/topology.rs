@@ -178,24 +178,13 @@ impl Store {
             let members = tx.neighborhood_selection(context, branch, &roots, &subjects)?;
             admitted.retain(|subject| members.contains(subject));
         }
-        if !query.sites.is_empty() {
-            let members = tx.owned_focuses(context, &query.sites, &subjects)?;
-            admitted.retain(|subject| members.contains(subject));
-        } else if query.unplaced {
-            let keys = Value::Array(
-                subjects
-                    .iter()
-                    .map(|subject| text(asset_key(*subject)))
-                    .collect(),
-            );
-            let values = HashMap::from([("keys".into(), keys)]);
-            let unplaced = tx.unplaced_candidates(
-                context,
-                &["UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key})".into()],
-                &values,
-            )?;
-            admitted.retain(|subject| unplaced.contains(&asset_key(*subject)));
-        }
+        tx.retain_located(
+            context,
+            &query.sites,
+            query.unplaced,
+            &subjects,
+            &mut admitted,
+        )?;
         if !admitted.contains(&root) {
             return Err(Error::Denied);
         }
@@ -478,12 +467,68 @@ impl Tx<'_> {
                     Ok(()) => {
                         members.insert(*subject);
                     }
-                    Err(Error::Denied) => (),
+                    // An address without accepted facts belongs to no network.
+                    Err(Error::Denied | Error::Missing) => (),
                     Err(error) => return Err(error),
                 }
             }
         }
         Ok(members)
+    }
+
+    /// Keeps the admitted subjects that are at the selected sites, or at no known site.
+    fn retain_located(
+        &self,
+        context: &Context,
+        sites: &[wire::AssetRef],
+        unplaced: bool,
+        subjects: &[AssetRef],
+        admitted: &mut BTreeSet<AssetRef>,
+    ) -> Result<()> {
+        if !sites.is_empty() {
+            let members = self.owned_focuses(context, sites, subjects)?;
+            admitted.retain(|subject| members.contains(subject));
+        } else if unplaced {
+            let keys = subjects
+                .iter()
+                .map(|subject| text(asset_key(*subject)))
+                .collect();
+            let values = HashMap::from([("keys".into(), Value::Array(keys))]);
+            let unplaced = self.unplaced_candidates(
+                context,
+                &["UNWIND $keys AS key MATCH (a:OmAsset {asset_id:key})".into()],
+                &values,
+            )?;
+            admitted.retain(|subject| unplaced.contains(&asset_key(*subject)));
+        }
+        Ok(())
+    }
+
+    /// Which of these visible subjects the scope holds. The way leads up from the subjects,
+    /// so that the width of the scope costs nothing and sets no limit.
+    pub(super) fn held_by_scope(
+        &self,
+        context: &Context,
+        scope: &api::WorkingScope,
+        subjects: &[AssetRef],
+    ) -> Result<BTreeSet<AssetRef>> {
+        let working = api::WorkingContext {
+            roots: scope.roots.clone(),
+            ..Default::default()
+        };
+        let selection = self.selection(context, &working, false)?;
+        let mut held = self.neighborhood_selection(context, &selection, &scope.roots, subjects)?;
+        if let Some(network) = &scope.network {
+            self.validate_sites(context, &network.sites)?;
+            self.retain_located(
+                context,
+                &network.sites,
+                network.unplaced,
+                subjects,
+                &mut held,
+            )?;
+        }
+        Ok(held)
     }
     /// Project configured participants by exact membership keys, without expanding other interfaces.
     fn topology_assignments(

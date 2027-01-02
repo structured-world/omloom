@@ -436,9 +436,19 @@ other they show their kinds, the part of their descriptions that differs, or the
 of the identity. The full description appears under the pointer and on the row that
 the keyboard has marked.
 
-**Find** in the pane looks for a resource anywhere in the permitted selection.
-Clearing it restores the opened branches and the position. It leaves the list
-alone, while **Search inventory** above the list filters the list itself. The path
+**Search all records** in the header finds any permitted record, whatever the section
+and the scope on the screen; on a phone it opens as a full screen. Each result says what
+it is and where it belongs: an address with its address space, a machine with its host,
+an installation with the system it runs on. Search by name, or by a whole address such as
+`198.51.100.21`; a part of an address and a prefix with its length are not matched.
+Spaces alone start no search, and leaving the search changes nothing on the page. A result
+that the chosen scope does not hold is marked **Outside the scope**. It opens without the
+scope, and **Return to the scope** or Back leads to the list as it was left.
+
+**Find in tree**, the action beside the heading of the tree, looks for a resource within
+the section and the scope of the tree. Closing it restores the opened branches and the
+position. It leaves the list alone, while **Search inventory** above the list filters
+the list itself. The path
 above the list names the current place and leads back to the levels above it, up to
 the selected scope. When the known way does not reach that scope, the scope stands
 beside the path instead of being shown as a level of it.

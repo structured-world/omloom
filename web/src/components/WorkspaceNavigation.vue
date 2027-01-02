@@ -24,13 +24,16 @@ const current = computed(() => workspaceViews.find((item) => item.view === props
   >
     <div :class="phone ? 'row items-center justify-between no-wrap' : 'q-px-md'">
       <a class="brand" href="#/">omloom</a>
-      <SavedViews
-        v-if="phone"
-        :views="savedViews"
-        :active="savedView"
-        @save="emit('save')"
-        @open="emit('open', $event)"
-      />
+      <div v-if="phone" class="col row items-center justify-end no-wrap">
+        <slot name="search" />
+        <SavedViews
+          class="narrowing"
+          :views="savedViews"
+          :active="savedView"
+          @save="emit('save')"
+          @open="emit('open', $event)"
+        />
+      </div>
     </div>
     <nav
       :aria-label="$t('workspace.views.label')"
@@ -71,6 +74,8 @@ const current = computed(() => workspaceViews.find((item) => item.view === props
         <strong class="col ellipsis">{{
           current && $t(`workspace.views.${current}.title`)
         }}</strong>
+        <!-- The tree below puts its action here. -->
+        <div id="workspace-tree-actions" />
       </div>
       <div class="q-px-xs q-mb-sm">
         <SavedViews

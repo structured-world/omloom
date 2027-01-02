@@ -273,7 +273,7 @@ fn defined_search_case(
         limited_page(&format!("defined {search} page"), 30, || {
             let Reply::BrowsePage(page) = execute(Command::Browse(api::Browse {
                 query: Some(query.clone()),
-                after: None,
+                ..Default::default()
             }))?
             else {
                 return Err("Expected page".into());
@@ -535,7 +535,40 @@ fn level_case(
     for view in [api::View::Hardware, api::View::Overview] {
         browse_level(&execute, view, &rack, count)?;
     }
+    scoped_search(&execute, &rack)?;
     assert_eq!(store.usage()?, before, "Browsing must not write");
+    Ok(())
+}
+
+/// Searches everything while the work is limited to one rack.
+fn scoped_search(
+    execute: &impl Fn(api::request::Command) -> Result<api::Reply, omloom_store::Error>,
+    rack: &omloom_contracts::wire::AssetRef,
+) -> Result<(), Box<dyn Error>> {
+    let wide = api::Query {
+        search: "edge".into(),
+        limit: 25,
+        columns: vec!["name".into(), "description".into(), "cidr".into()],
+        sort: "name".into(),
+        include_context: true,
+        omit_host_local: true,
+        ..Default::default()
+    };
+    let browse = api::Browse {
+        query: Some(wide),
+        after: None,
+        scope: Some(Box::new(api::WorkingScope {
+            roots: vec![rack.clone()],
+            network: None,
+        })),
+    };
+    let bytes = std::cell::Cell::new(0);
+    limited_page("scoped search", 100, || {
+        let reply = execute(api::request::Command::Browse(browse.clone()))?;
+        bytes.set(reply.encoded_len());
+        Ok(())
+    })?;
+    println!("scoped search reply_bytes={}", bytes.get());
     Ok(())
 }
 
@@ -620,6 +653,7 @@ fn level_page(
             ..Default::default()
         }),
         after,
+        scope: None,
     }))?;
     match reply.result {
         Some(api::reply::Result::BrowsePage(page)) => Ok(page),

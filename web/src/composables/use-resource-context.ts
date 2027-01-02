@@ -9,6 +9,7 @@ import {
   readsAsAnother,
   resourceName,
 } from '@/components/api';
+import { isNumbered } from '@/components/resource-place';
 import { distinctPart } from '@/services/distinct-text';
 import { nearestPlaces } from '@/services/nearest-places';
 import { tellApart } from '@/services/told-apart';
@@ -131,7 +132,9 @@ export function useResourceContext() {
       kind: label(entry.item.kind),
       description: input(entry.item.fields.find(({ name }) => name === 'description')),
       mark: ownMark(entry),
-      places: placesOf(entry.context, owners),
+      // An address space is no step of the way to a resource, so the path of an opened one could
+      // not repeat it. Without places beside the rows, the words of the resource itself serve.
+      places: placesShown || !isNumbered(entry.item.kind) ? placesOf(entry.context, owners) : [],
     }));
     const told = new Map(
       [...tellSiblings(siblings, placesShown)].map(([{ key: id, places }, it]) => [

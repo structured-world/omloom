@@ -9,6 +9,7 @@ import {
   currentPlace,
   details,
   holdReads,
+  openFind,
   placeName as here,
   resourceTree,
   rowsOf,
@@ -151,7 +152,7 @@ for (const size of [LAPTOP, PHONE])
       await page.goto(url);
       await expect(rowsOf(page)).toHaveCount(2);
       if (size === PHONE) await openTree(page);
-      const field = page.getByLabel('Find in tree', { exact: true });
+      const field = await openFind(page);
       const found = page.getByRole('tree', { name: 'Resources found in the tree', exact: true });
       for (const [term, tree] of [
         ['', resourceTree(page)],
