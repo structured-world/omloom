@@ -161,7 +161,11 @@ impl Selection<'_> {
             if !resource::of_row(&root)?.holds_facts(&root) {
                 return Err(Error::Missing);
             }
-            let space = network::groups::reference(&string(&root, "address_space")?)?;
+            // A prefix can be recorded before its address space is known; it is in none then.
+            let Some(space) = root.get("address_space").and_then(Value::as_str) else {
+                return Err(Error::Denied);
+            };
+            let space = network::groups::reference(space)?;
             let cidr: ipnet::IpNet = string(&root, "cidr")?.parse().map_err(|_| Error::Corrupt)?;
             for scope in &self.networks {
                 match scope {

@@ -1355,6 +1355,15 @@ fn a_page_marks_what_a_search_within_the_scope_would_not_find() -> TestResult {
         }
     }
     let (space, prefix) = &blocks[0];
+    // A prefix of no known space is in none, and does not keep the others from being told.
+    let unassigned = api::Network {
+        kind: K::Prefix as i32,
+        name: "edge unassigned".into(),
+        cidr: "192.0.2.0/25".into(),
+        sharing: api::SharedUse::Exclusive as i32,
+        ..Default::default()
+    };
+    call(&store, &actor, Command::Network(unassigned))?;
     let mut sites = Vec::new();
     for site in ["edge east", "edge west"] {
         let site = create(&store, &actor, K::Site, site)?;
