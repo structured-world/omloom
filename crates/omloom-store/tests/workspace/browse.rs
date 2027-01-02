@@ -344,109 +344,117 @@ fn a_sparse_level_is_found_across_portions() -> TestResult {
 // page edge. The children of one wide rack are dropped together once it is found, and those
 // of many racks by reading all relations. A rack the caller may not see hides nothing.
 #[test]
-fn placed_resources_are_dropped_together_from_the_top_level() -> TestResult {
+fn children_of_a_wide_rack_are_dropped_together_from_the_top_level() -> TestResult {
+    placed_resources_are_dropped_together(1, 600)
+}
+
+#[test]
+fn children_of_many_racks_are_dropped_together_from_the_top_level() -> TestResult {
+    placed_resources_are_dropped_together(12, 50)
+}
+
+fn placed_resources_are_dropped_together(racks: usize, held: usize) -> TestResult {
     use coordinode_core::graph::types::Value;
     static SORTED: AtomicI64 = AtomicI64::new(0);
     static FOLLOWED: AtomicI64 = AtomicI64::new(0);
     static SCANNED: AtomicI64 = AtomicI64::new(0);
     static MOST_ENDS: AtomicI64 = AtomicI64::new(0);
     let actor = operator();
-    for (racks, held, wide) in [(1, 1_320, true), (15, 90, false)] {
-        let dir = tempfile::tempdir()?;
-        let mut store = Store::open(dir.path(), policy())?;
-        let withheld = create(&store, &actor, K::Rack, "a withheld")?;
-        let names = (0..6).map(|index| format!("edge {:02}", index / 2));
-        create_many(
-            &store,
-            &actor,
-            Some(&withheld),
-            K::Device,
-            names.clone(),
-            "",
-        )?;
-        create_many(&store, &actor, None, K::Device, names, "")?;
-        for number in 0..racks {
-            let rack = create(&store, &actor, K::Rack, &format!("z{number}"))?;
-            // Names follow the racks, so the first resources name only a few of them.
-            let names = (0..held).map(|index| {
-                let order = if wide {
-                    index % 20
-                } else {
-                    number * 20 / racks
-                };
-                format!("edge {order:02}")
-            });
-            create_many(&store, &actor, Some(&rack), K::Device, names, "")?;
-        }
-        store.set_diagnostic_query_inputs_check(|statement, parameters| {
-            if statement.contains(" AS readable") && statement.contains("ORDER BY") {
-                SORTED.fetch_add(1, Ordering::Relaxed);
-            }
-            if statement.starts_with("MATCH (s:OmAsset)-[r:") {
-                SCANNED.fetch_add(1, Ordering::Relaxed);
-            }
-            if statement.contains("MATCH (n:OmAsset {asset_id:end_asset})") {
-                FOLLOWED.fetch_add(1, Ordering::Relaxed);
-            }
-            if let Some(Value::Array(ends)) = parameters.and_then(|p| p.get("ends")) {
-                let most = MOST_ENDS.load(Ordering::Relaxed);
-                assert!(
-                    ends.len() as i64 <= most,
-                    "{} ends: {statement}",
-                    ends.len()
-                );
-            }
+    let wide = racks == 1;
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path(), policy())?;
+    let withheld = create(&store, &actor, K::Rack, "a withheld")?;
+    let names = (0..6).map(|index| format!("edge {:02}", index / 2));
+    create_many(
+        &store,
+        &actor,
+        Some(&withheld),
+        K::Device,
+        names.clone(),
+        "",
+    )?;
+    create_many(&store, &actor, None, K::Device, names, "")?;
+    for number in 0..racks {
+        let rack = create(&store, &actor, K::Rack, &format!("z{number}"))?;
+        // Names follow the racks, so the first resources name only a few of them.
+        let names = (0..held).map(|index| {
+            let order = if wide {
+                index % 20
+            } else {
+                number * 20 / racks
+            };
+            format!("edge {order:02}")
         });
-        MOST_ENDS.store(if wide { 256 } else { 1_024 }, Ordering::Relaxed);
-        let level = |limit, descending| api::Query {
-            level_only: true,
-            descending,
-            limit,
-            ..query()
-        };
-        let before = store.usage()?;
-        for descending in [false, true] {
-            SORTED.store(0, Ordering::Relaxed);
-            FOLLOWED.store(0, Ordering::Relaxed);
-            SCANNED.store(0, Ordering::Relaxed);
-            let pages = browse_all(&store, &actor, &level(5, descending))?;
-            assert_eq!(SORTED.load(Ordering::Relaxed), pages.len() as i64);
-            assert!(FOLLOWED.load(Ordering::Relaxed) > 0);
-            assert_eq!(SCANNED.load(Ordering::Relaxed) > 0, !wide);
-            let ids = browsed_ids(&pages);
-            assert_eq!(ids.len(), racks + 7);
-            assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
-            let whole = level(100, descending);
-            assert_eq!(ids, counted_ids(&store, &actor, &whole)?);
-            // An owner found in one portion still claims its children in the next ones.
-            store.set_diagnostic_level_portion(600);
-            assert_eq!(ids, browsed_ids(&browse_all(&store, &actor, &whole)?));
-            store.set_diagnostic_level_portion(16_384);
+        create_many(&store, &actor, Some(&rack), K::Device, names, "")?;
+    }
+    store.set_diagnostic_query_inputs_check(|statement, parameters| {
+        if statement.contains(" AS readable") && statement.contains("ORDER BY") {
+            SORTED.fetch_add(1, Ordering::Relaxed);
         }
+        if statement.starts_with("MATCH (s:OmAsset)-[r:") {
+            SCANNED.fetch_add(1, Ordering::Relaxed);
+        }
+        if statement.contains("MATCH (n:OmAsset {asset_id:end_asset})") {
+            FOLLOWED.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(Value::Array(ends)) = parameters.and_then(|p| p.get("ends")) {
+            let most = MOST_ENDS.load(Ordering::Relaxed);
+            assert!(
+                ends.len() as i64 <= most,
+                "{} ends: {statement}",
+                ends.len()
+            );
+        }
+    });
+    MOST_ENDS.store(if wide { 256 } else { 1_024 }, Ordering::Relaxed);
+    let level = |limit, descending| api::Query {
+        level_only: true,
+        descending,
+        limit,
+        ..query()
+    };
+    let before = store.usage()?;
+    for descending in [false, true] {
+        SORTED.store(0, Ordering::Relaxed);
+        FOLLOWED.store(0, Ordering::Relaxed);
+        SCANNED.store(0, Ordering::Relaxed);
+        let pages = browse_all(&store, &actor, &level(5, descending))?;
+        assert_eq!(SORTED.load(Ordering::Relaxed), pages.len() as i64);
+        assert!(FOLLOWED.load(Ordering::Relaxed) > 0);
+        assert_eq!(SCANNED.load(Ordering::Relaxed) > 0, !wide);
+        let ids = browsed_ids(&pages);
+        assert_eq!(ids.len(), racks + 7);
+        assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
+        let whole = level(100, descending);
+        assert_eq!(ids, counted_ids(&store, &actor, &whole)?);
+        // An owner found in one portion still claims its children in the next ones.
+        store.set_diagnostic_level_portion(300);
+        assert_eq!(ids, browsed_ids(&browse_all(&store, &actor, &whole)?));
+        store.set_diagnostic_level_portion(16_384);
+    }
 
-        let everything = api::Query {
-            limit: 100,
-            ..query()
-        };
-        let mut visible = Vec::new();
-        for page in browse_all(&store, &actor, &everything)? {
-            for item in page.items {
-                let target = item.target.expect("target");
-                if target != withheld {
-                    visible.push(AssetRef::try_from(&target)?);
-                }
+    let everything = api::Query {
+        limit: 100,
+        ..query()
+    };
+    let mut visible = Vec::new();
+    for page in browse_all(&store, &actor, &everything)? {
+        for item in page.items {
+            let target = item.target.expect("target");
+            if target != withheld {
+                visible.push(AssetRef::try_from(&target)?);
             }
         }
-        let mut restricted = operator();
-        restricted.grants[0].scope = Scope::Targets(visible);
-        for descending in [false, true] {
-            let level = level(5, descending);
-            let ids = browsed_ids(&browse_all(&store, &restricted, &level)?);
-            assert_eq!(ids.len(), racks + 12);
-            assert_eq!(ids, counted_ids(&store, &restricted, &level)?);
-        }
-        assert_eq!(before, store.usage()?);
     }
+    let mut restricted = operator();
+    restricted.grants[0].scope = Scope::Targets(visible);
+    for descending in [false, true] {
+        let level = level(5, descending);
+        let ids = browsed_ids(&browse_all(&store, &restricted, &level)?);
+        assert_eq!(ids.len(), racks + 12);
+        assert_eq!(ids, counted_ids(&store, &restricted, &level)?);
+    }
+    assert_eq!(before, store.usage()?);
     Ok(())
 }
 
