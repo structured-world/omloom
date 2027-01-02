@@ -50,6 +50,8 @@ mod responsibility;
 mod segments;
 #[path = "workspace/software.rs"]
 mod software;
+#[path = "workspace/target_grants.rs"]
+mod target_grants;
 #[path = "workspace/topology.rs"]
 mod topology;
 #[path = "workspace/typed_values.rs"]

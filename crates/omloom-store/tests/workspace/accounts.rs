@@ -1,3 +1,4 @@
+use super::target_grants::among_absent;
 use super::*;
 use api::{reply::Result as Reply, request::Command};
 
@@ -491,6 +492,8 @@ fn owner_preparation_paginates_eligible_bindings() -> TestResult {
     let store = Store::open(dir.path(), policy())?;
     let actor = operator();
     let (domain, first) = setup(&store)?;
+    // The managed domain, then its accounts.
+    let mut all = vec![domain.clone(), first.clone()];
     let mut expected = std::collections::BTreeSet::from([first.asset_id]);
     for index in 0..32 {
         let account = create(
@@ -515,6 +518,7 @@ fn owner_preparation_paginates_eligible_bindings() -> TestResult {
                 ..Default::default()
             },
         )?;
+        all.push(account.clone());
         expected.insert(account.asset_id);
     }
     let before = store.usage()?;
@@ -529,7 +533,8 @@ fn owner_preparation_paginates_eligible_bindings() -> TestResult {
         return Err("first choices page".into());
     };
     assert_eq!(first.choices.len(), 32);
-    request.preparation_cursor = first.next;
+    let first_next = first.next;
+    request.preparation_cursor.clone_from(&first_next);
     assert!(request.preparation_cursor.is_some());
     let Reply::OwnerRequestPreparation(last) =
         call(&store, &actor, Command::OwnerRequest(request.clone()))?
@@ -549,6 +554,37 @@ fn owner_preparation_paginates_eligible_bindings() -> TestResult {
         })
         .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
     assert_eq!(actual, expected);
+
+    // A long grant offers exactly the accounts on which it permits the request itself.
+    request.preparation_cursor = None;
+    let every: Vec<_> = all
+        .iter()
+        .map(AssetRef::try_from)
+        .collect::<Result<_, _>>()?;
+    let mut readable = actor.grants[0].clone();
+    readable.scope = Scope::Targets(among_absent(&every, 1_101));
+    readable.writable = false;
+    let mut requestable = actor.grants[0].clone();
+    requestable.scope = Scope::Targets(among_absent(&every[..3], 1_101));
+    let limited = Context {
+        grants: vec![readable, requestable],
+        ..actor.clone()
+    };
+    let Reply::OwnerRequestPreparation(offered) =
+        call(&store, &limited, Command::OwnerRequest(request.clone()))?
+    else {
+        return Err("choices of a long grant".into());
+    };
+    let offered: std::collections::BTreeSet<_> = offered
+        .choices
+        .into_iter()
+        .filter_map(|item| item.target)
+        .map(|target| target.asset_id)
+        .collect();
+    let permitted = all[1..3].iter().map(|target| target.asset_id.clone());
+    assert_eq!(offered, permitted.collect());
+    request.preparation_cursor = first_next;
+
     assert_eq!(store.usage()?, before);
     let mut changed_authority = actor.clone();
     changed_authority.authority_revision += 1;
