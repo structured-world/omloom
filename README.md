@@ -46,6 +46,11 @@ It includes [physical planning](docs/inventory.md#physical-plans-and-cable-ends)
 rack elevations, cable ends, material requirements, reservations and reviewed
 component replacement. Manual results remain separate from verified service health.
 
+## Funding
+
+[Donate to Structured World](https://sw.foundation/donate?repo=structured-world%2Fomloom)
+to support open source development.
+
 ## License
 
 Copyright © 2026 Dmitry Prudnikov.
