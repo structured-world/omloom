@@ -110,7 +110,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     level_case(&policy, &context, count, memory_mib * 1_048_576)?;
     wide_neighbour_case(&policy, &context, count, memory_mib * 1_048_576)?;
-    defined_search_case(&policy, &context, count)?;
+    defined_search_case(&policy, &context, count, memory_mib * 1_048_576)?;
     projection_cases(&policy, &context)?;
     network_case(&policy, &context)?;
     responsibility_case(&policy, &context)?;
@@ -402,10 +402,11 @@ fn defined_search_case(
     policy: &Policy,
     context: &Context,
     count: usize,
+    memory: u64,
 ) -> Result<(), Box<dyn Error>> {
     use api::{reply::Result as Reply, request::Command};
     let directory = tempfile::tempdir()?;
-    let store = Store::open(directory.path(), policy.clone())?;
+    let store = Store::open_with_query_memory(directory.path(), policy.clone(), memory)?;
     let execute = |command| -> Result<Reply, Box<dyn Error>> {
         let request = api::Request {
             command: Some(command),
