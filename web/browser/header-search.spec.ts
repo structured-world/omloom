@@ -97,6 +97,20 @@ async function holdCalls(page: Page, matches: (command: Command) => boolean) {
   };
 }
 
+test('icons keep their width on a phone before their font arrives', async ({ page }) => {
+  // Until then an icon is the word that names it, wide enough to scroll the page sideways.
+  await page.route('**/*.woff2', (route) => route.abort());
+  await withFieldHost(async (url) => {
+    const { m, create } = workspaceClient(url);
+    await create(m.AssetKind.RACK, 'R07');
+    await page.setViewportSize(PHONE);
+    await page.goto(url);
+    await expect(searchButton(page)).toBeVisible();
+    await expect(rowsOf(page)).toHaveCount(1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(PHONE.width);
+  });
+});
+
 /** Presses a key that belongs to the word being composed, and tells whether the page took it. */
 const takesComposingKey = (field: Locator, key: string) =>
   field.evaluate(
