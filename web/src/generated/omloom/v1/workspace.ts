@@ -1392,6 +1392,32 @@ export interface Browse {
      * @generated from protobuf field: optional omloom.workspace.v1.ShownResource after = 2
      */
     after?: ShownResource;
+    /**
+     * What the person works in now, for a query that looks beyond it. Every resource of the
+     * page is then checked against it from the same snapshot and ItemContext.outside_scope
+     * gives the answer, so include_context is required. It neither filters the page nor
+     * grants anything.
+     *
+     * @generated from protobuf field: optional omloom.workspace.v1.WorkingScope scope = 3
+     */
+    scope?: WorkingScope;
+}
+/**
+ * @generated from protobuf message omloom.workspace.v1.WorkingScope
+ */
+export interface WorkingScope {
+    /**
+     * User-selected enclosing roots as in Query.roots; empty means everything permitted.
+     *
+     * @generated from protobuf field: repeated omloom.v1.AssetRef roots = 1
+     */
+    roots: AssetRef[];
+    /**
+     * Location selector as in Query.network; topology is refused as invalid.
+     *
+     * @generated from protobuf field: optional omloom.workspace.v1.NetworkSelection network = 2
+     */
+    network?: NetworkSelection;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.ShownResource
@@ -1505,6 +1531,7 @@ export interface ItemContext {
     /**
      * Authorized containment path from the enclosing host, or for the host itself from its
      * outermost known place, to the immediate owner. It ends at the requested root or focus.
+     * For an address or a prefix it is the address space, which tells equal ones apart.
      * A missing upper part means only that nothing further is disclosable.
      *
      * @generated from protobuf field: repeated omloom.workspace.v1.OwnerContext owners = 2
@@ -1580,6 +1607,13 @@ export interface ItemContext {
      * @generated from protobuf field: repeated omloom.workspace.v1.OwnerContext host_place = 12
      */
     hostPlace: OwnerContext[];
+    /**
+     * Set by browsing when the scope sent with the request does not hold this resource as far
+     * as the caller may see. A scope that may not be read holds nothing, without saying why.
+     *
+     * @generated from protobuf field: bool outside_scope = 13
+     */
+    outsideScope: boolean;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.Read
@@ -9473,7 +9507,8 @@ class Browse$Type extends MessageType<Browse> {
     constructor() {
         super("omloom.workspace.v1.Browse", [
             { no: 1, name: "query", kind: "message", T: () => Query },
-            { no: 2, name: "after", kind: "message", T: () => ShownResource }
+            { no: 2, name: "after", kind: "message", T: () => ShownResource },
+            { no: 3, name: "scope", kind: "message", T: () => WorkingScope }
         ]);
     }
 }
@@ -9481,6 +9516,19 @@ class Browse$Type extends MessageType<Browse> {
  * @generated MessageType for protobuf message omloom.workspace.v1.Browse
  */
 export const Browse = new Browse$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class WorkingScope$Type extends MessageType<WorkingScope> {
+    constructor() {
+        super("omloom.workspace.v1.WorkingScope", [
+            { no: 1, name: "roots", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => AssetRef },
+            { no: 2, name: "network", kind: "message", T: () => NetworkSelection }
+        ]);
+    }
+}
+/**
+ * @generated MessageType for protobuf message omloom.workspace.v1.WorkingScope
+ */
+export const WorkingScope = new WorkingScope$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class ShownResource$Type extends MessageType<ShownResource> {
     constructor() {
@@ -9551,7 +9599,8 @@ class ItemContext$Type extends MessageType<ItemContext> {
             { no: 9, name: "record_segment", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
             { no: 10, name: "occupants", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => OwnerContext },
             { no: 11, name: "childless", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
-            { no: 12, name: "host_place", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => OwnerContext }
+            { no: 12, name: "host_place", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => OwnerContext },
+            { no: 13, name: "outside_scope", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
         ]);
     }
 }

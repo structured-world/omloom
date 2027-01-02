@@ -666,6 +666,17 @@ message Browse {
   // Start after this shown resource in the query order, omitted to start at the beginning.
   // It names no inventory revision, so a place in a wide level survives changes elsewhere.
   optional ShownResource after = 2;
+  // What the person works in now, for a query that looks beyond it. Every resource of the
+  // page is then checked against it from the same snapshot and ItemContext.outside_scope
+  // gives the answer, so include_context is required. It neither filters the page nor
+  // grants anything.
+  optional WorkingScope scope = 3;
+}
+message WorkingScope {
+  // User-selected enclosing roots as in Query.roots; empty means everything permitted.
+  repeated omloom.v1.AssetRef roots = 1;
+  // Location selector as in Query.network; topology is refused as invalid.
+  optional NetworkSelection network = 2;
 }
 message ShownResource {
   // Identity from an item that this caller has read, checked again for permission.
@@ -711,6 +722,7 @@ message ItemContext {
   omloom.v1.AssetRef target = 1;
   // Authorized containment path from the enclosing host, or for the host itself from its
   // outermost known place, to the immediate owner. It ends at the requested root or focus.
+  // For an address or a prefix it is the address space, which tells equal ones apart.
   // A missing upper part means only that nothing further is disclosable.
   repeated OwnerContext owners = 2;
   // Permitted non-local addresses attached to this resource's local interfaces.
@@ -747,6 +759,9 @@ message ItemContext {
   // the requested root or focus, or nothing further is disclosable. It ends where several
   // places hold the same resource, and never names a hidden one.
   repeated OwnerContext host_place = 12;
+  // Set by browsing when the scope sent with the request does not hold this resource as far
+  // as the caller may see. A scope that may not be read holds nothing, without saying why.
+  bool outside_scope = 13;
 }
 message Read {
   // User-selected local target; the server rechecks current scope/incarnation.

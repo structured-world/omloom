@@ -4,6 +4,14 @@
   width: 320px;
   max-width: 90vw;
 }
+/* A long name of the open view is cut before it pushes the header off a phone. */
+.saved-views.narrowing {
+  min-width: 0;
+  .q-btn__content {
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+}
 .navigation-edge {
   position: absolute;
   inset: 0 0 0 auto;
@@ -65,6 +73,31 @@
   flex: none;
   width: 28px;
   min-width: 28px;
+}
+
+/* Whole pixels: the rows below would otherwise start between two of them and be cut. */
+.tree-action {
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  min-height: 32px;
+  &.phone {
+    width: t.$control-height;
+    height: t.$control-height;
+  }
+}
+/* Only the kind: a name keeps its letters. */
+.resource-row-place.starts-with-kind::first-letter {
+  text-transform: uppercase;
+}
+.resource-search {
+  flex: 0 1 480px;
+  min-width: 160px;
+}
+/* The rows keep their reading width below a field that a narrow header has made short. */
+.resource-search-results {
+  min-width: min(400px, 90vw);
+  max-height: 60vh;
 }
 
 .workspace-path {

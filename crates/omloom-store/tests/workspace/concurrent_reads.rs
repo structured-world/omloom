@@ -55,6 +55,7 @@ fn first_reads_succeed_while_another_person_writes() -> TestResult {
         Command::Browse(api::Browse {
             query: Some(query()),
             after: Some(shown),
+            scope: None,
         }),
         Command::Read(api::Read {
             target: Some(target.clone()),

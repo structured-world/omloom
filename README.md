@@ -30,7 +30,8 @@ and current provider limitations.
 See [the local inventory workspace](docs/inventory.md) for the explicit fixture
 host, browser workflow and its development-only boundary.
 The inventory opens as [a tree](docs/inventory.md#browse-the-inventory-tree) that
-reads one level at a time, with search and the path to the current place.
+reads one level at a time, with the path to the current place. One search field in
+the header finds any permitted record and shows where it belongs before it is opened.
 The workspace includes [current ownership and responsibility](docs/inventory.md#ownership-and-responsibility),
 selected external-account references and durable owner-action requests. These
 records do not grant infrastructure or credential access.

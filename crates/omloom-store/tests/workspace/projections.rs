@@ -951,7 +951,7 @@ fn probes_of_a_candidate_never_read_the_whole_inventory() -> TestResult {
                     }),
                     ..query()
                 }),
-                after: None,
+                ..Default::default()
             }),
         ),
     ];
