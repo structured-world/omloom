@@ -314,30 +314,20 @@ fn read_page(
     tx.raw(&format!("{base} RETURN DISTINCT a.asset_id AS key, {order} AS ordering ORDER BY ordering {direction}, key ASC SKIP $offset LIMIT $limit"), values)
 }
 
-/// The first portion a level is looked for in. Many resources around it may belong
-/// elsewhere, so a portion of the page's own size would often come out empty.
-const FIRST_PORTION: u64 = 256;
-/// The most rows held at once, when the first portion had too few of the level. Every
-/// portion sorts the selection again, so the ones after the first are large.
-const NEXT_PORTION: u64 = 16_384;
+/// The most rows held at once. The database reads and sorts the whole selection for any
+/// portion of it, so a small one costs as much as a large one.
+const PORTION: u64 = 16_384;
+/// How many rows have their owners looked up first. Many may belong elsewhere, so a group
+/// of the page's own size would often come out empty. Each next group is larger by
+/// `GROUP_GROWTH`, once the children of the owners found so far are dropped.
+const FIRST_GROUP: usize = 256;
+const GROUP_GROWTH: usize = 4;
 
-/// Which ordered resources belong to the level being read.
-pub(super) enum Level {
-    /// Those without an owner in this view, whose children may be of these kinds.
-    Top(api::View, Vec<wire::AssetKind>),
-    /// The direct children of these owners.
-    Below(owned::Owners),
-}
-
-impl Level {
-    fn placing_relations(&self) -> BTreeSet<wire::RelationKind> {
-        match self {
-            Self::Top(_, child_kinds) => {
-                placing_relations(&ownership_groups(None, &[], child_kinds))
-            }
-            Self::Below(owners) => placing_relations(&owners.groups),
-        }
-    }
+/// The level of the resources without an owner.
+pub(super) struct TopLevel {
+    pub(super) view: api::View,
+    /// What may have an owner in this view.
+    pub(super) child_kinds: Vec<wire::AssetKind>,
 }
 
 /// What is settled for a portion of ordered rows at once rather than for every row of
@@ -345,7 +335,7 @@ impl Level {
 pub(super) struct Portions<'a> {
     pub(super) context: &'a Context,
     /// Absent when the statement itself selects the level, or when there is none.
-    pub(super) level: Option<Level>,
+    pub(super) level: Option<TopLevel>,
     /// Keys of the selected rows already found to own something.
     pub(super) parents: BTreeSet<String>,
 }
@@ -374,50 +364,85 @@ fn read_first(
         "{base} RETURN DISTINCT {} ORDER BY ordering {direction}, asset ASC SKIP $offset LIMIT $limit",
         level::Candidate::columns(order, &readable)
     );
+    #[cfg(not(feature = "diagnostics"))]
+    let portion = PORTION;
+    #[cfg(feature = "diagnostics")]
+    let portion = tx.store.level_portion.unwrap_or(PORTION);
+    values.insert("limit".into(), int(portion)?);
+    let wanted = usize::try_from(wanted).map_err(|_| Error::Limit)?;
+    let inventory = usage(&tx.root)?.rows[Class::Inventory as usize];
     let mut kept = Vec::new();
     let mut offset = 0;
+    let mut owners = unowned::KnownOwners::new();
     let mut relations = None;
-    let mut portion = wanted.max(FIRST_PORTION);
+    let mut scan_allowed = true;
+    let mut group = wanted.max(FIRST_GROUP);
     loop {
         values.insert("offset".into(), int(offset)?);
-        values.insert("limit".into(), int(portion)?);
-        let mut rows = tx
+        let mut rest = tx
             .raw(&statement, values.clone())?
             .into_iter()
             .map(level::Candidate::read)
             .collect::<Result<Vec<_>>>()?;
-        let ended = (rows.len() as u64) < portion;
-        // A large portion is settled faster by the placing relations of the whole inventory,
-        // as long as there are not many more of them than of its rows.
-        if offset > 0 && relations.is_none() {
-            relations = tx.scan_relations(
-                rows.len() as u64 * level::SCANNED_PER_CANDIDATE,
-                &level.placing_relations(),
+        let ended = (rest.len() as u64) < portion;
+        for owner in owners.values_mut().flatten() {
+            owner.followed = false;
+        }
+        loop {
+            // A small rest is settled by its own relations: the owners found so far may hold
+            // far more than it.
+            if relations.is_none() && rest.len() > FIRST_GROUP {
+                tx.drop_claimed(&mut rest, &mut owners, level.view, &level.child_kinds)?;
+            }
+            if rest.is_empty() {
+                break;
+            }
+            // Many rows whose owners are still unknown are settled faster by the placing
+            // relations of the whole inventory, as long as it is not much larger. A placed
+            // resource accounts for about three inventory rows, one of them its relation.
+            let scanned = rest.len() as u64 * level::SCANNED_PER_CANDIDATE;
+            if scan_allowed
+                && !owners.is_empty()
+                && rest.len() > FIRST_GROUP
+                && inventory <= scanned * 3
+            {
+                // Repeating it would cost the same again, whether it was too much or not.
+                scan_allowed = false;
+                let groups = ownership_groups(None, &[], &level.child_kinds);
+                relations = tx.scan_relations(scanned, &placing_relations(&groups))?;
+            }
+            let next = if relations.is_some() {
+                Vec::new()
+            } else {
+                rest.split_off(group.min(rest.len()))
+            };
+            tx.drop_owned(
+                context,
+                &mut rest,
+                relations.as_deref(),
+                &mut owners,
+                level.view,
+                &level.child_kinds,
             )?;
-        }
-        match level {
-            Level::Top(view, child_kinds) => {
-                tx.drop_owned(context, &mut rows, relations.as_deref(), *view, child_kinds)?;
+            for row in rest.into_iter().take(wanted - kept.len()) {
+                if row.parent {
+                    portions.parents.insert(row.asset.clone());
+                }
+                kept.push(props([
+                    ("key", text(row.asset)),
+                    ("ordering", row.ordering),
+                ]));
             }
-            Level::Below(owners) => {
-                tx.keep_owned(owners, &mut rows, relations.as_deref())?;
+            if kept.len() == wanted {
+                return Ok(kept);
             }
+            rest = next;
+            group = (group * GROUP_GROWTH).min(PORTION as usize);
         }
-        let missing = wanted as usize - kept.len();
-        for row in rows.into_iter().take(missing) {
-            if row.parent {
-                portions.parents.insert(row.asset.clone());
-            }
-            kept.push(props([
-                ("key", text(row.asset)),
-                ("ordering", row.ordering),
-            ]));
-        }
-        if ended || kept.len() as u64 == wanted {
+        if ended {
             return Ok(kept);
         }
         offset += portion;
-        portion = NEXT_PORTION;
     }
 }
 
@@ -434,15 +459,18 @@ pub(super) fn select_following(
 ) -> Result<Selection> {
     let probe = u64::from(limit) + 1;
     let mut read = |base, values| read_first(tx, base, order, descending, probe, values, portions);
-    let mut rows = match bases {
-        [base] => read(base, values)?,
-        [left, right] => {
-            let left = read(left, values.clone())?;
-            let right = read(right, values)?;
-            merge(left, right, descending, probe as usize)?.0
-        }
-        _ => return Err(Error::Corrupt),
-    };
+    let (last, others) = bases.split_last().ok_or(Error::Corrupt)?;
+    let mut rows = Vec::new();
+    for base in others {
+        rows = merge(
+            rows,
+            read(base, values.clone())?,
+            descending,
+            probe as usize,
+        )?
+        .0;
+    }
+    rows = merge(rows, read(last, values)?, descending, probe as usize)?.0;
     let more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
     Ok(Selection {

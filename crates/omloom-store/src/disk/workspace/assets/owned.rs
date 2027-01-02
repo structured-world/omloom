@@ -1,9 +1,10 @@
 //! Resources one level below the chosen owners.
 use super::{level::*, *};
 
-/// Entries that bind the children of the owners to `a`, one for each direction of their
-/// relations. The caller has already checked that the owners may be seen. A child of two
-/// owners can come from both.
+/// Entries that bind the children of the owners to `a`, one for each kind of their
+/// relations: a statement that has to tell the kinds apart reads every relation as well as
+/// the child. The caller has already checked that the owners may be seen. A child of two
+/// owners can come from several. Each entry ends in a condition that may be continued.
 pub(super) fn child_sources(
     context: &Context,
     values: &mut HashMap<String, Value>,
@@ -19,33 +20,34 @@ pub(super) fn child_sources(
         return Vec::new();
     }
     let kinds: Vec<_> = owners.iter().map(|(_, kind)| *kind).collect();
-    let rows = owners.iter().map(|(target, kind)| {
-        Value::Map(props([
-            ("asset", text(target.asset.to_string())),
-            ("kind", Value::Int((*kind as i32).into())),
-        ]))
-    });
-    let rows = parameter(values, Value::Array(rows.collect()));
+    let mut keys = owners
+        .iter()
+        .map(|(target, _)| text(target.asset.to_string()));
+    // Every child carries an unwound key along, which a single owner does not need.
+    let owner = if owners.len() == 1 {
+        let key = parameter(values, keys.next().expect("one owner"));
+        format!("MATCH (p:OmAsset {{asset_id:{key}}})")
+    } else {
+        let keys = parameter(values, Value::Array(keys.collect()));
+        format!("UNWIND {keys} AS owner_key MATCH (p:OmAsset {{asset_id:owner_key}})")
+    };
     let mut sources = Vec::new();
     for (reverse, left, right) in [(true, "<-", "-"), (false, "-", "->")] {
         let groups = ownership_groups(Some(reverse), &kinds, child_kinds);
-        if groups.is_empty() {
-            continue;
+        for relation in placing_relations(&groups) {
+            let rules: Vec<_> = groups
+                .iter()
+                .filter(|((placing, _, _), _)| *placing == relation)
+                .map(|((_, _, parent), children)| {
+                    format!("(p.kind={parent} AND a.kind IN {children:?})")
+                })
+                .collect();
+            sources.push(format!(
+                "{owner}{left}[:{}]{right}(a:OmAsset) WHERE a.asset_id<>p.asset_id AND ({})",
+                link::edges(&[relation]),
+                rules.join(" OR ")
+            ));
         }
-        let rules: Vec<_> = groups
-            .iter()
-            .map(|((relation, _, parent), children)| {
-                format!(
-                    "(owner.kind={parent} AND type(r)='{}' AND a.kind IN {children:?})",
-                    link::edge(*relation).expect("ownership uses declared kinds")
-                )
-            })
-            .collect();
-        sources.push(format!(
-            "UNWIND {rows} AS owner MATCH (p:OmAsset {{asset_id:owner.asset}}){left}[r:{}]{right}(a:OmAsset) WHERE a.asset_id<>owner.asset AND ({})",
-            ownership_edges(&groups, &[]),
-            rules.join(" OR ")
-        ));
     }
     sources
 }
@@ -54,7 +56,7 @@ pub(super) fn child_sources(
 /// resources in them.
 pub(super) struct Owners {
     by_asset: HashMap<String, wire::AssetKind>,
-    pub(super) groups: OwnershipGroups,
+    groups: OwnershipGroups,
 }
 
 /// Each child with the kinds its relation to an owner allows it to have.
@@ -140,45 +142,5 @@ impl Tx<'_> {
         let mut candidates = self.candidates_among(read, &children)?;
         keep_children(&children, &mut candidates);
         Ok(candidates)
-    }
-
-    /// Whether the owners hold so much of the inventory that its resources are better read
-    /// in order and checked for these owners than found one by one from their relations.
-    pub(super) fn hold_most(&self, owners: &Owners) -> Result<bool> {
-        let enough =
-            (usage(&self.root)?.rows[Class::Inventory as usize] / SCANNED_ROWS_PER_RESOURCE).max(1);
-        let mut held = 0;
-        for reverse in [false, true] {
-            let relations = owners.relations(reverse);
-            if !relations.is_empty() {
-                held += self.count_relations(owners.ends(), !reverse, &relations, enough)?;
-            }
-        }
-        Ok(held >= enough)
-    }
-
-    /// Drops the candidates that are not permitted direct children of the owners.
-    pub(super) fn keep_owned(
-        &self,
-        owners: &Owners,
-        candidates: &mut Vec<Candidate>,
-        scanned: Option<&[Edge]>,
-    ) -> Result<()> {
-        let mut children = Children::new();
-        for reverse in [false, true] {
-            let relations = owners.relations(reverse);
-            if relations.is_empty() {
-                continue;
-            }
-            if let Some(edges) = scanned {
-                owners.place(edges, reverse, &mut children);
-            } else {
-                let ends = candidates.iter().map(|row| text(&row.asset)).collect();
-                let edges = self.find_relations(ends, reverse, &relations)?;
-                owners.place(&edges, reverse, &mut children);
-            }
-        }
-        keep_children(&children, candidates);
-        Ok(())
     }
 }

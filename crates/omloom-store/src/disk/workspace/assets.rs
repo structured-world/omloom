@@ -802,6 +802,8 @@ impl Store {
         let mut prefix_membership_entry = false;
         // Alternative entries sharing one tail. Those of a counted reading cannot overlap.
         let mut separate_entries = None;
+        // Entries of an uncounted level below its owners.
+        let mut child_entries = None;
         let mut owners = Vec::new();
         // A selection read whole that no further condition narrows.
         let mut whole = None;
@@ -949,18 +951,8 @@ impl Store {
             if reading != Reading::Counted {
                 // Neither a page nor an existence probe needs the whole level in the
                 // application.
-                let below = (by_portions
-                    && !owners.is_empty()
-                    && query.search.trim().is_empty()
-                    && query.predicates.is_empty()
-                    && !query.unplaced)
-                    .then(|| owned::Owners::new(context, &owners, &child_kinds));
                 if owners.is_empty() && by_portions {
-                    portions.level = Some(paging::Level::Top(view, child_kinds));
-                } else if let Some(below) = below
-                    && tx.hold_most(&below)?
-                {
-                    portions.level = Some(paging::Level::Below(below));
+                    portions.level = Some(paging::TopLevel { view, child_kinds });
                 } else if owners.is_empty() {
                     predicate_joins.push(format!(" WITH a WHERE {}", clauses.join(" AND ")));
                     clauses.clear();
@@ -982,7 +974,7 @@ impl Store {
                         );
                     } else {
                         clauses.push(visible_clause(context, Some("relations"), &mut values));
-                        separate_entries = Some(sources);
+                        child_entries = Some(sources);
                     }
                 } else {
                     // A responsibility filter requires a single population.
@@ -1402,13 +1394,21 @@ impl Store {
             // The entry already settled everything there was to check.
             clauses.push("true".into());
         }
-        let tail = format!(
-            "{} WITH {} WHERE {}",
-            predicate_joins.join(""),
-            bindings.join(", "),
-            clauses.join(" AND ")
-        );
-        let mut bases = match separate_entries {
+        // Passing every child of a wide owner through one more step costs about a third of
+        // reading it, so its conditions are checked together when nothing is joined.
+        let continued =
+            separate_entries.is_none() && child_entries.is_some() && predicate_joins.is_empty();
+        let tail = if continued {
+            format!(" AND {}", clauses.join(" AND "))
+        } else {
+            format!(
+                "{} WITH {} WHERE {}",
+                predicate_joins.join(""),
+                bindings.join(", "),
+                clauses.join(" AND ")
+            )
+        };
+        let mut bases = match separate_entries.or(child_entries) {
             Some(entries) => entries
                 .into_iter()
                 .map(|entry| format!("{entry}{tail}"))

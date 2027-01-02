@@ -102,6 +102,8 @@ pub struct Store {
     query_check: Option<fn(&Database, &str)>,
     #[cfg(feature = "diagnostics")]
     query_inputs_check: Option<QueryInputsCheck>,
+    #[cfg(feature = "diagnostics")]
+    level_portion: Option<u64>,
 }
 #[cfg(feature = "diagnostics")]
 type QueryInputsCheck = fn(&str, Option<&HashMap<String, Value>>);
@@ -409,6 +411,8 @@ impl Store {
             query_check: None,
             #[cfg(feature = "diagnostics")]
             query_inputs_check: None,
+            #[cfg(feature = "diagnostics")]
+            level_portion: None,
         };
         let root = installation::read(&store.db, founded)?;
         if let Some(previous) = previous {
@@ -530,6 +534,11 @@ impl Store {
     #[cfg(feature = "diagnostics")]
     pub fn set_diagnostic_query_inputs_check(&mut self, check: QueryInputsCheck) {
         self.query_inputs_check = Some(check);
+    }
+    /// Read the top level by portions of `rows`, so that a small inventory has several.
+    #[cfg(feature = "diagnostics")]
+    pub fn set_diagnostic_level_portion(&mut self, rows: u64) {
+        self.level_portion = Some(rows);
     }
 }
 

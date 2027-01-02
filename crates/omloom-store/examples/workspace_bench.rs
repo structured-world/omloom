@@ -110,6 +110,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     target_grant_case(&policy, &context, count, memory_mib * 1_048_576)?;
     level_case(&policy, &context, count, memory_mib * 1_048_576)?;
+    many_owners_case(&policy, &context, count, memory_mib * 1_048_576)?;
     wide_neighbour_case(&policy, &context, count, memory_mib * 1_048_576)?;
     defined_search_case(&policy, &context, count, memory_mib * 1_048_576)?;
     projection_cases(&policy, &context)?;
@@ -298,6 +299,11 @@ fn wide_neighbour_case(
         ("card", &card),
     ];
     let before = store.usage()?;
+    println!("plans of Hardware top beside {count}:");
+    SHOW_ACCESS.store(true, Ordering::Relaxed);
+    let top = level_page(&execute, api::View::Hardware, None, None);
+    SHOW_ACCESS.store(false, Ordering::Relaxed);
+    assert_eq!(top?.items.len(), 2);
     for (rack, target) in [("fixed", &fixed), ("wide", &wide)] {
         for (name, read) in reads {
             println!("plans of {rack} rack {name} beside {count}:");
@@ -369,20 +375,24 @@ fn wide_neighbour_case(
 /// Set for the one untimed read of each kind whose plans are printed.
 static SHOW_ACCESS: AtomicBool = AtomicBool::new(false);
 
-/// Prints how the executed statement reaches its data.
+/// Prints the start of the executed statement, how it reaches its data and what it sorts.
 fn print_access(db: &coordinode_embed::Database, statement: &str) {
     if !SHOW_ACCESS.load(Ordering::Relaxed) {
         return;
     }
+    println!("  {}", statement.chars().take(100).collect::<String>());
     match db.explain_plan(statement, None) {
         Ok(plan) => {
             for line in plan.explain().lines() {
-                if line.contains("Scan(") || line.contains("Traverse(") {
-                    println!("  {}", line.trim());
+                if ["Scan(", "Traverse(", "Sort"]
+                    .iter()
+                    .any(|step| line.contains(step))
+                {
+                    println!("    {}", line.trim());
                 }
             }
         }
-        Err(error) => println!("  no plan: {error}"),
+        Err(error) => println!("    no plan: {error}"),
     }
 }
 
@@ -722,6 +732,40 @@ fn level_case(
         browse_level(&execute, view, &rack, count)?;
     }
     scoped_search(&execute, &rack)?;
+    assert_eq!(store.usage()?, before, "Browsing must not write");
+    Ok(())
+}
+
+/// Browses the top level of `count` devices spread over racks that all sort after them, so
+/// that no owner found on the way places more than a few of the remaining devices.
+fn many_owners_case(
+    policy: &Policy,
+    context: &Context,
+    count: usize,
+    memory: u64,
+) -> Result<(), Box<dyn Error>> {
+    const HELD: usize = 50;
+    let directory = tempfile::tempdir()?;
+    let store = Store::open_with_query_memory(directory.path(), policy.clone(), memory)?;
+    let execute = |command| {
+        store.workspace(
+            context,
+            api::Request {
+                command: Some(command),
+                working: Some(api::WorkingContext::default()),
+            },
+            100,
+        )
+    };
+    let racks = count / HELD;
+    for index in 0..racks {
+        let name = format!("rack-{index:04}");
+        let rack = created(execute(named(AssetKind::Rack, &name, None))?)?;
+        import_devices(&execute, Some(&rack), &format!("edge-{index:04}"), HELD)?;
+    }
+    let before = store.usage()?;
+    println!("{count} devices in {racks} racks, the first level:");
+    top_level(&execute, api::View::Hardware, racks.min(25))?;
     assert_eq!(store.usage()?, before, "Browsing must not write");
     Ok(())
 }

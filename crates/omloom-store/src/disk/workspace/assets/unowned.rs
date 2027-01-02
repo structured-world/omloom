@@ -1,11 +1,33 @@
 //! Resources that start the hierarchy: those without an owner the caller may see.
 use super::{level::*, *};
 
-struct Owner {
+pub(super) struct Owner {
     kind: i32,
     /// A hypervisor role the caller may read.
     hypervisor: bool,
+    /// Claimed one of the candidates.
     parent: bool,
+    /// Everything it claims has been dropped from the candidates at hand already.
+    pub(super) followed: bool,
+}
+
+/// Owners by their asset, absent for one the caller may not see.
+pub(super) type KnownOwners = HashMap<String, Option<Owner>>;
+
+impl Owner {
+    /// Whether a relation of this kind and direction places a resource in the owner.
+    fn claims(
+        &self,
+        groups: &OwnershipGroups,
+        relation: (wire::RelationKind, bool),
+        child: i32,
+        view: api::View,
+    ) -> bool {
+        groups
+            .get(&(relation.0, relation.1, self.kind))
+            .is_some_and(|children| children.contains(&child))
+            && (view != api::View::Virtualization || groups_virtualization(self, child))
+    }
 }
 
 /// Select roots inside a statement that must see no others, such as an existence probe.
@@ -65,20 +87,76 @@ impl Tx<'_> {
             read.context,
             &mut candidates,
             relations.as_deref(),
+            &mut KnownOwners::new(),
             view,
             child_kinds,
         )?;
         Ok(candidates)
     }
 
+    /// Drops the candidates claimed by owners that already claimed others. An owner of many
+    /// resources is followed once instead of being found again from each of them.
+    pub(super) fn drop_claimed(
+        &self,
+        candidates: &mut Vec<Candidate>,
+        owners: &mut KnownOwners,
+        view: api::View,
+        child_kinds: &[wire::AssetKind],
+    ) -> Result<()> {
+        let unfollowed = |owner: &Owner| owner.parent && !owner.followed;
+        if !owners.values().flatten().any(unfollowed) {
+            return Ok(());
+        }
+        let mut claimed = vec![false; candidates.len()];
+        let placeable: HashMap<_, _> = candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, candidate)| candidate.readable)
+            .map(|(index, candidate)| (candidate.asset.as_str(), index))
+            .collect();
+        for reverse in [false, true] {
+            let groups = ownership_groups(Some(reverse), &[], child_kinds);
+            for relation in placing_relations(&groups) {
+                let ends: Vec<_> = owners
+                    .iter()
+                    .filter_map(|(asset, owner)| Some((asset, owner.as_ref()?)))
+                    .filter(|(_, owner)| {
+                        unfollowed(owner) && groups.contains_key(&(relation, reverse, owner.kind))
+                    })
+                    .map(|(asset, _)| text(asset))
+                    .collect();
+                if ends.is_empty() {
+                    continue;
+                }
+                for edge in self.follow_relations(ends, !reverse, relation)? {
+                    let (child, end) = edge.child_and_owner(reverse);
+                    if child != end
+                        && let Some(&index) = placeable.get(child)
+                        && let Some(Some(owner)) = owners.get(end)
+                        && owner.claims(&groups, (relation, reverse), candidates[index].kind, view)
+                    {
+                        claimed[index] = true;
+                    }
+                }
+            }
+        }
+        for owner in owners.values_mut().flatten() {
+            owner.followed |= owner.parent;
+        }
+        let mut claimed = claimed.into_iter();
+        candidates.retain(|_| !claimed.next().expect("one mark a candidate"));
+        Ok(())
+    }
+
     /// Drops the candidates that a permitted owner claims and marks the remaining ones that
-    /// claimed any of them. Without `scanned`, which holds every relation that can place a
-    /// resource, only the relations of the candidates are read.
+    /// claimed any resource so far. Without `scanned`, which holds every relation that can
+    /// place a resource, only the relations of the candidates are read.
     pub(super) fn drop_owned(
         &self,
         context: &Context,
         candidates: &mut Vec<Candidate>,
         scanned: Option<&[Edge]>,
+        owners: &mut KnownOwners,
         view: api::View,
         child_kinds: &[wire::AssetKind],
     ) -> Result<()> {
@@ -90,7 +168,6 @@ impl Tx<'_> {
             .filter(|(_, candidate)| candidate.readable)
             .map(|(index, candidate)| (candidate.asset.as_str(), index))
             .collect();
-        let mut owners = HashMap::new();
         for reverse in [false, true] {
             let groups = ownership_groups(Some(reverse), &[], child_kinds);
             let undecided = |index: usize, owned: &[bool]| {
@@ -126,22 +203,13 @@ impl Tx<'_> {
                     .then_some((index, owner, edge.kind))
                 })
                 .collect();
-            self.load_owners(
-                context,
-                edges.iter().map(|(_, owner, _)| *owner),
-                &mut owners,
-            )?;
+            self.load_owners(context, edges.iter().map(|(_, owner, _)| *owner), owners)?;
             for (index, end, relation) in edges {
                 let candidate = &candidates[index];
                 let Some(Some(owner)) = owners.get_mut(end) else {
                     continue;
                 };
-                if groups
-                    .get(&(relation, reverse, owner.kind))
-                    .is_some_and(|children| children.contains(&candidate.kind))
-                    && (view != api::View::Virtualization
-                        || groups_virtualization(owner, candidate.kind))
-                {
+                if owner.claims(&groups, (relation, reverse), candidate.kind, view) {
                     owned[index] = true;
                     owner.parent = true;
                 }
@@ -161,7 +229,7 @@ impl Tx<'_> {
         &self,
         context: &Context,
         assets: impl Iterator<Item = &'a str>,
-        owners: &mut HashMap<String, Option<Owner>>,
+        owners: &mut KnownOwners,
     ) -> Result<()> {
         let mut keys = Vec::new();
         for asset in assets {
@@ -195,6 +263,7 @@ impl Tx<'_> {
                     kind: kind(&row)?,
                     hypervisor: row.get("hypervisor") == Some(&Value::Bool(true)),
                     parent: false,
+                    followed: false,
                 }),
             );
         }
