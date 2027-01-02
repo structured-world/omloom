@@ -91,6 +91,22 @@ fn counted_ids(store: &Store, actor: &Context, query: &api::Query) -> Result<Vec
     }
 }
 
+// A caller compares two pages only under one access, which the inventory revision does not show.
+#[test]
+fn a_page_names_the_access_it_was_read_under() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path(), policy())?;
+    let mut actor = operator();
+    create(&store, &actor, K::Rack, "R07")?;
+    let before = browse(&store, &actor, query())?;
+    actor.authority_revision += 1;
+    let after = browse(&store, &actor, query())?;
+    assert_eq!(before.revision, after.revision);
+    assert_eq!(before.authority_revision + 1, after.authority_revision);
+    assert_eq!(after.authority_revision, actor.authority_revision);
+    Ok(())
+}
+
 // Equal and missing names at a page boundary must neither repeat nor skip a row,
 // in either direction and for every page size that can split the ties.
 #[test]

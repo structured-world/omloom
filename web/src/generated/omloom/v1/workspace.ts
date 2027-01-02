@@ -1441,6 +1441,14 @@ export interface BrowsePage {
      * @generated from protobuf field: repeated omloom.workspace.v1.ItemContext contexts = 4
      */
     contexts: ItemContext[];
+    /**
+     * Revision of the caller's access that the server used for this page. A resource missing
+     * from one of two pages says something about its selection only when both this and the
+     * inventory revision are equal on them; otherwise it may have been moved or hidden.
+     *
+     * @generated from protobuf field: uint64 authority_revision = 5
+     */
+    authorityRevision: bigint;
 }
 /**
  * @generated from protobuf message omloom.workspace.v1.QueryPresence
@@ -9502,7 +9510,8 @@ class BrowsePage$Type extends MessageType<BrowsePage> {
             { no: 1, name: "items", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => Item },
             { no: 2, name: "more", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
             { no: 3, name: "revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
-            { no: 4, name: "contexts", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => ItemContext }
+            { no: 4, name: "contexts", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => ItemContext },
+            { no: 5, name: "authority_revision", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ }
         ]);
     }
 }

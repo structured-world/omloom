@@ -685,6 +685,10 @@ message BrowsePage {
   uint64 revision = 3;
   // Bounded authorized owner/address hints for this page only, absent unless requested.
   repeated ItemContext contexts = 4;
+  // Revision of the caller's access that the server used for this page. A resource missing
+  // from one of two pages says something about its selection only when both this and the
+  // inventory revision are equal on them; otherwise it may have been moved or hidden.
+  uint64 authority_revision = 5;
 }
 message QueryPresence {
   // Whether at least one currently permitted resource matches the supplied query.

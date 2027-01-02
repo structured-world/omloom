@@ -635,6 +635,7 @@ impl Store {
             more: selected.more,
             revision: selected.revision,
             contexts: selected.contexts,
+            authority_revision: context.authority_revision,
         })
     }
 
