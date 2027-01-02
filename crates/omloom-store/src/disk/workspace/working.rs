@@ -114,84 +114,152 @@ impl Selection<'_> {
         } else {
             return Ok(());
         }
-        {
-            if self.networks.is_empty() {
+        if self.networks.is_empty() {
+            return Err(Error::Denied);
+        }
+        let row = tx.visible_asset(self.context, target)?;
+        let recorded = self.recorded_in_prefixes([&row], tx)?;
+        self.network_holds(target, &row, &recorded)
+    }
+
+    /// Which of these visible resources the selected networks hold, whoever owns them.
+    pub fn held_by_networks<'r>(
+        &self,
+        rows: impl Iterator<Item = &'r Properties> + Clone,
+        tx: &Tx<'_>,
+    ) -> Result<BTreeSet<AssetRef>> {
+        let recorded = self.recorded_in_prefixes(rows.clone(), tx)?;
+        let mut held = BTreeSet::new();
+        for row in rows {
+            let target = stored::resource(row)?;
+            match self.network_holds(target, row, &recorded) {
+                Ok(()) => {
+                    held.insert(target);
+                }
+                // An address without accepted facts belongs to no network.
+                Err(Error::Denied | Error::Missing) => (),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(held)
+    }
+
+    /// Recorded addresses among these resources that are members of a selected prefix.
+    fn recorded_in_prefixes<'r>(
+        &self,
+        rows: impl IntoIterator<Item = &'r Properties>,
+        tx: &Tx<'_>,
+    ) -> Result<BTreeSet<AssetRef>> {
+        let prefixes: Vec<_> = self
+            .networks
+            .iter()
+            .filter_map(|scope| match scope {
+                NetworkScope::KnownPrefix(owner) | NetworkScope::Prefix { owner, .. } => {
+                    Some(text(asset_key(*owner)))
+                }
+                NetworkScope::Space(_) | NetworkScope::Link(_) => None,
+            })
+            .collect();
+        if prefixes.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let recorded = wire::AssetKind::AddressReference as i32;
+        let mut addresses = Vec::new();
+        for row in rows {
+            if number(row, "kind")? == recorded as u64 {
+                let target = stored::resource(row)?;
+                if self.context.field(target, recorded, "relations", false) {
+                    addresses.push(text(asset_key(target)));
+                }
+            }
+        }
+        if addresses.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        tx.query(
+            &format!(
+                "UNWIND $addresses AS address MATCH (s:OmAsset {{asset_id:address}})-[:{}]->(o:OmAsset) WHERE o.asset_id IN $prefixes RETURN {{asset_id:s.asset_id,incarnation:s.incarnation}} AS p",
+                link::edge_pattern(wire::RelationKind::MemberOf)?
+            ),
+            params([
+                ("addresses", Value::Array(addresses)),
+                ("prefixes", Value::Array(prefixes)),
+            ]),
+        )?
+        .iter()
+        .map(stored::resource)
+        .collect()
+    }
+
+    /// Admits a resource by its stored state; `recorded` are the members of the prefixes.
+    fn network_holds(
+        &self,
+        target: AssetRef,
+        row: &Properties,
+        recorded: &BTreeSet<AssetRef>,
+    ) -> Result<()> {
+        if recorded.contains(&target) {
+            return Ok(());
+        }
+        let kind =
+            wire::AssetKind::try_from(number(row, "kind")? as i32).map_err(|_| Error::Corrupt)?;
+        if kind == wire::AssetKind::Vlan {
+            if !self.context.field(target, kind as i32, "link_scope", false) {
                 return Err(Error::Denied);
             }
-            let root = tx.visible_asset(self.context, target)?;
-            let kind = wire::AssetKind::try_from(number(&root, "kind")? as i32)
-                .map_err(|_| Error::Corrupt)?;
-            if kind == wire::AssetKind::AddressReference
-                && self.context.field(target, kind as i32, "relations", false)
-            {
-                for relation in tx.working_relations(target)? {
-                    if relation.kind != wire::RelationKind::MemberOf as i32
-                        || parse_target(relation.from.as_ref())? != target
-                    {
-                        continue;
-                    }
-                    let parent = parse_target(relation.to.as_ref())?;
-                    if self.networks.iter().any(|scope| matches!(scope, NetworkScope::KnownPrefix(owner) | NetworkScope::Prefix { owner, .. } if *owner == parent)) { return Ok(()); }
-                }
-            }
-            if kind == wire::AssetKind::Vlan {
-                if !self.context.field(target, kind as i32, "link_scope", false) {
-                    return Err(Error::Denied);
-                }
-                if !resource::of_row(&root)?.holds_facts(&root) {
-                    return Err(Error::Missing);
-                }
-                for scope in &self.networks {
-                    if let NetworkScope::Link(link) = scope
-                        && root.get("link_scope").and_then(Value::as_str)
-                            == Some(network::identity(*link).as_str())
-                    {
-                        return Ok(());
-                    }
-                }
-                return Err(Error::Denied);
-            }
-            if !matches!(kind, wire::AssetKind::IpAddress | wire::AssetKind::Prefix)
-                || !self
-                    .context
-                    .field(target, kind as i32, "address_space", false)
-            {
-                return Err(Error::Denied);
-            }
-            if !resource::of_row(&root)?.holds_facts(&root) {
+            if !resource::of_row(row)?.holds_facts(row) {
                 return Err(Error::Missing);
             }
-            // A prefix can be recorded before its address space is known; it is in none then.
-            let Some(space) = root.get("address_space").and_then(Value::as_str) else {
-                return Err(Error::Denied);
-            };
-            let space = network::groups::reference(space)?;
-            let cidr: ipnet::IpNet = string(&root, "cidr")?.parse().map_err(|_| Error::Corrupt)?;
             for scope in &self.networks {
-                match scope {
-                    NetworkScope::Space(expected) if space == *expected => return Ok(()),
-                    NetworkScope::Prefix {
-                        space: expected,
-                        block,
-                        link,
-                        ..
-                    } if space == *expected
-                        && self.context.field(target, kind as i32, "cidr", false)
-                        && block.contains(&cidr.addr())
-                        && (kind != wire::AssetKind::Prefix
-                            || cidr.prefix_len() >= block.prefix_len())
-                        && (link.is_none()
-                            || (self.context.field(target, kind as i32, "link_scope", false)
-                                && root.get("link_scope")
-                                    == link.map(|l| text(network::identity(l))).as_ref())) =>
-                    {
-                        return Ok(());
-                    }
-                    _ => {}
+                if let NetworkScope::Link(link) = scope
+                    && row.get("link_scope").and_then(Value::as_str)
+                        == Some(network::identity(*link).as_str())
+                {
+                    return Ok(());
                 }
             }
-            Err(Error::Denied)
+            return Err(Error::Denied);
         }
+        if !matches!(kind, wire::AssetKind::IpAddress | wire::AssetKind::Prefix)
+            || !self
+                .context
+                .field(target, kind as i32, "address_space", false)
+        {
+            return Err(Error::Denied);
+        }
+        if !resource::of_row(row)?.holds_facts(row) {
+            return Err(Error::Missing);
+        }
+        // A prefix can be recorded before its address space is known; it is in none then.
+        let Some(space) = row.get("address_space").and_then(Value::as_str) else {
+            return Err(Error::Denied);
+        };
+        let space = network::groups::reference(space)?;
+        let cidr: ipnet::IpNet = string(row, "cidr")?.parse().map_err(|_| Error::Corrupt)?;
+        for scope in &self.networks {
+            match scope {
+                NetworkScope::Space(expected) if space == *expected => return Ok(()),
+                NetworkScope::Prefix {
+                    space: expected,
+                    block,
+                    link,
+                    ..
+                } if space == *expected
+                    && self.context.field(target, kind as i32, "cidr", false)
+                    && block.contains(&cidr.addr())
+                    && (kind != wire::AssetKind::Prefix
+                        || cidr.prefix_len() >= block.prefix_len())
+                    && (link.is_none()
+                        || (self.context.field(target, kind as i32, "link_scope", false)
+                            && row.get("link_scope")
+                                == link.map(|l| text(network::identity(l))).as_ref())) =>
+                {
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        Err(Error::Denied)
     }
 }
 

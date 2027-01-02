@@ -1588,11 +1588,7 @@ impl Store {
                     hint.childless = childless.contains(&parse_target(hint.target.as_ref())?);
                 }
                 if let Some(scope) = scope {
-                    let subjects = rows
-                        .iter()
-                        .map(stored::resource)
-                        .collect::<Result<Vec<_>>>()?;
-                    let held = match tx.held_by_scope(context, scope, &subjects) {
+                    let held = match tx.held_by_scope(context, scope, &rows) {
                         // A scope that is hidden, gone or replaced by now holds nothing.
                         Err(Error::Denied | Error::Missing | Error::Conflict) => BTreeSet::new(),
                         held => held?,

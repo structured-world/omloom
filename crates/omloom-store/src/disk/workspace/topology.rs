@@ -459,19 +459,9 @@ impl Tx<'_> {
         let mut members = self.owned_focuses(context, roots, subjects)?;
         if !selection.networks.is_empty() {
             // Namespace and prefix containment have their own typed selection rules.
-            for subject in subjects {
-                if members.contains(subject) {
-                    continue;
-                }
-                match selection.contains(*subject, self) {
-                    Ok(()) => {
-                        members.insert(*subject);
-                    }
-                    // An address without accepted facts belongs to no network.
-                    Err(Error::Denied | Error::Missing) => (),
-                    Err(error) => return Err(error),
-                }
-            }
+            let others = subjects.iter().filter(|subject| !members.contains(subject));
+            let rows = self.resources_by_id(others.copied())?;
+            members.extend(selection.held_by_networks(rows.values(), self)?);
         }
         Ok(members)
     }
@@ -504,13 +494,13 @@ impl Tx<'_> {
         Ok(())
     }
 
-    /// Which of these visible subjects the scope holds. The way leads up from the subjects,
+    /// Which of these visible resources the scope holds. The way leads up from the resources,
     /// so that the width of the scope costs nothing and sets no limit.
     pub(super) fn held_by_scope(
         &self,
         context: &Context,
         scope: &api::WorkingScope,
-        subjects: &[AssetRef],
+        rows: &[Properties],
     ) -> Result<BTreeSet<AssetRef>> {
         let working = api::WorkingContext {
             roots: scope.roots.clone(),
@@ -521,11 +511,11 @@ impl Tx<'_> {
             self.validate_sites(context, &network.sites)?;
         }
         let mut held = BTreeSet::new();
-        let mut batches = vec![subjects];
+        let mut batches = vec![rows];
         while let Some(batch) = batches.pop() {
             match self.held_together(context, &selection, scope, batch) {
-                // The ways up from many subjects can exceed the budget of one reading
-                // without any single subject exceeding it.
+                // The ways up from many resources can exceed the budget of one reading
+                // without any single resource exceeding it.
                 Err(Error::Limit) if batch.len() > 1 => {
                     let (first, second) = batch.split_at(batch.len() / 2);
                     batches.extend([first, second]);
@@ -540,15 +530,29 @@ impl Tx<'_> {
         context: &Context,
         selection: &working::Selection<'_>,
         scope: &api::WorkingScope,
-        subjects: &[AssetRef],
+        rows: &[Properties],
     ) -> Result<BTreeSet<AssetRef>> {
-        let mut held = self.neighborhood_selection(context, selection, &scope.roots, subjects)?;
+        let subjects = rows
+            .iter()
+            .map(stored::resource)
+            .collect::<Result<Vec<_>>>()?;
+        let mut held = if scope.roots.is_empty() {
+            subjects.iter().copied().collect()
+        } else {
+            self.owned_focuses(context, &scope.roots, &subjects)?
+        };
+        if !selection.networks.is_empty() {
+            let others = subjects.iter().zip(rows);
+            let others = others.filter(|(subject, _)| !held.contains(subject));
+            let networked = selection.held_by_networks(others.map(|(_, row)| row), self)?;
+            held.extend(networked);
+        }
         if let Some(network) = &scope.network {
             self.retain_located(
                 context,
                 &network.sites,
                 network.unplaced,
-                subjects,
+                &subjects,
                 &mut held,
             )?;
         }

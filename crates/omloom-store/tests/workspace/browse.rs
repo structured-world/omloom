@@ -1532,6 +1532,119 @@ fn a_scope_of_any_width_tells_what_is_outside() -> TestResult {
     Ok(())
 }
 
+// A scope of networks is compared with a page as a whole: a longer page asks the database for
+// nothing more, whether its rows are allocated addresses, recorded ones or VLANs.
+#[test]
+fn a_network_scope_is_compared_with_a_page_at_once() -> TestResult {
+    const MANY: u32 = 12;
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path(), policy())?;
+    let actor = operator();
+    let save = |command| -> Result<wire::AssetRef, Error> {
+        let request = api::Request {
+            working: Some(api::WorkingContext {
+                expected: Some(store.usage()?.revision),
+                ..Default::default()
+            }),
+            command: Some(command),
+        };
+        let Some(Reply::Mutation(saved)) = store.workspace(&actor, request, 100)?.result else {
+            return Err(Error::Corrupt);
+        };
+        saved.targets.into_iter().next().ok_or(Error::Missing)
+    };
+    let space = create(&store, &actor, K::AddressSpace, "lab")?;
+    let links = [
+        create(&store, &actor, K::L2Domain, "left")?,
+        create(&store, &actor, K::L2Domain, "right")?,
+    ];
+    let allocation = |kind: K, cidr: String| {
+        Command::Network(api::Network {
+            kind: kind as i32,
+            name: cidr.clone(),
+            cidr,
+            address_space: Some(space.clone()),
+            sharing: api::SharedUse::Exclusive as i32,
+            ..Default::default()
+        })
+    };
+    let prefixes = [
+        save(allocation(K::Prefix, "192.0.2.0/24".into()))?,
+        save(allocation(K::Prefix, "198.51.100.0/24".into()))?,
+    ];
+    // Every other resource belongs to the scope.
+    let mut expected = BTreeMap::<i32, BTreeSet<String>>::new();
+    for index in 1..=MANY {
+        let side = (index % 2) as usize;
+        let network = ["192.0.2", "198.51.100"][side];
+        let known = api::Address {
+            address: Some(format!("{network}.{}/24", 100 + index)),
+            prefix: Some(prefixes[side].clone()),
+            ..Default::default()
+        };
+        let vlan = api::Network {
+            kind: K::Vlan as i32,
+            name: format!("vlan {index}"),
+            link: Some(links[side].clone()),
+            vlan_id: Some(100 + index),
+            sharing: api::SharedUse::Exclusive as i32,
+            ..Default::default()
+        };
+        for (kind, command) in [
+            (
+                K::IpAddress,
+                allocation(K::IpAddress, format!("{network}.{index}/32")),
+            ),
+            (K::AddressReference, Command::Address(known)),
+            (K::Vlan, Command::Network(vlan)),
+        ] {
+            let saved = save(command)?;
+            let outside = expected.entry(kind as i32).or_default();
+            if side == 1 {
+                outside.insert(saved.asset_id);
+            }
+        }
+    }
+
+    static STATEMENTS: AtomicI64 = AtomicI64::new(0);
+    store.set_diagnostic_query_inputs_check(|_, _| {
+        STATEMENTS.fetch_add(1, Ordering::Relaxed);
+    });
+    let scope = api::WorkingScope {
+        roots: vec![prefixes[0].clone(), links[0].clone()],
+        network: None,
+    };
+    let read = |kind, limit, scope| -> Result<(api::BrowsePage, i64), Error> {
+        let browse = api::Browse {
+            query: Some(api::Query {
+                kinds: vec![kind],
+                include_context: true,
+                limit,
+                ..query()
+            }),
+            after: None,
+            scope,
+        };
+        let before = STATEMENTS.load(Ordering::Relaxed);
+        let page = browse_page(&store, &actor, browse)?;
+        Ok((page, STATEMENTS.load(Ordering::Relaxed) - before))
+    };
+    for (kind, outside) in expected {
+        let mut added = Vec::new();
+        for limit in [2, MANY] {
+            let (_, plain) = read(kind, limit, None)?;
+            let (page, compared) = read(kind, limit, Some(Box::new(scope.clone())))?;
+            assert_eq!(page.items.len(), limit as usize);
+            added.push(compared - plain);
+            if limit == MANY {
+                assert_eq!(outside_ids(&page), outside, "kind {kind}");
+            }
+        }
+        assert_eq!(added[0], added[1], "kind {kind}: statements for the scope");
+    }
+    Ok(())
+}
+
 // A search looks into built-in values and into searchable defined ones together. A match in
 // either lists the resource once, and only through a value its reader may see.
 #[test]
