@@ -299,6 +299,11 @@ fn wide_neighbour_case(
         ("card", &card),
     ];
     let before = store.usage()?;
+    println!("plans of Hardware top beside {count}:");
+    SHOW_ACCESS.store(true, Ordering::Relaxed);
+    let top = level_page(&execute, api::View::Hardware, None, None);
+    SHOW_ACCESS.store(false, Ordering::Relaxed);
+    assert_eq!(top?.items.len(), 2);
     for (rack, target) in [("fixed", &fixed), ("wide", &wide)] {
         for (name, read) in reads {
             println!("plans of {rack} rack {name} beside {count}:");
@@ -370,20 +375,24 @@ fn wide_neighbour_case(
 /// Set for the one untimed read of each kind whose plans are printed.
 static SHOW_ACCESS: AtomicBool = AtomicBool::new(false);
 
-/// Prints how the executed statement reaches its data.
+/// Prints the start of the executed statement, how it reaches its data and what it sorts.
 fn print_access(db: &coordinode_embed::Database, statement: &str) {
     if !SHOW_ACCESS.load(Ordering::Relaxed) {
         return;
     }
+    println!("  {}", statement.chars().take(100).collect::<String>());
     match db.explain_plan(statement, None) {
         Ok(plan) => {
             for line in plan.explain().lines() {
-                if line.contains("Scan(") || line.contains("Traverse(") {
-                    println!("  {}", line.trim());
+                if ["Scan(", "Traverse(", "Sort"]
+                    .iter()
+                    .any(|step| line.contains(step))
+                {
+                    println!("    {}", line.trim());
                 }
             }
         }
-        Err(error) => println!("  no plan: {error}"),
+        Err(error) => println!("    no plan: {error}"),
     }
 }
 
