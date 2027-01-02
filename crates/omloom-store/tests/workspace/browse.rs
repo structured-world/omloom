@@ -54,7 +54,7 @@ fn last_shown(page: &api::BrowsePage) -> Option<api::ShownResource> {
 }
 
 /// Every page of a query, following continuations until the end.
-fn browse_all(
+pub(super) fn browse_all(
     store: &Store,
     actor: &Context,
     query: &api::Query,
@@ -72,7 +72,7 @@ fn browse_all(
     }
 }
 
-fn browsed_ids(pages: &[api::BrowsePage]) -> Vec<String> {
+pub(super) fn browsed_ids(pages: &[api::BrowsePage]) -> Vec<String> {
     let targets = pages.iter().flat_map(|page| &page.items);
     targets
         .map(|item| item.target.as_ref().expect("target").asset_id.clone())
@@ -80,7 +80,11 @@ fn browsed_ids(pages: &[api::BrowsePage]) -> Vec<String> {
 }
 
 /// The same selection in the same order as the exact table pages report it.
-fn counted_ids(store: &Store, actor: &Context, query: &api::Query) -> Result<Vec<String>, Error> {
+pub(super) fn counted_ids(
+    store: &Store,
+    actor: &Context,
+    query: &api::Query,
+) -> Result<Vec<String>, Error> {
     let mut query = query.clone();
     let mut ids = Vec::new();
     loop {

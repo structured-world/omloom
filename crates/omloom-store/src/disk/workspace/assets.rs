@@ -1046,6 +1046,8 @@ impl Store {
         if !level_only && working.focus.is_none() && !working.roots.is_empty() {
             selection.members = Some(tx.working_scope(context, &working.roots)?);
         }
+        // The statement starts from the members of the scope, all of which are known.
+        let mut scoped = false;
         if let Some(roots) = &selection.members {
             let split_prefixes = query.responsibility.is_none()
                 && !query.unplaced
@@ -1075,13 +1077,17 @@ impl Store {
                     "UNWIND {scopes} AS prefix_scope MATCH (prefix:OmAsset {{asset_id:prefix_scope}})<-[:MEMBER_OF]-(a:OmAsset) WITH a"
                 );
             }
-            let mut selected = vec![format!(
-                "a.asset_id IN {}",
-                parameter(
-                    &mut values,
-                    Value::Array(roots.iter().map(|t| text(asset_key(*t))).collect())
-                )
-            )];
+            let keys = Value::Array(roots.iter().map(|t| text(asset_key(*t))).collect());
+            let keys = parameter(&mut values, keys);
+            let mut selected = Vec::new();
+            if selection.networks.is_empty() && entry == ALL_RESOURCES {
+                // Nothing beyond the members belongs to the scope, so it starts from them.
+                entry =
+                    format!("UNWIND {keys} AS scope_key MATCH (a:OmAsset {{asset_id:scope_key}})");
+                scoped = true;
+            } else {
+                selected.push(format!("a.asset_id IN {keys}"));
+            }
             let mut networks = Vec::new();
             let mut candidate_networks = Vec::new();
             let namespace_visible = visible_clause(context, Some("address_space"), &mut values);
@@ -1198,7 +1204,9 @@ impl Store {
                     networks.join(" OR ")
                 ));
             }
-            clauses.push(format!("({})", selected.join(" OR ")));
+            if !selected.is_empty() {
+                clauses.push(format!("({})", selected.join(" OR ")));
+            }
             if query.level_only || query.focus.is_some() {
                 let excluded = parameter(
                     &mut values,
@@ -1213,9 +1221,9 @@ impl Store {
             }
         }
         let term = query.search.trim().to_lowercase();
-        // Only counted lists use the complete set of text matches.
-        let text_only = reading == Reading::Counted
-            && !term.is_empty()
+        // A counted list of text matches or of a scope is read once, for its count and page.
+        let read_whole = reading == Reading::Counted
+            && (scoped || !term.is_empty())
             && term.parse::<AssetId>().is_err()
             && term.parse::<std::net::IpAddr>().is_err()
             && !level_only
@@ -1225,7 +1233,7 @@ impl Store {
             && !query.unplaced
             && !without_site;
         if !term.is_empty() {
-            let reach = if level_only || prefix_membership_entry {
+            let reach = if level_only || prefix_membership_entry || scoped {
                 found::Reach::Checked
             } else if reading == Reading::Counted {
                 found::Reach::Collected
@@ -1249,17 +1257,23 @@ impl Store {
                     None => {}
                 }
                 clauses.push(search.clause);
-                if text_only {
-                    clauses.retain(|clause| clause != "true");
-                    let read = level::LevelRead {
-                        context,
-                        conditions: clauses.join(" AND "),
-                        order: &sort,
-                        values: &values,
-                    };
-                    whole = Some(tx.candidates(&read, &entry, values.clone(), |_| true)?);
-                }
             }
+        }
+        if read_whole {
+            clauses.retain(|clause| clause != "true");
+            let read = level::LevelRead {
+                context,
+                conditions: clauses.join(" AND "),
+                order: &sort,
+                values: &values,
+            };
+            whole = Some(match &selection.members {
+                Some(members) if scoped => {
+                    let members = members.iter().map(|target| (asset_key(*target), ()));
+                    tx.candidates_among(&read, &members.collect())?
+                }
+                _ => tx.candidates(&read, &entry, values.clone(), |_| true)?,
+            });
         }
         if query.unplaced {
             predicate_joins.push(format!(
@@ -1369,8 +1383,8 @@ impl Store {
                 &mut values,
                 Value::Array(keys.into_iter().map(text).collect()),
             );
-            // The keys already meet every condition of the alternatives they came from.
-            if separate_entries.take().is_some() || entry == ALL_RESOURCES {
+            // The keys already meet every condition of the entries they came from.
+            if separate_entries.take().is_some() || scoped || entry == ALL_RESOURCES {
                 entry = format!(
                     "UNWIND {keys} AS responsibility_key MATCH (a:OmAsset {{asset_id:responsibility_key}})"
                 );
