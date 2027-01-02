@@ -1,12 +1,20 @@
 import { onScopeDispose, ref, shallowRef, triggerRef, watch, type Ref, type ShallowRef } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { AssetKind as K, call, isAccessFailure, key, model } from '@/components/api';
+import { AssetKind as K, call, isAccessFailure, key, model, type AssetRef } from '@/components/api';
 import { present } from '@/services/present';
 import { ResourceTree, type TreeEntry, type TreeNode } from '@/services/resource-tree';
 
 export interface ResourceEntry extends TreeEntry {
   readonly item: model.Item;
   readonly context: model.ItemContext | undefined;
+  /** It is outside the scope that the view compares its resources with. */
+  readonly outside: boolean;
+}
+
+/** What limits the permitted inventory to a part that the person has chosen. */
+export interface Scope {
+  roots: AssetRef[];
+  network: model.NetworkSelection | undefined;
 }
 
 /** Kinds that can hold other resources; the server tells which of them hold nothing. */
@@ -47,23 +55,22 @@ export class LevelView {
   /** Position to restore after leaving the tree without choosing another place. */
   private position: number | undefined;
 
-  constructor(query: model.Query, expandable: boolean, unavailable: () => string) {
+  /** A given `scope` leaves the list as it is and only tells which resources are outside. */
+  constructor(query: model.Query, expandable: boolean, unavailable: () => string, scope?: Scope) {
+    const compared = scope && model.WorkingScope.create(present({ ...scope }));
     const tree = shallowRef(
       new ResourceTree<ResourceEntry>(
         {
-          async read(parent, after, abort) {
-            const browse = model.Browse.create(
-              present({
-                query: model.Query.create(
-                  present({ ...query, focus: parent?.item.target ?? query.focus }),
-                ),
-                after:
-                  after &&
-                  model.ShownResource.create(
-                    present({ target: after.item.target, revision: after.revision }),
-                  ),
-              }),
+          async read(parent, shown, abort) {
+            const asked = model.Query.create(
+              present({ ...query, focus: parent?.item.target ?? query.focus }),
             );
+            const after =
+              shown &&
+              model.ShownResource.create(
+                present({ target: shown.item.target, revision: shown.revision }),
+              );
+            const browse = model.Browse.create(present({ query: asked, after, scope: compared }));
             const result = await call({ oneofKind: 'browse', browse }, undefined, abort);
             if (result.oneofKind !== 'browsePage') throw Error(unavailable());
             const { items, contexts, more, revision } = result.browsePage;
@@ -79,6 +86,7 @@ export class LevelView {
                   expandable: expandable && EXPANDABLE.has(item.kind) && !context?.childless,
                   item,
                   context,
+                  outside: !!context?.outsideScope,
                 };
               }),
             };
@@ -131,6 +139,52 @@ export interface Navigator {
   readonly term: Readonly<Ref<string>>;
   readonly matches: Readonly<ShallowRef<LevelView | undefined>>;
   find(term: string): void;
+}
+
+/**
+ * Searches every permitted record, whatever the section and the scope on the screen. Without a
+ * term, and while the results are closed, nothing is read and nothing read before is kept.
+ */
+export function useResourceSearch(term: Ref<string>, scope: () => Scope | undefined) {
+  const { t } = useI18n();
+  const open = ref(false);
+  const view = shallowRef<LevelView>();
+  const drop = () => view.value?.tree.value.dispose();
+  watch(
+    () => {
+      const search = open.value && term.value.trim();
+      const within = scope();
+      return (
+        search &&
+        JSON.stringify([
+          search,
+          within && model.Query.toJson(model.Query.create(present({ ...within }))),
+        ])
+      );
+    },
+    (asked) => {
+      drop();
+      view.value = asked
+        ? new LevelView(
+            model.Query.create({
+              view: model.View.OVERVIEW,
+              search: term.value.trim(),
+              // The literal address or prefix tells a record from another one of its name.
+              columns: ['name', 'description', 'cidr'],
+              sort: 'name',
+              limit: 25,
+              includeContext: true,
+              omitHostLocal: true,
+            }),
+            false,
+            () => t('workspace.tree.unavailable'),
+            scope(),
+          )
+        : undefined;
+    },
+  );
+  onScopeDispose(drop);
+  return { open, view };
 }
 
 /** Selections to which a person can return with their branches still open. */

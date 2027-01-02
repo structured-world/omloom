@@ -44,12 +44,16 @@ struct RelationPage {
 }
 
 /// What the caller needs to learn about one authorized selection.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Reading {
+#[derive(Clone, Copy, PartialEq)]
+enum Reading<'a> {
     /// A page and the exact size of the selection.
     Counted,
     /// The page after a shown resource, and whether anything follows it.
-    Uncounted { after: Option<paging::Shown> },
+    Uncounted {
+        after: Option<paging::Shown>,
+        /// What each resource of the page is checked against, without filtering it.
+        scope: Option<&'a api::WorkingScope>,
+    },
     /// Whether the selection holds anything at all.
     Presence,
 }
@@ -628,8 +632,21 @@ impl Store {
         if topology || query.cursor.is_some() {
             return Err(Error::Invalid);
         }
+        let scope = browse.scope.as_deref();
+        if let Some(scope) = scope {
+            let network = scope.network.as_ref();
+            if !query.include_context
+                || scope.roots.len() > 128
+                || network.is_some_and(|network| {
+                    network.include_topology || (network.unplaced && !network.sites.is_empty())
+                })
+            {
+                return Err(Error::Invalid);
+            }
+        }
         let after = browse.after.map(paging::Shown::try_from).transpose()?;
-        let selected = self.query_inventory(context, query, None, Reading::Uncounted { after })?;
+        let reading = Reading::Uncounted { after, scope };
+        let selected = self.query_inventory(context, query, None, reading)?;
         Ok(api::BrowsePage {
             items: selected.items,
             more: selected.more,
@@ -705,7 +722,7 @@ impl Store {
         context: &Context,
         mut query: api::Query,
         exact: Option<&BTreeSet<AssetRef>>,
-        reading: Reading,
+        reading: Reading<'_>,
     ) -> Result<Selected> {
         if query.search.len() > MAX_QUERY
             || query.roots.len() > 128
@@ -758,7 +775,10 @@ impl Store {
             _ => return Err(Error::Invalid),
         };
         let mut clauses = vec![visible_clause(context, None, &mut values)];
-        if let Reading::Uncounted { after: Some(shown) } = reading {
+        if let Reading::Uncounted {
+            after: Some(shown), ..
+        } = reading
+        {
             // Placed with the resource's own conditions, so that rows already shown
             // are dropped before any parent probe or join is paid for them.
             let boundary = paging::Boundary::read(&tx, context, shown, &sort, &values)?;
@@ -1562,10 +1582,24 @@ impl Store {
         } else if query.include_context {
             let mut hints = tx.item_contexts(context, &rows, &query)?;
             tx.workload_ownership(context, &rows, &mut hints)?;
-            if matches!(reading, Reading::Uncounted { .. }) {
+            if let Reading::Uncounted { scope, .. } = reading {
                 let childless = tx.childless(context, &rows, &portions.parents)?;
                 for hint in &mut hints {
                     hint.childless = childless.contains(&parse_target(hint.target.as_ref())?);
+                }
+                if let Some(scope) = scope {
+                    let subjects = rows
+                        .iter()
+                        .map(stored::resource)
+                        .collect::<Result<Vec<_>>>()?;
+                    let held = match tx.held_by_scope(context, scope, &subjects) {
+                        // A scope that is hidden, gone or replaced by now holds nothing.
+                        Err(Error::Denied | Error::Missing | Error::Conflict) => BTreeSet::new(),
+                        held => held?,
+                    };
+                    for hint in &mut hints {
+                        hint.outside_scope = !held.contains(&parse_target(hint.target.as_ref())?);
+                    }
                 }
             }
             hints

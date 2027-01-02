@@ -9,7 +9,9 @@ import {
   currentPlace,
   details,
   expandRow,
+  findField,
   holdReads,
+  openFind,
   openSavedView,
   placeName,
   resourceTree,
@@ -22,7 +24,6 @@ import { sentRequest, textField, workspaceClient } from './workspace-client.ts';
 const DESKTOP = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
 
-const findField = (page: Page) => page.getByLabel('Find in tree', { exact: true });
 const matches = (page: Page) =>
   page.getByRole('tree', { name: 'Resources found in the tree', exact: true });
 
@@ -574,7 +575,7 @@ for (const size of [{ width: 1280, height: 720 }, PHONE])
       ).toBeVisible();
 
       if (size === PHONE) await treeEntry(page).click();
-      await findField(page).fill('Gi1/0/24');
+      await (await openFind(page)).fill('Gi1/0/24');
       const port = matches(page).getByRole('treeitem', { name: /R08 \/ edge-07$/ });
       await expect(port).toHaveAccessibleName('Gi1/0/24, port, R08 / edge-07');
       await port.click();
@@ -622,7 +623,7 @@ for (const size of [{ width: 1280, height: 720 }, PHONE]) {
         ['Upper', 'Lower'],
       ]) {
         if (phone) await treeEntry(page).click();
-        await findField(page).fill('edge-12');
+        await (await openFind(page)).fill('edge-12');
         await matches(page)
           .getByRole('treeitem', { name: new RegExp(`${own} switch`) })
           .click();
@@ -668,7 +669,7 @@ for (const size of [{ width: 1280, height: 720 }, PHONE]) {
       await expect(page).toHaveURL(new RegExp(`asset=${ports.Lower}`));
       await expect(place).toContainText('edge-12 · …Lower switch');
       if (phone) await treeEntry(page).click();
-      await findField(page).fill('Gi1/0/25');
+      await (await openFind(page)).fill('Gi1/0/25');
       await matches(page)
         .getByRole('treeitem', { name: /edge-12 · …Upper switch$/ })
         .click();
@@ -797,9 +798,9 @@ for (const size of [{ width: 1280, height: 720 }, PHONE]) {
         exact: true,
       });
       await expect(host).toContainText('edge-07 · R08');
-      await findField(page).fill('edge-07');
+      await (await openFind(page)).fill('edge-07');
       await expect(matches(page).getByRole('treeitem')).toHaveCount(2);
-      await findField(page).fill('');
+      await (await openFind(page)).fill('');
       await host.getByRole('button').click();
       await treeRow(page, 'Gi1/0/24').click();
       await expect(page).toHaveURL(new RegExp(`asset=${wanted}`));
@@ -948,7 +949,7 @@ test('the keyboard opens, closes and leaves branches', async ({ page }) => {
     await page.goto(url);
     const tree = resourceTree(page);
     const active = tree.locator('.resource-row.active');
-    await findField(page).focus();
+    await (await openFind(page)).focus();
     await page.keyboard.press('ArrowDown');
     await expect(tree).toBeFocused();
     await expect(active).toHaveAccessibleName(/^Main site,/);
@@ -1000,7 +1001,7 @@ test('Enter opens the marked row on the screen, wherever the keyboard went', asy
       await expect(active).toHaveAttribute('title', name);
       await expect(active).toBeInViewport(whole);
     };
-    await findField(page).focus();
+    await (await openFind(page)).focus();
     for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowDown');
     await expect(active).toHaveAttribute('title', 'spine-01');
     await page.keyboard.press('End');
@@ -1167,7 +1168,7 @@ test('the search of the tree leaves the list alone and returns to the open branc
     await expandRow(page, 'Main site');
     const address = page.url();
 
-    await findField(page).fill('edge');
+    await (await openFind(page)).fill('edge');
     await expect(matches(page).getByRole('treeitem')).toHaveCount(2);
     await expect(treeRow(page, 'edge-07', matches(page))).toContainText('Main site / R07');
     await expect(treeRow(page, 'edge-08', matches(page))).toContainText('Place not known');
@@ -1175,14 +1176,14 @@ test('the search of the tree leaves the list alone and returns to the open branc
     await expect(rowsOf(page)).toHaveCount(1);
     await expect(page.getByLabel('Search inventory', { exact: true })).toHaveValue('site');
 
-    await findField(page).fill('');
+    await (await openFind(page)).fill('');
     await expect(treeRow(page, 'R07')).toBeVisible();
     await expect(treeRow(page, 'edge-07')).toHaveCount(0);
 
-    await findField(page).fill('edge-07');
+    await (await openFind(page)).fill('edge-07');
     await treeRow(page, 'edge-07', matches(page)).click();
     await expect(currentPlace(page).locator('[aria-current]')).toHaveText('edge-07');
-    await findField(page).fill('');
+    await (await openFind(page)).fill('');
     await expect(treeRow(page, 'edge-07')).toHaveAttribute('aria-current', 'true');
   });
 });
@@ -1225,7 +1226,7 @@ test('a wide level names no total and tells equal names apart across its pages',
     // Let the wheel finish before recording the position to return to.
     const position = 15 * 32;
     await expect.poll(() => tree.evaluate((element) => element.scrollTop)).toBe(position);
-    await findField(page).fill('z-55');
+    await (await openFind(page)).fill('z-55');
     await expect(treeRow(page, 'z-55', matches(page))).toBeVisible();
     await page.getByRole('button', { name: 'Clear', exact: true }).click();
     await expect(tree).toBeVisible();
@@ -1342,7 +1343,7 @@ test('a failed branch is read again from the keyboard, which stays at its row', 
       return route.continue();
     });
 
-    await findField(page).focus();
+    await (await openFind(page)).focus();
     await page.keyboard.press('Tab');
     await page.keyboard.press('End');
     await expect(active).toHaveAttribute('title', 'R08');
@@ -1380,7 +1381,7 @@ test('a failed branch is read again from the keyboard, which stays at its row', 
     answer = held.promise;
     await page.keyboard.press('Tab');
     await page.keyboard.press('Enter');
-    await findField(page).focus();
+    await (await openFind(page)).focus();
     held.resolve();
     await expect(treeRow(page, 'edge-07')).toHaveCount(2);
     await expect(findField(page)).toBeFocused();
@@ -1495,7 +1496,7 @@ test('Right on an open branch without readable contents stays at the branch', as
         : route.continue(),
     );
     const active = resourceTree(page).locator('.resource-row.active');
-    await findField(page).focus();
+    await (await openFind(page)).focus();
     await page.keyboard.press('Tab');
     await page.keyboard.press('Home');
     await expect(active).toHaveAttribute('title', 'R07');
@@ -1534,7 +1535,7 @@ for (const step of ['its own card', 'a card from its list'])
       const tree = resourceTree(page);
       const active = tree.locator('.resource-row.active');
       const here = currentPlace(page).locator('[aria-current]');
-      await findField(page).focus();
+      await (await openFind(page)).focus();
       await page.keyboard.press('Tab');
       await page.keyboard.press('End');
       await page.keyboard.press('Enter');
@@ -1712,8 +1713,11 @@ test('a pointer draws no frames in the tree and the next key marks one row', asy
     await page.mouse.wheel(0, 500);
     await expect(treeRow(page, 'spine-01')).not.toBeInViewport();
     await expect.poll(() => framedIn(page)).toContain('tree');
-    await page.mouse.wheel(0, -500);
-    await expect.poll(() => framedIn(page)).toEqual(['spine-01']);
+    // A headless browser can undo a turn of the wheel that closely follows the opposite one.
+    await expect(async () => {
+      await page.mouse.wheel(0, -500);
+      await expect.poll(() => framedIn(page), { timeout: 1_000 }).toEqual(['spine-01']);
+    }).toPass();
   });
 });
 
@@ -1809,7 +1813,7 @@ for (const touch of [false, true])
         expect(fromTable).not.toContain('frame of name');
         /** Enters the tree as a person does, from the field above it, and marks one of its ends. */
         const walk = async (key: 'Home' | 'End', name: string) => {
-          await findField(page).click();
+          await (await openFind(page)).click();
           await page.keyboard.press('Tab');
           await expect(resourceTree(page)).toBeFocused();
           await page.keyboard.press(key);
@@ -1863,7 +1867,7 @@ test('Back after a click marks the row that the keyboard goes on from', async ({
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.goto(url);
     await expect(treeRow(page, 'R07')).toBeVisible();
-    await findField(page).focus();
+    await (await openFind(page)).focus();
     await page.keyboard.press('Tab');
     await page.keyboard.press('Enter');
     await expect(placeName(page)).toHaveText('R07');
@@ -2082,7 +2086,7 @@ test('a card that opens or closes late leaves the focus in the search of the tre
     await treeRow(page, 'R07').click();
     await expect(placeName(page)).toHaveText('R07');
     await expect(rowsOf(page)).toHaveCount(2);
-    const field = findField(page);
+    const field = await openFind(page);
 
     const card = await holdReads(page, 'read', device);
     await treeRow(page, 'edge-01').click();
@@ -2159,7 +2163,7 @@ test('the keyboard goes on when the search changes the rows under it', async ({ 
     await page.goto(`${url}/#/?view=${m.View.HARDWARE}`);
     const heading = (name: string) =>
       details(page).getByRole('heading', { name, exact: true, level: 2 });
-    const field = findField(page);
+    const field = await openFind(page);
     const search = async (text: string) => {
       await field.click();
       await page.keyboard.press('ControlOrMeta+a');
@@ -2238,7 +2242,7 @@ test('a list that arrives late leaves the person in the search of the tree', asy
     await treeRow(page, 'R07').click();
     await expect(placeName(page)).toHaveText('R07');
     await expect(rowsOf(page)).toHaveCount(25);
-    const field = findField(page);
+    const field = await openFind(page);
     const next = page.getByRole('button', { name: 'Next page' });
     const secondPage = rowsOf(page).getByRole('button', { name: 'host-49', exact: true });
     const scrollY = () => page.evaluate(() => window.scrollY);
@@ -2417,13 +2421,13 @@ test('a place that the tree is still opening does not take the keyboard back', a
     await page.setViewportSize(DESKTOP);
     await page.goto(`${url}/#/?view=${m.View.HARDWARE}`);
     await expect(treeRow(page, 'edge-02')).toBeVisible();
-    await findField(page).fill('uplink');
+    await (await openFind(page)).fill('uplink');
     await treeRow(page, 'uplink', matches(page)).click();
     await expect(details(page).getByRole('heading', { name: 'uplink', level: 2 })).toBeFocused();
 
     // Without the search the tree opens the way to the port that was found.
     const level = await holdReads(page, 'browse', device);
-    await findField(page).fill('');
+    await (await openFind(page)).fill('');
     await level.arrived;
     await resourceTree(page).focus();
     await page.keyboard.press('End');
@@ -2529,7 +2533,7 @@ test('a place that may not be read is neither shown nor mentioned', async ({ pag
         await page.goto(`${url}/#/?branch=${chassis.assetId}&branchInc=${chassis.incarnation}`);
         await expect(currentPlace(page).locator('[aria-current]')).toHaveText('Open server');
         await expect(treeRow(page, 'Open server')).toHaveAttribute('aria-level', '1');
-        await findField(page).fill('Open');
+        await (await openFind(page)).fill('Open');
         await expect(treeRow(page, 'Open server', matches(page))).toContainText('Place not known');
         await expect(page.getByText('Private rack')).toHaveCount(0);
       },
@@ -2615,7 +2619,7 @@ for (const size of [DESKTOP, PHONE])
       await page.setViewportSize(size);
       await page.goto(`${url}/#/?${scope}`);
       if (size === PHONE) await treeEntry(page).click();
-      await findField(page).fill('Gi1/0/25');
+      await (await openFind(page)).fill('Gi1/0/25');
       await matches(page).getByRole('treeitem').click();
       await expect(details(page)).toBeVisible();
       await expect(contentsOf('Gi1/0/25')).toHaveCount(0);
@@ -2965,7 +2969,7 @@ for (const size of [DESKTOP, PHONE])
         await expect(currentPlace(page).locator('.place-words').last()).toHaveText(`· ${words}`);
       }
       if (phone) await treeEntry(page).click();
-      await findField(page).fill('EDGE');
+      await (await openFind(page)).fill('EDGE');
       await expect(matches(page).getByRole('treeitem')).toHaveCount(3);
       for (const [, words] of twins)
         await expect(
@@ -3357,7 +3361,7 @@ for (const size of [DESKTOP, PHONE])
       await page.setViewportSize(size);
       await page.goto(url);
       if (phone) await treeEntry(page).click();
-      await findField(page).fill('EDGE');
+      await (await openFind(page)).fill('EDGE');
       await matches(page)
         .getByRole('treeitem', { name: `EDGE, device, ${end}, R07`, exact: true })
         .click();
@@ -3366,7 +3370,7 @@ for (const size of [DESKTOP, PHONE])
       await expect(words).toHaveText(`· ${end}`);
 
       if (phone) await treeEntry(page).click();
-      await findField(page).fill('');
+      await (await openFind(page)).fill('');
       const row = resourceTree(page).getByRole('treeitem', { name: 'EDGE, device', exact: true });
       await row.getByRole('button', { name: 'Expand EDGE', exact: true }).click();
       await treeRow(page, 'uplink').click();
