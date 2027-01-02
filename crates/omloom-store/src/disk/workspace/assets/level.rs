@@ -236,27 +236,35 @@ impl Tx<'_> {
         .collect()
     }
 
-    /// How many relations `find_relations` would return, counting no further than `enough`.
-    pub(super) fn count_relations(
+    /// The same for one kind, without reading the relations themselves. Few resources with
+    /// many relations each are followed for a third of what the far ends would cost.
+    pub(super) fn follow_relations(
         &self,
         ends: Vec<Value>,
         from: bool,
-        relations: &BTreeSet<wire::RelationKind>,
-        enough: u64,
-    ) -> Result<u64> {
-        if relations.is_empty() {
-            return Ok(0);
-        }
-        let rows = self.raw(
+        kind: wire::RelationKind,
+    ) -> Result<Vec<Edge>> {
+        let edge = link::edges(&[kind]);
+        let (path, far) = if from {
+            (format!("-[:{edge}]->"), "object")
+        } else {
+            (format!("<-[:{edge}]-"), "subject")
+        };
+        let near = if from { "subject" } else { "object" };
+        self.raw(
             &format!(
-                "UNWIND $ends AS end_asset {} WITH type(r) AS edge LIMIT $limit RETURN count(edge) AS total",
-                relations_of_end(from, relations),
+                "UNWIND $ends AS end_asset MATCH (n:OmAsset {{asset_id:end_asset}}){path}(f) RETURN end_asset AS {near}, f.asset_id AS {far}"
             ),
-            HashMap::from([
-                ("ends".into(), Value::Array(ends)),
-                ("limit".into(), int(enough)?),
-            ]),
-        )?;
-        number(rows.first().ok_or(Error::Corrupt)?, "total")
+            HashMap::from([("ends".into(), Value::Array(ends))]),
+        )?
+        .iter()
+        .map(|row| {
+            Ok(Edge {
+                from: string(row, "subject")?,
+                to: string(row, "object")?,
+                kind,
+            })
+        })
+        .collect()
     }
 }

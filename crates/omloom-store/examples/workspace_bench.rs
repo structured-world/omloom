@@ -110,6 +110,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     target_grant_case(&policy, &context, count, memory_mib * 1_048_576)?;
     level_case(&policy, &context, count, memory_mib * 1_048_576)?;
+    many_owners_case(&policy, &context, count, memory_mib * 1_048_576)?;
     wide_neighbour_case(&policy, &context, count, memory_mib * 1_048_576)?;
     defined_search_case(&policy, &context, count, memory_mib * 1_048_576)?;
     projection_cases(&policy, &context)?;
@@ -722,6 +723,40 @@ fn level_case(
         browse_level(&execute, view, &rack, count)?;
     }
     scoped_search(&execute, &rack)?;
+    assert_eq!(store.usage()?, before, "Browsing must not write");
+    Ok(())
+}
+
+/// Browses the top level of `count` devices spread over racks that all sort after them, so
+/// that no owner found on the way places more than a few of the remaining devices.
+fn many_owners_case(
+    policy: &Policy,
+    context: &Context,
+    count: usize,
+    memory: u64,
+) -> Result<(), Box<dyn Error>> {
+    const HELD: usize = 50;
+    let directory = tempfile::tempdir()?;
+    let store = Store::open_with_query_memory(directory.path(), policy.clone(), memory)?;
+    let execute = |command| {
+        store.workspace(
+            context,
+            api::Request {
+                command: Some(command),
+                working: Some(api::WorkingContext::default()),
+            },
+            100,
+        )
+    };
+    let racks = count / HELD;
+    for index in 0..racks {
+        let name = format!("rack-{index:04}");
+        let rack = created(execute(named(AssetKind::Rack, &name, None))?)?;
+        import_devices(&execute, Some(&rack), &format!("edge-{index:04}"), HELD)?;
+    }
+    let before = store.usage()?;
+    println!("{count} devices in {racks} racks, the first level:");
+    top_level(&execute, api::View::Hardware, racks.min(25))?;
     assert_eq!(store.usage()?, before, "Browsing must not write");
     Ok(())
 }

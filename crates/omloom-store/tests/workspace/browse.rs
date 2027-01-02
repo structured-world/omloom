@@ -7,10 +7,7 @@ use api::{reply::Result as Reply, request::Command};
 use std::{
     collections::{BTreeMap, BTreeSet},
     slice::from_ref,
-    sync::{
-        OnceLock,
-        atomic::{AtomicI64, Ordering},
-    },
+    sync::atomic::{AtomicI64, Ordering},
 };
 
 fn browse_after(
@@ -234,8 +231,8 @@ fn browsed_levels_follow_permitted_ownership() -> TestResult {
 }
 
 // The tree needs one extra key to say there is another page. A broad text search returns no
-// more than that to the store. A level settled here is looked for in a small portion, and a
-// wide rack fills its page from it: only a level that is rare around it reads further.
+// more than that to the store, and neither does a rack, however wide. The top level sorts
+// its resources once, because the database would sort all of them again for a next portion.
 #[test]
 fn navigator_pages_read_a_bounded_number_of_keys() -> TestResult {
     let dir = tempfile::tempdir()?;
@@ -251,20 +248,8 @@ fn navigator_pages_read_a_bounded_number_of_keys() -> TestResult {
     let hosts = (0..300).map(|index| format!("host-{index}"));
     create_many(&store, &actor, Some(&other), K::Device, hosts, "")?;
     static PORTION: AtomicI64 = AtomicI64::new(0);
-    static NEXT: AtomicI64 = AtomicI64::new(0);
-    static WIDE: OnceLock<String> = OnceLock::new();
-    WIDE.set(other.asset_id.clone()).expect("set once");
     let before = store.usage()?;
     store.set_diagnostic_query_inputs_check(|statement, parameters| {
-        // Relations to a wide rack may be counted by the database, never returned.
-        let ends = parameters
-            .filter(|_| statement.contains("MATCH (o:OmAsset {asset_id:end_asset})"))
-            .and_then(|p| p.get("ends"));
-        if let Some(coordinode_core::graph::types::Value::Array(ends)) = ends
-            && matches!(ends.as_slice(), [only] if only.as_str() == WIDE.get().map(String::as_str))
-        {
-            assert!(statement.contains("RETURN count("), "{statement}");
-        }
         assert!(
             !statement.contains("(s:OmCustomValue")
                 && !statement.contains("count(DISTINCT a.asset_id)")
@@ -276,26 +261,23 @@ fn navigator_pages_read_a_bounded_number_of_keys() -> TestResult {
             let bound = parameters
                 .and_then(|p| p.get("limit"))
                 .and_then(|v| v.as_int());
-            let further = parameters
+            let offset = parameters
                 .and_then(|p| p.get("offset"))
-                .is_some_and(|v| v.as_int() != Some(0));
-            let expected = if further { &NEXT } else { &PORTION };
-            assert_eq!(bound, Some(expected.load(Ordering::Relaxed)), "{statement}");
+                .and_then(|v| v.as_int());
+            assert_eq!(offset, Some(0), "{statement}");
+            assert_eq!(bound, Some(PORTION.load(Ordering::Relaxed)), "{statement}");
         }
     });
     // The navigator omits local addresses, without joining a network row to every
-    // resource of the level for it. A rack with most of the inventory is read like the
-    // top level, a small one through its own relations.
-    // No statement may ask for -1 rows, so nothing is read further there.
+    // resource of the level for it.
     for omit_host_local in [false, true] {
-        for (focus, search, limit, expected, portion, next) in [
-            (None, "", 2, 9, 256, 16_384),
-            (Some(&other), "", 25, 300, 256, -1),
-            (Some(&rack), "", 2, 7, 3, -1),
-            (None, "edge", 2, 7, 3, -1),
+        for (focus, search, limit, expected, portion) in [
+            (None, "", 2, 9, 16_384),
+            (Some(&other), "", 25, 300, 26),
+            (Some(&rack), "", 2, 7, 3),
+            (None, "edge", 2, 7, 3),
         ] {
             PORTION.store(portion, Ordering::Relaxed);
-            NEXT.store(next, Ordering::Relaxed);
             let query = api::Query {
                 level_only: search.is_empty(),
                 focus: focus.cloned(),
@@ -322,7 +304,8 @@ fn navigator_pages_read_a_bounded_number_of_keys() -> TestResult {
 #[test]
 fn a_sparse_level_is_found_across_portions() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let store = Store::open(dir.path(), policy())?;
+    let mut store = Store::open(dir.path(), policy())?;
+    store.set_diagnostic_level_portion(60);
     let actor = operator();
     let rack = create(&store, &actor, K::Rack, "m rack")?;
     let first = (0..300).map(|index| format!("a{index:03}"));
@@ -353,6 +336,116 @@ fn a_sparse_level_is_found_across_portions() -> TestResult {
             assert_eq!(ids.len(), expected);
             assert_eq!(ids, counted_ids(&store, &actor, &query)?);
         }
+    }
+    Ok(())
+}
+
+// A few loose devices among many placed ones, with the same names on both sides of every
+// page edge. The children of one wide rack are dropped together once it is found, and those
+// of many racks by reading all relations. A rack the caller may not see hides nothing.
+#[test]
+fn placed_resources_are_dropped_together_from_the_top_level() -> TestResult {
+    use coordinode_core::graph::types::Value;
+    static SORTED: AtomicI64 = AtomicI64::new(0);
+    static FOLLOWED: AtomicI64 = AtomicI64::new(0);
+    static SCANNED: AtomicI64 = AtomicI64::new(0);
+    static MOST_ENDS: AtomicI64 = AtomicI64::new(0);
+    let actor = operator();
+    for (racks, held, wide) in [(1, 1_320, true), (15, 90, false)] {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path(), policy())?;
+        let withheld = create(&store, &actor, K::Rack, "a withheld")?;
+        let names = (0..6).map(|index| format!("edge {:02}", index / 2));
+        create_many(
+            &store,
+            &actor,
+            Some(&withheld),
+            K::Device,
+            names.clone(),
+            "",
+        )?;
+        create_many(&store, &actor, None, K::Device, names, "")?;
+        for number in 0..racks {
+            let rack = create(&store, &actor, K::Rack, &format!("z{number}"))?;
+            // Names follow the racks, so the first resources name only a few of them.
+            let names = (0..held).map(|index| {
+                let order = if wide {
+                    index % 20
+                } else {
+                    number * 20 / racks
+                };
+                format!("edge {order:02}")
+            });
+            create_many(&store, &actor, Some(&rack), K::Device, names, "")?;
+        }
+        store.set_diagnostic_query_inputs_check(|statement, parameters| {
+            if statement.contains(" AS readable") && statement.contains("ORDER BY") {
+                SORTED.fetch_add(1, Ordering::Relaxed);
+            }
+            if statement.starts_with("MATCH (s:OmAsset)-[r:") {
+                SCANNED.fetch_add(1, Ordering::Relaxed);
+            }
+            if statement.contains("MATCH (n:OmAsset {asset_id:end_asset})") {
+                FOLLOWED.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Some(Value::Array(ends)) = parameters.and_then(|p| p.get("ends")) {
+                let most = MOST_ENDS.load(Ordering::Relaxed);
+                assert!(
+                    ends.len() as i64 <= most,
+                    "{} ends: {statement}",
+                    ends.len()
+                );
+            }
+        });
+        MOST_ENDS.store(if wide { 256 } else { 1_024 }, Ordering::Relaxed);
+        let level = |limit, descending| api::Query {
+            level_only: true,
+            descending,
+            limit,
+            ..query()
+        };
+        let before = store.usage()?;
+        for descending in [false, true] {
+            SORTED.store(0, Ordering::Relaxed);
+            FOLLOWED.store(0, Ordering::Relaxed);
+            SCANNED.store(0, Ordering::Relaxed);
+            let pages = browse_all(&store, &actor, &level(5, descending))?;
+            assert_eq!(SORTED.load(Ordering::Relaxed), pages.len() as i64);
+            assert!(FOLLOWED.load(Ordering::Relaxed) > 0);
+            assert_eq!(SCANNED.load(Ordering::Relaxed) > 0, !wide);
+            let ids = browsed_ids(&pages);
+            assert_eq!(ids.len(), racks + 7);
+            assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
+            let whole = level(100, descending);
+            assert_eq!(ids, counted_ids(&store, &actor, &whole)?);
+            // An owner found in one portion still claims its children in the next ones.
+            store.set_diagnostic_level_portion(600);
+            assert_eq!(ids, browsed_ids(&browse_all(&store, &actor, &whole)?));
+            store.set_diagnostic_level_portion(16_384);
+        }
+
+        let everything = api::Query {
+            limit: 100,
+            ..query()
+        };
+        let mut visible = Vec::new();
+        for page in browse_all(&store, &actor, &everything)? {
+            for item in page.items {
+                let target = item.target.expect("target");
+                if target != withheld {
+                    visible.push(AssetRef::try_from(&target)?);
+                }
+            }
+        }
+        let mut restricted = operator();
+        restricted.grants[0].scope = Scope::Targets(visible);
+        for descending in [false, true] {
+            let level = level(5, descending);
+            let ids = browsed_ids(&browse_all(&store, &restricted, &level)?);
+            assert_eq!(ids.len(), racks + 12);
+            assert_eq!(ids, counted_ids(&store, &restricted, &level)?);
+        }
+        assert_eq!(before, store.usage()?);
     }
     Ok(())
 }
